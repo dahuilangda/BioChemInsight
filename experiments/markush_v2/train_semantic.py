@@ -106,10 +106,8 @@ def build_defn(symbol: str, alts: list[str], defn_stoi):
 
 def extract_conditioning(mh, vocab, rec, tgt_stoi, defn_stoi):
     """感知条件 + 监督目标（GT 点位约定，eval 同口径）。
-    审计高-2：语义语料页为 1024px 而 mh 在「整页 resize 768」帧下训练
-    ——旧代码 1024 图直接 /255 + x/768 坐标 = 视觉条件采样位置偏移
-    127px（cosine -0.054），视觉通道功能性死亡。修复：整页 resize
-    768 + 坐标 ×(768/max(w,h))/768（与 train_perception 帧一致）。"""
+    语义语料页为 1024px 而 mh 在整页 resize 768 帧下训练：整页
+    resize 768 + 坐标 ×(768/max(w,h))/768（与 train_perception 帧一致）。"""
     img = Image.open(rec['file_path']).convert('RGB')
     factor = INPUT_SIZE / max(img.size)
     im = np.asarray(img.resize((INPUT_SIZE, INPUT_SIZE)))
@@ -141,8 +139,8 @@ def extract_conditioning(mh, vocab, rec, tgt_stoi, defn_stoi):
         rois, ctcs = [], []
         for (x, y), sym in zip(rec['rnode_coords_px'], symbols):
             hw = GLYPH_HALF_W_PER_CHAR * len(sym)
-            # 同帧修复（审计高-2）：坐标 ×factor 后再 /INPUT_SIZE；
-            # hw/GLYPH_HALF_H 已是归一化单位（0.012/字符），不缩放
+            # 坐标 ×factor 后再 /INPUT_SIZE；hw/GLYPH_HALF_H 已是
+            # 归一化单位（0.012/字符），不缩放
             box = torch.tensor([[(x * factor / INPUT_SIZE,
                                   y * factor / INPUT_SIZE,
                                   hw, GLYPH_HALF_H)]], device=DEVICE)
@@ -257,10 +255,9 @@ def remap_ids(t: torch.Tensor, from_stoi: dict, to_stoi: dict) -> torch.Tensor:
 
 
 def param_groups(model, cond_prefixes=('cond_enc.',)):
-    """条件通路（cond_enc / cross）单独 lr 组——死连接修复与
-    欠训练修复都集中在该通路，需要高于 trunk 的有效步数。
-    审计中-2：'.cross.' 前导点匹配对 AR 顶层 cross.* 失效（0/14 入组，
-    DFM/AR 条件通路有效步差 3 倍、竞技不公平）——补 startswith。"""
+    """条件通路（cond_enc / cross）单独 lr 组：条件注入与对齐集中在
+    该通路，需要高于 trunk 的有效步数。'.cross.' 与 startswith('cross.')
+    同时覆盖子模块与顶层 cross.*。"""
     cond, base = [], []
     for name, p in model.named_parameters():
         (cond if name.startswith(cond_prefixes) or '.cross.' in name
@@ -382,15 +379,6 @@ def mode_eval(ckpt_path=None):
                                'predictions': dfm_preds}, indent=1) + '\n')
 
 
-def _ar_make_model(ckpt):
-    from ar_semantic import ArcSemantic
-    n_char = max(int(v) for v in ckpt['ar_stoi'].values()) + 1
-    model = ArcSemantic(n_char + 4).to(DEVICE)
-    model.load_state_dict(ckpt['model'])
-    model.eval()
-    return model
-
-
 def mode_train_ar():
     """AR 语义头：同缓存监督、同更新数（DESIGN §4 同预算竞技）。
     MARKUSH_SEM_CORPORA 可选多语料（如 v5+v5b：同 scaffold 双分配使
@@ -433,7 +421,7 @@ def mode_train_ar():
                                   roi_f.unsqueeze(0).to(DEVICE).float(),
                                   ctc_f.unsqueeze(0).to(DEVICE).float(),
                                   defn)
-            kp = model.cond_enc.defn_pad_mask(defn)   # 审计 M3
+            kp = model.cond_enc.defn_pad_mask(defn)
             losses.append(model.loss(seq, cond, key_padding=kp))
         loss = torch.stack(losses).mean()
         opt.zero_grad(set_to_none=True)
@@ -484,7 +472,7 @@ def mode_eval_ar(ckpt_path=None):
                                   d['roi'].unsqueeze(0).to(DEVICE).float(),
                                   d['ctc'].unsqueeze(0).to(DEVICE).float(),
                                   defn)
-            kp = model.cond_enc.defn_pad_mask(defn)   # 审计 M3
+            kp = model.cond_enc.defn_pad_mask(defn)
             sets = model.greedy(cond, ar_itos, key_padding=kp)
         key = rec['record_key']
         preds[key] = {sym: sorted(s) for sym, s in
@@ -566,8 +554,7 @@ def mode_train_pointer():
         'MARKUSH_SEM_CORPORA',
         'markush_render_v5,markush_render_v5b,markush_render_v5c,'
         'markush_render_v5d').split(',') if n.strip()]
-    # 审计中-3：多语料必须走全局词表 + remap（旧代码混用 per-corpus
-    # id 空间，v5b 字符在 v5 词表外直接 KeyError）
+    # 多语料统一走全局词表 + remap（per-corpus id 空间互不兼容）
     canon_t, canon_d = canonical_vocabs([c.name for c in corpora])
     items = []
     for corpus in corpora:
@@ -652,7 +639,7 @@ def mode_eval_pointer(ckpt_path=None):
     sym_total = sym_hit = 0
     preds = {}
     items, held_vocabs = load_split(ROOT / 'markush_render_semheldout_ext')
-    # 审计 H2/中-3：held-out defn id → checkpoint 全局词表重映射
+    # held-out defn id → checkpoint 全局词表重映射
     for i, (rec, d) in enumerate(items):
         rd = dict(d)
         rd['defn'] = remap_ids(d['defn'], held_vocabs['defn_stoi'],

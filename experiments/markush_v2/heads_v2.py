@@ -1,10 +1,9 @@
-"""V2 工程化检测/读出头（toy 清查修复，生产 model.py 不动）。
+"""V2 工程化检测/读出头（生产 model.py 不动）。
 
-toy 清查实证（2026-11-19）：
-- center/offset 1×1 conv 共 291 参数、感受野 0.63 键长——38.9M 骨干容量
-  被 0.01% 的头截断（三轮头级微调峰值平台 0.43-0.63 的根因）
+替代的 DenseHead 局限：
+- center/offset 1×1 conv 共 291 参数、感受野 0.63 键长，38.9M 骨干
+  容量被头截断（头级微调峰值平台 0.43-0.63）
 - AtomTransformer 几何盲（等变性探针 max|Δ|=4.8e-7，坐标不进 attention）
-  ——K=n_gold 对照 parse 0/40 的主矛盾之一
 
 V2 改动（其余结构/权重与 DenseHead 完全兼容，strict=False 载入）：
 1. center/offset → CenterNet 式 2×(3×3 conv-256+GN+GELU) + 1×1 输出

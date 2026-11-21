@@ -103,10 +103,9 @@ def main():
                     rnode_pred += 1
                 if g_ == 1:
                     rnode_gold += 1
-            # CTC 与训练同调用（mh.ctc.forward）：手工 ROI 展开此前有两处
-            # 错线——box 约定 (x0,y0,w,h) ≠ roi_grid 的 (cx,cy,half_w,half_h)，
-            # 且 permute 后 height-major 展平 ≠ forward 的 channels-major，
-            # ctc.out 权重排布被打乱 → CER≈1 假象
+            # CTC 与训练同调用（mh.ctc.forward）：手工 ROI 展开的 box
+            # 约定 (x0,y0,w,h) ≠ roi_grid 的 (cx,cy,half_w,half_h)，
+            # 且 permute 后 height-major 展平 ≠ forward 的 channels-major
             boxes = [[x / INPUT_SIZE, y / INPUT_SIZE,
                       GLYPH_HALF_W_PER_CHAR * len(sym), GLYPH_HALF_H]
                      for (x, y), sym in zip(rec['rnode_coords_px'],

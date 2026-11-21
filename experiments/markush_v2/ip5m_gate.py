@@ -39,7 +39,7 @@ from training.retired_dense.artifact import load_artifact
 from training.retired_dense.model import (DenseConfig, decode_graph,
                                            sample_points)
 from training.retired_dense.inputs import native_input
-from eval_perception import greedy_decode, GLYPH_HALF_H
+from eval_perception import greedy_decode
 
 ROOT = Path('/home/dahuilangda/retired_work/retired_dense_v1')
 SNAP = Path('/home/dahuilangda/.cache/huggingface/hub/datasets--'
@@ -114,7 +114,7 @@ def run_page(model, mh, vocab, row):
             probs_jb = jb.softmax(-1)
             conf_j, cls_j = probs_jb.max(-1)
             # 几何先验：bond 键长有物理范围（归一化坐标 < 0.12），
-            # 远距对无论置信多高一律抑制（置信过滤实证无效——头是
+            # 远距对无论置信多高一律抑制（置信过滤无效：头是
             # 自信地错，不是弱置信）
             n_pts = points.shape[1]
             pd = torch.cdist(points[0], points[0])          # (N,N)

@@ -91,8 +91,8 @@ def main():
             core = numbered.split('|')[0].strip()
             # 标签按原始 SMILES 原子序（$ fields 即按此序）索引配对。
             # removeHs=False 解析：bracket [H] 会被默认 removeHs 合并、
-            # 索引后移（REVIEW HIGH：plain * dummy 的 isotope=0 会让
-            # isotope join 把多位点坍缩成同一符号——禁止 isotope join）。
+            # 索引后移；plain * dummy 的 isotope=0 会让 isotope join
+            # 把多位点坍缩成同一符号——禁止 isotope join。
             # 一致性约束：渲染解析（removeHs=True）必须同原子数，否则
             # 索引错位 → 整行拒绝，不猜测。
             params = Chem.SmilesParserParams()

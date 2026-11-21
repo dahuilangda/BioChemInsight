@@ -6,8 +6,7 @@ Comparison pipeline (fail-closed, representation-invariant):
      treated as gold-private heterogeneity.
   2. _stabilize — one parse→MolToSmiles→parse roundtrip on BOTH sides so
      aromatic perception and implicit-H counts land on the same canonical
-     state (raw parses of equivalent kekulé/aromatic forms disagree;
-     CONTRACT_REVIEW.md N1).
+     state (raw parses of equivalent kekulé/aromatic forms disagree).
   3. _graph_key — strip mapnum/isotope (numbering must never matter), clear
      aromatic flags, reduce in-ring bonds to single (kekulé phase is a
      drawing convention).

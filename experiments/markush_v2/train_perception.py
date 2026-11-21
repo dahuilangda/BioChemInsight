@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, '/data/BioChemInsight')
 sys.path.insert(0, '/data/BioChemInsight/training/retired_runtime')
 
-from markush_head import MarkushHead, glyph_ctc_loss, migrate_from_densehead  # noqa: E402
+from markush_head import MarkushHead, glyph_ctc_loss  # noqa: E402
 
 ROOT = Path('/home/dahuilangda/retired_work/retired_dense_v1')
 # 语料混合（MARKUSH_CORPORA 环境变量可覆盖，逗号分隔目录名，等权）：
@@ -115,7 +115,6 @@ def sample_batch(records, vocab, batch, device, rng=None):
 
 
 def main(updates=100000, batch=1, log_every=1000):
-    import glob
     from training.retired_dense.artifact import load_artifact
 
     device = 'cuda:0'

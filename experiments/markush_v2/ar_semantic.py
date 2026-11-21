@@ -22,7 +22,7 @@ if str(_repo) not in sys.path:
     sys.path.insert(0, str(_repo))
 
 from rflow_semantic import (D_MODEL, MAX_DEFN, MAX_SLOTS, ConditionEncoder,
-                            CrossConditioner, param_budget_report)
+                            CrossConditioner)
 
 AR_PAD = 0
 AR_BOS = 1
@@ -82,9 +82,7 @@ def ar_parse(ids: list[int], itos: dict[int, str]) -> list[set[str]]:
 
 class ArcSemantic(nn.Module):
     """同预算 AR 语义头（DESIGN §4：3 层 causal，预算与 flow 逐组对齐）。
-    审计 H1 修复：条件通路此前是死连接（forward_tokens 接受 cond_tokens
-    却不使用，cond_enc 训练位移精确为 0，模型退化为无条件 LM）——现以
-    CrossConditioner 在 trunk 前把条件注入 token 流（与健康的 DFM 同构）。"""
+    条件经 CrossConditioner 在 trunk 前注入 token 流（与 DFM 同构）。"""
 
     def __init__(self, ar_vocab: int, node_dim: int = 256, attach_dim: int = 3,
                  roi_dim: int = 96, ctc_dim: int = 64, defn_vocab: int = 96,
@@ -102,7 +100,7 @@ class ArcSemantic(nn.Module):
             nn.TransformerEncoderLayer(
                 d_model=d_model, nhead=n_heads, dim_feedforward=768,
                 batch_first=True, norm_first=True) for _ in range(n_layers)])
-        self.out_norm = nn.LayerNorm(d_model)   # 审计 M4
+        self.out_norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, ar_vocab)
 
     def forward_tokens(self, tokens: torch.Tensor, cond_tokens: torch.Tensor,
@@ -119,9 +117,9 @@ class ArcSemantic(nn.Module):
         if key_padding is not None and n_nodes is not None:
             cond_pad = key_padding.reshape(tokens.shape[0], -1)
         x = self.embed(tokens) + self.pos[:, :tokens.shape[1]]
-        x = self.cross(x, cond_tokens, key_padding=cond_pad)  # H1 修复
-        # 注意：causal 层的 src_key_padding_mask 语义不同（目标序列填充），
-        # 不得复用条件掩码变量——遮蔽 bug 已修正（审计后自查）
+        x = self.cross(x, cond_tokens, key_padding=cond_pad)
+        # causal 层的 src_key_padding_mask 语义是目标序列填充，
+        # 与条件掩码不同，不得复用
         causal = torch.triu(torch.ones(tokens.shape[1], tokens.shape[1],
                                        dtype=torch.bool,
                                        device=tokens.device), diagonal=1)
@@ -132,10 +130,8 @@ class ArcSemantic(nn.Module):
 
     def loss(self, seq: torch.Tensor, cond_tokens: torch.Tensor,
              key_padding=None):
-        """教师强制 CE。seq (B, L) 含 BOS 前缀与显式 AR_PAD 终止符（审计
-        H3 修复：此前解码停止条件直接读金标符号数——训练末尾无终止符，
-        模型学不会停；现 PAD 终止符本身是训练目标，稠密序列无填充位，
-        不做 PAD 掩码）。"""
+        """教师强制 CE。seq (B, L) 含 BOS 前缀与显式 AR_PAD 终止符，
+        终止符本身是训练目标：稠密序列无填充位，不做 PAD 掩码。"""
         logits = self.forward_tokens(seq[:, :-1], cond_tokens,
                                      key_padding=key_padding)
         tgt = seq[:, 1:]
@@ -168,7 +164,3 @@ class ArcSemantic(nn.Module):
                 if ends >= max_symbols:
                     break
         return ar_parse(ids_out, itos)
-
-
-def param_report(module: nn.Module) -> dict:
-    return param_budget_report(module)

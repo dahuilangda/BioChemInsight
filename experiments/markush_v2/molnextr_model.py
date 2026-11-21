@@ -1,5 +1,4 @@
 """MolNexTR 原生 PyTorch 实现（零旧依赖，精确 key mapping）。"""
-import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

@@ -39,7 +39,6 @@ train_perception.py       感知训练（M2/M2.6）
 train_semantic.py         语义头训练（DFM + AR）
 train_domain_joint5.py    第五轮联合域适配（V2 头 + 几何增强）
 train_detection_markush3.py  检测第三轮（γ=1 锐化 + 真实页校准）
-train_read_candidates.py  MolNexTR 式候选键头训练
 molnextr_finetune.py      MolScribe/MolNexTR 端到端微调
 
 # 评测
@@ -54,7 +53,6 @@ markush_render_semantic.py  替代集自标注渲染（v5/v5b/v5c/v5d）
 markush_render_indigo.py    Indigo layout 渲染（v6）
 markush_render_corpus.py    基础渲染语料
 build_heldout_corpus.py     held-out 构建器
-molm54k_data.py             USPTO MOL 解析
 
 # 测试
 test_rflow_semantic.py    语义头 13 项测试门
@@ -67,7 +65,7 @@ test_alternatives_gen.py  替代集生成测试
 
 | checkpoint | 描述 | 位置 |
 |-----------|------|------|
-| joint5_final.pth | 第六轮联合域适配（V2 头 + 真实页适配） | m5_domain_joint5/train/ |
+| joint5_final.pth | 第五轮联合域适配（V2 头 + 真实页适配） | m5_domain_joint5/train/ |
 | swin_base_transformer_best.pth | MolScribe 端到端微调 best | molnextr_uspto54k_v2/ |
 | uspto_hist_final.pth | USPTO 54k 元素直方图训练 | m5_uspto_hist/train/ |
 | readnoise_final.pth | 部署噪声鲁棒基座 | m5_read_noise/train/ |
@@ -75,7 +73,7 @@ test_alternatives_gen.py  替代集生成测试
 
 ## 评测基线
 
-- **Tier A**（合成回归门）：91.37% strict_canon
+- **Tier A**（合成回归门）：88.24% strict_canon（225/255）
 - **Tier B**（IP5-M 真实页）：48/120 strict（端到端微调）
 - **语义 held-out**：93.30% set_strict（228 scaffolds / 731 symbols）
 

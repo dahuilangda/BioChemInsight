@@ -18,7 +18,6 @@ sys.path.insert(0, '/data/BioChemInsight')
 
 from rdkit import Chem, RDLogger
 RDLogger.DisableLog('rdApp.*')
-from rdkit import Chem
 from PIL import Image
 import pyarrow.parquet as pq
 
