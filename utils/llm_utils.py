@@ -3063,11 +3063,13 @@ def run_vision_json_task(
         raise ValueError('Specify image_file or image_files, not both')
 
     if perception_provider.provider() == 'agent' and (image_file or image_files):
-        from utils.perception_provider import visual_call
+        from utils.perception_provider import visual_call, PerceptionPromptNeeded
         sheet = str(image_files[0] if image_files is not None else image_file)
         context = dict(metadata or {})
         answer_text = visual_call(sheet, prompt, task_name,
                                   lambda: "", context=context)
+        if parser is not None:
+            return parser(sanitize_model_response_text(answer_text))
         return sanitize_model_response_text(answer_text)
     paths = image_files if image_files is not None else [image_file]
     if not isinstance(paths, (list, tuple)) or not paths:
