@@ -26,8 +26,34 @@ class PerceptionPromptNeeded(RuntimeError):
         self.request_dir = request_dir
 
 
+_AGENT_ENV_MARKERS = (
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_SANDBOX", "CODEX_TASK",
+    "ZCODE", "ZCODE_SESSION",
+    "OPENCODE",
+    "DSH",
+)
+
+_PARENT_AGENT_NAMES = {"claude", "codex", "zcode", "opencode", "dsh"}
+
+
+def _detect_agent_runtime() -> bool:
+    for marker in _AGENT_ENV_MARKERS:
+        value = os.environ.get(marker)
+        if value and value.lower() not in {"0", "false", ""}:
+            return True
+    for key in ("PARENT_PROCESS", "TERM_PROGRAM", "_"):
+        name = os.path.basename(str(os.environ.get(key) or "")).lower()
+        if any(agent in name for agent in _PARENT_AGENT_NAMES):
+            return True
+    return False
+
+
 def provider() -> str:
-    return os.environ.get("PERCEPTION_PROVIDER", "gemma").strip().lower()
+    explicit = os.environ.get("PERCEPTION_PROVIDER", "").strip().lower()
+    if explicit in {"agent", "gemma"}:
+        return explicit
+    return "agent" if _detect_agent_runtime() else "gemma"
 
 
 def request_dir() -> str:

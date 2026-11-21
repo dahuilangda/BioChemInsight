@@ -52,20 +52,30 @@ class ModelArbiter:
         return self._client
 
     def _judge(self, crop_path: str, render_path: str, question: str) -> dict:
-        with open(crop_path, 'rb') as cfh:
-            img_b64 = base64.b64encode(cfh.read()).decode()
-        with open(render_path, 'rb') as rfh:
-            ren_b64 = base64.b64encode(rfh.read()).decode()
-        client = self._ensure_client()
-        resp = client.chat.completions.create(
-            model=self._model,
-            messages=[{"role": "user", "content": [
-                {"type": "text", "text": question},
-                {"type": "text", "text": "IMAGE 1 is the original structure crop from a patent page. IMAGE 2 is a candidate decoded structure rendered as 2D."},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{ren_b64}"}}]}],
-            temperature=0, max_tokens=1200, timeout=120)
-        text = resp.choices[0].message.content or ''
+        from utils.perception_provider import provider, visual_call
+        if provider() == 'agent':
+            import hashlib
+            text = visual_call(str(crop_path), question,
+                               'structure_arbitration',
+                               lambda: "", context={
+                                   "render_sha256": hashlib.sha256(
+                                       open(render_path, 'rb').read()).hexdigest(),
+                               })
+        else:
+            with open(crop_path, 'rb') as cfh:
+                img_b64 = base64.b64encode(cfh.read()).decode()
+            with open(render_path, 'rb') as rfh:
+                ren_b64 = base64.b64encode(rfh.read()).decode()
+            client = self._ensure_client()
+            resp = client.chat.completions.create(
+                model=self._model,
+                messages=[{"role": "user", "content": [
+                    {"type": "text", "text": question},
+                    {"type": "text", "text": "IMAGE 1 is the original structure crop from a patent page. IMAGE 2 is a candidate decoded structure rendered as 2D."},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{ren_b64}"}}]}],
+                temperature=0, max_tokens=1200, timeout=120)
+            text = resp.choices[0].message.content or ''
         start = text.find('{')
         depth = 0
         for i in range(start, len(text)) if start >= 0 else []:
