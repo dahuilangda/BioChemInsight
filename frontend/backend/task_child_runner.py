@@ -88,8 +88,22 @@ def main() -> int:
     parser.add_argument("--job-file", required=True)
     args = parser.parse_args()
     job = _load_job(args.job_file)
-    asyncio.run(_run_job(job))
-    return 0
+    import traceback
+
+    code = 0
+    try:
+        asyncio.run(_run_job(job))
+    except Exception:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        code = 1
+    # Daemon worker threads (OCR polling, model transport) abort loudly
+    # during interpreter shutdown; every terminal state is already in
+    # Redis at this point, so exit without joining them.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":

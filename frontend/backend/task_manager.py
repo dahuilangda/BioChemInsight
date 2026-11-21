@@ -317,6 +317,10 @@ class RedisTaskManager:
                         return task
                     if requested_status == "canceled" and task.status in {"completed", "failed"}:
                         return task
+                    # a terminal state is final: stray background threads
+                    # must not resurrect the task with progress updates
+                    if task.status in {"completed", "failed"} and requested_status not in (None, "completed", "failed"):
+                        return task
                     for key, value in fields.items():
                         if hasattr(task, key):
                             setattr(task, key, _json_safe(value))

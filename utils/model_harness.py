@@ -7,6 +7,8 @@ import math
 import os
 import threading
 import time
+
+from utils.perception_provider import PerceptionPromptNeeded
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -229,7 +231,7 @@ def is_retryable_exception(exc: BaseException | None) -> bool:
     if exc is None:
         return True
     if isinstance(
-        exc, (ModelDownstreamVerificationError, ModelCircuitOpen, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError)
+        exc, (ModelDownstreamVerificationError, ModelCircuitOpen, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)
     ):
         return False
     if isinstance(exc, ModelContractError):
@@ -642,7 +644,7 @@ def run_with_retries(
 def raise_classified_error(
     task_name: str, attempts: int, exc: BaseException | None
 ) -> None:
-    if isinstance(exc, (ModelCircuitOpen, ModelEvidenceError, ModelDownstreamVerificationError, ModelCapacityError, ModelOutputLimitError)):
+    if isinstance(exc, (ModelCircuitOpen, ModelEvidenceError, ModelDownstreamVerificationError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)):
         raise exc
     error_type = classify_exception(exc)
     message = str(exc or "unknown model error")
