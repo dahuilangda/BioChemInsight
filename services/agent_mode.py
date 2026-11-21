@@ -225,7 +225,8 @@ def _validated_dictionary(entries: list) -> list[tuple[str, str]]:
 
 
 def record_structure_decisions(session_id: str,
-                               decisions: list[dict[str, Any]]) -> dict:
+                               decisions: list[dict[str, Any]],
+                               output_dir_hint: str | None = None) -> dict:
     decisions = _validated_decisions(decisions)
 
     def mutate(session: dict[str, Any]) -> dict:

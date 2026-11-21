@@ -518,7 +518,7 @@ def harness_review_url(task_id: str):
 
 @app.post("/v1/agent-mode/start")
 def agent_mode_start(payload: dict = Body(...)):
-    from services.agent_mode import create_session, get_session
+    from services.agent_mode import create_session
     pdf_path = str(payload.get("pdf_path") or "")
     output_dir = str(payload.get("output_dir") or "/tmp/agent-mode-output")
     if not pdf_path:
@@ -529,65 +529,69 @@ def agent_mode_start(payload: dict = Body(...)):
 
 @app.post("/v1/agent-mode/{session_id}/structure-decisions")
 def agent_mode_structure_decisions(session_id: str, payload: dict = Body(...)):
-    from services.agent_mode import (get_session,
-                                     record_structure_decisions)
-    if get_session(session_id) is None:
-        return JSONResponse(status_code=404, content={"error": "unknown session"})
+    from services.agent_mode import record_structure_decisions
     decisions = payload.get("decisions") or []
     try:
-        return record_structure_decisions(
+        result = record_structure_decisions(
             session_id, decisions, output_dir_hint=payload.get("output_dir"))
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"error": str(exc)})
+    if result.get("error") == "unknown session":
+        return JSONResponse(status_code=404, content=result)
+    return result
 
 
 @app.post("/v1/agent-mode/{session_id}/measurements")
 def agent_mode_measurements(session_id: str, payload: dict = Body(...)):
-    from services.agent_mode import get_session, record_measurements
-    if get_session(session_id) is None:
-        return JSONResponse(status_code=404, content={"error": "unknown session"})
+    from services.agent_mode import record_measurements
     observations = payload.get("observations") or []
     try:
-        return record_measurements(
+        result = record_measurements(
             session_id, observations, output_dir_hint=payload.get("output_dir"))
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"error": str(exc)})
+    if result.get("error") == "unknown session":
+        return JSONResponse(status_code=404, content=result)
+    return result
 
 
 @app.post("/v1/agent-mode/{session_id}/notation-rows")
 def agent_mode_notation_rows(session_id: str, payload: dict = Body(...)):
-    from services.agent_mode import get_session, record_notation_rows
-    if get_session(session_id) is None:
-        return JSONResponse(status_code=404, content={"error": "unknown session"})
+    from services.agent_mode import record_notation_rows
     rows = payload.get("rows") or []
     try:
-        return record_notation_rows(
+        result = record_notation_rows(
             session_id, rows, output_dir_hint=payload.get("output_dir"))
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"error": str(exc)})
+    if result.get("error") == "unknown session":
+        return JSONResponse(status_code=404, content=result)
+    return result
 
 
 @app.post("/v1/agent-mode/{session_id}/monomer-dictionary")
 def agent_mode_monomer_dictionary(session_id: str, payload: dict = Body(...)):
     from services.agent_mode import (get_session,
                                      record_monomer_dictionary)
-    if get_session(session_id, payload.get("output_dir")) is None:
-        return JSONResponse(status_code=404, content={"error": "unknown session"})
     entries = payload.get("entries") or []
     try:
-        return record_monomer_dictionary(
+        result = record_monomer_dictionary(
             session_id, entries, output_dir_hint=payload.get("output_dir"))
     except ValueError as exc:
         return JSONResponse(status_code=422, content={"error": str(exc)})
+    if result.get("error") == "unknown session":
+        return JSONResponse(status_code=404, content=result)
+    return result
 
 
 @app.post("/v1/agent-mode/{session_id}/run-chemistry")
 def agent_mode_run_chemistry(session_id: str, payload: dict = Body(default={})):
-    from services.agent_mode import get_session, run_chemistry
+    from services.agent_mode import run_chemistry
     output_dir = str(payload.get("output_dir") or "") if hasattr(payload, "get") else ""
-    if get_session(session_id, output_dir or None) is None:
-        return JSONResponse(status_code=404, content={"error": "unknown session"})
-    return run_chemistry(session_id, output_dir or None)
+    result = run_chemistry(session_id, output_dir or None)
+    if result.get("error") == "unknown session":
+        return JSONResponse(status_code=404, content=result)
+    return result
 
 
 @app.get("/v1/agent-mode/{session_id}/result")
