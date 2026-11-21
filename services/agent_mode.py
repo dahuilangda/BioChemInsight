@@ -135,6 +135,14 @@ def _session_files(session_id: str, output_dir_hint: str | None) -> list[str]:
     return candidates
 
 
+def _sorted_pages(session: dict) -> list:
+    """Decision keys may be strings (JSON round-trip); numeric order beats
+    lexicographic for page lists."""
+    return sorted(session.get("structure_decisions", {}),
+                  key=lambda value: int(value) if str(value).isdecimal()
+                  else 0)
+
+
 def _session_lock(session_id: str) -> threading.Lock:
     with _REGISTRY_LOCK:
         return _session_locks.setdefault(session_id, threading.Lock())
@@ -316,7 +324,9 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     # replaces its first pass instead of inflating the row count.
     superseded: dict[str, dict] = {}
     for r in session["notation_rows"]:
-        key = str(r.get("alias") or r.get("seq_id") or r.get("notation"))
+        seq_id = str(r.get("seq_id") or "").strip()
+        key = (f"seq:{seq_id.casefold()}" if seq_id
+               else f"alias:{str(r.get('alias') or r.get('notation')).strip().casefold()}")
         superseded[key] = r
     row_records = list(superseded.values())
 
@@ -547,7 +557,7 @@ def _write_report(session: dict, report_path: str) -> None:
         f.write("# Agent-mode extraction report\n\n")
         f.write(f"- notation rows: {len(rows)}\n")
         f.write(f"- measurement observations: {len(measurements)}\n")
-        structure_pages = sorted(session.get("structure_decisions", {}))
+        structure_pages = _sorted_pages(session)
         if structure_pages:
             f.write(f"- structure pages: {structure_pages}\n")
         f.write(f"- verified: {coverage.get('rows_verified', 0)}\n")
@@ -581,7 +591,7 @@ def get_result(session_id: str,
         return {"error": "unknown session"}
     return {"session_id": session_id, "status": session["status"],
             "coverage": session.get("coverage", {}),
-            "structure_pages": sorted(session.get("structure_decisions", {})),
+            "structure_pages": _sorted_pages(session),
             "notation_rows": len(session.get("notation_rows", [])),
             "measurement_observations":
                 len(session.get("measurement_observations", [])),
