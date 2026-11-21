@@ -908,3 +908,36 @@ MolScribe/MolNexTR 端到端微调（Swin-B 编码器 + 6 层 Transformer 解码
 2. MarkushGrapher 235k Markush 专属数据接入
 3. IP5-M 1000 页人工标注全量利用（当前只用 878 页测试集）
 4. MolParser 式主动学习闭环
+
+# 正式跨域门固化（2026-11-22）
+
+## gate_e2e.py（新入库）
+此前 e2e 评测是临时脚本，现固化为 `gate_e2e.py`（molscribe_ft_env 运行）：
+读 MarkushGrapher-2 parquet（page_image + cxsmiles gold），批量推理，
+指标 = emit_rate / strict（dummy 去同位素后 canon 全等）/ Tanimoto
+（Morgan r2）。结果落 `m5_e2e_gate/<split>_<ckpt>.json`。
+
+## 基线（molnextr_ip5m_mix/swin_base_transformer_best.pth）
+
+| split | n | emit | strict | strict_rate | Tanimoto 中位 |
+|---|---|---|---|---|---|
+| ip5-markush（全量） | 878 | 82.2% | 358 | **40.8%** | 1.0 |
+| m2s（首次评测） | 103 | 75.7% | 33 | **32.0%** | 0.92 |
+| uspto-markush（首次评测） | 74 | 83.8% | 33 | **44.6%** | 1.0 |
+
+- 878 全量 40.8% 与此前 120 页子集 48/120（40%）一致——子集无偏。
+- 三个真实页域 32-45%：无单域过拟合，跨域泛化成立。
+- 误差两桶：emit 失败 16-24%（图装配产不出合法 SMILES，strict 自动判 0）；
+  已 emit 中约一半预测错误。
+
+## 数据资产澄清（HF 仓库 README + API 核实）
+- docling-project/MarkushGrapher-2-Datasets 唯一 train split =
+  uspto-mol-m-54k train（54,785），且标注来自 ChemicalOCR 预测
+  （伪标签，非人工 gold）；m2s / uspto-markush / IP5-markush 均
+  test-only benchmark。
+- "235k Markush 专属数据"不在该仓库；来源是 DS4SD/MarkushGenerator
+  （CVPR 25 合成管线，PubChem→CXSMILES→CDK 渲染）自产。
+
+## 下一步
+MarkushGenerator 管线审计 + MolScribe 训练消费格式审计（双独立 Agent）
+→ 决定合成数据接入路径。
