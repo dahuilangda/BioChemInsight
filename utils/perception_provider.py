@@ -1,0 +1,101 @@
+"""Perception provider switch for the pipeline's vision calls.
+
+``gemma`` (default) keeps the standalone behavior: vision calls go to
+the configured model. ``agent`` reroutes them through a file protocol:
+each call checks an answers directory first; on a miss the request
+(prompt + rendered sheet) is written to a requests directory and a
+``PerceptionPromptNeeded`` names it. The calling agent reads the
+sheet with its own vision, writes the answer file, and re-runs — the
+re-run then answers every call from files, no model involved.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import hashlib
+
+
+class PerceptionPromptNeeded(RuntimeError):
+    error_type = "perception_prompt_needed"
+
+    def __init__(self, request_id: str, request_dir: str):
+        super().__init__(
+            f"perception request {request_id} awaits an answer in {request_dir}")
+        self.request_id = request_id
+        self.request_dir = request_dir
+
+
+def provider() -> str:
+    return os.environ.get("PERCEPTION_PROVIDER", "gemma").strip().lower()
+
+
+def request_dir() -> str:
+    return os.environ.get("PERCEPTION_REQUEST_DIR") or os.path.join(
+        os.sep, "tmp", "biocheminsight_perception_requests")
+
+
+def _digest(prompt: str, image_path: str) -> str:
+    payload = json.dumps({
+        "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+        "image_sha256": _file_sha256(image_path),
+    }, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()[:24]
+
+
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def visual_call(image_path: str, prompt: str, task_name: str,
+                gemma_callable):
+    """Route one vision call. agent mode answers from files or records
+    the request; gemma mode delegates unchanged."""
+    if provider() != "agent":
+        return gemma_callable()
+    base = request_dir()
+    requests_dir = os.path.join(base, "requests")
+    answers_dir = os.path.join(base, "answers")
+    os.makedirs(requests_dir, exist_ok=True)
+    os.makedirs(answers_dir, exist_ok=True)
+    request_id = _digest(prompt, image_path)
+    answer_path = os.path.join(answers_dir, f"{request_id}.json")
+    if os.path.isfile(answer_path):
+        with open(answer_path, "r", encoding="utf-8") as handle:
+            return handle.read()
+    request_path = os.path.join(requests_dir, f"{request_id}.json")
+    if not os.path.isfile(request_path):
+        sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
+        shutil.copyfile(image_path, sheet_copy)
+        with open(request_path, "w", encoding="utf-8") as handle:
+            json.dump({"request_id": request_id, "task_name": task_name,
+                       "prompt": prompt, "sheet": sheet_copy},
+                      handle, ensure_ascii=False, indent=1)
+    raise PerceptionPromptNeeded(request_id, base)
+
+
+def pending_requests() -> list[dict]:
+    requests_dir = os.path.join(request_dir(), "requests")
+    if not os.path.isdir(requests_dir):
+        return []
+    answered = set()
+    answers_dir = os.path.join(request_dir(), "answers")
+    if os.path.isdir(answers_dir):
+        answered = {name.rsplit(".", 1)[0]
+                    for name in os.listdir(answers_dir)
+                    if name.endswith(".json")}
+    out = []
+    for name in sorted(os.listdir(requests_dir)):
+        if not name.endswith(".json") or name.rsplit(".", 1)[0] in answered:
+            continue
+        try:
+            with open(os.path.join(requests_dir, name), "r",
+                      encoding="utf-8") as handle:
+                out.append(json.load(handle))
+        except (OSError, ValueError):
+            continue
+    return out

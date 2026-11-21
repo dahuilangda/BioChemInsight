@@ -80,6 +80,7 @@ from pipeline import (
     verify_assay_names_for_pages,
 )
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure
+from utils.perception_provider import PerceptionPromptNeeded
 from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
@@ -2647,6 +2648,23 @@ async def launch_full_pipeline_task(
                 message="Full pipeline timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            from utils.perception_provider import pending_requests
+            from utils.perception_provider import PerceptionPromptNeeded
+            pending = pending_requests()
+            task_manager.update(
+                task_id,
+                status="failed",
+                progress=1.0,
+                message=("Pipeline awaits external perception: "
+                         f"{len(pending)} request(s) pending"),
+                error=str(exc)[:500],
+                params={"perception_pending": len(pending),
+                        "perception_request_dir": os.path.dirname(
+                            str(getattr(exc, "request_dir", "")))},
+            )
+            return
+
         except Exception as exc:
             task_manager.update(
                 task_id,
