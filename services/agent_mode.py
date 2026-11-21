@@ -64,7 +64,22 @@ def _sweep() -> None:
         _session_locks.pop(sid, None)
 
 
-def create_session(pdf_path: str, output_dir: str) -> dict[str, Any]:
+def create_session(pdf_path: str, output_dir: str,
+                   overwrite: bool = False) -> dict[str, Any]:
+    existing = os.path.join(output_dir, "session.json")
+    if os.path.isfile(existing) and not overwrite:
+        try:
+            with open(existing, "r", encoding="utf-8") as handle:
+                prior = json.load(handle)
+        except (OSError, ValueError):
+            prior = {}
+        has_data = (prior.get("notation_rows")
+                    or prior.get("measurement_observations")
+                    or prior.get("structure_decisions"))
+        if prior.get("session_id") and has_data:
+            return {"error": "output_dir holds session "
+                    f"{prior['session_id']} with recorded data; pass "
+                    "overwrite=true only when discarding it is intended"}
     session_id = uuid.uuid4().hex
     os.makedirs(output_dir, exist_ok=True)
     with _REGISTRY_LOCK:
