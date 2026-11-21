@@ -138,9 +138,10 @@ def _session_files(session_id: str, output_dir_hint: str | None) -> list[str]:
 def _sorted_pages(session: dict) -> list:
     """Decision keys may be strings (JSON round-trip); numeric order beats
     lexicographic for page lists."""
-    return sorted(session.get("structure_decisions", {}),
-                  key=lambda value: int(value) if str(value).isdecimal()
-                  else 0)
+    pages = session.get("structure_decisions", {})
+    return sorted((int(value) if str(value).isdecimal() else value
+                   for value in pages),
+                  key=lambda value: value if isinstance(value, int) else 0)
 
 
 def _session_lock(session_id: str) -> threading.Lock:
