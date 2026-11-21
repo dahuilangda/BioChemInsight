@@ -536,8 +536,13 @@ def _declared_mass_matches(smiles: str, declared: float | None,
         neutral = ion_mz * ion_charge - ion_charge * PROTON_MASS
         if abs(exact - neutral) <= MASS_TOLERANCE:
             return True, round(exact - neutral, 4), "ion-mono"
+        # Low-resolution tables print ion masses rounded to 1 decimal in
+        # the average convention; a Cl/S-bearing peptide shifts avg-mono
+        # by ~1 Da — both conventions are legitimate readings.
+        if abs(avg - neutral) <= MASS_TOLERANCE:
+            return True, round(avg - neutral, 4), "ion-avg"
         misses.append(
-            f"exact {exact:.4f} vs ion-neutral {neutral:.4f} "
+            f"exact {exact:.4f} / avg {avg:.4f} vs ion-neutral {neutral:.4f} "
             f"(m/z {ion_mz}, z={ion_charge})")
     if not misses:
         misses.append(f"no mass authority supplied")
