@@ -1117,13 +1117,26 @@ class PeptideResolutionHarness:
             for cand in _name_candidates(merged, self._document_names(merged)):
                 if _contract_fragment(cand):
                     pool.append(cand)
-            if not pool:
-                continue
-            dedup = {}
-            for cand in pool:
-                dedup.setdefault(cand.fragment_smiles, cand)
-            merged_pools = dict(pools)
-            merged_pools[merged] = list(dedup.values())
+            if pool:
+                # explicit composite reading from the document codebook
+                dedup = {}
+                for cand in pool:
+                    dedup.setdefault(cand.fragment_smiles, cand)
+                merged_pools = dict(pools)
+                merged_pools[merged] = list(dedup.values())
+            else:
+                # no composite in the codebook: the D form shares the
+                # successor's constitution (stereo does not change mass or
+                # connectivity), so its readings serve as the merged
+                # residue's candidates; the Asp reading stays in the
+                # primary tokenization and arbitration decides
+                successor_pool = [c for c in pools.get(next_code, [])
+                                  if c.role != "cap"
+                                  and _contract_fragment(c)]
+                if not successor_pool:
+                    continue
+                merged_pools = dict(pools)
+                merged_pools[merged] = successor_pool
             merged_flags = (flags_list[:index]
                             + [(merged, flags_list[index + 1][1])]
                             + flags_list[index + 2:])
