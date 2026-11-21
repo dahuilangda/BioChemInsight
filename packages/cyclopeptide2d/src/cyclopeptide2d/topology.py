@@ -99,10 +99,15 @@ def repair_crossings(problem: PoseProblem, x, *, rounds=4, maxiter=200, deadline
     rank = problem.defect_rank(current)[0]
     report = {"trials": [], "accepted": [], "converged": False}
     radius = max(10.0, sum(frame.span + 1 for frame in problem.frames))
+
+    def stereo_min(z):
+        slack = problem.stereo_slack(z)
+        return float(slack.min()) if slack.size else 0.0
+
     for round_index in range(rounds):
         xy, _ = problem.coordinates(current)
         pairs = crossing_pairs(problem.bonds, xy)
-        if not len(pairs):
+        if not len(pairs) and stereo_min(current) >= -1e-6:
             report["converged"] = True
             break
         if deadline is not None and time.monotonic() >= deadline:
@@ -124,31 +129,40 @@ def repair_crossings(problem: PoseProblem, x, *, rounds=4, maxiter=200, deadline
                 scaled_maxiter = max(
                     40, min(maxiter, int(max(0.0, deadline - time.monotonic()) / 0.05))
                 )
-            fit = minimize(
-                objective,
-                reference,
-                method="SLSQP",
-                jac=True,
-                bounds=[(-radius, radius), (-radius, radius), (None, None)] * problem.k,
-                constraints=[
-                    {"type": "eq", "fun": problem.closure, "jac": problem.closure_jac},
-                    {"type": "ineq", "fun": problem.angle_slack, "jac": problem.angle_slack_jac},
+            fit_constraints = [
+                {"type": "eq", "fun": problem.closure, "jac": problem.closure_jac},
+                {"type": "ineq", "fun": problem.angle_slack, "jac": problem.angle_slack_jac},
+                *problem.stereo_constraints(),
+            ]
+            if len(planes.atoms):
+                fit_constraints.append(
                     {
                         "type": "ineq",
                         "fun": lambda z, planes=planes: half_plane_constraints(problem, z, planes),
                         "jac": lambda z, planes=planes: half_plane_constraints(
                             problem, z, planes, jacobian=True
                         ),
-                    },
-                ],
+                    }
+                )
+            fit = minimize(
+                objective,
+                reference,
+                method="SLSQP",
+                jac=True,
+                bounds=[(-radius, radius), (-radius, radius), (None, None)] * problem.k,
+                constraints=fit_constraints,
                 options={"maxiter": scaled_maxiter, "ftol": 1e-9},
             )
             link_error = float(np.abs(problem.closure(fit.x)).max())
             angle_slack = float(problem.angle_slack(fit.x).min())
-            plane_slack = float(half_plane_constraints(problem, fit.x, planes).min())
+            plane_slack_values = half_plane_constraints(problem, fit.x, planes)
+            plane_slack = (
+                float(plane_slack_values.min()) if plane_slack_values.size else 0.0
+            )
+            stereo_slack = stereo_min(fit.x)
             # the half-plane margin keeps 0.08 clearance at the looser
             # tolerance, well above the zero distance a crossing needs
-            feasible = link_error < 1e-7 and min(angle_slack, plane_slack) >= -0.02
+            feasible = link_error < 1e-7 and min(angle_slack, plane_slack, stereo_slack) >= -0.02
             candidate_rank = problem.defect_rank(fit.x)[0]
             report["trials"].append(
                 {
@@ -158,12 +172,13 @@ def repair_crossings(problem: PoseProblem, x, *, rounds=4, maxiter=200, deadline
                     "max_link_error": link_error,
                     "min_angle_slack": angle_slack,
                     "min_half_plane_slack": plane_slack,
+                    "min_stereo_slack": stereo_slack,
                     "defect_rank": list(candidate_rank),
                 }
             )
             if feasible and candidate_rank < rank and (best is None or candidate_rank < best[0]):
                 best = (candidate_rank, fit.x.copy(), planes)
-                if candidate_rank[:3] == (0, 0, 0):
+                if candidate_rank[:3] == (0, 0, 0) and stereo_slack >= -1e-6:
                     break
         if best is None:
             report["error"] = "no_feasible_topology_improvement"
@@ -179,5 +194,8 @@ def repair_crossings(problem: PoseProblem, x, *, rounds=4, maxiter=200, deadline
         )
     xy, _ = problem.coordinates(current)
     report["remaining_crossings"] = len(crossing_pairs(problem.bonds, xy))
-    report["converged"] = report["remaining_crossings"] == 0
+    report["min_stereo_slack"] = stereo_min(current)
+    report["converged"] = (
+        report["remaining_crossings"] == 0 and report["min_stereo_slack"] >= -1e-6
+    )
     return current, report

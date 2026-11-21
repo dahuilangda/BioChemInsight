@@ -58,24 +58,61 @@ def peptide_macroring(mol: Chem.Mol) -> list[int] | None:
     return amide_cycle(mol)
 
 
-def find_macroring(mol: Chem.Mol) -> list[int]:
-    """The polypeptide ring: amide-chain walk first, largest SSSR ring fallback.
+def _backbone_carbonyls(mol: Chem.Mol, ring: list[int]) -> int:
+    """Backbone carbonyls: C=O whose amide N is also inside the ring."""
+    rset = set(ring)
+    count = 0
+    for idx in ring:
+        if not _is_carbonyl_carbon(mol, idx):
+            continue
+        for neighbour in mol.GetAtomWithIdx(idx).GetNeighbors():
+            atom = neighbour.GetIdx()
+            if atom in rset and _is_amide_nitrogen(mol, atom):
+                count += 1
+                break
+    return count
 
-    The smallest-set-of-smallest-rings does not necessarily contain the
-    backbone cycle of a crosslinked peptide, so the chemistry-defined walk
-    runs first and the geometric heuristic only covers nonstandard rings."""
-    walk = peptide_macroring(mol)
-    if walk is not None:
-        return walk
-    rings = mol.GetRingInfo().AtomRings()
+
+def _ordered_cycle(mol: Chem.Mol, atom_ids: list[int]) -> list[int] | None:
+    try:
+        return ordered_ring(mol, sorted(atom_ids))
+    except (ValueError, KeyError):
+        return None
+
+
+def find_macroring(mol: Chem.Mol) -> list[int]:
+    """The polypeptide macrocycle of a (possibly bridged) cyclic peptide.
+
+    For monocyclic molecules the single SSSR ring is the answer.  For
+    bridged molecules (cyclomatic number >= 2, e.g. a thioether-bridged
+    head-to-tail macrocycle) the SSSR contains only the two small rings;
+    the principal macrocycle is their symmetric difference, ordered along
+    remaining bonds.  Candidates are ranked by backbone-carbonyl count so
+    the walk biased toward side chains can never win."""
+    rings = [sorted(r) for r in mol.GetRingInfo().AtomRings()]
     if not rings:
         raise ValueError("molecule has no ring")
-    best = sorted(
-        rings,
-        key=lambda r: (len(r), sum(1 for i in r if _is_carbonyl_carbon(mol, i))),
-        reverse=True,
-    )[0]
-    return list(best)
+
+    candidates: list[tuple[int, list[int]]] = []
+    for ring in rings:
+        ordered = _ordered_cycle(mol, ring)
+        if ordered:
+            candidates.append((_backbone_carbonyls(mol, ordered), ordered))
+
+    for i in range(len(rings)):
+        for j in range(i + 1, len(rings)):
+            si, sj = set(rings[i]), set(rings[j])
+            if not (si & sj):
+                continue
+            xor = sorted((si - sj) | (sj - si))
+            ordered = _ordered_cycle(mol, xor)
+            if ordered:
+                candidates.append((_backbone_carbonyls(mol, ordered), ordered))
+
+    if not candidates:
+        raise ValueError("molecule has no ring")
+    best_score, best = max(candidates, key=lambda c: (c[0], len(c[1])))
+    return best
 
 
 def linear_backbone_order(mol: Chem.Mol) -> list[int] | None:

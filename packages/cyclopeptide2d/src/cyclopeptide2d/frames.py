@@ -172,7 +172,10 @@ def peptide_frames(
     # A single bond joining two different residues (disulfide, thioether,
     # lactam bridge) cannot survive fragmentation, and it is not part of a
     # rigid frame: it becomes its own closure equality in the solver.
-    # Sidechain atoms belong to no unit, so ownership is a multi-source
+    # A C=C bond joining two side chains (ring-closing-metathesis olefin)
+    # is supported the same way; its E/Z geometry is enforced by the
+    # solver's stereo half-planes from the bond's RDKit stereo descriptors.
+    #  Sidechain atoms belong to no unit, so ownership is a multi-source
     # flood from every unit's backbone atoms; the nearest unit claims each
     # sidechain atom, and a bond across two owners is a crosslink.
     owner_of = {}
@@ -199,9 +202,17 @@ def peptide_frames(
         if owner_of.get(a) is None or owner_of.get(b) is None:
             continue
         if owner_of[a] != owner_of[b]:
-            if bond.GetBondType() != Chem.BondType.SINGLE:
+            bond_order = bond.GetBondType()
+            if bond_order == Chem.BondType.SINGLE:
+                crosslinks.append((a, b))
+            elif (
+                bond_order == Chem.BondType.DOUBLE
+                and mol.GetAtomWithIdx(a).GetAtomicNum() == 6
+                and mol.GetAtomWithIdx(b).GetAtomicNum() == 6
+            ):
+                crosslinks.append((a, b))
+            else:
                 raise ValueError("unsupported_crosslink_bond_order")
-            crosslinks.append((a, b))
             cuts.append(bond.GetIdx())
     return _make_frames(mol, units, order, cuts, ring=ring, use_cycle=use_cycle), order, crosslinks
 
