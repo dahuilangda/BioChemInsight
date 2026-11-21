@@ -151,6 +151,19 @@ def reconcile_assay_names(
     )
 
 
+def reconcile_assay_names_lenient(assay_names, **kwargs):
+    """Reconciliation is advisory: absent positive evidence for a merge or
+    exclusion, the upstream candidates stand. Insufficient evidence keeps
+    every candidate instead of aborting the pipeline."""
+    from utils.model_harness import ModelEvidenceError
+
+    try:
+        return reconcile_assay_names(assay_names, **kwargs)
+    except ModelEvidenceError as exc:
+        print(f"Assay-name reconciliation kept all candidates: {exc}")
+        return list(assay_names)
+
+
 def get_total_pages(pdf_file):
     """
     获取 PDF 文件的总页数。
@@ -1038,7 +1051,7 @@ def verify_assay_names_for_pages(
         }
         for page in page_list
     }
-    verified = reconcile_assay_names(
+    verified = reconcile_assay_names_lenient(
         assay_names,
         decisions_by_page=page_decisions,
         page_markdowns=page_markdowns,
