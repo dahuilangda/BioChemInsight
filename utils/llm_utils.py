@@ -2734,14 +2734,6 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
             return _call_visual_model_inner(image_file, prompt, preserve_response=True)
         return _call_visual_model_inner(image_file, prompt)
 
-    if perception_provider.provider() == 'agent' and image_file:
-        from utils.perception_provider import visual_call
-        import json as _json
-        answer_text = visual_call(str(image_file), prompt, 'vision',
-                                  lambda: (_call_visual_model_inner(
-                                      image_file, prompt), '')[1])
-        return sanitize_model_response_text(answer_text)
-
     shared_slots = _shared_vision_provider_slots(VISUAL_MODEL_URL)
     retries = VISION_MODEL_MAX_RETRIES if retries is None else max(1, int(retries))
     last_exc = None
@@ -3069,6 +3061,14 @@ def run_vision_json_task(
 ):
     if image_files is not None and image_file is not None:
         raise ValueError('Specify image_file or image_files, not both')
+
+    if perception_provider.provider() == 'agent' and (image_file or image_files):
+        from utils.perception_provider import visual_call
+        sheet = str(image_files[0] if image_files is not None else image_file)
+        context = dict(metadata or {})
+        answer_text = visual_call(sheet, prompt, task_name,
+                                  lambda: "", context=context)
+        return sanitize_model_response_text(answer_text)
     paths = image_files if image_files is not None else [image_file]
     if not isinstance(paths, (list, tuple)) or not paths:
         raise ValueError('At least one image is required')

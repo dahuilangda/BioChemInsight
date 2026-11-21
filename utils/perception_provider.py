@@ -35,10 +35,11 @@ def request_dir() -> str:
         os.sep, "tmp", "biocheminsight_perception_requests")
 
 
-def _digest(prompt: str, image_path: str) -> str:
+def _digest(prompt: str, image_path: str, context: dict | None = None) -> str:
     payload = json.dumps({
         "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "image_sha256": _file_sha256(image_path),
+        "context": context or {},
     }, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:24]
 
@@ -52,9 +53,11 @@ def _file_sha256(path: str) -> str:
 
 
 def visual_call(image_path: str, prompt: str, task_name: str,
-                gemma_callable):
+                gemma_callable, context: dict | None = None):
     """Route one vision call. agent mode answers from files or records
-    the request; gemma mode delegates unchanged."""
+    the request; gemma mode delegates unchanged. Context (page numbers
+    and the like) rides in the request file so the answering agent knows
+    what it is looking at."""
     if provider() != "agent":
         return gemma_callable()
     base = request_dir()
@@ -62,7 +65,7 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     answers_dir = os.path.join(base, "answers")
     os.makedirs(requests_dir, exist_ok=True)
     os.makedirs(answers_dir, exist_ok=True)
-    request_id = _digest(prompt, image_path)
+    request_id = _digest(prompt, image_path, context)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
         with open(answer_path, "r", encoding="utf-8") as handle:
@@ -73,7 +76,8 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         shutil.copyfile(image_path, sheet_copy)
         with open(request_path, "w", encoding="utf-8") as handle:
             json.dump({"request_id": request_id, "task_name": task_name,
-                       "prompt": prompt, "sheet": sheet_copy},
+                       "prompt": prompt, "sheet": sheet_copy,
+                       "context": context or {}},
                       handle, ensure_ascii=False, indent=1)
     raise PerceptionPromptNeeded(request_id, base)
 
