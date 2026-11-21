@@ -312,6 +312,14 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     _attach_ion_observations(
         session["notation_rows"], session["measurement_observations"])
 
+    # Later transcriptions supersede earlier ones: a corrected reading
+    # replaces its first pass instead of inflating the row count.
+    superseded: dict[str, dict] = {}
+    for r in session["notation_rows"]:
+        key = str(r.get("alias") or r.get("seq_id") or r.get("notation"))
+        superseded[key] = r
+    row_records = list(superseded.values())
+
     # Codes are document-local: this document's definitions are the
     # codebook, its verified readings stay with it. Nothing leaks to or
     # from other documents.
@@ -321,7 +329,7 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
         harness.ingest_structure_smiles(sorted(dictionary.items()),
                                         source="vision")
     row_objs = []
-    for r in session["notation_rows"]:
+    for r in row_records:
         row_objs.append(NotationRow(
             notation=r["notation"], seq_id=str(r.get("seq_id", "")),
             form=r.get("form", ""), declared_mass=r.get("mw"),
@@ -400,6 +408,8 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
         {code for record in harness.audit for code in record.get("unknown", [])
          if code})
     coverage["unknown_codes"] = unknown_codes
+    coverage["rows_superseded"] = (len(session["notation_rows"])
+                                   - len(row_records))
     session["sequence_verification"] = sequence_verification
     session["coverage"] = coverage
     session["status"] = "chemistry_complete"
