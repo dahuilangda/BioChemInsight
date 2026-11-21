@@ -950,3 +950,39 @@ MarkushGenerator 管线审计 + MolScribe 训练消费格式审计（双独立 A
 - 真错误模式：片段重复/合并（`*C.*C` 类 near-miss）、环大小差一、
   原子替换（S/B 顶 C）、`[HH]` 幻觉片段。
 - 合成数据配比要求：多组分页与 *>=4 高 R 数 scaffold 需超额采样。
+
+# 双审计修正与合成数据接入决策（2026-11-22）
+
+## 审计 B 事实修正（训练数据消费路径）
+- **`molnextr_ip5m_mix` 从未消费 IP5-M 数据**：训练日志
+  `train_file=train54k.csv`、`aux_file=None`，ip5m_molscribe.csv
+  生成于训练启动前 1 分钟但未传入。前文"IP5-M 混合训练已完成
+  4+ epochs"不成立——跨域门 40.8% 是纯 USPTO 54k 训练的成果。
+- **CXSMILES annotation 进训练有害**：SmilesPE 把 `|$;;SCH3;…|$`
+  中的 S/C 等字母当原子 token → atom_idx 膨胀 → 坐标监督静默错位
+  （超出的 atom_idx 被填随机坐标，不崩溃）。train54k.csv 实测
+  0 行 annotation（故此前训练未受影响）；ip5m_molscribe.csv
+  878 行全带 annotation 且 coords/edges 全空（传入即崩）。
+- **新训练 CSV 规格**（molnextr_ip5m_mix 消费路径审计结论）：
+  ① SMILES 列 = 纯主链 SMILES（无 ` |$…|$|`、无 Sg/m），R 编号由
+  `[n*]` 同位素 token 承载；② node_coords = Python 字面量
+  `[[x,y],…]`，长度 == tokenizer atom-like token 数，逐分子
+  min-max 归一（尺度/平移无关，y 轴按图像惯例）；③ edges =
+  `[(u,v,t),…]`，t∈{1..6}，可为 `[]` 不可为空串；④ 四列逐行非空；
+  ⑤ 每行自检 atom 数==坐标数、序列 ≤480；⑥ vocab=229
+  （101 字符 + 64+64 坐标 bin）、coord_bins=64、input_size=384
+  为硬不变量。
+
+## 审计 A 结论（MarkushGenerator 管线）
+- 输入需裸 `*` + `|$label 槽|$`（每原子一槽）+ Sg/m 扩展可原样保留；
+  CDK 2.9 渲染（Java17 + cdk-2.9.jar），SVG→1024×1024 PNG，
+  V3000 MOL block 含原子 2D 坐标（坐标监督的直接来源）。
+- 管线无扫描退化、恒白底、单结构+定义文字的简单混排——
+  **只可作干净合成骨架域**，页面级需叠加自研扫描/墨色/混排退化
+  （复用 augment_realistic 思路）。
+- 已知坑：批处理脚本参数错位（只能直调 generate_sample）、
+  convert_smiles_to_opt 会 exit(-1)（绕开不调用）、渲染失败静默跳过
+  （需记录失败清单）、javac 每调用重编译（批处理前预编译一次）。
+- 决策：**接入**。渲染域适配训练页 = 54k CXSMILES → 转裸 * 格式 →
+  CDK 渲染 + MOL 坐标/键级 → 页面合成 + 退化 → 合成 CSV 混
+  train54k 重训 e2e。
