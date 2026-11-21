@@ -420,7 +420,7 @@ def harness_measurement_review_start(payload: dict = Body(...)):
 
     source = str(payload.get("source") or "")
     if not source.strip():
-        return {"error": "source is empty"}
+        return JSONResponse(status_code=400, content={"error": "source is empty"})
     session_id = uuid.uuid4().hex
     session = MeasurementReviewSession(
         source, max_revisions=int(payload.get("max_revisions") or 1))
@@ -436,11 +436,11 @@ def harness_measurement_review_start(payload: dict = Body(...)):
 def harness_measurement_review_submit(session_id: str, payload: dict = Body(...)):
     entry = _MEASUREMENT_SESSIONS.get(session_id)
     if entry is None:
-        return {"error": "unknown session"}
+        return JSONResponse(status_code=404, content={"error": "unknown session"})
     session, _ = entry
     answer = payload.get("answer")
     if answer is None:
-        return {"error": "answer is empty"}
+        return JSONResponse(status_code=400, content={"error": "answer is empty"})
     prompt = session.submit(str(answer))
     _measurement_session_store(session_id, session)
     return {"done": prompt is None, "result": session.result,
@@ -448,7 +448,6 @@ def harness_measurement_review_submit(session_id: str, payload: dict = Body(...)
 
 
 _HARNESS_ROWS: dict[str, list] = {}
-_HARNESS_RESULTS: dict[str, dict] = {}
 
 
 @app.post("/v1/harness/rows")
@@ -458,7 +457,7 @@ def harness_store_rows(payload: dict = Body(...)):
     session_id = uuid.uuid4().hex
     rows = payload.get("rows") or []
     if not isinstance(rows, list):
-        return {"error": "rows must be a list"}
+        return JSONResponse(status_code=422, content={"error": "rows must be a list"})
     _HARNESS_ROWS[session_id] = rows
     return {"session_id": session_id, "rows": len(rows)}
 
@@ -468,7 +467,8 @@ def harness_evidence_ladder(payload: dict = Body(...)):
     session_id = str(payload.get("session_id") or "")
     rows = _HARNESS_ROWS.get(session_id)
     if rows is None:
-        return {"error": f"unknown session: {session_id}"}
+        return JSONResponse(status_code=404,
+                            content={"error": f"unknown session: {session_id}"})
     from utils.peptide_harness import rows_from_json, write_results_csv
 
     path = os.path.join("/tmp", f"harness_rows_{session_id}.json")
@@ -482,6 +482,7 @@ def harness_evidence_ladder(payload: dict = Body(...)):
     csv_path = os.path.join(out_dir, f"{session_id}.csv")
     write_results_csv(harness, csv_path, row_objs)
     os.unlink(path)
+    _HARNESS_ROWS.pop(session_id, None)
     _drop_harness_session(session_id)
     import csv as _csv
     with open(csv_path, newline="", encoding="utf-8-sig") as fh:
@@ -496,7 +497,8 @@ def harness_sar(session_id: str):
 
     csv_path = os.path.join("/tmp/harness-results", f"{session_id}.csv")
     if not os.path.isfile(csv_path):
-        return {"error": f"no results for session: {session_id}"}
+        return JSONResponse(status_code=404,
+                            content={"error": f"no results for session: {session_id}"})
     with open(csv_path, newline="", encoding="utf-8-sig") as fh:
         rows = list(_csv.DictReader(fh))
     verified = [r for r in rows if r.get("status") == "verified"]
@@ -514,16 +516,13 @@ def harness_review_url(task_id: str):
     return {"task_id": task_id, "url": review_workspace_url(task_id)}
 
 
-_AGENT_SESSIONS: dict = {}
-
-
 @app.post("/v1/agent-mode/start")
 def agent_mode_start(payload: dict = Body(...)):
     from services.agent_mode import create_session, get_session
     pdf_path = str(payload.get("pdf_path") or "")
     output_dir = str(payload.get("output_dir") or "/tmp/agent-mode-output")
     if not pdf_path:
-        return {"error": "pdf_path is required"}
+        return JSONResponse(status_code=400, content={"error": "pdf_path is required"})
     result = create_session(pdf_path, output_dir)
     return result
 
@@ -533,7 +532,7 @@ def agent_mode_structure_decisions(session_id: str, payload: dict = Body(...)):
     from services.agent_mode import (get_session,
                                      record_structure_decisions)
     if get_session(session_id) is None:
-        return {"error": "unknown session"}
+        return JSONResponse(status_code=404, content={"error": "unknown session"})
     decisions = payload.get("decisions") or []
     return record_structure_decisions(session_id, decisions)
 
@@ -542,7 +541,7 @@ def agent_mode_structure_decisions(session_id: str, payload: dict = Body(...)):
 def agent_mode_measurements(session_id: str, payload: dict = Body(...)):
     from services.agent_mode import get_session, record_measurements
     if get_session(session_id) is None:
-        return {"error": "unknown session"}
+        return JSONResponse(status_code=404, content={"error": "unknown session"})
     observations = payload.get("observations") or []
     return record_measurements(session_id, observations)
 
@@ -551,7 +550,7 @@ def agent_mode_measurements(session_id: str, payload: dict = Body(...)):
 def agent_mode_notation_rows(session_id: str, payload: dict = Body(...)):
     from services.agent_mode import get_session, record_notation_rows
     if get_session(session_id) is None:
-        return {"error": "unknown session"}
+        return JSONResponse(status_code=404, content={"error": "unknown session"})
     rows = payload.get("rows") or []
     return record_notation_rows(session_id, rows)
 
@@ -560,14 +559,17 @@ def agent_mode_notation_rows(session_id: str, payload: dict = Body(...)):
 def agent_mode_run_chemistry(session_id: str):
     from services.agent_mode import get_session, run_chemistry
     if get_session(session_id) is None:
-        return {"error": "unknown session"}
+        return JSONResponse(status_code=404, content={"error": "unknown session"})
     return run_chemistry(session_id)
 
 
 @app.get("/v1/agent-mode/{session_id}/result")
 def agent_mode_result(session_id: str):
     from services.agent_mode import get_result
-    return get_result(session_id)
+    result = get_result(session_id)
+    if "error" in result:
+        return JSONResponse(status_code=404, content=result)
+    return result
 
 
 @app.post("/v1/harness/similarity")
@@ -579,7 +581,7 @@ def harness_similarity(payload: dict = Body(...)):
     a = Chem.MolFromSmiles(str(payload.get("smiles_a") or ""))
     b = Chem.MolFromSmiles(str(payload.get("smiles_b") or ""))
     if a is None or b is None:
-        return {"error": "invalid smiles"}
+        return JSONResponse(status_code=422, content={"error": "invalid smiles"})
     fp_a = AllChem.GetMorganFingerprintAsBitVect(a, 2)
     fp_b = AllChem.GetMorganFingerprintAsBitVect(b, 2)
     tanimoto = DataStructs.TanimotoSimilarity(fp_a, fp_b)
@@ -593,7 +595,7 @@ def harness_inchikey(payload: dict = Body(...)):
 
     mol = Chem.MolFromSmiles(str(payload.get("smiles") or ""))
     if mol is None:
-        return {"error": "invalid smiles"}
+        return JSONResponse(status_code=422, content={"error": "invalid smiles"})
     return {"inchikey": inchi.MolToInchiKey(mol)}
 
 
@@ -604,7 +606,7 @@ def harness_props(payload: dict = Body(...)):
 
     mol = Chem.MolFromSmiles(str(payload.get("smiles") or ""))
     if mol is None:
-        return {"error": "invalid smiles"}
+        return JSONResponse(status_code=422, content={"error": "invalid smiles"})
     return {"exact_mass": round(Descriptors.ExactMolWt(mol), 4),
             "average_mass": round(Descriptors.MolWt(mol), 4),
             "formula": Descriptors.rdMolDescriptors.CalcMolFormula(mol)}
@@ -615,7 +617,7 @@ def harness_parse_notation(payload: dict = Body(...)):
     from utils.peptide_harness import parse_notation
     notation = str(payload.get("notation") or "")
     if not notation.strip():
-        return {"error": "notation is empty"}
+        return JSONResponse(status_code=422, content={"error": "notation is empty"})
     return parse_notation(notation)
 
 

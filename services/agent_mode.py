@@ -13,77 +13,156 @@ Session lifecycle:
   record_measurements(session_id, observations)
       -> store measurement observations from the agent
   record_notation_rows(session_id, rows)
-      -> store OCR'd notation rows
+      -> store transcribed notation rows (pages: list of source pages)
   run_chemistry(session_id)
-      -> evidence ladder + SAR join on stored data
+      -> acceptance routing + evidence ladder on stored data
   result(session_id)
       -> final report and coverage
+
+Session state is persisted to output_dir/session.json; a restart
+reattaches transparently. Sessions expire after _SESSION_TTL seconds.
 """
 from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import uuid
 from collections import Counter
 from typing import Any
 
 _sessions: dict[str, dict[str, Any]] = {}
+_session_locks: dict[str, threading.Lock] = {}
+_REGISTRY_LOCK = threading.Lock()
 _SESSION_TTL = 8 * 3600
+
+
+def _session_path(output_dir: str, session_id: str) -> str:
+    return os.path.join(output_dir, "session.json")
+
+
+def _persist(session_id: str, session: dict[str, Any]) -> None:
+    path = _session_path(session["output_dir"], session_id)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump({"session_id": session_id, **session}, handle,
+                  ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _sweep() -> None:
+    cutoff = time.time() - _SESSION_TTL
+    stale = [sid for sid, s in _sessions.items()
+             if s.get("_created", 0) < cutoff]
+    for sid in stale:
+        _sessions.pop(sid, None)
+        _session_locks.pop(sid, None)
 
 
 def create_session(pdf_path: str, output_dir: str) -> dict[str, Any]:
     session_id = uuid.uuid4().hex
     os.makedirs(output_dir, exist_ok=True)
-    _sessions[session_id] = {
-        "pdf_path": pdf_path,
-        "output_dir": output_dir,
-        "structure_decisions": {},
-        "measurement_observations": [],
-        "notation_rows": [],
-        "status": "created",
-    }
+    with _REGISTRY_LOCK:
+        _sweep()
+        _sessions[session_id] = {
+            "pdf_path": pdf_path,
+            "output_dir": output_dir,
+            "structure_decisions": {},
+            "measurement_observations": [],
+            "notation_rows": [],
+            "status": "created",
+            "_created": time.time(),
+        }
+        _session_locks[session_id] = threading.Lock()
+        _persist(session_id, _sessions[session_id])
     return {"session_id": session_id}
 
 
 def get_session(session_id: str) -> dict[str, Any] | None:
-    entry = _sessions.get(session_id)
-    if entry is None:
-        return None
-    return entry
+    with _REGISTRY_LOCK:
+        session = _sessions.get(session_id)
+        if session is not None:
+            return session
+    for candidate in _recent_session_files():
+        try:
+            with open(candidate, "r", encoding="utf-8") as handle:
+                stored = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if stored.get("session_id") == session_id:
+            sid = stored.pop("session_id")
+            stored.setdefault("_created", time.time())
+            with _REGISTRY_LOCK:
+                _sessions[sid] = stored
+                _session_locks.setdefault(sid, threading.Lock())
+            return _sessions[sid]
+    return None
+
+
+def _recent_session_files() -> list[str]:
+    roots = {s["output_dir"] for s in _sessions.values()}
+    files = []
+    for root in roots:
+        path = os.path.join(root, "session.json")
+        if os.path.isfile(path):
+            files.append(path)
+    return files
+
+
+def _session_lock(session_id: str) -> threading.Lock:
+    with _REGISTRY_LOCK:
+        return _session_locks.setdefault(session_id, threading.Lock())
+
+
+def _mutation(session_id: str, mutate) -> dict:
+    session = get_session(session_id)
+    if session is None:
+        return {"error": "unknown session"}
+    lock = _session_lock(session_id)
+    with lock:
+        result = mutate(session)
+        if "error" not in result:
+            _persist(session_id, session)
+        return result
 
 
 def record_structure_decisions(session_id: str,
                                decisions: list[dict[str, Any]]) -> dict:
-    session = _sessions.get(session_id)
-    if session is None:
-        return {"error": "unknown session"}
-    for d in decisions:
-        page = int(d["page"])
-        session["structure_decisions"][page] = d
-    session["structure_pages"] = sorted(session["structure_decisions"])
-    session["status"] = "structure_pages_recorded"
-    return {"structure_pages": session["structure_pages"],
-            "count": len(session["structure_pages"])}
+    def mutate(session: dict[str, Any]) -> dict:
+        for d in decisions:
+            page = int(d["page"])
+            session["structure_decisions"][page] = d
+        session["structure_pages"] = sorted(session["structure_decisions"])
+        session["status"] = "structure_pages_recorded"
+        return {"structure_pages": session["structure_pages"],
+                "count": len(session["structure_pages"])}
+
+    return _mutation(session_id, mutate)
 
 
 def record_measurements(session_id: str,
                         observations: list[dict[str, Any]]) -> dict:
-    session = _sessions.get(session_id)
-    if session is None:
-        return {"error": "unknown session"}
-    session["measurement_observations"].extend(observations)
-    session["status"] = "measurements_recorded"
-    return {"total": len(session["measurement_observations"])}
+    def mutate(session: dict[str, Any]) -> dict:
+        session["measurement_observations"].extend(observations)
+        session["status"] = "measurements_recorded"
+        return {"total": len(session["measurement_observations"])}
+
+    return _mutation(session_id, mutate)
 
 
 def record_notation_rows(session_id: str,
                          rows: list[dict[str, Any]]) -> dict:
-    session = _sessions.get(session_id)
-    if session is None:
-        return {"error": "unknown session"}
-    session["notation_rows"].extend(rows)
-    session["status"] = "notation_rows_recorded"
-    return {"total": len(session["notation_rows"])}
+    def mutate(session: dict[str, Any]) -> dict:
+        for r in rows:
+            if r.get("mw") is not None and not isinstance(r["mw"], (int, float)):
+                return {"error": f"row {r.get('seq_id', '')}: mw must be a "
+                        f"number, got {type(r['mw']).__name__}"}
+        session["notation_rows"].extend(rows)
+        session["status"] = "notation_rows_recorded"
+        return {"total": len(session["notation_rows"])}
+
+    return _mutation(session_id, mutate)
 
 
 def run_chemistry(session_id: str) -> dict[str, Any]:
@@ -92,13 +171,18 @@ def run_chemistry(session_id: str) -> dict[str, Any]:
     Sequence rows carrying a declared mass face mass arbitration, the
     same authority as standalone. Massless rows (binding-type patents
     print no masses) are accepted on dual-source agreement: the same
-    notation transcribed from two distinct pages. Chart-only readings
-    never count as a second source. Everything else keeps its named
-    gap."""
-    session = _sessions.get(session_id)
+    notation with the same seq_id transcribed from distinct pages.
+    Chart-only readings never count as a second source. Everything else
+    keeps its named gap."""
+    session = get_session(session_id)
     if session is None:
         return {"error": "unknown session"}
+    lock = _session_lock(session_id)
+    with lock:
+        return _run_chemistry(session_id, session)
 
+
+def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     sys_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if sys_path not in os.sys.path:
         os.sys.path.insert(0, sys_path)
@@ -109,13 +193,13 @@ def run_chemistry(session_id: str) -> dict[str, Any]:
     harness = PeptideResolutionHarness("AGENT_MODE")
     row_objs = []
     for r in session["notation_rows"]:
-        pages = r.get("pages") or [r.get("page")]
         row_objs.append(NotationRow(
             notation=r["notation"], seq_id=str(r.get("seq_id", "")),
             form=r.get("form", ""), declared_mass=r.get("mw"),
             cyclization=r.get("cyclization", {}),
             smiles_reading=r.get("smiles_reading", ""),
-            source=f"agent:{pages}"))
+            page=r.get("pages") or [r.get("page")],
+            source="agent"))
 
     harness.bootstrap(row_objs)
 
@@ -124,7 +208,7 @@ def run_chemistry(session_id: str) -> dict[str, Any]:
         session["measurement_observations"])
 
     out_dir = session["output_dir"]
-    csv_path = os.path.join(out_dir, "merged.csv")
+    csv_path = os.path.join(out_dir, "agent_merged.csv")
     write_results_csv(harness, csv_path, row_objs)
 
     verification_path = os.path.join(out_dir, "verified_measurements.json")
@@ -145,8 +229,15 @@ def run_chemistry(session_id: str) -> dict[str, Any]:
             key = gap.get("reason", "").split(':')[0].split(';')[0][:60]
             gap_reasons[key] += 1
     coverage["gap_reasons"] = dict(gap_reasons)
+    arbitration = sum(
+        1 for record in harness.audit
+        if record["ok"] and record.get("mass_convention") in ("mono", "avg"))
+    smiles_match = sum(
+        1 for record in harness.audit
+        if record["ok"] and not record.get("mass_convention"))
     coverage["sequences_by_authority"] = {
-        "mass_arbitration": sum(1 for record in harness.audit if record["ok"]),
+        "mass_arbitration": arbitration,
+        "printed_smiles_match": smiles_match,
         "dual_source_agreement": len(sequence_verification["dual_source_accepted"]),
         "quarantined": len(sequence_verification["single_source"]),
     }
@@ -157,6 +248,7 @@ def run_chemistry(session_id: str) -> dict[str, Any]:
     session["sequence_verification"] = sequence_verification
     session["coverage"] = coverage
     session["status"] = "chemistry_complete"
+    _persist(session_id, session)
 
     report_path = os.path.join(out_dir, "report.md")
     _write_report(session, report_path)
@@ -165,36 +257,39 @@ def run_chemistry(session_id: str) -> dict[str, Any]:
             "coverage": coverage}
 
 
-def _row_pages(row) -> list:
-    raw = row.source
-    if raw.startswith("agent:["):
-        inner = raw[len("agent:["):-1]
-        return [part.strip() for part in inner.split(",") if part.strip()]
-    return [raw.split(":", 1)[-1]] if ":" in raw else [raw]
-
-
 def _verify_sequence_sources(row_objs, audit) -> dict:
-    """Dual-source agreement for massless rows: identical notation with
-    the same seq_id transcribed from two distinct pages."""
-    dual, single = [], []
+    """Dual-source agreement for massless rows: the same notation with
+    the same seq_id transcribed across distinct pages, whether the
+    transcriptions live in one row's page list or in separate rows."""
+    grouped: dict[tuple, list[int]] = {}
     for index, (row, record) in enumerate(zip(row_objs, audit)):
         if record["ok"] or row.declared_mass is not None:
             continue
-        pages = sorted({_clean_page(page) for page in _row_pages(row)})
+        key = (row.seq_id.strip().casefold(),
+               str(row.notation or "").strip().casefold())
+        grouped.setdefault(key, []).append(index)
+    dual, single = [], []
+    for indexes in grouped.values():
+        pages: set[str] = set()
+        for index in indexes:
+            raw = row_objs[index].page
+            pages.update(_clean_page(page) for page in
+                         (raw if isinstance(raw, list) else [raw]))
+        first = indexes[0]
+        row, record = row_objs[first], audit[first]
         if len(pages) >= 2:
             dual.append({"seq_id": row.seq_id, "notation": row.notation,
-                         "pages": pages, "row_index": index})
+                         "pages": sorted(pages), "row_index": first})
         else:
             reason = "; ".join(
                 gap.get("reason", "") for gap in record.get("gaps", []))[:120]
             single.append({"seq_id": row.seq_id, "notation": row.notation,
-                           "page": pages, "reason": reason})
+                           "page": sorted(pages), "reason": reason})
     return {"dual_source_accepted": dual, "single_source": single}
 
 
 def _clean_page(page) -> str:
-    text = str(page or "").strip()
-    return text
+    return str(page or "").strip()
 
 
 def _normalize_value(value) -> str:
@@ -204,8 +299,10 @@ def _normalize_value(value) -> str:
 
 def _verify_measurements(observations: list) -> dict:
     """Text- and table-grounded readings with high confidence are
-    primary evidence. Chart-position readings need a second source;
-    alone they stay unverified with their provenance intact."""
+    primary evidence — the primary observation itself must carry the
+    confidence, and its value must not conflict with other readings.
+    Chart-position readings need a second source; alone they stay
+    unverified with their provenance intact."""
     accepted, unverified = [], []
     grouped: dict[tuple, list] = {}
     for obs in observations:
@@ -213,18 +310,24 @@ def _verify_measurements(observations: list) -> dict:
                str(obs.get("endpoint", "")).strip().casefold())
         grouped.setdefault(key, []).append(obs)
     for group in grouped.values():
+        values = {_normalize_value(o.get("value")) for o in group}
+        primary = [
+            o for o in group
+            if str(o.get("source_kind", "")).strip().casefold()
+            .startswith(("text", "table"))
+            and str(o.get("confidence", "")).strip().casefold() == "high"
+        ]
         kinds = {str(o.get("source_kind", "")).strip().casefold()
                  for o in group}
-        has_primary = any(k.startswith(("text", "table")) for k in kinds)
-        high = any(str(o.get("confidence", "")).strip().casefold() == "high"
-                   for o in group)
-        values = {_normalize_value(o.get("value")) for o in group}
-        if has_primary and high:
+        if primary and len(values) == 1:
             accepted.extend({**o, "verified_by": "text_source"}
                             for o in group)
-        elif len(kinds) >= 2 and len(values) == 1:
+        elif not primary and len(kinds) >= 2 and len(values) == 1:
             accepted.extend({**o, "verified_by": "dual_source_agreement"}
                             for o in group)
+        elif len(values) > 1:
+            unverified.extend({**o, "reason": "sources disagree on the value"}
+                              for o in group)
         else:
             unverified.extend({**o,
                                "reason": "single source without printed values"}
@@ -241,17 +344,21 @@ def _write_report(session: dict, report_path: str) -> None:
         f.write("# Agent-mode extraction report\n\n")
         f.write(f"- notation rows: {len(rows)}\n")
         f.write(f"- measurement observations: {len(measurements)}\n")
+        structure_pages = sorted(session.get("structure_decisions", {}))
+        if structure_pages:
+            f.write(f"- structure pages: {structure_pages}\n")
         f.write(f"- verified: {coverage.get('rows_verified', 0)}\n")
         f.write(f"- deferred: {coverage.get('rows_deferred', 0)}\n")
         authority = coverage.get("sequences_by_authority") or {}
         if authority:
             f.write("\n## Sequence acceptance\n\n")
             f.write(f"- mass arbitration: {authority.get('mass_arbitration', 0)}\n")
+            f.write(f"- printed-SMILES match: {authority.get('printed_smiles_match', 0)}\n")
             f.write(f"- dual-source agreement: {authority.get('dual_source_agreement', 0)}\n")
             f.write(f"- quarantined: {authority.get('quarantined', 0)}\n")
             for entry in sequences.get("dual_source_accepted", []):
                 f.write(f"  - {entry.get('seq_id', '')}: pages "
-                        f"{','.join(entry.get('pages', []))}\n")
+                        f"{','.join(str(p) for p in entry.get('pages', []))}\n")
         stats = coverage.get("measurements") or {}
         if stats:
             f.write("\n## Measurement acceptance\n\n")
@@ -265,9 +372,13 @@ def _write_report(session: dict, report_path: str) -> None:
 
 
 def get_result(session_id: str) -> dict[str, Any]:
-    session = _sessions.get(session_id)
+    session = get_session(session_id)
     if session is None:
         return {"error": "unknown session"}
     return {"session_id": session_id, "status": session["status"],
             "coverage": session.get("coverage", {}),
+            "structure_pages": sorted(session.get("structure_decisions", {})),
+            "notation_rows": len(session.get("notation_rows", [])),
+            "measurement_observations":
+                len(session.get("measurement_observations", [])),
             "output_dir": session.get("output_dir", "")}
