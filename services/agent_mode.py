@@ -373,14 +373,16 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
             key = gap.get("reason", "").split(':')[0].split(';')[0][:60]
             gap_reasons[key] += 1
     coverage["gap_reasons"] = dict(gap_reasons)
-    arbitration = sum(
-        1 for record in harness.audit
-        if record["ok"] and record.get("mass_convention") in ("mono", "avg"))
+    conventions = Counter(
+        record.get("mass_convention") for record in harness.audit
+        if record["ok"])
     smiles_match = sum(
         1 for record in harness.audit
         if record["ok"] and not record.get("mass_convention"))
     coverage["sequences_by_authority"] = {
-        "mass_arbitration": arbitration,
+        "declared_mass_arbitration": conventions.get("mono", 0)
+                                    + conventions.get("avg", 0),
+        "ion_arbitration": conventions.get("ion-mono", 0),
         "printed_smiles_match": smiles_match,
         "dual_source_agreement": len(sequence_verification["dual_source_accepted"]),
         "quarantined": len(sequence_verification["single_source"]),
