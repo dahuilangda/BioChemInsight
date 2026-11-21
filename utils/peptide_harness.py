@@ -578,6 +578,18 @@ def _verify_assembly(tokens: list[tuple[str, dict]], caps: list[str],
         trial["smiles"] = smiles
     else:
         trial["failure"] = (f"mass mismatch ({convention})")
+        from rdkit.Chem import Descriptors
+        trial["diagnostics"] = {
+            "assembled_exact": round(exact_mass(smiles), 4),
+            "assembled_avg": round(Descriptors.MolWt(Chem.MolFromSmiles(smiles)), 4),
+            "declared_mass": declared_mass,
+            "ion_mz": ion_mz, "ion_charge": ion_charge,
+            "per_token": [{"code": code,
+                           "exact": round(exact_mass(frag), 4)}
+                          for (code, _f), frag in
+                          zip(tokens, [u["entry"]["fragment_smiles"]
+                                       for u in units])],
+        }
     return trial
 
 
@@ -601,8 +613,13 @@ class PeptideResolutionHarness:
     def __init__(self, doc_key: str, style_opts: dict | None = None,
                  use_ccd: bool = True, use_name_lookups: bool = True,
                  monomer_dictionary: dict | None = None,
-                 policy: EvidencePolicy | None = None):
+                 policy: EvidencePolicy | None = None,
+                 pin_lexicon: bool = True):
         self.doc_key = doc_key
+        # Monomer codes are document-local conventions: verified readings
+        # stay in this document unless the caller opts into the shared
+        # lexicon (standalone deployments that own their codebook do).
+        self.pin_lexicon = pin_lexicon
         # caller opts merge over the linear-notation defaults; an explicit
         # empty dict is meaningful and must not fall back to defaults
         self.opts = {"d_prefix": True, **(style_opts or {})}
@@ -644,10 +661,12 @@ class PeptideResolutionHarness:
                 record["gaps"].append({"reason": "row's printed SMILES "
                                        "reading does not parse; kept as "
                                        "named gap, not used"})
-        if row.declared_mass is None and reading_mol is None:
+        if (row.declared_mass is None and row.ion_mz is None
+                and reading_mol is None):
             record["gaps"].append({"reason": "row has neither a declared "
-                                   "mass nor a parseable SMILES reading; "
-                                   "no arbitration can accept a reading"})
+                                   "mass, an observed ion, nor a parseable "
+                                   "SMILES reading; no arbitration can "
+                                   "accept a reading"})
             self.quarantine.append(record)
             self.audit.append(record)
             return record
@@ -995,24 +1014,38 @@ class PeptideResolutionHarness:
         drawings. source 'ocsr' = the trained OCSR decode (primary);
         'vision' = VLM transcription (fallback). Both are document
         evidence ranked above catalog candidates, still candidates: the
-        declared mass arbitrates like everything else."""
+        mass authorities arbitrate like everything else. Each reading is
+        stored twice when the drawn skeleton is an amino acid: the raw
+        form (cap semantics) and the backbone-contract form (chain
+        semantics) — vision output orientation varies, the contract does
+        not."""
+        from skills.residue_lexicon import _canonical_fragment
+
         count = 0
         for code, smiles in pairs:
             if not code or not smiles:
                 continue
-            if Chem.MolFromSmiles(smiles) is None:
+            mol = Chem.MolFromSmiles(smiles)
+            if mol is None:
                 continue
+            readings = [{"smiles": smiles, "source": source}]
+            canonical = _canonical_fragment(Chem.Mol(mol))
+            if canonical and canonical != smiles:
+                readings.append({"smiles": canonical,
+                                 "source": f"{source}+contract"})
             primary = code.split("\n")[0].strip()
             for key in {code.casefold(), primary.casefold(),
                         re.sub(r"[\s_]+", "", primary).casefold()}:
                 if not key:
                     continue
                 slot = self.memory.setdefault("struct:" + key, {})
-                readings = slot.setdefault("readings", [])
-                if not any(r["smiles"] == smiles and r["source"] == source
-                           for r in readings):
-                    readings.append({"smiles": smiles, "source": source})
-                    count += 1
+                slot_readings = slot.setdefault("readings", [])
+                for reading in readings:
+                    if not any(r["smiles"] == reading["smiles"]
+                               and r["source"] == reading["source"]
+                               for r in slot_readings):
+                        slot_readings.append(reading)
+                        count += 1
         return count
 
     def _document_names(self, code: str) -> list[str]:
@@ -1071,6 +1104,7 @@ class PeptideResolutionHarness:
 
         verdict = _verify_with(current)
         tried += 1
+        best_failed = verdict if not verdict.get("ok") else None
         while not verdict.get("ok") and tried < max_trials:
             advanced = False
             for idx in range(len(pools_list)):
@@ -1081,6 +1115,8 @@ class PeptideResolutionHarness:
                     trial = list(current)
                     trial[idx] = (frag, cand)
                     verdict = _verify_with(trial)
+                    if not verdict.get("ok") and verdict.get("diagnostics"):
+                        best_failed = verdict
                     if verdict.get("ok"):
                         current = trial
                         break
@@ -1108,9 +1144,13 @@ class PeptideResolutionHarness:
                 f"combination budget {max_trials} exhausted; evidence too "
                 "ambiguous — strengthen a rung (document reading, dictionary "
                 "entry) rather than widening the search")
-        return {"ok": False,
-                "failure": "no candidate combination passed arbitration "
-                           f"({note})"}
+        result = {"ok": False,
+                  "failure": "no candidate combination passed arbitration "
+                             f"({note})"}
+        if best_failed is not None and best_failed.get("diagnostics"):
+            result["diagnostics"] = best_failed["diagnostics"]
+            result["failure_detail"] = best_failed.get("failure")
+        return result
 
     def _commit_verified(self, record, flags_list, pools, verdict, cap_codes):
         """A verified row upgrades its tokens: document memory immediately,
@@ -1127,11 +1167,14 @@ class PeptideResolutionHarness:
                 entry["sources"].append(info["source"])
             record["verified"].append({"code": code,
                                        "source": info["source"]})
-            self._pin_to_lexicon(code, info, record)
+            if self.pin_lexicon:
+                self._pin_to_lexicon(code, info, record)
         for cap in verdict.get("used_caps", []):
-            self._pin_to_lexicon(cap["code"],
-                                 {"fragment_smiles": cap["fragment_smiles"],
-                                  "source": cap["source"]}, record)
+            if self.pin_lexicon:
+                self._pin_to_lexicon(
+                    cap["code"],
+                    {"fragment_smiles": cap["fragment_smiles"],
+                     "source": cap["source"]}, record)
 
     def _pin_to_lexicon(self, code, info, record):
         if not code:

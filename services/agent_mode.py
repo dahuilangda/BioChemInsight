@@ -312,7 +312,10 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     _attach_ion_observations(
         session["notation_rows"], session["measurement_observations"])
 
-    harness = PeptideResolutionHarness("AGENT_MODE")
+    # Codes are document-local: this document's definitions are the
+    # codebook, its verified readings stay with it. Nothing leaks to or
+    # from other documents.
+    harness = PeptideResolutionHarness("AGENT_MODE", pin_lexicon=False)
     dictionary = session.get("monomer_dictionary") or {}
     if dictionary:
         harness.ingest_structure_smiles(sorted(dictionary.items()),
@@ -374,6 +377,13 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     }
     if dictionary:
         coverage["monomer_dictionary"] = len(dictionary)
+    # Demand signal for targeted definition harvest: the codes chemistry
+    # could not resolve, so the caller knows exactly which definitions to
+    # read from the document and feed back.
+    unknown_codes = sorted(
+        {code for record in harness.audit for code in record.get("unknown", [])
+         if code})
+    coverage["unknown_codes"] = unknown_codes
     session["sequence_verification"] = sequence_verification
     session["coverage"] = coverage
     session["status"] = "chemistry_complete"
