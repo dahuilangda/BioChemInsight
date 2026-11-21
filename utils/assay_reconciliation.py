@@ -92,7 +92,12 @@ class AssayReconciliationRequest:
 
     def build_source_context(self) -> list[dict[str, Any]]:
         context = [
-            {"source_id": source["source_id"], "page": source["page"], "lines": []}
+            {
+                "source_id": source["source_id"],
+                "page": source["page"],
+                "line_count": len(self.source_lines[source["source_id"]]),
+                "lines": [],
+            }
             for source in self.sources
         ]
         pending = deque(
@@ -134,14 +139,17 @@ class AssayReconciliationRequest:
         source_ids = list(self.visible_lines)
         if ids and not source_ids:
             raise ModelEvidenceError(f"{TASK}: no source lines fit the prompt budget")
+        max_line = max(
+            (len(lines) for lines in self.source_lines.values()), default=1
+        )
         evidence = {
             "type": "object",
             "additionalProperties": False,
             "required": ["source_id", "line_start", "line_end"],
             "properties": {
                 "source_id": {"type": "string", "enum": source_ids},
-                "line_start": {"type": "integer", "minimum": 1},
-                "line_end": {"type": "integer", "minimum": 1},
+                "line_start": {"type": "integer", "minimum": 1, "maximum": max_line},
+                "line_end": {"type": "integer", "minimum": 1, "maximum": max_line},
             },
         }
         decision = {
