@@ -941,3 +941,12 @@ MolScribe/MolNexTR 端到端微调（Swin-B 编码器 + 6 层 Transformer 解码
 ## 下一步
 MarkushGenerator 管线审计 + MolScribe 训练消费格式审计（双独立 Agent）
 → 决定合成数据接入路径。
+
+## 误差桶结构（跨域门细察，口径已核）
+- 图同构口径（contract.strict_canon）重打分：ip5 +2、m2s/uspto +0——
+  40.8%/32.0%/44.6% 即真实图级精度，kekulé/芳香形式差异不是误差源。
+- `<invalid>` 装配失败（ip5 110 页）集中于高复杂度页：* 中位 4-5
+  （已 emit 页 2-3），uspto-markush invalid 页 91% 含多组分（dot）。
+- 真错误模式：片段重复/合并（`*C.*C` 类 near-miss）、环大小差一、
+  原子替换（S/B 顶 C）、`[HH]` 幻觉片段。
+- 合成数据配比要求：多组分页与 *>=4 高 R 数 scaffold 需超额采样。
