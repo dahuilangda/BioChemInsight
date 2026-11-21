@@ -120,6 +120,8 @@ def is_timeout_exception(exc: BaseException | None) -> bool:
 
 
 def classify_exception(exc: BaseException | None) -> str:
+    if isinstance(exc, PerceptionPromptNeeded):
+        return "perception_wait"
     if isinstance(exc, ModelHarnessError):
         return exc.error_type
     if is_timeout_exception(exc):
@@ -173,6 +175,9 @@ def _circuit_record(task_name: str, error_type: str, *, is_probe: bool = False) 
     if not TASK_CIRCUIT_BREAKER_ENABLED or (
         error_type == "circuit_open" and not is_probe
     ):
+        return
+    if error_type == "perception_wait":
+        # awaiting an external perception answer is not a provider failure
         return
     if error_type == 'capacity_error':
         if is_probe:
@@ -752,6 +757,8 @@ def run_json_task(
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ModelTimeoutError(f"{task_name} exceeded its deadline")
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, PerceptionPromptNeeded):
+                    raise
                 if isinstance(exc, ModelOutputLimitError):
                     response_text = exc.response_text
                     operation_usage = dict(_captured_usage(channel))
