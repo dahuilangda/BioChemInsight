@@ -2903,6 +2903,7 @@ def run_text_json_task(
         deadline = time.monotonic() + request_timeout
 
     repair_messages = []
+    repair_temperatures = []
     call_metadata = {
         **(metadata or {}),
         'structured_output': response_schema is not None,
@@ -2917,6 +2918,7 @@ def run_text_json_task(
 
     def _on_retry(exc, response_text, attempt):
         if classify_exception(exc) == "contract_error" and response_text:
+            repair_temperatures.append(min(1.0, temperature + 0.4 * len(repair_temperatures)))
             repair_messages[:] = [
                 {"role": "assistant", "content": response_text[:12000]},
                 {
@@ -2983,7 +2985,7 @@ def run_text_json_task(
                         {"role": "user", "content": current_prompt},
                     ]
                     + repair_messages,
-                    temperature=temperature,
+                    temperature=repair_temperatures[-1] if repair_messages else temperature,
                     max_tokens=token_limit,
                     **structured_options,
                 )
