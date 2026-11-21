@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import threading
 import re
 import sys
 from collections import Counter
@@ -133,11 +134,34 @@ LEXICON = _load_lexicon()
 _LEXICON_OVERRIDES = ContextVar('residue_lexicon_overrides', default=None)
 
 
+_DISK_LEXICON_CACHE: dict = {}
+_DISK_LEXICON_STAMP: float | None = None
+_DISK_LEXICON_LOCK = threading.Lock()
+
+
 def _residue_entry(key, default=None):
     overrides = _LEXICON_OVERRIDES.get()
     if overrides is not None and key in overrides:
         return overrides[key]
-    return LEXICON.get(key, default)
+    entry = LEXICON.get(key)
+    if entry is not None:
+        return entry
+    # The import-time snapshot misses anything a run pinned after import;
+    # a stamp-checked disk read keeps same-process runs current.
+    return _disk_lexicon_entry(key, default)
+
+
+def _disk_lexicon_entry(key, default=None):
+    global _DISK_LEXICON_CACHE, _DISK_LEXICON_STAMP
+    with _DISK_LEXICON_LOCK:
+        try:
+            stamp = os.path.getmtime(LEXICON_PATH)
+        except OSError:
+            stamp = None
+        if stamp != _DISK_LEXICON_STAMP:
+            _DISK_LEXICON_CACHE = _load_lexicon()
+            _DISK_LEXICON_STAMP = stamp
+        return _DISK_LEXICON_CACHE.get(key, default)
 
 
 # vocabulary for merged-token splitting: multi-char lexicon keys plus the
