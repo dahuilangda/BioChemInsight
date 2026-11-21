@@ -363,6 +363,8 @@ class NotationRow:
     seq_id: str = ""
     form: str = ""               # 'M' | 'D' | '' as printed
     declared_mass: float | None = None
+    ion_mz: float | None = None      # observed ESI m/z, e.g. 890.7
+    ion_charge: int | None = None    # charge state, e.g. 2 for [M+2H]2+
     cyclization: dict = field(default_factory=dict)
     page: Any = None
     smiles_reading: str = ""     # candidate reading; arbitration decides
@@ -506,29 +508,49 @@ def _contract_fragment(candidate: Candidate) -> str | None:
     return backbone_fragment(candidate.fragment_smiles)
 
 
-def _declared_mass_matches(smiles: str, declared: float) -> tuple[
-        bool, float, str]:
+PROTON_MASS = 1.007276
+
+
+def _declared_mass_matches(smiles: str, declared: float | None,
+                           ion_mz: float | None = None,
+                           ion_charge: int | None = None) -> tuple[
+        bool, float | None, str]:
     """Patent MW columns come in both monoisotopic and average
-    conventions (this one is average); a reading matches when EITHER
-    convention agrees within tolerance. Returns (ok, delta, convention)."""
+    conventions; LC-MS tables print observed m/z at a charge state. A
+    reading matches when any available authority agrees within
+    tolerance. Returns (ok, delta, convention)."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return False, None, ""
     exact = exact_mass(smiles)
-    if abs(exact - declared) <= MASS_TOLERANCE:
-        return True, round(exact - declared, 4), "mono"
     from rdkit.Chem import Descriptors
     avg = Descriptors.MolWt(mol)
-    if abs(avg - declared) <= MASS_TOLERANCE:
-        return True, round(avg - declared, 4), "avg"
-    delta = round(exact - declared, 4)
-    return False, delta, f"exact {exact:.4f} / avg {avg:.4f} vs declared"
+    misses = []
+    if declared is not None:
+        if abs(exact - declared) <= MASS_TOLERANCE:
+            return True, round(exact - declared, 4), "mono"
+        if abs(avg - declared) <= MASS_TOLERANCE:
+            return True, round(avg - declared, 4), "avg"
+        misses.append(f"exact {exact:.4f} / avg {avg:.4f} vs declared {declared}")
+    if ion_mz is not None and ion_charge:
+        neutral = ion_mz * ion_charge - ion_charge * PROTON_MASS
+        if abs(exact - neutral) <= MASS_TOLERANCE:
+            return True, round(exact - neutral, 4), "ion-mono"
+        misses.append(
+            f"exact {exact:.4f} vs ion-neutral {neutral:.4f} "
+            f"(m/z {ion_mz}, z={ion_charge})")
+    if not misses:
+        misses.append(f"no mass authority supplied")
+    return False, round(exact - (declared if declared is not None else 0), 4), \
+        "; ".join(misses)[:160]
 
 
 def _verify_assembly(tokens: list[tuple[str, dict]], caps: list[str],
                      declared_mass: float | None,
                      fragment_of: dict[str, str],
-                     terminal: str = "", linear_chain: bool = False) -> dict:
+                     terminal: str = "", linear_chain: bool = False,
+                     ion_mz: float | None = None,
+                     ion_charge: int | None = None) -> dict:
     units = [{"code": code, "entry": {"fragment_smiles": fragment_of[code]}}
              for code, _ in tokens]
     trial = {"ok": False, "smiles": None, "delta": None,
@@ -540,14 +562,15 @@ def _verify_assembly(tokens: list[tuple[str, dict]], caps: list[str],
     if not smiles:
         trial["failure"] = f"assembly rejected: {error}"
         return trial
-    if declared_mass is None:
+    if declared_mass is None and ion_mz is None:
         # provisionally accept; the caller arbitrates via the row's own
         # printed SMILES reading (canonical match), else names the failure
         trial["ok"] = True
         trial["smiles"] = smiles
         trial["mass_convention"] = "reading-match"
         return trial
-    ok, delta, convention = _declared_mass_matches(smiles, declared_mass)
+    ok, delta, convention = _declared_mass_matches(
+        smiles, declared_mass, ion_mz, ion_charge)
     trial["delta"] = delta
     trial["mass_convention"] = convention
     if ok:
@@ -631,20 +654,15 @@ class PeptideResolutionHarness:
         # document-SMILES direct verification: the row's own printed SMILES
         # surviving RDKit + matching the declared mass verifies the row by
         # the document itself — notation resolution not required
-        if reading_mol is not None and row.declared_mass is not None:
+        if reading_mol is not None and (row.declared_mass is not None
+                                        or row.ion_mz is not None):
             from rdkit.Chem import Descriptors
-            exact = exact_mass(row.smiles_reading)
-            avg = Descriptors.MolWt(reading_mol)
-            declared = float(row.declared_mass)
-            conv = None
-            if abs(exact - declared) <= MASS_TOLERANCE:
-                conv = "mono"
-            elif abs(avg - declared) <= MASS_TOLERANCE:
-                conv = "avg"
-            if conv:
+            ok, delta, conv = _declared_mass_matches(
+                row.smiles_reading, row.declared_mass,
+                row.ion_mz, row.ion_charge)
+            if ok:
                 record.update({"ok": True, "smiles": row.smiles_reading,
-                               "delta": round((exact if conv == "mono"
-                                               else avg) - declared, 4),
+                               "delta": delta,
                                "mass_convention": conv,
                                "verified_by": "document-smiles"})
                 self.audit.append(record)
@@ -783,13 +801,15 @@ class PeptideResolutionHarness:
 
         verdict = self._assemble_with_candidates(flags_list, cap_codes,
                                                  pools, row.declared_mass,
-                                                 terminal, linear_chain)
+                                                 terminal, linear_chain,
+                                                 ion_mz=row.ion_mz,
+                                                 ion_charge=row.ion_charge)
         # 头部 cap 重试：残基读法质量仲裁失败 → 同一头部 token 以 cap
         # 语义复审（真读法可能是 N-cap 修饰而非残基——ClAc 行的 acetyl
         # 语义 7 行质量仲裁实证 SEQ59/162/183/206/218/227/237）。只在
         # 首裁决失败且头部确有残基读法时触发；重试不过线则保留原裁决。
         if (not verdict.get("ok") and flags_list
-                and row.declared_mass is not None):
+                and (row.declared_mass is not None or row.ion_mz is not None)):
             head = flags_list[0][0]
             head_pool = pools.get(head) or []
             residue_head = any(
@@ -801,7 +821,8 @@ class PeptideResolutionHarness:
                 retry_pools[head] = cap_r
                 retry = self._assemble_with_candidates(
                     flags_list[1:], cap_codes + [head], retry_pools,
-                    row.declared_mass, terminal, linear_chain)
+                    row.declared_mass, terminal, linear_chain,
+                    ion_mz=row.ion_mz, ion_charge=row.ion_charge)
                 if retry.get("ok"):
                     verdict = retry
                     record["gaps"].append({
@@ -1002,7 +1023,8 @@ class PeptideResolutionHarness:
 
     def _assemble_with_candidates(self, flags_list, cap_codes, pools,
                                   declared_mass, terminal,
-                                  linear_chain=False):
+                                  linear_chain=False,
+                                  ion_mz=None, ion_charge=None):
         """Walk candidate combinations, strongest provenance first: the
         first combination is the document-memory/lexicon reading, catalog
         candidates follow. Every rejected combination's reason is kept in
@@ -1044,7 +1066,8 @@ class PeptideResolutionHarness:
             return _verify_assembly(list(map(tuple, flags_list)),
                                     [frag for frag, _ in cap_entries],
                                     declared_mass, fragment_of, terminal,
-                                    linear_chain)
+                                    linear_chain, ion_mz=ion_mz,
+                                    ion_charge=ion_charge)
 
         verdict = _verify_with(current)
         tried += 1

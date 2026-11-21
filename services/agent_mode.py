@@ -26,11 +26,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
 from collections import Counter
 from typing import Any
+
+_ION_RE = re.compile(r"\[M\+(\d*)H\]\s*(\d+)?\+")
+_SEQ_NUM_RE = re.compile(r"SEQ ID\s*No[.:s]*\s*(\d+)", re.IGNORECASE)
 
 _sessions: dict[str, dict[str, Any]] = {}
 _session_locks: dict[str, threading.Lock] = {}
@@ -190,12 +194,16 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     from utils.peptide_harness import (NotationRow, PeptideResolutionHarness,
                                        write_results_csv)
 
+    _attach_ion_observations(
+        session["notation_rows"], session["measurement_observations"])
+
     harness = PeptideResolutionHarness("AGENT_MODE")
     row_objs = []
     for r in session["notation_rows"]:
         row_objs.append(NotationRow(
             notation=r["notation"], seq_id=str(r.get("seq_id", "")),
             form=r.get("form", ""), declared_mass=r.get("mw"),
+            ion_mz=r.get("ion_mz"), ion_charge=r.get("ion_charge"),
             cyclization=r.get("cyclization", {}),
             smiles_reading=r.get("smiles_reading", ""),
             page=r.get("pages") or [r.get("page")],
@@ -255,6 +263,44 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
 
     return {"status": "complete", "report": report_path,
             "coverage": coverage}
+
+
+def _ion_seq_number(*texts) -> int | None:
+    for text in texts:
+        match = _SEQ_NUM_RE.search(str(text or ""))
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _attach_ion_observations(rows: list, observations: list) -> int:
+    """LC-MS tables print observed m/z at a charge state rather than a
+    neutral mass. Match ESI-MS observations to rows by SEQ ID number and
+    attach them as ion arbitration evidence."""
+    ion_by_seq: dict[int, tuple[float, int]] = {}
+    for obs in observations:
+        endpoint = str(obs.get("endpoint", ""))
+        if "m/z" not in endpoint and "mz" not in endpoint.lower():
+            continue
+        try:
+            mz = float(str(obs.get("value", "")).strip())
+        except ValueError:
+            continue
+        match = _ION_RE.search(
+            str(obs.get("unit", "")) + " " + str(obs.get("description", "")))
+        if not match:
+            continue
+        charge = int(match.group(2) or match.group(1) or 1)
+        seq = _ion_seq_number(obs.get("subject"), obs.get("description"))
+        if seq is not None:
+            ion_by_seq.setdefault(seq, (mz, charge))
+    attached = 0
+    for row in rows:
+        seq = _ion_seq_number(row.get("seq_id"), row.get("alias"))
+        if seq in ion_by_seq and not row.get("ion_mz"):
+            row["ion_mz"], row["ion_charge"] = ion_by_seq[seq]
+            attached += 1
+    return attached
 
 
 def _verify_sequence_sources(row_objs, audit) -> dict:
