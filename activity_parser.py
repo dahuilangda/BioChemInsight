@@ -13,6 +13,7 @@ import requests
 
 from utils.paddleocr_client import (
     OcrJobError,
+    extract_page_images,
     extract_page_markdowns,
     request_pdf_to_markdown,
     wait_for_ocr_retry,
@@ -1788,6 +1789,7 @@ def load_assay_page_contents(
                 check_cancel=check_cancel,
             )
             content_list = extract_page_markdowns(payload, page_numbers)
+            extract_page_images(payload, page_numbers, os.path.join(output_dir, 'imgs'))
             if not content_list:
                 raise _PaddleOCRBatchError(
                     f"PaddleOCR returned empty markdown for pages {page_start}-{page_end}."

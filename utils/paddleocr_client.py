@@ -47,6 +47,56 @@ def extract_page_markdowns(payload, expected_pages):
         f'OCR response pages {numbers} do not match requested pages {expected_pages}')
 
 
+def _page_image_maps(payload, expected_pages):
+    pages = payload.get('pages') if isinstance(payload, dict) else None
+    if not isinstance(pages, list):
+        return {}
+    by_page = {}
+    for item in pages:
+        if not isinstance(item, dict) or 'page_number' not in item:
+            continue
+        images = item.get('images')
+        if not isinstance(images, dict) or not images:
+            continue
+        try:
+            page = int(item['page_number'])
+        except (TypeError, ValueError):
+            continue
+        by_page[page] = images
+    if set(by_page) == set(expected_pages):
+        return by_page
+    if len(by_page) == len(expected_pages):
+        # Relative numbering: pages arrive in order, map by sorted position.
+        ordered = [images for _, images in sorted(by_page.items())]
+        return dict(zip(sorted(expected_pages), ordered))
+    return {}
+
+
+def extract_page_images(payload, expected_pages, imgs_dir):
+    """Decode the chart crops the service returned for these pages into
+    *imgs_dir* and return {page: [relative paths]}; paths mirror the
+    <img src="imgs/..."> refs already present in the page markdown."""
+    import base64
+
+    by_page = _page_image_maps(payload, expected_pages)
+    if not by_page:
+        return {}
+    root = Path(imgs_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    saved = {}
+    for page, images in by_page.items():
+        paths = []
+        for name, encoded in images.items():
+            safe = Path(name).name
+            if not safe:
+                raise ValueError('OCR response contains an unnamed image')
+            target = root / safe
+            target.write_bytes(base64.b64decode(encoded))
+            paths.append(f'imgs/{safe}')
+        saved[page] = paths
+    return saved
+
+
 def check_server_health(server_url: str, timeout: int = 10) -> bool:
     """Return *True* if the OCR service is reachable and Redis is connected."""
     try:

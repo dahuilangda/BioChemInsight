@@ -5002,6 +5002,29 @@ def extract_assays(
             if assay_name in all_assay_data_dicts and assay_dict:
                 merge_assay_results(all_assay_data_dicts[assay_name], assay_dict)
 
+    empty_assays = [name for name in assay_names if not all_assay_data_dicts.get(name)]
+    if empty_assays:
+        from utils.chart_extraction import (
+            append_chart_gaps,
+            extract_charts_for_assays,
+            load_assay_snapshot_pages,
+        )
+        snapshot = load_assay_snapshot_pages(output_dir, page_list)
+        if snapshot:
+            chart_results, chart_gaps = extract_charts_for_assays(
+                empty_assays,
+                snapshot,
+                output_dir,
+                audit_path=os.path.join(output_dir, 'model_calls.jsonl'),
+            )
+            for assay_name, chart_records in chart_results.items():
+                if chart_records:
+                    all_assay_data_dicts[assay_name] = chart_records
+                    print(f"Assay '{assay_name}': {len(chart_records)} series read from chart images")
+            if chart_gaps:
+                append_chart_gaps(output_dir, chart_gaps)
+                print(f"Chart gaps recorded: {len(chart_gaps)}")
+
     record_assay_warnings(output_dir, warnings, all_assay_data_dicts)
     write_json_file(os.path.join(output_dir, 'assay_results.json'), all_assay_data_dicts)
 

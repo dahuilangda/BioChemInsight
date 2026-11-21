@@ -67,17 +67,23 @@ def _write_result(job_id: str, payload: Dict[str, Any]) -> Path:
     return result_path
 
 
-def _build_markdown_response(job: Dict[str, Any], page_markdowns, raw_predictions, processed_pages) -> Dict[str, Any]:
+def _build_markdown_response(
+    job: Dict[str, Any], page_markdowns, raw_predictions, processed_pages,
+    page_images=None,
+) -> Dict[str, Any]:
     offset = int(job.get("page_number_offset") or 0)
     source_pages = [offset + int(page_number) for page_number in processed_pages]
+    page_images = page_images or [{}] * len(source_pages)
     response: Dict[str, Any] = {
         "job_id": job["job_id"],
         "status": "completed",
         "endpoint": job["endpoint"],
         "page_markdowns": page_markdowns,
         "pages": [
-            {"page_number": page_number, "markdown": page_markdown}
-            for page_number, page_markdown in zip(source_pages, page_markdowns)
+            {"page_number": page_number, "markdown": page_markdown,
+             "images": images}
+            for page_number, page_markdown, images
+            in zip(source_pages, page_markdowns, page_images)
         ],
         "page_numbers": source_pages,
         "page_count": len(processed_pages),
@@ -132,7 +138,7 @@ def run_job(job_id: str) -> Dict[str, Any]:
             raise JobCanceledError(job_id)
         _update_job(job_id, status="running", started_at=time.time())
         if endpoint == "pdf-to-markdown":
-            page_markdowns, raw_predictions, processed_pages = ocr_core.process_pdf(
+            page_markdowns, raw_predictions, processed_pages, page_images = ocr_core.process_pdf(
                 pdf_path=source_path,
                 page_start=int(job["page_start"]),
                 page_end=int(job["page_end"]),
@@ -140,7 +146,8 @@ def run_job(job_id: str) -> Dict[str, Any]:
                 return_raw=bool(job.get("return_raw")),
                 cancel_check=_canceled,
             )
-            result = _build_markdown_response(job, page_markdowns, raw_predictions, processed_pages)
+            result = _build_markdown_response(
+                job, page_markdowns, raw_predictions, processed_pages, page_images)
         elif endpoint == "image-to-markdown":
             markdown, raw_predictions = ocr_core.process_image(
                 contents=source_path.read_bytes(),
