@@ -3641,6 +3641,8 @@ def build_review_assembled_structure_prompt(assembly, scaffold_candidate, fragme
     def project(item, keys):
         return {key: item[key] for key in keys if isinstance(item, dict) and key in item}
     return render_skill_reference(
+        'biocheminsight-vision-models',
+        'references/review_assembled_structure_prompt.md',
         {'ASSEMBLY_JSON': json.dumps(project(assembly, ('compound_id','variable_positions','source_pages','text_assignment_evidence')),ensure_ascii=False),
          'SCAFFOLD_JSON': json.dumps(project(scaffold_candidate, ('ref','page','structure_type')),ensure_ascii=False),
          'FRAGMENTS_JSON': json.dumps([project(item, ('ref','page','structure_type','candidate_source','text_evidence')) for item in fragment_candidates or []],ensure_ascii=False)})
