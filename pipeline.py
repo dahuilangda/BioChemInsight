@@ -426,6 +426,11 @@ def _parse_structure_page_detection_response(response_text, page_numbers):
     return sorted(detected_pages), decisions_by_page
 
 
+def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
+    from utils.perception_provider import visual_call
+    return visual_call(image_path, prompt, task_name, gemma_callable)
+
+
 def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, audit_path=None, *, check_cancel=None):
     from utils.llm_utils import call_visual_model
 
@@ -446,7 +451,9 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
                 batch_detected, batch_decisions = run_json_task(
                     task_name='structure_page_detection',
                     channel='vision',
-                    operation=lambda: call_visual_model(contact_sheet, prompt, retries=1),
+                    operation=lambda: _agent_visual_call(
+                        contact_sheet, prompt, 'structure_page_detection',
+                        lambda: call_visual_model(contact_sheet, prompt, retries=1)),
                     parser=lambda text: _parse_structure_page_detection_response(text, batch_pages),
                     retry=attempts,
                     audit_path=audit_path,
@@ -502,7 +509,9 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 batch_reviewed, batch_decisions = run_json_task(
                     task_name='structure_page_review',
                     channel='vision',
-                    operation=lambda: call_visual_model(contact_sheet, prompt, retries=1),
+                    operation=lambda: _agent_visual_call(
+                        contact_sheet, prompt, 'structure_page_review',
+                        lambda: call_visual_model(contact_sheet, prompt, retries=1)),
                     parser=lambda text: _parse_structure_page_detection_response(text, batch_pages),
                     retry=attempts,
                     audit_path=audit_path,
