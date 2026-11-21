@@ -36,10 +36,17 @@ def request_dir() -> str:
 
 
 def _digest(prompt: str, image_path: str, context: dict | None = None) -> str:
+    """Identity = task image + stable context. Prompt text is excluded:
+    calls like extract_page_entities embed a per-pass ledger digest in
+    the prompt, and the agent's answer about a page does not depend on
+    it. The latest prompt text is stored in the request file."""
+    stable_context = {
+        key: value for key, value in (context or {}).items()
+        if key not in {"attempt", "context_padding"}
+    }
     payload = json.dumps({
-        "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "image_sha256": _file_sha256(image_path),
-        "context": context or {},
+        "context": stable_context,
     }, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:24]
 
