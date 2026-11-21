@@ -153,13 +153,21 @@ class OcrCore:
     @staticmethod
     def _encode_markdown_images(result: Any) -> Dict[str, str]:
         """Base64-encode the chart crops paddle embedded as <img> refs, so
-        figure-only assay pages can be read downstream."""
+        figure-only assay pages can be read downstream. paddlex emits PIL
+        images or ndarrays depending on the pipeline stage."""
         import base64
+        import io
+
         import cv2
+        import numpy as np
+        from PIL import Image
 
         images = (result.markdown or {}).get("markdown_images") or {}
         encoded: Dict[str, str] = {}
         for name, image in images.items():
+            if isinstance(image, Image.Image):
+                image = cv2.cvtColor(
+                    np.array(image.convert("RGB")), cv2.COLOR_RGB2BGR)
             ok, buffer = cv2.imencode(".jpg", image)
             if not ok:
                 raise RuntimeError(f"failed to encode markdown image {name}")
