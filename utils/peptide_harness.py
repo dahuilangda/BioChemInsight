@@ -849,7 +849,8 @@ class PeptideResolutionHarness:
                                   "N-cap after its residue reading failed "
                                   "arbitration"})
         record.update({k: verdict.get(k) for k in
-                       ("ok", "smiles", "delta", "mass_convention")})
+                       ("ok", "smiles", "delta", "mass_convention",
+                        "diagnostics", "failure_detail")})
         # per-token provenance travels with the record so callers (skills,
         # pre-pass CLI) can audit exactly which reading verified
         record["used_candidates"] = verdict.get("used_candidates", {})
