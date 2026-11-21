@@ -24,12 +24,13 @@ from utils.model_harness import (
 
 TASK = "read_assay_chart"
 
-_IMG_RE = re.compile(r'src="(imgs/[^"]+)"')
+_IMG_RE = re.compile(r'''src=["']?(imgs/[^"'\s>]+)''', re.IGNORECASE)
 
 
 def chart_image_refs(page_content: str) -> list[str]:
     refs = []
     for ref in _IMG_RE.findall(str(page_content or "")):
+        ref = ref.rstrip("/")
         name = os.path.basename(ref)
         if name and ref not in refs:
             refs.append(ref)
@@ -149,8 +150,10 @@ def extract_charts_for_assays(
     schema = build_chart_schema(list(assay_names))
     imgs_root = os.path.join(output_dir, "imgs")
     seen: set[str] = set()
-    for page in sorted(page_contents, key=lambda value: int(value)):
-        for ref in chart_image_refs(page_contents[page]):
+    numeric_pages = sorted(
+        (int(value) for value in page_contents if str(value).isdecimal()))
+    for page in numeric_pages:
+        for ref in chart_image_refs(page_contents[str(page)] or page_contents[page]):
             if ref in seen:
                 continue
             seen.add(ref)
@@ -158,7 +161,7 @@ def extract_charts_for_assays(
             if not os.path.isfile(image_path):
                 gaps.append({
                     "page": str(page), "image": ref,
-                    "reason": "chart image file missing from OCR response",
+                    "reason": "referenced in OCR markdown but not written to imgs/",
                 })
                 continue
             try:
@@ -177,8 +180,15 @@ def extract_charts_for_assays(
                     "page": str(page), "image": ref, "reason": str(exc)[:300],
                 })
                 continue
-            for assay_name, records in _records_from_chart(
-                    assay_names, int(page), ref, payload).items():
+            chart_out = _records_from_chart(
+                assay_names, int(page), ref, payload)
+            for series in chart_out.pop("__unmatched__", {}).values():
+                gaps.append({
+                    "page": str(page), "image": ref,
+                    "reason": "series endpoints match no detected assay: "
+                              + str(series.get("target", ""))[:150],
+                })
+            for assay_name, records in chart_out.items():
                 per_assay.setdefault(assay_name, {}).update(records)
     return per_assay, gaps
 
@@ -196,10 +206,13 @@ def _records_from_chart(
     chart_type = str(payload.get("chart_type") or "other").strip()
     description = f"chart ({chart_type}) on page {page}: {os.path.basename(ref)}"
     out: dict[str, dict[str, dict[str, str]]] = {}
+    unmatched = []
     for entry in payload.get("series") or []:
         label = str(entry.get("label") or "").strip()
         endpoint = str(entry.get("endpoint") or "").strip()
         if not label or endpoint not in assay_names:
+            if label:
+                unmatched.append(f"{label} ({endpoint or 'unassigned'})")
             continue
         values = []
         for point in entry.get("points") or []:
@@ -210,7 +223,7 @@ def _records_from_chart(
         if not values:
             continue
         out.setdefault(endpoint, {})[label] = {
-            "endpoint": endpoint or chart_endpoint,
+            "endpoint": endpoint,
             "target": label,
             "source_kind": "chart",
             "value": "; ".join(values),
@@ -221,28 +234,48 @@ def _records_from_chart(
             "reason": "transcribed from printed chart values",
             "assay_match": {},
         }
+    if unmatched and not out:
+        out["__unmatched__"] = {"__series__": {
+            "endpoint": "",
+            "target": ", ".join(unmatched)[:200],
+            "source_kind": "chart",
+            "value": "",
+            "unit": unit,
+            "method": "",
+            "description": description,
+            "confidence": confidence,
+            "reason": "chart read but series endpoints match no detected assay",
+            "assay_match": {},
+        }}
     return out
 
 
 def append_chart_gaps(output_dir: str, gaps: list[dict[str, str]]) -> str:
+    import fcntl
+
     path = os.path.join(output_dir, "chart_extraction_gaps.json")
-    merged: list[dict[str, str]] = []
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                existing = json.load(handle)
-            if isinstance(existing, list):
-                merged = existing
-        except (OSError, ValueError):
-            merged = []
-    known = {(g.get("page"), g.get("image")) for g in merged}
-    for gap in gaps:
-        key = (gap.get("page"), gap.get("image"))
-        if key not in known:
-            merged.append(gap)
-            known.add(key)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(merged, handle, ensure_ascii=False, indent=1)
+    lock_path = path + ".lock"
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        merged: list[dict[str, str]] = []
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    existing = json.load(handle)
+                if isinstance(existing, list):
+                    merged = existing
+            except (OSError, ValueError):
+                merged = []
+        known = {(g.get("page"), g.get("image"), g.get("reason")) for g in merged}
+        for gap in gaps:
+            key = (gap.get("page"), gap.get("image"), gap.get("reason"))
+            if key not in known:
+                merged.append(gap)
+                known.add(key)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(merged, handle, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
     return path
 
 

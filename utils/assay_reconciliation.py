@@ -90,7 +90,8 @@ class AssayReconciliationRequest:
             for source in self.sources
         }
 
-    def build_source_context(self) -> list[dict[str, Any]]:
+    @cached_property
+    def source_context(self) -> list[dict[str, Any]]:
         context = [
             {
                 "source_id": source["source_id"],
@@ -126,11 +127,14 @@ class AssayReconciliationRequest:
                 entry["omitted_lines"] = omitted
         return context
 
+    def build_source_context(self) -> list[dict[str, Any]]:
+        return self.source_context
+
     @cached_property
     def visible_lines(self) -> dict[str, set[int]]:
         return {
             source["source_id"]: {line["line"] for line in source["lines"]}
-            for source in self.build_source_context()
+            for source in self.source_context
             if source["lines"]
         }
 
@@ -139,18 +143,25 @@ class AssayReconciliationRequest:
         source_ids = list(self.visible_lines)
         if ids and not source_ids:
             raise ModelEvidenceError(f"{TASK}: no source lines fit the prompt budget")
-        max_line = max(
-            (len(lines) for lines in self.source_lines.values()), default=1
-        )
         evidence = {
             "type": "object",
             "additionalProperties": False,
             "required": ["source_id", "line_start", "line_end"],
             "properties": {
                 "source_id": {"type": "string", "enum": source_ids},
-                "line_start": {"type": "integer", "minimum": 1, "maximum": max_line},
-                "line_end": {"type": "integer", "minimum": 1, "maximum": max_line},
+                "line_start": {"type": "integer", "minimum": 1},
+                "line_end": {"type": "integer", "minimum": 1},
             },
+            "allOf": [
+                {
+                    "if": {"properties": {"source_id": {"const": source_id}}},
+                    "then": {"properties": {
+                        "line_start": {"maximum": len(lines)},
+                        "line_end": {"maximum": len(lines)},
+                    }},
+                }
+                for source_id, lines in sorted(self.source_lines.items())
+            ],
         }
         decision = {
             "type": "object",
@@ -181,7 +192,12 @@ class AssayReconciliationRequest:
                     "type": "string",
                     "enum": ["completed", "insufficient_evidence"],
                 },
-                "decisions": {"type": "array", "maxItems": len(ids), "items": decision},
+                "decisions": {
+                    "type": "array",
+                    "minItems": len(ids),
+                    "maxItems": len(ids),
+                    "items": decision,
+                },
                 "reason": {"type": "string"},
             },
         }
@@ -201,7 +217,9 @@ class AssayReconciliationRequest:
         if not isinstance(reason, str):
             error("$.reason", "must be a string")
         if status == "insufficient_evidence":
-            if raw != [] or not isinstance(reason, str) or not reason.strip() or errors:
+            # the escape path outranks shape errors: an evidence shortfall
+            # must reach the caller even when other fields are malformed
+            if raw != [] or not isinstance(reason, str) or not reason.strip():
                 raise ModelContractError(
                     f"{TASK} insufficient_evidence requires empty decisions and a non-empty reason"
                 )

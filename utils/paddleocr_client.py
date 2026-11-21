@@ -37,11 +37,14 @@ def extract_page_markdowns(payload, expected_pages):
         by_page = {int(number): text for number, text in zip(numbers, markdowns)}
     except (TypeError, ValueError) as exc:
         raise ValueError('OCR response contains invalid page numbers') from exc
+    if len(by_page) != len(numbers):
+        raise ValueError(f'OCR response repeats page numbers: {numbers}')
     if set(by_page) == set(expected_pages):
         return [by_page[page] for page in expected_pages]
     # Service page numbering may be relative to the extracted range rather
-    # than absolute; map by sorted position when the counts match.
-    if len(numbers) == len(expected_pages):
+    # than absolute; map by sorted position. A partial overlap is a real
+    # numbering fault, not a convention difference.
+    if len(numbers) == len(expected_pages) and not (set(by_page) & set(expected_pages)):
         return markdowns
     raise ValueError(
         f'OCR response pages {numbers} do not match requested pages {expected_pages}')
@@ -51,50 +54,67 @@ def _page_image_maps(payload, expected_pages):
     pages = payload.get('pages') if isinstance(payload, dict) else None
     if not isinstance(pages, list):
         return {}
-    by_page = {}
+    numbered = {}
     for item in pages:
         if not isinstance(item, dict) or 'page_number' not in item:
-            continue
-        images = item.get('images')
-        if not isinstance(images, dict) or not images:
             continue
         try:
             page = int(item['page_number'])
         except (TypeError, ValueError):
             continue
-        by_page[page] = images
-    if set(by_page) == set(expected_pages):
-        return by_page
-    if len(by_page) == len(expected_pages):
+        numbered[page] = item.get('images') if isinstance(item.get('images'), dict) else {}
+    if len(numbered) != len(pages):
+        return {}
+    if set(numbered) == set(expected_pages):
+        return {p: i for p, i in numbered.items() if i}
+    if not (set(numbered) & set(expected_pages)):
         # Relative numbering: pages arrive in order, map by sorted position.
-        ordered = [images for _, images in sorted(by_page.items())]
-        return dict(zip(sorted(expected_pages), ordered))
+        ordered = [images for _, images in sorted(numbered.items())]
+        mapped = dict(zip(sorted(expected_pages), ordered))
+        return {p: i for p, i in mapped.items() if i}
     return {}
 
 
 def extract_page_images(payload, expected_pages, imgs_dir):
     """Decode the chart crops the service returned for these pages into
-    *imgs_dir* and return {page: [relative paths]}; paths mirror the
-    <img src="imgs/..."> refs already present in the page markdown."""
+    *imgs_dir*. Returns ({page: [relative paths]}, undecodable names);
+    paths mirror the <img src="imgs/..."> refs already present in the
+    page markdown. A filename reused across pages with different content
+    is a naming fault and raises."""
     import base64
+    import binascii
 
     by_page = _page_image_maps(payload, expected_pages)
     if not by_page:
-        return {}
+        return {}, []
     root = Path(imgs_dir)
     root.mkdir(parents=True, exist_ok=True)
     saved = {}
-    for page, images in by_page.items():
+    undecodable = []
+    written = {}
+    for page in sorted(by_page):
         paths = []
-        for name, encoded in images.items():
+        for name, encoded in by_page[page].items():
             safe = Path(name).name
             if not safe:
                 raise ValueError('OCR response contains an unnamed image')
+            try:
+                content = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, TypeError, ValueError):
+                undecodable.append(f'page {page}: {safe}')
+                continue
             target = root / safe
-            target.write_bytes(base64.b64decode(encoded))
+            previous = written.get(safe)
+            if previous is not None and previous != content:
+                raise ValueError(
+                    f'image filename {safe!r} repeats across pages with '
+                    'different content; page markdown refs would be ambiguous')
+            written[safe] = content
+            target.write_bytes(content)
             paths.append(f'imgs/{safe}')
-        saved[page] = paths
-    return saved
+        if paths:
+            saved[page] = paths
+    return saved, undecodable
 
 
 def check_server_health(server_url: str, timeout: int = 10) -> bool:
