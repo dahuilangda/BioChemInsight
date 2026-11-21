@@ -341,6 +341,20 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     csv_path = os.path.join(out_dir, "agent_merged.csv")
     write_results_csv(harness, csv_path, row_objs)
 
+    diagnostics = [
+        {"seq_id": row.seq_id, "notation": row.notation,
+         "failure": record.get("failure_detail")
+         or "; ".join(g.get("reason", "") for g in record.get("gaps", []))[:200],
+         **({"diagnostics": record["diagnostics"]}
+            if record.get("diagnostics") else {})}
+        for row, record in zip(row_objs, harness.audit)
+        if not record.get("ok") and (record.get("diagnostics")
+                                     or record.get("gaps"))
+    ]
+    diag_path = os.path.join(out_dir, "arbitration_diagnostics.json")
+    with open(diag_path, "w", encoding="utf-8") as handle:
+        json.dump(diagnostics, handle, ensure_ascii=False, indent=1)
+
     verification_path = os.path.join(out_dir, "verified_measurements.json")
     with open(verification_path, "w", encoding="utf-8") as handle:
         json.dump(measurement_verification, handle, ensure_ascii=False, indent=1)
