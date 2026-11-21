@@ -1789,7 +1789,6 @@ def load_assay_page_contents(
                 check_cancel=check_cancel,
             )
             content_list = extract_page_markdowns(payload, page_numbers)
-            extract_page_images(payload, page_numbers, os.path.join(output_dir, 'imgs'))
             if not content_list:
                 raise _PaddleOCRBatchError(
                     f"PaddleOCR returned empty markdown for pages {page_start}-{page_end}."
@@ -1799,6 +1798,18 @@ def load_assay_page_contents(
                     f"PaddleOCR page split mismatch for pages {page_start}-{page_end}: "
                     f"expected {len(page_numbers)}, got {len(content_list)}."
                 )
+            saved_images, undecodable = extract_page_images(
+                payload, page_numbers, os.path.join(output_dir, 'imgs'))
+            if saved_images and warnings is not None:
+                warnings.append({
+                    "scope": "assay_page_images",
+                    "message": f"saved chart crops for pages {sorted(saved_images)}",
+                })
+            if undecodable and warnings is not None:
+                warnings.append({
+                    "scope": "assay_page_images",
+                    "message": "undecodable chart crops: " + ", ".join(undecodable),
+                })
             if len(page_numbers) == 1 and not str(content_list[0] or '').strip():
                 # A re-fetch with identical parameters dedups to the same
                 # completed server job and would return the same blank page,

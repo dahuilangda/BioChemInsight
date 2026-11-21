@@ -153,13 +153,14 @@ def reconcile_assay_names(
 
 def reconcile_assay_names_lenient(assay_names, **kwargs):
     """Reconciliation is advisory: absent positive evidence for a merge or
-    exclusion, the upstream candidates stand. Insufficient evidence keeps
-    every candidate instead of aborting the pipeline."""
-    from utils.model_harness import ModelEvidenceError
+    exclusion, the upstream candidates stand. Evidence shortfalls and
+    contract/timeout failures keep every candidate instead of aborting
+    the pipeline."""
+    from utils.model_harness import ModelHarnessError
 
     try:
         return reconcile_assay_names(assay_names, **kwargs)
-    except ModelEvidenceError as exc:
+    except ModelHarnessError as exc:
         print(f"Assay-name reconciliation kept all candidates: {exc}")
         return list(assay_names)
 
