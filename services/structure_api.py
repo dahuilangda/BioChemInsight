@@ -558,6 +558,17 @@ def agent_mode_notation_rows(session_id: str, payload: dict = Body(...)):
         session_id, rows, output_dir_hint=payload.get("output_dir"))
 
 
+@app.post("/v1/agent-mode/{session_id}/monomer-dictionary")
+def agent_mode_monomer_dictionary(session_id: str, payload: dict = Body(...)):
+    from services.agent_mode import (get_session,
+                                     record_monomer_dictionary)
+    if get_session(session_id, payload.get("output_dir")) is None:
+        return JSONResponse(status_code=404, content={"error": "unknown session"})
+    entries = payload.get("entries") or []
+    return record_monomer_dictionary(
+        session_id, entries, output_dir_hint=payload.get("output_dir"))
+
+
 @app.post("/v1/agent-mode/{session_id}/run-chemistry")
 def agent_mode_run_chemistry(session_id: str, payload: dict = Body(default={})):
     from services.agent_mode import get_session, run_chemistry

@@ -90,6 +90,7 @@ def create_session(pdf_path: str, output_dir: str,
             "structure_decisions": {},
             "measurement_observations": [],
             "notation_rows": [],
+            "monomer_dictionary": {},
             "status": "created",
             "_created": time.time(),
         }
@@ -116,6 +117,7 @@ def get_session(session_id: str,
         if stored.get("session_id") == session_id:
             stored.pop("session_id", None)
             stored.setdefault("_created", time.time())
+            stored.setdefault("monomer_dictionary", {})
             with _REGISTRY_LOCK:
                 _sessions[session_id] = stored
                 _session_locks.setdefault(session_id, threading.Lock())
@@ -190,6 +192,28 @@ def record_notation_rows(session_id: str,
     return _mutation(session_id, mutate, output_dir_hint)
 
 
+def record_monomer_dictionary(session_id: str, entries: list[dict[str, Any]],
+                              output_dir_hint: str | None = None) -> dict:
+    """Document-local monomer codebook: the agent transcribes the
+    patent's own residue definitions (code -> SMILES). Entries stay
+    candidates; mass arbitration still decides."""
+    def mutate(session: dict[str, Any]) -> dict:
+        added = 0
+        rejected = []
+        for entry in entries:
+            code = str(entry.get("code", "")).strip()
+            smiles = str(entry.get("smiles", "")).strip()
+            if not code or not smiles:
+                rejected.append({"code": code, "reason": "empty code or smiles"})
+                continue
+            session["monomer_dictionary"][code] = smiles
+            added += 1
+        return {"total": len(session["monomer_dictionary"]),
+                "added": added, "rejected": rejected}
+
+    return _mutation(session_id, mutate, output_dir_hint)
+
+
 def run_chemistry(session_id: str,
                   output_dir_hint: str | None = None) -> dict[str, Any]:
     """Deterministic chemistry with acceptance routed by data type.
@@ -221,6 +245,10 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
         session["notation_rows"], session["measurement_observations"])
 
     harness = PeptideResolutionHarness("AGENT_MODE")
+    dictionary = session.get("monomer_dictionary") or {}
+    if dictionary:
+        harness.ingest_structure_smiles(sorted(dictionary.items()),
+                                        source="vision")
     row_objs = []
     for r in session["notation_rows"]:
         row_objs.append(NotationRow(
@@ -276,6 +304,8 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
         "accepted": len(measurement_verification["accepted"]),
         "unverified": len(measurement_verification["unverified"]),
     }
+    if dictionary:
+        coverage["monomer_dictionary"] = len(dictionary)
     session["sequence_verification"] = sequence_verification
     session["coverage"] = coverage
     session["status"] = "chemistry_complete"
