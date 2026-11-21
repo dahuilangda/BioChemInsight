@@ -534,8 +534,11 @@ def agent_mode_structure_decisions(session_id: str, payload: dict = Body(...)):
     if get_session(session_id) is None:
         return JSONResponse(status_code=404, content={"error": "unknown session"})
     decisions = payload.get("decisions") or []
-    return record_structure_decisions(
-        session_id, decisions, output_dir_hint=payload.get("output_dir"))
+    try:
+        return record_structure_decisions(
+            session_id, decisions, output_dir_hint=payload.get("output_dir"))
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
 
 
 @app.post("/v1/agent-mode/{session_id}/measurements")
@@ -544,8 +547,11 @@ def agent_mode_measurements(session_id: str, payload: dict = Body(...)):
     if get_session(session_id) is None:
         return JSONResponse(status_code=404, content={"error": "unknown session"})
     observations = payload.get("observations") or []
-    return record_measurements(
-        session_id, observations, output_dir_hint=payload.get("output_dir"))
+    try:
+        return record_measurements(
+            session_id, observations, output_dir_hint=payload.get("output_dir"))
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
 
 
 @app.post("/v1/agent-mode/{session_id}/notation-rows")
@@ -554,8 +560,11 @@ def agent_mode_notation_rows(session_id: str, payload: dict = Body(...)):
     if get_session(session_id) is None:
         return JSONResponse(status_code=404, content={"error": "unknown session"})
     rows = payload.get("rows") or []
-    return record_notation_rows(
-        session_id, rows, output_dir_hint=payload.get("output_dir"))
+    try:
+        return record_notation_rows(
+            session_id, rows, output_dir_hint=payload.get("output_dir"))
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
 
 
 @app.post("/v1/agent-mode/{session_id}/monomer-dictionary")
@@ -565,8 +574,11 @@ def agent_mode_monomer_dictionary(session_id: str, payload: dict = Body(...)):
     if get_session(session_id, payload.get("output_dir")) is None:
         return JSONResponse(status_code=404, content={"error": "unknown session"})
     entries = payload.get("entries") or []
-    return record_monomer_dictionary(
-        session_id, entries, output_dir_hint=payload.get("output_dir"))
+    try:
+        return record_monomer_dictionary(
+            session_id, entries, output_dir_hint=payload.get("output_dir"))
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": str(exc)})
 
 
 @app.post("/v1/agent-mode/{session_id}/run-chemistry")

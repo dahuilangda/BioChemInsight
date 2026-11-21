@@ -51,7 +51,7 @@ def _persist(session_id: str, session: dict[str, Any]) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump({"session_id": session_id, **session}, handle,
-                  ensure_ascii=False, indent=1)
+                  ensure_ascii=False, indent=1, allow_nan=False)
     os.replace(tmp, path)
 
 
@@ -152,12 +152,85 @@ def _mutation(session_id: str, mutate, output_dir_hint: str | None = None) -> di
         return result
 
 
+def _require_list(payload_value, name: str) -> list:
+    if not isinstance(payload_value, list):
+        raise ValueError(f"{name} must be a list")
+    return payload_value
+
+
+def _clean_pages(row: dict) -> list[int]:
+    raw = row.get("pages") or [row.get("page")]
+    if not isinstance(raw, list):
+        raise ValueError(f"row {row.get('alias', '')}: pages must be a list of page numbers")
+    pages = []
+    for page in raw:
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError(f"row {row.get('alias', '')}: invalid page {page!r}")
+        pages.append(page)
+    return pages
+
+
+def _validated_rows(rows: list) -> list[dict]:
+    rows = _require_list(rows, "rows")
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("each row must be an object")
+        notation = row.get("notation")
+        if not isinstance(notation, str) or not notation.strip():
+            raise ValueError(f"row {row.get('alias', '')}: notation must be a non-empty string")
+        mw = row.get("mw")
+        if mw is not None and (isinstance(mw, bool) or not isinstance(mw, (int, float))
+                               or mw != mw or mw in (float("inf"), float("-inf"))):
+            raise ValueError(f"row {row.get('alias', '')}: mw must be a finite number")
+        _clean_pages(row)
+    return rows
+
+
+def _validated_observations(observations: list) -> list:
+    observations = _require_list(observations, "observations")
+    for obs in observations:
+        if not isinstance(obs, dict):
+            raise ValueError("each observation must be an object")
+        for field in ("subject", "endpoint"):
+            if not str(obs.get(field, "")).strip():
+                raise ValueError(f"observation missing {field}")
+    return observations
+
+
+def _validated_decisions(decisions: list) -> list[dict]:
+    decisions = _require_list(decisions, "decisions")
+    for d in decisions:
+        if not isinstance(d, dict):
+            raise ValueError("each decision must be an object")
+        page = d.get("page")
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError(f"decision page must be a positive integer, got {page!r}")
+        if not isinstance(d.get("has_structure"), bool):
+            raise ValueError(f"decision page {page}: has_structure must be a boolean")
+    return decisions
+
+
+def _validated_dictionary(entries: list) -> list[tuple[str, str]]:
+    entries = _require_list(entries, "entries")
+    pairs = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("each entry must be an object")
+        code = str(entry.get("code", "")).strip()
+        smiles = str(entry.get("smiles", "")).strip()
+        if not code or not smiles:
+            raise ValueError("entries need non-empty code and smiles")
+        pairs.append((code, smiles))
+    return pairs
+
+
 def record_structure_decisions(session_id: str,
                                decisions: list[dict[str, Any]]) -> dict:
+    decisions = _validated_decisions(decisions)
+
     def mutate(session: dict[str, Any]) -> dict:
         for d in decisions:
-            page = int(d["page"])
-            session["structure_decisions"][page] = d
+            session["structure_decisions"][d["page"]] = d
         session["structure_pages"] = sorted(session["structure_decisions"])
         session["status"] = "structure_pages_recorded"
         return {"structure_pages": session["structure_pages"],
@@ -169,6 +242,8 @@ def record_structure_decisions(session_id: str,
 def record_measurements(session_id: str,
                         observations: list[dict[str, Any]],
                         output_dir_hint: str | None = None) -> dict:
+    observations = _validated_observations(observations)
+
     def mutate(session: dict[str, Any]) -> dict:
         session["measurement_observations"].extend(observations)
         session["status"] = "measurements_recorded"
@@ -180,11 +255,9 @@ def record_measurements(session_id: str,
 def record_notation_rows(session_id: str,
                          rows: list[dict[str, Any]],
                          output_dir_hint: str | None = None) -> dict:
+    rows = _validated_rows(rows)
+
     def mutate(session: dict[str, Any]) -> dict:
-        for r in rows:
-            if r.get("mw") is not None and not isinstance(r["mw"], (int, float)):
-                return {"error": f"row {r.get('seq_id', '')}: mw must be a "
-                        f"number, got {type(r['mw']).__name__}"}
         session["notation_rows"].extend(rows)
         session["status"] = "notation_rows_recorded"
         return {"total": len(session["notation_rows"])}
@@ -197,19 +270,13 @@ def record_monomer_dictionary(session_id: str, entries: list[dict[str, Any]],
     """Document-local monomer codebook: the agent transcribes the
     patent's own residue definitions (code -> SMILES). Entries stay
     candidates; mass arbitration still decides."""
+    pairs = _validated_dictionary(entries)
+
     def mutate(session: dict[str, Any]) -> dict:
-        added = 0
-        rejected = []
-        for entry in entries:
-            code = str(entry.get("code", "")).strip()
-            smiles = str(entry.get("smiles", "")).strip()
-            if not code or not smiles:
-                rejected.append({"code": code, "reason": "empty code or smiles"})
-                continue
+        for code, smiles in pairs:
             session["monomer_dictionary"][code] = smiles
-            added += 1
         return {"total": len(session["monomer_dictionary"]),
-                "added": added, "rejected": rejected}
+                "added": len(pairs)}
 
     return _mutation(session_id, mutate, output_dir_hint)
 
