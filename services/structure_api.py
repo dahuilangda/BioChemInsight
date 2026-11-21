@@ -523,8 +523,8 @@ def agent_mode_start(payload: dict = Body(...)):
     output_dir = str(payload.get("output_dir") or "/tmp/agent-mode-output")
     if not pdf_path:
         return JSONResponse(status_code=400, content={"error": "pdf_path is required"})
-    result = create_session(pdf_path, output_dir)
-    return result
+    return create_session(pdf_path, output_dir,
+                          style=payload.get("style"))
 
 
 @app.post("/v1/agent-mode/{session_id}/structure-decisions")
