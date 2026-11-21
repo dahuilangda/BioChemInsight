@@ -432,6 +432,7 @@ def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
 
 
 def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, audit_path=None, *, check_cancel=None):
+    from utils.perception_provider import PerceptionPromptNeeded
     from utils.llm_utils import call_visual_model
 
     page_numbers = [int(page) for page in page_numbers]
@@ -465,6 +466,8 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
                 )
                 detected_pages.update(batch_detected)
                 decisions_by_page.update(batch_decisions)
+            except PerceptionPromptNeeded:
+                raise
             except Exception as exc:
                 raise RuntimeError(
                     f"Vision structure-page detection failed for pages {batch_pages}: {exc}"
@@ -479,6 +482,7 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
 
 
 def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
+    from utils.perception_provider import PerceptionPromptNeeded
     from utils.llm_utils import call_visual_model
 
     candidate_pages = sorted({int(page) for page in candidate_pages})
