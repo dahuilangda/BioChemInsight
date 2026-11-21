@@ -4,8 +4,8 @@
 1. model.head 换 DenseHeadV2（CenterNet 式检测干 + Fourier 几何读出），
    兼容权重 strict=False 载入（center/offset/node fresh，其余继承）
 2. 几何增强打开：keypoints=(coords+rnode_coords) 合并送 native_input
-   （augment=True 走 molsight_spatial 几何分支，同步变换）——toy 清查
-   实证「几何增强整条被关闭」
+   （augment=True 走 molsight_spatial 几何分支，同步变换；此前
+   keypoints 未送入，几何增强整条未生效）
 3. 四路监督同第四轮（检测 γ=1 / 读出 / rnode / CTC），真实页校准内嵌
 """
 from __future__ import annotations
@@ -26,13 +26,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, '/data/BioChemInsight')
 sys.path.insert(0, '/data/BioChemInsight/training/molsight_runtime')
 
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image
 from rdkit import Chem, RDLogger
 
 RDLogger.DisableLog('rdApp.*')
 
 from training.molsight_dense.artifact import load_artifact
-from training.molsight_dense.inputs import native_input, geometry
+from training.molsight_dense.inputs import native_input
 from training.molsight_dense.model import sample_points
 from training.molsight_dense.objectives import center_targets, \
     balanced_pair_loss
@@ -302,7 +302,7 @@ def main():
         if all(p.grad is None for p in group_params):
             raise RuntimeError('优化组零梯度（§3.6.c）')
         # 完备性校验必须在 backward 后、zero_grad 前（set_to_none 后查
-        # grad 必全 None——第四轮已修的同款自摆乌龙）
+        # grad 必全 None）
         if update % 200 == 0:
             n_dead = sum(1 for p in group_params
                          if p.grad is None

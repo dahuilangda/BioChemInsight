@@ -24,8 +24,7 @@ from rdkit import Chem, RDLogger
 
 RDLogger.DisableLog('rdApp.*')
 
-from rdkit import Chem
-import contract   # ip5m_gate 的模块级 argv 解析会炸——直接从源导入
+import contract
 from training.molsight_dense.artifact import load_artifact
 from training.molsight_dense.inputs import native_input
 from training.molsight_dense.model import (DenseConfig, decode_graph,
@@ -93,106 +92,6 @@ def load_joint(ckpt_path: str, peak_threshold: float = 0.3,
     model.eval()
     mh.eval()
     return model, mh
-
-
-def chem_prune_decode(model, mh, vocab, row, tau=0.3, max_remove=24,
-                      remove_per_iter=2):
-    """化学校验回删解码（AtomLenz 模式，外部调研最高杠杆项）：
-    峰值全部保留 → decode → 化学校验失败则按置信删最低点重读重解码。
-    无需重训的装配后处理，直攻 2-7× 过检与文本假阳。"""
-    img = Image.open(io.BytesIO(row['page_image']['bytes']))
-    image, _, _ = native_input(img, np.empty((0, 2)), 768, augment=False)
-    t = image.unsqueeze(0).to(DEVICE)
-    with torch.no_grad():
-        semantic = model.backbone.get_image_features(t)
-        encoded = model.head.encode(t, semantic)
-        points, scores = model.head.peaks(encoded)
-        if not points.shape[1]:
-            return 'no_atoms', None
-        n0 = points.shape[1]
-        pts, sc = points, scores
-        n_removed = 0
-        while True:
-            try:
-                states = model.head.read(encoded, pts, t.shape[-1])
-                result = decode_graph(pts, states)
-            except Exception as e:
-                result = {'parse_success': False,
-                          'error_code': f'decode:{str(e)[:24]}'}
-            if result.get('parse_success'):
-                return chem_emit(model, mh, vocab, encoded, pts, states,
-                                 result, sc)
-            if n_removed >= max_remove or pts.shape[1] <= 6:
-                return f'parse:{result.get("error_code", "?")[:24]}', None
-            # 删最低置信 remove_per_iter 点
-            order = torch.argsort(sc, descending=True)
-            keep = order[:max(6, pts.shape[1] - remove_per_iter)]
-            keep, _ = keep.sort()
-            pts = pts[:, keep]
-            sc = sc[keep]
-            n_removed += remove_per_iter
-
-
-def chem_emit(model, mh, vocab, encoded, pts, states, result, scores):
-    """parse 成功后的 rnode/CTC/装配段（与 run_page 同逻辑）。"""
-    raw = result['raw_graph']
-    chosen = raw['selected_query_indices']
-    nodes = mh.atom_transformer(mh.node(sample_points(encoded['visual'],
-                                                      pts)))
-    pred = mh.states['rnode'](nodes).argmax(-1).squeeze(0).tolist()
-    flagged = [ci for ci in chosen if pred[ci] == 1]
-    if not flagged:
-        return 'no_rnode', None
-    Hf, Wf = encoded['visual'].shape[2], encoded['visual'].shape[3]
-    labels = {}
-    gbox = mh.glyph_boxes(encoded)
-    for ci in flagged:
-        px, py = float(pts[0, ci, 0]), float(pts[0, ci, 1])
-        gx = min(Wf - 1, max(0, int(px * Wf)))
-        gy = min(Hf - 1, max(0, int(py * Hf)))
-        hw, hh = gbox[0, :2, gy, gx].tolist()
-        hw = min(0.12, max(0.012, hw))
-        hh = min(0.06, max(0.012, hh))
-        box = torch.tensor([[(px, py, hw, hh)]], device=DEVICE)
-        logits = mh.ctc(encoded['visual'], torch.as_tensor([box],
-                        device=DEVICE))
-        labels[ci] = greedy_decode(logits[0, 0], vocab)
-    mol = Chem.RWMol()
-    atom_map = {}
-    for ai, atom in enumerate(raw['atoms']):
-        try:
-            atom_map[ai] = mol.AddAtom(Chem.Atom(atom['symbol']))
-        except Exception:
-            return 'parse', None
-    for edge in raw['edges']:
-        bt = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE,
-              3: Chem.BondType.TRIPLE}.get(int(edge['kind']))
-        if bt is None:
-            return 'parse', None
-        try:
-            mol.AddBond(atom_map[edge['first']], atom_map[edge['second']],
-                        bt)
-        except Exception:
-            return 'parse', None
-    m = mol.GetMol()
-    for ci in flagged:
-        ai = chosen.index(ci)
-        if ai in atom_map:
-            m.GetAtomWithIdx(atom_map[ai]).SetAtomicNum(0)
-    labels_by_idx = {}
-    for ci, sym in labels.items():
-        ai = chosen.index(ci)
-        if ai in atom_map:
-            labels_by_idx[atom_map[ai]] = sym
-    try:
-        m.UpdatePropertyCache(strict=False)
-        Chem.SanitizeMol(m, catchErrors=True)
-        pred_emit = contract.emit(m, tuple(labels_by_idx.get(i, '')
-                                           for i in range(m.GetNumAtoms())))
-    except Exception:
-        return 'emit', None
-    return 'ok', pred_emit
-
 
 def run_page(model, mh, vocab, row):
     img = Image.open(io.BytesIO(row['page_image']['bytes']))

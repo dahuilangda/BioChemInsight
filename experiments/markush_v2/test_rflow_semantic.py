@@ -12,7 +12,7 @@ sys.path.insert(0, '/data/BioChemInsight/training/molsight_runtime')
 
 from rflow_semantic import (MASK_ID, MAX_LEN, MAX_SLOTS, PAD_ID, VOCAB_OFFSET,
                             RFlowSemantic, enumerate_molecules,
-                            param_budget_report, substitute_dummy)
+                            param_budget_report)
 
 VOCAB = 70   # 68 实测字符 + 余量
 
@@ -98,12 +98,12 @@ def test_gradient_path_s3_6e():
                                rtol=0, atol=0)
 
     # (iii) 固定扰动 flow 权重 → 损失必须改变
-    base = float(out_live['loss'])
+    base = float(out_live['loss'].detach())
     with torch.no_grad():
         for p in model.dfm.parameters():
             p.add_(0.01 * torch.randn_like(p))
     out_pert = model(node, attach, roi, ctc, targets, slot_exists)
-    assert float(out_pert['loss']) != base
+    assert float(out_pert['loss'].detach()) != base
 
 
 def test_backward_flow_only():
@@ -193,11 +193,11 @@ def test_substitute_preserves_ring():
     assert sum(1 for a in m.GetAtoms() if a.GetAtomicNum() == 17) == 1
 
 
-# ---------- 审计修复回归门（2026-11-18 审计 H1/H2/H3/M1/M4） ----------
+# ---------- 条件通路与词表回归门 ----------
 
 def test_defn_char_level_condition_tokens():
-    """审计 M1：defn 条件必须是字符级 token（4 基础 + MAX_DEFN 字符），
-    不再 4 字符分组线性混叠（组边界字符读出丢失的直接原因）。"""
+    """defn 条件必须是字符级 token（4 基础 + MAX_DEFN 字符），
+    不得 4 字符分组线性混叠（组边界字符会丢失）。"""
     model = RFlowSemantic(VOCAB)
     node, attach, roi, ctc, _, _ = make_inputs()
     cond = model.cond_enc(node, attach, roi, ctc)
@@ -205,8 +205,8 @@ def test_defn_char_level_condition_tokens():
 
 
 def test_condition_perturbation_changes_dfm_loss():
-    """审计 H1 回归门（DFM 侧）：替换 defn 文本内容 → DFM 损失必须改变。
-    条件死连接曾使 logits 差 = 0.0（AR 侧实证）——此门防同类静默回归。"""
+    """替换 defn 文本内容 → DFM 损失必须改变（条件通路静默断连的
+    回归门）。"""
     torch.manual_seed(47)
     model = RFlowSemantic(VOCAB)
     model.eval()
@@ -225,8 +225,8 @@ def test_condition_perturbation_changes_dfm_loss():
 
 
 def test_ar_condition_wired_and_grad_flows():
-    """审计 H1 回归门（AR 侧）：(a) 不同 defn → logits 差 ≠ 0；
-    (b) AR loss backward 后 cond_enc 参数梯度非 None 非零。"""
+    """(a) 不同 defn → logits 差 ≠ 0；(b) AR loss backward 后
+    cond_enc 参数梯度非 None 非零。"""
     from ar_semantic import ArcSemantic, ar_build_sequence
     torch.manual_seed(47)
     model = ArcSemantic(30)
@@ -253,9 +253,9 @@ def test_ar_condition_wired_and_grad_flows():
 
 
 def test_ar_terminator_and_fair_decode():
-    """审计 H3：训练序列含显式 PAD 终止符；greedy 解码不读金标符号数，
+    """训练序列含显式 PAD 终止符；greedy 解码不读金标符号数，
     PAD 自停 + MAX_SLOTS 段上限。"""
-    from ar_semantic import (AR_BOS, AR_PAD, ArcSemantic, ar_build_sequence,
+    from ar_semantic import (AR_PAD, ArcSemantic, ar_build_sequence,
                              ar_parse)
     stoi = {'M': 4, 'e': 5, 't': 6}
     seq = ar_build_sequence([['Me']], stoi)
@@ -269,7 +269,7 @@ def test_ar_terminator_and_fair_decode():
 
 
 def test_remap_ids_control_and_unknown():
-    """审计 H2：控制 id 恒定；目标词表没有的字符 → PAD；已知字符 → 全局 id。"""
+    """控制 id 恒定；目标词表没有的字符 → PAD；已知字符 → 全局 id。"""
     from train_semantic import PAD_ID, VOCAB_OFFSET, remap_ids
     from_stoi = {'a': 3, 'b': 4}
     to_stoi = {'b': 3, 'c': 4}                 # 'a' 不在全局词表

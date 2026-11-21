@@ -70,9 +70,9 @@ class ConditionEncoder(nn.Module):
         self.roi_proj = nn.Linear(roi_dim, d_model)
         self.ctc_proj = nn.Linear(ctc_dim, d_model)
         self.defn_embed = nn.Embedding(defn_vocab + VOCAB_OFFSET, defn_dim)
-        # 字符级 defn token + 位置嵌入（4 字符分组线性混叠丢字符
-        # ——iPr→iP/Br→B 类组边界读出错误；审计探针 6 证实这是 strict 上限
-        # 的主限制。位置嵌入解重复片段的跨组寻址歧义）
+        # 字符级 defn token + 位置嵌入：字符分组线性混叠会丢字符
+        # （iPr→iP/Br→B 类组边界读出错误）；位置嵌入解重复片段
+        # 的跨组寻址歧义
         self.defn_proj = nn.Linear(defn_dim, d_model)
         self.defn_pos = nn.Parameter(torch.zeros(MAX_DEFN, d_model))
         self.norm = nn.LayerNorm(d_model)
@@ -183,7 +183,7 @@ class MaskedCoreDFM(nn.Module):
         """masked-core 训练步。targets (B,N,K,L)：真实字符 id（≥3）或
         PAD(1)。线性掩码率：t~U(0,1] 每 (B,N,K)，字符位以概率 t 掩码。
         §3.6.c 完备性：无 mask 位但有真实字符的样本强制掩其首个字符位；
-        全样本权重和 ≤ 0 → RuntimeError（零损失=零梯度=静默死亡）。"""
+        全样本权重和 ≤ 0 → RuntimeError（零损失 = 零梯度）。"""
         b, n, k, l = targets.shape
         dev = targets.device
         # 可掩码位 = 一切真实 token（字符 + PAD）：PAD 也必须是预测目标，
@@ -203,11 +203,9 @@ class MaskedCoreDFM(nn.Module):
             mask = torch.where(
                 no_mask.reshape(b, n, 1, 1), new_mask.reshape(b, n, k, l),
                 mask)
-        # t=1 课程：以概率 0.15 整槽完全掩码（解码起点分布，欠拟合会导致
-        # 全 PAD 先验淹没内容预测——实测教训）
-        # 审计高-1：weights 必须在 full_mask 并集之后计算——旧序下全槽
-        # 新增掩码位 77% 样本输入 MASK 但 CE 权重为 0（课程成死代码，
-        # single-shot 解码起点从未被直接监督）
+        # t=1 课程：以概率 0.15 整槽完全掩码（对齐 single-shot 解码
+        # 起点分布）
+        # weights 在 full_mask 并集之后计算：新增掩码位同样是监督目标
         full = torch.rand(b, n, k, generator=rng, device=dev) < 0.15
         full_mask = is_char & full.unsqueeze(-1)
         mask = mask | full_mask
@@ -231,10 +229,10 @@ class MaskedCoreDFM(nn.Module):
     @torch.no_grad()
     def decode(self, cond_tokens: torch.Tensor,
                steps: int = 1, key_padding: torch.Tensor | None = None):
-        """全掩码单发解码。实证对照（训练集 107 符号，2026-11-20）：
-        single-shot 83.2% > 8 步 remask 76.6% > 16 步 61.7% > 24 步
-        57.0%——模型在 t=1 全掩码条件最强（对应 15% 全槽掩码课程），
-        迭代 remask 调度实际劣化预测。slot 头过滤空槽（压 PAD 先验）。"""
+        """全掩码单发解码。训练集 107 符号对照：single-shot 83.2% >
+        8 步 remask 76.6% > 16 步 61.7% > 24 步 57.0%——模型在 t=1
+        全掩码条件最强（对应 15% 全槽掩码课程），迭代 remask 调度
+        劣化预测。slot 头过滤空槽（压 PAD 先验）。"""
         b, n = cond_tokens.shape[:2]
         dev = cond_tokens.device
         tokens = torch.full((b, n, MAX_SLOTS, MAX_LEN), MASK_ID,

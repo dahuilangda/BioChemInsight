@@ -28,7 +28,7 @@ Attachment geometry reads no new heads: the R-node's single neighbor comes
 from joint_bonds (fail-closed on degree != 1, mirroring expand_visible) and
 the neck features reuse BondTube.tube_features.
 
-Migration semantics (ML_REVIEW finding): migrate_from_densehead verifies
+Migration semantics: migrate_from_densehead verifies
 COPY semantics (loaded tensors byte-equal to the source) and the exact
 new-head whitelist. SOURCE integrity (payload_sha256 of the winner
 checkpoint) is the caller's duty — in the production pipeline that is
@@ -71,7 +71,7 @@ def install_markush_heads(head) -> None:
     c = head.config.channels
     if hasattr(head, 'glyph_box'):
         raise ValueError('glyph_box already exists')
-    # 4 channels (REVIEW 澄清：监督约定为 ch0=half_w, ch1=half_h，
+    # 4 channels（监督约定为 ch0=half_w, ch1=half_h，
     # ch2/ch3 目前无监督——消费方不得按 left/right/top/bottom 读)；
     # positive branch of a softplus read (boxes are sizes, not offsets)
     head.glyph_box = nn.Conv2d(c, 4, 1)
@@ -141,7 +141,7 @@ def glyph_ctc_loss(logits: torch.Tensor, targets: list[list[int]]) -> torch.Tens
             assert all(t_ >= 1 for t_ in target), \
                 f'CTC target contains blank index 0: {target}'
             # (T,C) → (T,1,C): time axis first — NO transpose that would
-            # feed class-order logits to ctc_loss (REVIEW high-severity bug)
+            # feed class-order logits to ctc_loss
             log_probs = F.log_softmax(logits[bi, ni], dim=-1).unsqueeze(1)
             target_t = torch.tensor(target, dtype=torch.long,
                                     device=logits.device)
@@ -177,8 +177,7 @@ def migrate_from_densehead(markush_head: MarkushHead,
     Verifies COPY semantics (loaded tensors byte-equal to the source) and
     the exact new-head whitelist. SOURCE integrity (payload_sha256 of the
     winner checkpoint) is the caller's duty — in the production pipeline that
-    is enforced by load_checkpoint_strict when the artifact is loaded
-    (ML_REVIEW finding, documented)."""
+    is enforced by load_checkpoint_strict when the artifact is loaded."""
     base = DenseHead(markush_head.config)
     expected_missing = set(markush_head.state_dict()) - set(base.state_dict())
     missing, unexpected = markush_head.load_state_dict(winner_state, strict=False)

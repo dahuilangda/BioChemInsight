@@ -96,7 +96,7 @@ def test_dfm_target_construction():
     roi = torch.randn(1, 1, 96)
     ctc = torch.randn(1, 1, 64)
     out = model(node, attach, roi, ctc, targets, slot_exists)
-    assert float(out['loss']) > 0
+    assert float(out['loss'].detach()) > 0
     assert out['n_masked'] >= 1
     out['loss'].backward()   # 梯度全通（监督格式真实可训练）
 

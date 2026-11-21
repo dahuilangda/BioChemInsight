@@ -1,13 +1,12 @@
-"""Markush v2 contract regression (M1).
+"""Markush v2 contract regression.
 
 Locks: the fixed 575 denominator, the fail-closed unparsable-gold rule,
 roundtrip invariants over the full denominator, and the adversarial cases
-from CONTRACT_REVIEW.md (numbering rotation acceptance, glyph-swap rejection,
+(numbering rotation acceptance, glyph-swap rejection,
 extra-dummy rejection, benzene/cyclohexane saturation discrimination)."""
 import sys
 from pathlib import Path
 
-import pytest
 from rdkit import RDLogger
 
 sys_path = str(Path(__file__).resolve().parents[1])

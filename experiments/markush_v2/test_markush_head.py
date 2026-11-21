@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, '/data/BioChemInsight')
 sys.path.insert(0, '/data/BioChemInsight/training/molsight_runtime')
 
-from markush_head import (MarkushHead, GlyphCTC, glyph_ctc_loss,  # noqa: E402
+from markush_head import (MarkushHead, glyph_ctc_loss,  # noqa: E402
                           install_markush_heads, migrate_from_densehead)
 from training.molsight_dense.model import DenseConfig, DenseHead  # noqa: E402
 
@@ -100,7 +100,7 @@ def test_ctc_forward_shape_and_gradient_flow():
 
 
 def test_ctc_time_axis_maps_to_width():
-    """ML_REVIEW empirical check: an impulse at spatial x must activate the
+    """An impulse at spatial x must activate the
     corresponding time step (time axis = ROI width, left→right)."""
     mh = MarkushHead(CFG)
     mh.eval()
