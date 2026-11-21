@@ -47,6 +47,8 @@ services:
       VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
       PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-agent}"
       PERCEPTION_REQUEST_DIR: /app/output/.perception
+      STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE:-18}"
+      STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
       VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
       DOCUMENT_AUTO_DETECT_CACHE_DIR: "${DOCUMENT_AUTO_DETECT_CACHE_DIR:-/app/output/.page-detection}"
       OMP_NUM_THREADS: "4"
@@ -199,12 +201,15 @@ services:
       VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
       PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-agent}"
       PERCEPTION_REQUEST_DIR: /app/output/.perception
+      STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE:-18}"
+      STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
       VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
       OCR_SERVICE_URL: http://172.200.0.1:8010
       NO_PROXY: localhost,127.0.0.1
       no_proxy: localhost,127.0.0.1
     volumes:
       - ./output/.vision-slots:/app/output/.vision-slots
+      - ./output/.perception:/app/output/.perception
       - ${MOLSIGHT_MODEL_DIR:-./models/molsight}:/models/molsight:ro
       - ./training:/app/training:ro
       # HF cache for offline encoder/transformer loads

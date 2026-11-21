@@ -39,6 +39,45 @@ class PoseProblem:
     ) -> None:
         self.mol, self.frames, self.order = mol, frames, order
         self.crosslinks = [tuple(pair) for pair in (crosslinks or [])]
+        # C=C crosslinks carry E/Z geometry: each becomes two signed-height
+        # half planes (the stereo reference atoms above/below the double
+        # bond line) consumed as SLSQP inequalities alongside the contacts.
+        self.stereo_links: list[tuple[int, int, int, int, bool]] = []
+        stereo_rows: list[tuple[int, int, int]] = []
+        stereo_sides: list[float] = []
+        for a, b in self.crosslinks:
+            bond = self.mol.GetBondBetweenAtoms(a, b)
+            if bond is None or bond.GetBondType() != Chem.BondType.DOUBLE:
+                continue
+            refs = list(bond.GetStereoAtoms())
+            stereo = bond.GetStereo()
+            if len(refs) != 2 or stereo in (
+                Chem.BondStereo.STEREONONE,
+                Chem.BondStereo.STEREOANY,
+            ):
+                continue
+            r1, r2 = int(refs[0]), int(refs[1])
+            # StereoAtoms is [begin-side reference, end-side reference];
+            # normalise the endpoints so (a, b) matches (begin, end).
+            if bond.GetBeginAtomIdx() != a:
+                a, b = b, a
+            # E/trans reference atoms sit on opposite sides of the bond
+            # line; Z/cis reference atoms share one side.
+            same_side = stereo in (
+                Chem.BondStereo.STEREOZ,
+                Chem.BondStereo.STEREOCIS,
+            )
+            self.stereo_links.append((a, b, r1, r2, same_side))
+            stereo_rows.extend([(a, b, r1), (a, b, r2)])
+            stereo_sides.extend([1.0, 1.0 if same_side else -1.0])
+        if stereo_rows:
+            from .topology import HalfPlanes
+
+            self.stereo_planes = HalfPlanes(
+                np.array(stereo_rows, dtype=int), np.array(stereo_sides)
+            )
+        else:
+            self.stereo_planes = None
         self.segment_clearance = segment_clearance
         self.ring = ring
         self.k, self.n = len(frames), mol.GetNumAtoms()
@@ -245,6 +284,37 @@ class PoseProblem:
         _, jac = self.interface_cosines(x, jacobian=True)
         return np.vstack((jac, -jac))
 
+    def stereo_slack(self, x: FloatArray) -> FloatArray:
+        """Signed-height slack of every double-crosslink reference atom.
+
+        Positive slack means the drawn geometry reproduces the bond's E/Z
+        stereo descriptor; empty when no C=C crosslink carries stereo."""
+        if self.stereo_planes is None:
+            return np.zeros(0)
+        from .topology import half_plane_constraints
+
+        return half_plane_constraints(self, x, self.stereo_planes)
+
+    def stereo_slack_jac(self, x: FloatArray) -> FloatArray:
+        if self.stereo_planes is None:
+            return np.zeros((0, 3 * self.k))
+        from .topology import half_plane_constraints
+
+        return half_plane_constraints(self, x, self.stereo_planes, jacobian=True)
+
+    def stereo_constraints(self):
+        """SLSQP inequality dicts keeping every C=C crosslink on its
+        specified side of the double bond."""
+        if self.stereo_planes is None:
+            return []
+        return [
+            {
+                "type": "ineq",
+                "fun": self.stereo_slack,
+                "jac": self.stereo_slack_jac,
+            }
+        ]
+
     def separation_constraints(self, x, aa_ids, ab_ids, jacobian=False):
         xy, rot = self.coordinates(x)
         a, b = self.ai[aa_ids], self.aj[aa_ids]
@@ -308,6 +378,7 @@ class PoseProblem:
                     "fun": lambda z, aa=aa, ab=ab: self.separation_constraints(z, aa, ab),
                     "jac": lambda z, aa=aa, ab=ab: self.separation_constraints(z, aa, ab, True),
                 },
+                *self.stereo_constraints(),
             ]
 
             def penalized(z, aa=aa, ab=ab):
@@ -341,7 +412,12 @@ class PoseProblem:
                 "rounds": round_id + 1,
                 "active_contacts": len(aa) + len(ab),
             }
-            if np.max(np.abs(self.closure(fit.x))) > 1e-7 or self.angle_slack(fit.x).min() < -1e-6:
+            stereo_bad = self.stereo_slack(fit.x).size and self.stereo_slack(fit.x).min() < -1e-6
+            if (
+                np.max(np.abs(self.closure(fit.x))) > 1e-7
+                or self.angle_slack(fit.x).min() < -1e-6
+                or stereo_bad
+            ):
                 report["error"] = "infeasible_contact_projection"
                 break
             x = fit.x
@@ -393,10 +469,16 @@ class PoseProblem:
                 constraints=[
                     {"type": "eq", "fun": self.closure, "jac": self.closure_jac},
                     {"type": "ineq", "fun": self.angle_slack, "jac": self.angle_slack_jac},
+                    *self.stereo_constraints(),
                 ],
                 options={"maxiter": 250, "ftol": 1e-9},
             )
-            if np.max(np.abs(self.closure(fit.x))) > 1e-7 or self.angle_slack(fit.x).min() < -1e-6:
+            stereo_bad = self.stereo_slack(fit.x).size and self.stereo_slack(fit.x).min() < -1e-6
+            if (
+                np.max(np.abs(self.closure(fit.x))) > 1e-7
+                or self.angle_slack(fit.x).min() < -1e-6
+                or stereo_bad
+            ):
                 report["error"] = "repair_projection_infeasible"
                 break
             fit_rank = self.defect_rank(fit.x)[0]
@@ -698,6 +780,7 @@ class PoseProblem:
             constraints.append(
                 {"type": "ineq", "fun": self.angle_slack, "jac": self.angle_slack_jac}
             )
+        constraints.extend(self.stereo_constraints())
         radius = max(10.0, sum(f.span + 1 for f in self.frames))
         bounds = [(-radius, radius), (-radius, radius), (None, None)] * self.k
         slsqp_maxiter = maxiter
@@ -794,12 +877,18 @@ class PoseProblem:
         violations = slack < -1e-5
         for a, b, c in self.angles[violations[: len(self.angles)] | violations[len(self.angles) :]]:
             implicated.update((self.owner[a], self.owner[b], self.owner[c]))
+        stereo_slack = self.stereo_slack(x)
+        stereo_bad = stereo_slack < -1e-6
+        if stereo_bad.any():
+            for row in self.stereo_planes.atoms[np.flatnonzero(stereo_bad)]:
+                implicated.update(self.owner[row])
         rank = (
             int(hits.sum()) + len(intrusions),
             int(violations.sum()),
             int(violations_sep.sum()),
             float(deficit @ deficit),
             float(self.objective(x)[0]),
+            int(stereo_bad.sum()),
         )
         return rank, sorted(implicated), frozenset(influence)
 
@@ -1488,7 +1577,9 @@ def residue_pose_layout(
     if entry_rank[:3] != (0, 0, 0) and not contacts_only and before(rung(0.58)):
         x, discrete = phase("discrete_refine", problem.discrete_refine, x, deadline=rung(0.75))
         report.update(discrete)
-        if problem.defect_rank(x)[0][0] > 0 and before(rung(0.76)):
+        stereo_slack = problem.stereo_slack(x)
+        stereo_defect = bool(stereo_slack.size) and stereo_slack.min() < -1e-6
+        if (problem.defect_rank(x)[0][0] > 0 or stereo_defect) and before(rung(0.76)):
             # Bonds can survive every atom-level term while crossed; the
             # half-plane stage decides sides explicitly and enforces them
             # as constrained inequalities.
@@ -1519,6 +1610,20 @@ def residue_pose_layout(
         report["contact_polish"] = contact_rep
     else:
         report.update({"reflection_trials": 0, "whole_residue_reflections": []})
+    stereo_slack = problem.stereo_slack(x)
+    if bool(stereo_slack.size) and stereo_slack.min() < -1e-6 and before(rung(0.84)):
+        # An E/Z mismatch on a C=C crosslink is a side-assignment defect:
+        # the same constrained half-plane machinery decides the sides.
+        from .topology import repair_crossings
+
+        x, stereo_rep = phase(
+            "stereo_repair", repair_crossings, problem, x, deadline=rung(0.84)
+        )
+        report["stereo_repair"] = {
+            "converged": stereo_rep.get("converged"),
+            "accepted": stereo_rep.get("accepted"),
+            "error": stereo_rep.get("error"),
+        }
     if before(rung(0.88)):
         x, report["internal_conformer_refine"] = phase(
             "internal_conformer_refine", problem.conformer_refine, x, rounds=6, deadline=rung(0.88)
@@ -1655,6 +1760,8 @@ def _finalize_layout(work, problem, x, report, seed, graph=None):
             / max(1e-9, np.linalg.norm(contour, axis=1).mean())
         )
     stereo_ok = stereo_roundtrip_ok(work)
+    stereo_planes_slack = problem.stereo_slack(x)
+    stereo_planes_ok = not stereo_planes_slack.size or stereo_planes_slack.min() >= -1e-6
     flexible_checks = {}
     if any(
         report.get(name, {}).get("accepted") or report.get(name, {}).get("adopted")
@@ -1675,6 +1782,7 @@ def _finalize_layout(work, problem, x, report, seed, graph=None):
         and metrics["bond_crossings"] == 0
         and metrics["n_ring_intrusions"] == 0
         and stereo_ok
+        and stereo_planes_ok
         and flexible_checks.get("min_all_angle_slack", 0.0) >= -1e-6
         and flexible_checks.get("max_rigid_ring_error", 0.0) < 1e-7
     )
@@ -1688,6 +1796,7 @@ def _finalize_layout(work, problem, x, report, seed, graph=None):
             "crosslinks": [list(pair) for pair in problem.crosslinks],
             "backbone_templates": [frame.backbone_template for frame in frames],
             "stereo_roundtrip": stereo_ok,
+            "stereo_planes_ok": bool(stereo_planes_ok),
             "metrics": metrics,
             "constraints": {
                 "max_link_error": link_error,

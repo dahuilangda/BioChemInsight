@@ -8,7 +8,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 
-def amide_cycle(molecule: Chem.Mol, *, search_limit: int = 10000) -> list[int] | None:
+def amide_cycle(molecule: Chem.Mol, *, search_limit: int = 200000) -> list[int] | None:
     carbonyls = {
         atom.GetIdx()
         for atom in molecule.GetAtoms()
