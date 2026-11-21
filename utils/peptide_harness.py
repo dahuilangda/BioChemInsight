@@ -728,11 +728,26 @@ class PeptideResolutionHarness:
             pools[code] = cands
         record["unknown"] = unknown
 
-        # head-cap classification is chemistry, not spelling, and it runs
-        # BEFORE the evidence rungs: the head token is an N-cap when none
-        # of its readings satisfies the residue contract (a pinned acyl
-        # entry from a previously verified row must re-classify as a cap,
-        # so "pool is empty" is the wrong test)
+        # evidence rungs run BEFORE head-cap classification: the head
+        # token is judged on its FULL pool — this document's own struct
+        # and name readings change what the head is (a residue vs a cap).
+        # Classifying on an L0/L1-only pool demoted dictionary-fed heads.
+        if unknown:
+            record["gaps"].append({"reason": "tokens without an L0/L1 "
+                                   "reading", "tokens": unknown})
+        self._run_evidence_rungs(record, flags_list, pools, row)
+        unknown = [code for code, _ in flags_list if not pools.get(code)]
+        record["unknown"] = unknown
+        # cap reclassification rewrites flags_list and pools; the stereo
+        # merge compares against the pre-cap tokenization
+        pre_cap_flags = list(flags_list)
+        pre_cap_pools = dict(pools)
+
+        # head-cap classification is chemistry, not spelling: the head
+        # token is an N-cap when none of its readings satisfies the
+        # residue contract (a pinned acyl entry from a previously verified
+        # row must re-classify as a cap, so "pool is empty" is the wrong
+        # test)
         cap_codes: list[str] = []
         if flags_list:
             head = flags_list[0][0]
@@ -794,15 +809,17 @@ class PeptideResolutionHarness:
         cap_set = set(cap_codes)
         flags_list = [(c, f) for c, f in flags_list if c not in cap_set]
 
-        if unknown:
-            record["gaps"].append({"reason": "tokens without an L0/L1 "
-                                   "reading", "tokens": unknown})
-            self._run_evidence_rungs(record, flags_list, pools, row)
-            unknown = [code for code, _ in flags_list if not pools.get(code)]
-            record["unknown"] = unknown
-
         if any(not pools.get(c, []) for c in [c for c, _ in flags_list]
                + cap_codes):
+            merged = self._stereo_merge_tokenization(record, flags_list,
+                                                     pools)
+            if merged is not None:
+                flags_list, pools, merged_code = merged
+                cap_codes = [c for c in cap_codes if c not in
+                             (merged_code, merged_code.split("-", 1)[-1])]
+                record["gaps"].append({
+                    "reason": f"'{merged_code}' tokenized as one composite "
+                              "residue per this document's codebook"})
             record["gaps"].append({
                 "reason": "unresolved tokens after all evidence rungs",
                 "tokens": [c for c, _ in flags_list
@@ -848,6 +865,31 @@ class PeptideResolutionHarness:
                         "reason": f"head token '{head}' reclassified as "
                                   "N-cap after its residue reading failed "
                                   "arbitration"})
+        # 立体描述符合并重试：'D-X'/'L-X' 的 dash 是构型前缀而非残基分隔
+        # （D-丙氨酸 vs Asp-X 的两种切法质量不同，仲裁裁决）。主切法失败且
+        # 文档词典带有合并码读数时，以合并 token 重试；无读数则如实保留
+        # 主切法结果。
+        if not verdict.get("ok"):
+            merged = self._stereo_merge_tokenization(record, pre_cap_flags,
+                                                     pre_cap_pools)
+            if merged is not None:
+                merged_flags, merged_pools, merged_code = merged
+                retry_cap_codes = [c for c in cap_codes
+                                   if c not in (merged_code,
+                                                merged_code.split("-", 1)[-1],
+                                                pre_cap_flags[-1][0]
+                                                if pre_cap_flags else "")]
+                retry = self._assemble_with_candidates(
+                    merged_flags, retry_cap_codes, merged_pools,
+                    row.declared_mass, terminal, linear_chain,
+                    ion_mz=row.ion_mz, ion_charge=row.ion_charge)
+                if retry.get("ok"):
+                    retry["stereo_merge"] = merged_code
+                    record["gaps"].append({
+                        "reason": f"'{merged_code}' resolved as one "
+                                  "composite residue per mass arbitration"})
+                    verdict = retry
+
         record.update({k: verdict.get(k) for k in
                        ("ok", "smiles", "delta", "mass_convention",
                         "diagnostics", "failure_detail")})
@@ -1007,7 +1049,7 @@ class PeptideResolutionHarness:
                 record["gaps"].append({
                     "reason": f"token '{code}' carries candidate readings "
                               f"only (sources: {sorted({c.source for c in cands})}); "
-                              "awaiting declared-mass arbitration"})
+                              "awaiting mass arbitration"})
 
     def ingest_structure_smiles(self, pairs: list[tuple[str, str]],
                                 source: str = "vision") -> int:
@@ -1048,6 +1090,46 @@ class PeptideResolutionHarness:
                         slot_readings.append(reading)
                         count += 1
         return count
+
+    def _stereo_merge_tokenization(self, record, flags_list, pools):
+        """Alternative tokenization: a standalone D/L token plus its
+        successor merges into one composite residue ('D-MeQ' = the D
+        form of MeQ, not Asp + MeQ) when this document defines a
+        reading for the composite. Returns (flags, pools, merged_code)
+        or None; the caller's mass arbitration decides between the two
+        tokenizations."""
+        for index in range(len(flags_list) - 1):
+            code, _flags = flags_list[index]
+            if code not in ("D", "L"):
+                continue
+            next_code = flags_list[index + 1][0]
+            merged = f"{code}-{next_code}"
+            pool: list[Candidate] = []
+            for key in (merged.casefold(),
+                        re.sub(r"[\s_\-]+", "", merged).casefold()):
+                slot = self.memory.get("struct:" + key, {})
+                for reading in slot.get("readings", []):
+                    cand = Candidate(reading["smiles"], reading["source"], {})
+                    if _contract_fragment(cand):
+                        pool.append(Candidate(reading["smiles"],
+                                              reading["source"], {},
+                                              role="residue"))
+            for cand in _name_candidates(merged, self._document_names(merged)):
+                if _contract_fragment(cand):
+                    pool.append(cand)
+            if not pool:
+                continue
+            dedup = {}
+            for cand in pool:
+                dedup.setdefault(cand.fragment_smiles, cand)
+            merged_pools = dict(pools)
+            merged_pools[merged] = list(dedup.values())
+            merged_flags = (flags_list[:index]
+                            + [(merged, flags_list[index + 1][1])]
+                            + flags_list[index + 2:])
+            if all(merged_pools.get(c) for c, _ in merged_flags):
+                return merged_flags, merged_pools, merged
+        return None
 
     def _document_names(self, code: str) -> list[str]:
         """The document's own name readings for this code (abbreviation
