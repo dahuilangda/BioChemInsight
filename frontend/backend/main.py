@@ -2650,7 +2650,6 @@ async def launch_full_pipeline_task(
             )
         except PerceptionPromptNeeded as exc:
             from utils.perception_provider import pending_requests
-            from utils.perception_provider import PerceptionPromptNeeded
             pending = pending_requests()
             task_manager.update(
                 task_id,
@@ -2660,8 +2659,8 @@ async def launch_full_pipeline_task(
                          f"{len(pending)} request(s) pending"),
                 error=str(exc)[:500],
                 params={"perception_pending": len(pending),
-                        "perception_request_dir": os.path.dirname(
-                            str(getattr(exc, "request_dir", "")))},
+                        "perception_request_dir": str(
+                            getattr(exc, "request_dir", ""))},
             )
             return
 
