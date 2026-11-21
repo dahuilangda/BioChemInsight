@@ -145,9 +145,26 @@ class OcrCore:
         if not results:
             raise RuntimeError(f"no pages in range [{page_start}, {page_end}] of {pdf_path.name}")
         page_markdowns = [result.markdown["markdown_texts"] for result in results]
+        page_images = [self._encode_markdown_images(result) for result in results]
         processed_pages = list(range(offset, offset + len(results)))
         raw_predictions = self._raw_predictions(results) if return_raw else []
-        return page_markdowns, raw_predictions, processed_pages
+        return page_markdowns, raw_predictions, processed_pages, page_images
+
+    @staticmethod
+    def _encode_markdown_images(result: Any) -> Dict[str, str]:
+        """Base64-encode the chart crops paddle embedded as <img> refs, so
+        figure-only assay pages can be read downstream."""
+        import base64
+        import cv2
+
+        images = (result.markdown or {}).get("markdown_images") or {}
+        encoded: Dict[str, str] = {}
+        for name, image in images.items():
+            ok, buffer = cv2.imencode(".jpg", image)
+            if not ok:
+                raise RuntimeError(f"failed to encode markdown image {name}")
+            encoded[name] = base64.b64encode(buffer.tobytes()).decode("ascii")
+        return encoded
 
     def process_image(
         self,
