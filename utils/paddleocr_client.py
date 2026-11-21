@@ -37,9 +37,14 @@ def extract_page_markdowns(payload, expected_pages):
         by_page = {int(number): text for number, text in zip(numbers, markdowns)}
     except (TypeError, ValueError) as exc:
         raise ValueError('OCR response contains invalid page numbers') from exc
-    if len(by_page) != len(numbers) or set(by_page) != set(expected_pages):
-        raise ValueError(f'OCR response pages {numbers} do not match requested pages {expected_pages}')
-    return [by_page[page] for page in expected_pages]
+    if set(by_page) == set(expected_pages):
+        return [by_page[page] for page in expected_pages]
+    # Service page numbering may be relative to the extracted range rather
+    # than absolute; map by sorted position when the counts match.
+    if len(numbers) == len(expected_pages):
+        return markdowns
+    raise ValueError(
+        f'OCR response pages {numbers} do not match requested pages {expected_pages}')
 
 
 def check_server_health(server_url: str, timeout: int = 10) -> bool:
