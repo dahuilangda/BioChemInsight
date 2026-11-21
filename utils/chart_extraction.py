@@ -153,7 +153,9 @@ def extract_charts_for_assays(
     numeric_pages = sorted(
         (int(value) for value in page_contents if str(value).isdecimal()))
     for page in numeric_pages:
-        for ref in chart_image_refs(page_contents[str(page)] or page_contents[page]):
+        text = page_contents.get(str(page))
+        text = page_contents.get(page) if text is None else text
+        for ref in chart_image_refs(text or ""):
             if ref in seen:
                 continue
             seen.add(ref)

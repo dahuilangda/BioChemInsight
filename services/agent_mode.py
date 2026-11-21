@@ -65,7 +65,8 @@ def _sweep() -> None:
 
 
 def create_session(pdf_path: str, output_dir: str,
-                   overwrite: bool = False) -> dict[str, Any]:
+                   overwrite: bool = False,
+                   style: str | None = None) -> dict[str, Any]:
     existing = os.path.join(output_dir, "session.json")
     if os.path.isfile(existing) and not overwrite:
         try:
@@ -80,6 +81,11 @@ def create_session(pdf_path: str, output_dir: str,
             return {"error": "output_dir holds session "
                     f"{prior['session_id']} with recorded data; pass "
                     "overwrite=true only when discarding it is intended"}
+    if style is not None:
+        from skills.peptide_assembly import STYLE_OPTIONS
+        if style not in STYLE_OPTIONS:
+            return {"error": f"unknown assembly style: {style}; valid: "
+                    + ", ".join(sorted(STYLE_OPTIONS))}
     session_id = uuid.uuid4().hex
     os.makedirs(output_dir, exist_ok=True)
     with _REGISTRY_LOCK:
@@ -91,6 +97,7 @@ def create_session(pdf_path: str, output_dir: str,
             "measurement_observations": [],
             "notation_rows": [],
             "monomer_dictionary": {},
+            "style": style,
             "status": "created",
             "_created": time.time(),
         }
@@ -118,6 +125,9 @@ def get_session(session_id: str,
             stored.pop("session_id", None)
             stored.setdefault("_created", time.time())
             stored.setdefault("monomer_dictionary", {})
+            stored["structure_decisions"] = {
+                int(key) if str(key).isdecimal() else key: decision
+                for key, decision in stored.get("structure_decisions", {}).items()}
             with _REGISTRY_LOCK:
                 _sessions[session_id] = stored
                 _session_locks.setdefault(session_id, threading.Lock())
@@ -333,8 +343,18 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
 
     # Codes are document-local: this document's definitions are the
     # codebook, its verified readings stay with it. Nothing leaks to or
-    # from other documents.
-    harness = PeptideResolutionHarness("AGENT_MODE", pin_lexicon=False)
+    # from other documents. The assembly style comes from the document's
+    # own declared chemistry (notation conventions, cap chemistry).
+    style = session.get("style")
+    style_opts = None
+    if style:
+        from skills.peptide_assembly import STYLE_OPTIONS
+        if style not in STYLE_OPTIONS:
+            return {"error": f"unknown assembly style: {style}; valid: "
+                    + ", ".join(sorted(STYLE_OPTIONS))}
+        style_opts = dict(STYLE_OPTIONS[style])
+    harness = PeptideResolutionHarness("AGENT_MODE", style_opts=style_opts,
+                                       pin_lexicon=False)
     dictionary = session.get("monomer_dictionary") or {}
     if dictionary:
         harness.ingest_structure_smiles(sorted(dictionary.items()),
@@ -401,7 +421,8 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     coverage["sequences_by_authority"] = {
         "declared_mass_arbitration": conventions.get("mono", 0)
                                     + conventions.get("avg", 0),
-        "ion_arbitration": conventions.get("ion-mono", 0),
+        "ion_arbitration": conventions.get("ion-mono", 0)
+                           + conventions.get("ion-avg", 0),
         "printed_smiles_match": smiles_match,
         "dual_source_agreement": len(sequence_verification["dual_source_accepted"]),
         "quarantined": len(sequence_verification["single_source"]),
@@ -511,6 +532,22 @@ def _normalize_value(value) -> str:
     return text.lstrip("~≈")
 
 
+def _values_agree(values: set) -> bool:
+    """Numeric-looking readings compare within measurement precision;
+    everything else compares as text."""
+    if len(values) <= 1:
+        return True
+    parsed = []
+    for value in values:
+        try:
+            parsed.append(float(value))
+        except ValueError:
+            parsed.append(None)
+    if None not in parsed:
+        return max(parsed) - min(parsed) <= 0.05 + 1e-9
+    return len(values) == 1
+
+
 def _verify_measurements(observations: list) -> dict:
     """Text- and table-grounded readings with high confidence are
     primary evidence — the primary observation itself must carry the
@@ -525,6 +562,7 @@ def _verify_measurements(observations: list) -> dict:
         grouped.setdefault(key, []).append(obs)
     for group in grouped.values():
         values = {_normalize_value(o.get("value")) for o in group}
+        agree = _values_agree(values)
         primary = [
             o for o in group
             if str(o.get("source_kind", "")).strip().casefold()
@@ -533,13 +571,13 @@ def _verify_measurements(observations: list) -> dict:
         ]
         kinds = {str(o.get("source_kind", "")).strip().casefold()
                  for o in group}
-        if primary and len(values) == 1:
+        if primary and agree:
             accepted.extend({**o, "verified_by": "text_source"}
                             for o in group)
-        elif not primary and len(kinds) >= 2 and len(values) == 1:
+        elif not primary and len(kinds) >= 2 and agree:
             accepted.extend({**o, "verified_by": "dual_source_agreement"}
                             for o in group)
-        elif len(values) > 1:
+        elif not agree:
             unverified.extend({**o, "reason": "sources disagree on the value"}
                               for o in group)
         else:
@@ -566,7 +604,8 @@ def _write_report(session: dict, report_path: str) -> None:
         authority = coverage.get("sequences_by_authority") or {}
         if authority:
             f.write("\n## Sequence acceptance\n\n")
-            f.write(f"- mass arbitration: {authority.get('mass_arbitration', 0)}\n")
+            f.write(f"- declared-mass arbitration: {authority.get('declared_mass_arbitration', 0)}\n")
+            f.write(f"- ion arbitration: {authority.get('ion_arbitration', 0)}\n")
             f.write(f"- printed-SMILES match: {authority.get('printed_smiles_match', 0)}\n")
             f.write(f"- dual-source agreement: {authority.get('dual_source_agreement', 0)}\n")
             f.write(f"- quarantined: {authority.get('quarantined', 0)}\n")
