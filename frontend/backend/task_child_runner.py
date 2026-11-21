@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import fcntl
 import json
 import os
 import sys
@@ -10,6 +12,20 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+_PIPELINE_LOCK_PATH = (
+    PROJECT_ROOT / "frontend" / "backend" / "data" / "tasks" / ".full_pipeline.lock"
+)
+
+
+@contextlib.contextmanager
+def _pipeline_slot():
+    """The vision model serves one call at a time; concurrent pipelines
+    starve each other, so full pipelines hold this slot one at a time."""
+    _PIPELINE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(_PIPELINE_LOCK_PATH, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def _load_job(path: str) -> dict:
@@ -52,7 +68,11 @@ async def _run_job(job: dict) -> None:
     elif task_name == "sar_recovery":
         await main.launch_sar_recovery_task(task_id, *args, **kwargs)
     elif task_name == "full_pipeline":
-        await main.launch_full_pipeline_task(task_id, *args, **kwargs)
+        if task_record is not None:
+            main.task_manager.update(
+                task_id, message="Waiting for a free pipeline slot")
+        with _pipeline_slot():
+            await main.launch_full_pipeline_task(task_id, *args, **kwargs)
     else:
         main.task_manager.update(
             task_id,
