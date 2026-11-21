@@ -83,35 +83,39 @@ def create_session(pdf_path: str, output_dir: str) -> dict[str, Any]:
     return {"session_id": session_id}
 
 
-def get_session(session_id: str) -> dict[str, Any] | None:
+def get_session(session_id: str,
+                output_dir_hint: str | None = None) -> dict[str, Any] | None:
+    """Registry first; then the caller-supplied output_dir; then the
+    process-local index. A restarted service reattaches a session as
+    long as anyone can point at where it was created."""
     with _REGISTRY_LOCK:
         session = _sessions.get(session_id)
         if session is not None:
             return session
-    for candidate in _recent_session_files():
+    for candidate in _session_files(session_id, output_dir_hint):
         try:
             with open(candidate, "r", encoding="utf-8") as handle:
                 stored = json.load(handle)
         except (OSError, ValueError):
             continue
         if stored.get("session_id") == session_id:
-            sid = stored.pop("session_id")
+            stored.pop("session_id", None)
             stored.setdefault("_created", time.time())
             with _REGISTRY_LOCK:
-                _sessions[sid] = stored
-                _session_locks.setdefault(sid, threading.Lock())
-            return _sessions[sid]
+                _sessions[session_id] = stored
+                _session_locks.setdefault(session_id, threading.Lock())
+            return _sessions[session_id]
     return None
 
 
-def _recent_session_files() -> list[str]:
+def _session_files(session_id: str, output_dir_hint: str | None) -> list[str]:
+    candidates = []
+    if output_dir_hint:
+        candidates.append(_session_path(output_dir_hint, session_id))
     roots = {s["output_dir"] for s in _sessions.values()}
-    files = []
     for root in roots:
-        path = os.path.join(root, "session.json")
-        if os.path.isfile(path):
-            files.append(path)
-    return files
+        candidates.append(_session_path(root, session_id))
+    return candidates
 
 
 def _session_lock(session_id: str) -> threading.Lock:
@@ -119,8 +123,8 @@ def _session_lock(session_id: str) -> threading.Lock:
         return _session_locks.setdefault(session_id, threading.Lock())
 
 
-def _mutation(session_id: str, mutate) -> dict:
-    session = get_session(session_id)
+def _mutation(session_id: str, mutate, output_dir_hint: str | None = None) -> dict:
+    session = get_session(session_id, output_dir_hint)
     if session is None:
         return {"error": "unknown session"}
     lock = _session_lock(session_id)
@@ -142,21 +146,23 @@ def record_structure_decisions(session_id: str,
         return {"structure_pages": session["structure_pages"],
                 "count": len(session["structure_pages"])}
 
-    return _mutation(session_id, mutate)
+    return _mutation(session_id, mutate, output_dir_hint)
 
 
 def record_measurements(session_id: str,
-                        observations: list[dict[str, Any]]) -> dict:
+                        observations: list[dict[str, Any]],
+                        output_dir_hint: str | None = None) -> dict:
     def mutate(session: dict[str, Any]) -> dict:
         session["measurement_observations"].extend(observations)
         session["status"] = "measurements_recorded"
         return {"total": len(session["measurement_observations"])}
 
-    return _mutation(session_id, mutate)
+    return _mutation(session_id, mutate, output_dir_hint)
 
 
 def record_notation_rows(session_id: str,
-                         rows: list[dict[str, Any]]) -> dict:
+                         rows: list[dict[str, Any]],
+                         output_dir_hint: str | None = None) -> dict:
     def mutate(session: dict[str, Any]) -> dict:
         for r in rows:
             if r.get("mw") is not None and not isinstance(r["mw"], (int, float)):
@@ -166,19 +172,21 @@ def record_notation_rows(session_id: str,
         session["status"] = "notation_rows_recorded"
         return {"total": len(session["notation_rows"])}
 
-    return _mutation(session_id, mutate)
+    return _mutation(session_id, mutate, output_dir_hint)
 
 
-def run_chemistry(session_id: str) -> dict[str, Any]:
+def run_chemistry(session_id: str,
+                  output_dir_hint: str | None = None) -> dict[str, Any]:
     """Deterministic chemistry with acceptance routed by data type.
 
     Sequence rows carrying a declared mass face mass arbitration, the
     same authority as standalone. Massless rows (binding-type patents
     print no masses) are accepted on dual-source agreement: the same
     notation with the same seq_id transcribed from distinct pages.
+    Observed ESI m/z with charge state arbitrates as an ion authority.
     Chart-only readings never count as a second source. Everything else
     keeps its named gap."""
-    session = get_session(session_id)
+    session = get_session(session_id, output_dir_hint)
     if session is None:
         return {"error": "unknown session"}
     lock = _session_lock(session_id)
@@ -417,8 +425,9 @@ def _write_report(session: dict, report_path: str) -> None:
                 f.write(f"- ({count}x) {reason}\n")
 
 
-def get_result(session_id: str) -> dict[str, Any]:
-    session = get_session(session_id)
+def get_result(session_id: str,
+               output_dir_hint: str | None = None) -> dict[str, Any]:
+    session = get_session(session_id, output_dir_hint)
     if session is None:
         return {"error": "unknown session"}
     return {"session_id": session_id, "status": session["status"],
