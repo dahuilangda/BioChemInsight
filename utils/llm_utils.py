@@ -45,6 +45,7 @@ except ImportError:
 
 from utils.skill_prompt_loader import load_merged_skill_json, render_skill_reference
 from utils.compound_id_utils import canonicalize_alias_token, parse_compound_id_parts
+from utils import perception_provider
 from utils.model_harness import (
     ModelCapacityError,
     ModelContractError,
@@ -2732,6 +2733,14 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
         if preserve_response:
             return _call_visual_model_inner(image_file, prompt, preserve_response=True)
         return _call_visual_model_inner(image_file, prompt)
+
+    if perception_provider.provider() == 'agent' and image_file:
+        from utils.perception_provider import visual_call
+        import json as _json
+        answer_text = visual_call(str(image_file), prompt, 'vision',
+                                  lambda: (_call_visual_model_inner(
+                                      image_file, prompt), '')[1])
+        return sanitize_model_response_text(answer_text)
 
     shared_slots = _shared_vision_provider_slots(VISUAL_MODEL_URL)
     retries = VISION_MODEL_MAX_RETRIES if retries is None else max(1, int(retries))
