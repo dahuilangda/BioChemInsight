@@ -2730,8 +2730,8 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
         if primary:
             from utils.perception_provider import visual_call
             answer_text = visual_call(
-                str(primary), prompt, task_name or 'vision', lambda: "",
-                context=dict(metadata or {}),
+                str(primary), prompt, 'vision', lambda: "",
+                context={},
                 image_paths=[str(p) for p in image_files]
                 if image_files is not None else None,
                 response_schema=response_schema)
