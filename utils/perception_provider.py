@@ -76,17 +76,20 @@ def request_dir() -> str:
 
 def _digest(prompt: str, image_path: str, context: dict | None = None,
             extra_image_paths: list | None = None,
-            response_schema=None) -> str:
-    """Identity = task images + stable context (+ schema for schema-bound
-    calls). Prompt text is excluded: calls like extract_page_entities embed
-    a per-pass ledger digest in the prompt, and the agent's answer about a
-    page does not depend on it. The latest prompt text is stored in the
-    request file."""
+            response_schema=None, task_name: str = "") -> str:
+    """Identity = task semantics + images + stable context (+ schema for
+    schema-bound calls). Prompt text is excluded: calls like
+    extract_page_entities embed a per-pass ledger digest in the prompt,
+    and the agent's answer about a page does not depend on it. The
+    latest prompt text is stored in the request file. task_name is part
+    of the identity: different tasks asking about the same image expect
+    different answer contracts."""
     stable_context = {
         key: value for key, value in (context or {}).items()
         if key not in {"attempt", "context_padding"}
     }
     payload = {
+        "task_name": task_name,
         "image_sha256": _file_sha256(image_path),
         "context": stable_context,
     }
@@ -128,7 +131,7 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     os.makedirs(answers_dir, exist_ok=True)
     extras = [str(p) for p in (image_paths or []) if str(p) != str(image_path)]
     request_id = _digest(prompt, image_path, context, extras,
-                         response_schema)
+                         response_schema, task_name)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
         with open(answer_path, "r", encoding="utf-8") as handle:
