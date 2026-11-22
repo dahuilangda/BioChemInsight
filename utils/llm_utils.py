@@ -3073,13 +3073,6 @@ def run_vision_json_task(
 ):
     if image_files is not None and image_file is not None:
         raise ValueError('Specify image_file or image_files, not both')
-
-    if perception_provider.provider() == 'agent' and (image_file or image_files):
-        sheet = str(image_files[0] if image_files is not None else image_file)
-        answer_text = call_visual_model(sheet, prompt, retries=1)
-        if parser is not None:
-            return parser(answer_text)
-        return answer_text
     paths = image_files if image_files is not None else [image_file]
     if not isinstance(paths, (list, tuple)) or not paths:
         raise ValueError('At least one image is required')
@@ -3088,6 +3081,13 @@ def run_vision_json_task(
             raise ValueError('Image paths must be strings or path objects')
         if not os.path.isfile(path):
             raise FileNotFoundError(f"Image file for {task_name} not found: {path}")
+
+    if perception_provider.provider() == 'agent' and image_file is not None:
+        sheet = str(image_file)
+        answer_text = call_visual_model(sheet, prompt, retries=1)
+        if parser is not None:
+            return parser(answer_text)
+        return answer_text
     if image_files is not None:
         image_files = tuple(paths)
 
