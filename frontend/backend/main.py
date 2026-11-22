@@ -1374,15 +1374,7 @@ async def launch_auto_detect_task(
                 error=str(exc),
             )
         except PerceptionPromptNeeded as exc:
-            from utils.perception_provider import pending_requests
-            pending = pending_requests()
-            task_manager.update(
-                task_id,
-                status="awaiting_perception",
-                message=f"{len(pending)} perception request(s) pending",
-                params={"perception_pending": len(pending),
-                        "perception_request_dir": str(getattr(exc, "request_dir", ""))},
-            )
+            _mark_awaiting_perception(task_id, exc)
             return
         except Exception as exc:
             task_manager.update(
@@ -1513,15 +1505,7 @@ async def launch_structure_task(
                 error=str(exc),
             )
         except PerceptionPromptNeeded as exc:
-            from utils.perception_provider import pending_requests
-            pending = pending_requests()
-            task_manager.update(
-                task_id,
-                status="awaiting_perception",
-                message=f"{len(pending)} perception request(s) pending",
-                params={"perception_pending": len(pending),
-                        "perception_request_dir": str(getattr(exc, "request_dir", ""))},
-            )
+            _mark_awaiting_perception(task_id, exc)
             return
         except Exception as exc:
             task_manager.update(
@@ -1766,15 +1750,7 @@ async def launch_assay_task(
                 error=str(exc),
             )
         except PerceptionPromptNeeded as exc:
-            from utils.perception_provider import pending_requests
-            pending = pending_requests()
-            task_manager.update(
-                task_id,
-                status="awaiting_perception",
-                message=f"{len(pending)} perception request(s) pending",
-                params={"perception_pending": len(pending),
-                        "perception_request_dir": str(getattr(exc, "request_dir", ""))},
-            )
+            _mark_awaiting_perception(task_id, exc)
             return
         except Exception as exc:
             task_manager.update(
@@ -2685,16 +2661,7 @@ async def launch_full_pipeline_task(
                 error=str(exc),
             )
         except PerceptionPromptNeeded as exc:
-            from utils.perception_provider import pending_requests
-            pending = pending_requests()
-            task_manager.update(
-                task_id,
-                status="awaiting_perception",
-                message=(f"{len(pending)} perception request(s) pending"),
-                params={"perception_pending": len(pending),
-                        "perception_request_dir": str(
-                            getattr(exc, "request_dir", ""))},
-            )
+            _mark_awaiting_perception(task_id, exc)
             return
 
         except Exception as exc:
@@ -2732,6 +2699,18 @@ def metering_summary(since_ts: Optional[float] = None):
 def platform_capabilities():
     from utils.structure_mode import markush_assembly_enabled
     return {"markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True}}
+
+
+def _mark_awaiting_perception(task_id: str, exc) -> None:
+    from utils.perception_provider import pending_requests
+    pending = pending_requests()
+    task_manager.update(
+        task_id,
+        status="awaiting_perception",
+        message=f"{len(pending)} perception request(s) pending",
+        params={"perception_pending": len(pending),
+                "perception_request_dir": str(getattr(exc, "request_dir", ""))},
+    )
 
 
 @app.get("/api/tasks/{task_id}/perception/requests")
@@ -2773,21 +2752,12 @@ def task_perception_answer(task_id: str, request_id: str,
         submitted = json.loads(answer)
     except ValueError:
         return JSONResponse(status_code=422, content={"error": "answer must be JSON"})
-    CONTRACT_KEYS = {
-        "local_structure_evidence": {"compound_id", "annotation_text", "confidence", "gap", "observations"},
-        "review_structure_box_completeness": {"box_status", "is_single_structure", "is_complete_box", "confidence", "evidence"},
-        "structure_to_id": {"COMPOUND_ID", "VISUAL_ROLE", "ID_SOURCE", "EVIDENCE", "CONFIDENCE"},
-        "border_review": {"structure_type", "is_complete_compound", "confidence", "reason"},
-        "classify_structure_candidate": {"structure_type", "is_complete_compound", "confidence", "reason"},
-        "crop_check": {"crop_status", "is_cropped", "confidence", "reason"},
-        "review_page_scheme_roles": {"boxes", "confidence"},
-        "extract_page_entities": {"compounds", "sequences", "has_sequence_table", "rgroup_definitions", "page_summary"},
-        "read_markush_definitions_from_page": {"assignments"},
-    }
-    expected_keys = CONTRACT_KEYS.get(expected_task)
-    if expected_keys and isinstance(submitted, dict) and set(submitted.keys()) != expected_keys:
+    from utils.llm_utils import VISION_MODEL_OUTPUT_SCHEMAS
+    schema = VISION_MODEL_OUTPUT_SCHEMAS.get(expected_task) or {}
+    expected_keys = set(schema.get("required_keys") or ())
+    if expected_keys and isinstance(submitted, dict) and not expected_keys <= set(submitted.keys()):
         return JSONResponse(status_code=422, content={
-            "error": f"answer for {expected_task} must have exactly {sorted(expected_keys)}, got {sorted(submitted.keys())}"})
+            "error": f"answer for {expected_task} missing required keys {sorted(expected_keys - set(submitted.keys()))}"})
     tmp = _os.path.join(answers_dir, f".{safe}.tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(answer)
