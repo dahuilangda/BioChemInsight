@@ -204,3 +204,28 @@ def pending_requests() -> list[dict]:
         _PENDING_CACHE["stamp"] = stamp
         _PENDING_CACHE["value"] = out
     return out
+
+
+def answer_request(request_id: str, answer: str) -> dict:
+    """Validate, persist and count one answer. Single writer for both
+    API surfaces. Returns {"ok": True} or {"error": ...}."""
+    base = request_dir()
+    safe = "".join(c for c in request_id if c.isalnum())
+    if not safe:
+        return {"error": "invalid request id"}
+    request_path = os.path.join(base, "requests", f"{safe}.json")
+    if not os.path.isfile(request_path):
+        return {"error": "unknown request"}
+    if not str(answer or "").strip():
+        return {"error": "answer is empty"}
+    with open(request_path, "r", encoding="utf-8") as handle:
+        request = json.load(handle)
+    answers_dir = os.path.join(base, "answers")
+    os.makedirs(answers_dir, exist_ok=True)
+    tmp = os.path.join(answers_dir, f".{safe}.tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(answer)
+    os.replace(tmp, os.path.join(answers_dir, f"{safe}.json"))
+    remaining = [r for r in pending_requests() if r.get("task_id") == request.get("task_id")]
+    return {"answered": safe, "task_id": request.get("task_id", ""),
+            "pending": len(remaining)}

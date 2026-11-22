@@ -527,6 +527,8 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 )
                 reviewed_pages.update(batch_reviewed)
                 decisions_by_page.update(batch_decisions)
+            except PerceptionPromptNeeded:
+                raise
             except Exception as exc:
                 raise RuntimeError(
                     f"Strict vision structure-page review failed for pages {batch_pages}: {exc}"
