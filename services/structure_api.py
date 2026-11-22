@@ -529,20 +529,12 @@ def perception_answer(request_id: str, payload: dict = Body(...)):
     """Submit the answer text for one pending perception request (the
     pipeline's own parser consumes it verbatim)."""
     import os as _os
-    from utils.perception_provider import request_dir
-    base = request_dir()
-    answer = str(payload.get("answer") or "")
-    if not answer.strip():
-        return JSONResponse(status_code=422, content={"error": "answer is empty"})
-    answers_dir = _os.path.join(base, "answers")
-    _os.makedirs(answers_dir, exist_ok=True)
-    safe = "".join(c for c in request_id if c.isalnum())
-    if not safe:
-        return JSONResponse(status_code=422, content={"error": "invalid request id"})
-    with open(_os.path.join(answers_dir, f"{safe}.json"), "w",
-              encoding="utf-8") as handle:
-        handle.write(answer)
-    return {"answered": safe}
+    from utils.perception_provider import answer_request
+    result = answer_request(request_id, str(payload.get("answer") or ""))
+    if "error" in result:
+        code = 404 if result["error"] == "unknown request" else 422
+        return JSONResponse(status_code=code, content=result)
+    return result
 
 
 @app.post("/v1/agent-mode/start")
