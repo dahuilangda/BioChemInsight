@@ -124,10 +124,23 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     raise PerceptionPromptNeeded(request_id, base)
 
 
+_PENDING_CACHE: dict = {"stamp": None, "value": []}
+_PENDING_CACHE_LOCK = threading.Lock()
+
+
 def pending_requests() -> list[dict]:
+    """Pending request records, cached on the requests-dir mtime so the
+    task_status poll loop does not re-read thousands of files."""
     requests_dir = os.path.join(request_dir(), "requests")
     if not os.path.isdir(requests_dir):
         return []
+    try:
+        stamp = os.stat(requests_dir).st_mtime_ns
+    except OSError:
+        return []
+    with _PENDING_CACHE_LOCK:
+        if _PENDING_CACHE["stamp"] == stamp:
+            return _PENDING_CACHE["value"]
     answered = set()
     answers_dir = os.path.join(request_dir(), "answers")
     if os.path.isdir(answers_dir):
@@ -144,4 +157,7 @@ def pending_requests() -> list[dict]:
                 out.append(json.load(handle))
         except (OSError, ValueError):
             continue
+    with _PENDING_CACHE_LOCK:
+        _PENDING_CACHE["stamp"] = stamp
+        _PENDING_CACHE["value"] = out
     return out
