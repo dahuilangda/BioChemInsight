@@ -2750,6 +2750,19 @@ def _mark_awaiting_perception(task_id: str, exc) -> None:
     )
 
 
+@app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
+def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
+    """The rendered sheet image for one perception request, so a coding
+    agent on another host can read it with its own vision."""
+    import os as _os
+    from utils.perception_provider import request_dir
+    safe = "".join(c for c in request_id if c.isalnum())
+    sheet = _os.path.join(request_dir(), "requests", f"{safe}.png")
+    if not _os.path.isfile(sheet):
+        raise HTTPException(status_code=404, detail="sheet not found")
+    return FileResponse(sheet, media_type="image/png")
+
+
 @app.get("/api/tasks/{task_id}/perception/requests")
 def task_perception_requests(task_id: str):
     """Pending perception requests for one task. Each carries the prompt,
@@ -2758,6 +2771,9 @@ def task_perception_requests(task_id: str):
     from utils.perception_provider import pending_requests
     requests = [r for r in pending_requests()
                 if r.get("task_id") == task_id]
+    for r in requests:
+        r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
+                          f"{r['request_id']}/sheet")
     return {"task_id": task_id, "requests": requests,
             "pending": len(requests)}
 
