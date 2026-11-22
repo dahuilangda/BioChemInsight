@@ -717,6 +717,14 @@ def run_json_task(
             metadata=dict(metadata or {}),
         )
         append_jsonl(audit_path, asdict(audit))
+        try:
+            from utils.metering import record_model
+            record_model(task_name, channel, ok, attempt_number,
+                         audit.elapsed_ms, usage=audit.usage,
+                         provider=str((metadata or {}).get('model') or ''),
+                         task_id=str((metadata or {}).get('task_id') or ''))
+        except Exception:
+            pass
 
     if deadline is not None and time.monotonic() >= deadline:
         error = ModelTimeoutError(f"{task_name} exceeded its deadline before execution")
