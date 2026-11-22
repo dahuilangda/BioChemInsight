@@ -2682,7 +2682,9 @@ async def meter_api_requests(request: Request, call_next):
         if request.url.path.startswith("/api/metering"):
             return response
         from utils.metering import record_api
-        record_api(request.url.path, request.method,
+        route_path = request.scope.get("route")
+        record_api(route_path.path if route_path else request.url.path,
+                   request.method,
                    response.status_code,
                    int((time.monotonic() - started) * 1000),
                    caller=request.client.host if request.client else "")

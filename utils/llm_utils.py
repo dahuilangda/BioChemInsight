@@ -2610,6 +2610,7 @@ def _claim_model_slot(directory, count, deadline, label):
 
 
 _model_call_deadline = ContextVar('model_call_deadline', default=None)
+_thread_local_meter_provider = __import__('threading').local()
 
 
 def _model_request_timeout(timeout, label):
@@ -2729,13 +2730,15 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
         primary = image_file or (image_files[0] if image_files else None)
         if primary:
             from utils.perception_provider import visual_call
+            from utils.perception_provider import current_task_id
             answer_text = visual_call(
                 str(primary), prompt, 'vision', lambda: "",
-                context={},
+                context={"task_id": current_task_id()},
                 image_paths=[str(p) for p in image_files]
                 if image_files is not None else None,
                 response_schema=response_schema)
-            return sanitize_model_response_text(answer_text)
+            _thread_local_meter_provider.value = 'agent'
+        return sanitize_model_response_text(answer_text)
     def operation():
         if image_files is not None or response_schema is not None:
             return _call_visual_model_inner(
