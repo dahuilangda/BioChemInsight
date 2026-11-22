@@ -1,13 +1,13 @@
-"""Tier A 合成回归门：oracle 骨架几何 + 预测符号转写的 strict_canon。
+"""合成结构回归评测：oracle 骨架几何 + 预测符号转写的 strict_canon。
 
 链路：held-out 合成渲染 → v3 感知（GT 点位/框约定——合成自标注）→
 预测符号 → 契约 emit（oracle 骨架 mol + 预测标签）→ strict_canon vs
 注记金标 emit。
 
-门范围（如实披露）：检测域差（生产检测器在自渲染/真实页上盲，R1 轨道）
-使点位采用合成自标注 oracle；本门覆盖 rnode 分类 + 字形转写 + 编号发射
-+ strict_canon 机械——flow/AR 语义更换时不得回退（DESIGN §6）。
-与 Tier B（ip5m_gate.py 真实页全真实推理）分开披露。
+评测范围（如实披露）：检测域差（生产检测器在自渲染/真实页上盲）
+使点位采用合成自标注 oracle；本评测覆盖 rnode 分类 + 字形转写 +
+编号发射 + strict_canon——语义头（flow/AR）更换时不得回退。
+与真实页评测（evaluate_two_stage.py，全真实推理）分开披露。
 """
 import json
 import sys
@@ -139,7 +139,7 @@ def main():
         'label_exact_pages': counts['label_exact'],
         'buckets': {k: v for k, v in counts.items()},
         'seconds': round(time.monotonic() - began, 1),
-        'gate_meaning': ('Tier A 合成回归门（DESIGN §6）：oracle 骨架几何 + '
+        'gate_meaning': ('合成回归评测：oracle 骨架几何 + '
                          '预测符号转写的 strict_canon；flow/AR 更换不得使其回退'),
     }
     out = ROOT / 'm2_perception_train_v3' / 'synthetic_gate_baseline.json'

@@ -1,4 +1,4 @@
-"""Markush v2 output contract (DESIGN.md §1): emitter, comparator, denominator.
+"""Markush output contract: emitter, comparator, denominator.
 
 Comparison pipeline (fail-closed, representation-invariant):
   1. parse_row — atom-indexed labels from the |$…;$| field list (trailing

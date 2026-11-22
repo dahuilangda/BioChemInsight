@@ -1,12 +1,12 @@
-"""R1 第五轮联合域适配：V2 工程化头 + 几何增强打开。
+"""联合域适配：工程化检测头 + 几何增强 + 真实页校准。
 
-在第四轮（joint_final）基础上：
-1. model.head 换 DenseHeadV2（CenterNet 式检测干 + Fourier 几何读出），
+在 joint_final 基础上：
+1. model.head 换 DetectionHead（CenterNet 式检测干 + Fourier 几何读出），
    兼容权重 strict=False 载入（center/offset/node fresh，其余继承）
 2. 几何增强打开：keypoints=(coords+rnode_coords) 合并送 native_input
    （augment=True 走 molsight_spatial 几何分支，同步变换；此前
    keypoints 未送入，几何增强整条未生效）
-3. 四路监督同第四轮（检测 γ=1 / 读出 / rnode / CTC），真实页校准内嵌
+3. 四路监督（检测 γ=1 / 读出 / rnode / CTC），真实页校准内嵌
 """
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ from training.molsight_dense.objectives import center_targets, \
     balanced_pair_loss
 from eval_perception import GLYPH_HALF_H, GLYPH_HALF_W_PER_CHAR
 from markush_head import MarkushHead, glyph_ctc_loss
-from heads_v2 import DenseHeadV2
-from train_detection_markush3 import center_loss_sharp, augment_img, \
+from detection_heads import DetectionHead
+from train_detection import center_loss_sharp, augment_img, \
     load_real_calibration
 
 ROOT = Path('/home/dahuilangda/molsight_work/molsight_dense_v1')
@@ -106,7 +106,7 @@ def build_v2():
     model.head.config = dataclasses.replace(
         model.head.config, peak_threshold=0.3)
     # V2 头：兼容权重继承（center/offset/node fresh，其余继承 v3 头）
-    model.head = DenseHeadV2(model.head.config)
+    model.head = DetectionHead(model.head.config)
     joint = torch.load(BASE_CKPT, map_location='cpu', weights_only=False)
     model.backbone.load_state_dict(joint['backbone'])
     cur = dict(model.head.state_dict())
@@ -300,7 +300,7 @@ def main():
         loss = torch.stack(losses).mean()
         group_params = [p for g in groups for p in g['params']]
         if all(p.grad is None for p in group_params):
-            raise RuntimeError('优化组零梯度（§3.6.c）')
+            raise RuntimeError('优化组零梯度')
         # 完备性校验必须在 backward 后、zero_grad 前（set_to_none 后查
         # grad 必全 None）
         if update % 200 == 0:

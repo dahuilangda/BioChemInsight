@@ -2,7 +2,7 @@
 split 上的 strict / Tanimoto / sanitize 评测。
 
 运行环境为 molscribe_ft_env（torch 2.1.2+cu121，与 MolScribe 训练一致）：
-  /home/dahuilangda/molsight_work/molscribe_ft_env/bin/python gate_e2e.py \
+  /home/dahuilangda/molsight_work/molscribe_ft_env/bin/python evaluate_end_to_end.py \
       --ckpt <swin_base_transformer_best.pth> \
       --splits ip5-markush,m2s,uspto-markush [--limit N]
 """

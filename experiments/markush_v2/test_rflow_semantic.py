@@ -1,4 +1,4 @@
-"""R-flow 语义头测试：参数账目、mask 完备性、§3.6.e 三条件梯度通路冒烟、
+"""语义头测试：参数账目、mask 完备性、三条件梯度通路冒烟、
 解码形状、置换对称性、组装枚举正确性。"""
 import sys
 from pathlib import Path
@@ -38,14 +38,14 @@ def make_inputs(b=2, n=3, vocab=VOCAB, seed=0):
 
 
 def test_param_budget_documented():
-    """DESIGN §3 账目固化输出：默认实例化 ≤ 2.42M（512 维缓存条件账目
+    """参数账目固化输出：默认实例化 ≤ 2.42M（512 维缓存条件账目
     上限），trunk+条件器占大头。"""
     model = RFlowSemantic(VOCAB)
     report = param_budget_report(model)
     assert report['total_M'] <= 2.42, report
     assert report['groups']['dfm.trunk'] >= 1.2, report     # 3 层 trunk
     assert report['groups']['dfm.cross'] >= 0.35, report    # 条件器
-    # 单独按 512 维缓存条件实例化——DESIGN 账目档位
+    # 单独按 512 维缓存条件实例化——参数上限档位
     big = RFlowSemantic(VOCAB, node_dim=512, attach_dim=512, roi_dim=512,
                         ctc_dim=512)
     big_report = param_budget_report(big)
@@ -53,7 +53,7 @@ def test_param_budget_documented():
 
 
 def test_mask_completeness():
-    """§3.6.c：无 mask 样本强制掩首字符位；权重和恒 > 0。
+    """mask 完备性：无 mask 样本强制掩首字符位；权重和恒 > 0。
     （PAD 位自引入为可监督 token 后，全 PAD 也是合法内容——不再抛错，
     改验证全 PAD 时 mask 数 = t 率 × 全部位 > 0。）"""
     model = RFlowSemantic(VOCAB)
@@ -72,7 +72,7 @@ def test_mask_completeness():
 
 
 def test_gradient_path_s3_6e():
-    """§3.6.e 三条件：(i) 冻结 flow 参数 → 全部 grad None；
+    """梯度纪律三条件：(i) 冻结 flow 参数 → 全部 grad None；
     (ii) detach 前向基线 = 活跃前向，DFM 损失逐位相等；
     (iii) 扰动 flow 权重 → DFM 损失必须改变。"""
     torch.manual_seed(47)
@@ -134,7 +134,7 @@ def test_decode_shapes_and_remask():
 
 
 def test_set_permutation_invariance():
-    """槽序设计演进（DESIGN §3 落地修订）：槽位嵌入赋予槽身份——集合
+    """槽序设计：槽位嵌入赋予槽身份——集合
     无序性通过 targets 的规范排序（sorted(alternatives)）实现，而非架构
     置换对称。本测试验证：(a) 同输入前向确定（可复现）；(b) 槽位嵌入
     使不同槽的预测可区分（非退化为同一输出）。"""
@@ -193,7 +193,7 @@ def test_substitute_preserves_ring():
     assert sum(1 for a in m.GetAtoms() if a.GetAtomicNum() == 17) == 1
 
 
-# ---------- 条件通路与词表回归门 ----------
+# ---------- 条件通路与词表回归测试 ----------
 
 def test_defn_char_level_condition_tokens():
     """defn 条件必须是字符级 token（4 基础 + MAX_DEFN 字符），
@@ -206,7 +206,7 @@ def test_defn_char_level_condition_tokens():
 
 def test_condition_perturbation_changes_dfm_loss():
     """替换 defn 文本内容 → DFM 损失必须改变（条件通路静默断连的
-    回归门）。"""
+    回归测试）。"""
     torch.manual_seed(47)
     model = RFlowSemantic(VOCAB)
     model.eval()

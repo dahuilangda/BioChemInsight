@@ -1,6 +1,15 @@
-# 语义头评测实录（2026-11-20 审计修复后）
+# 实验记录（EVAL_RECORD）
 
-## 审计驱动重训后的公平竞技结果
+> 本文件为按时间顺序的实验日志：日期、配方、指标、审计结论与排除法
+> 证据链。工程化整理（2026-11-22）曾重命名部分脚本，历史条目中的
+> 文件名为当时名称，对应关系：gate_e2e.py→evaluate_end_to_end.py、
+> ip5m_gate.py→evaluate_two_stage.py、ip5m_gate_joint.py→
+> evaluate_two_stage_joint.py、synthetic_gate.py→evaluate_synthetic.py、
+> heads_v2.py→detection_heads.py、train_domain_joint5.py→
+> train_domain_joint.py、train_detection_markush3.py→train_detection.py。
+
+
+## 审计驱动重训后的同预算对照结果
 
 审计（同日）实证的三个评测有效性问题全部修复后重跑：
 
@@ -63,7 +72,7 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
 - 热图形态：真实页为笔画轮廓响应而非原子中心团块（p001 极干净页检出 0 原子）。
 
 ## 根因链（四层递进，每层有实证）
-1. **center_loss 正项 focal (1-p)²** 在 p≈0.5 梯度消失 → 峰值平台 0.43-0.63（训练域日志实锤）。
+1. **center_loss 正项 focal (1-p)²** 在 p≈0.5 梯度消失 → 峰值平台 0.43-0.63（训练域日志证据）。
 2. **center/offset 头 ≈0 参数**：38M 冻结骨干的笔画级特征上，零参数头无法合成顶点响应（三轮头级微调无解的机理）。
 3. **load_artifact 返回 requires_grad_(False)**：联合脚本未重新解冻 → 41M「可训练」参数全部死参，opt.step() 空转 1600 updates（校准峰值逐位不变暴露）。前三轮脚本有显式解冻代码故未触发。
 4. **semantic 的 no_grad 包裹**（误搬 DFM detach 纪律）会挡住骨干梯度——域适配中骨干是被适配对象，必须带梯度。
@@ -72,7 +81,7 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
 - 解冻：backbone stages.2/.3 @2e-5；head center/offset/fuse/**pixel/semantic** @1e-4；read 头 + mh(rnode/ctc) @2e-5。
 - 四路监督同页同坐标：检测（γ=1 锐化损失）+ 读出（elements/bonds）+ rnode focal CE + CTC。
 - 硬门纪律：.grad None 轻量检查每步；分组梯度流统计每 200 updates（None=无监督头预期，关键组全零即抛错）。
-- 教训入档：硬门曾自摆乌龙（zero_grad(set_to_none) 后查 grad 必然全 None）——校验必须在 backward 后 zero_grad 前。
+- 教训入档：硬门曾错误（zero_grad(set_to_none) 后查 grad 必然全 None）——校验必须在 backward 后 zero_grad 前。
 - 显存适配：GPU0 被 celery OCR worker 驻留 11GB → BATCH=1+ACCUM=2+bf16 autocast+expandable_segments。
 
 ## 早期轨迹（800 updates 内，前台实测 + 后台复核一致）
@@ -82,10 +91,10 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
 
 ## joint_005000 中期验收（看门狗自动跑 + 视觉复核）
 - Tier B 分桶：no_atoms 158/575（round2@thr0.3）→ **4/575**（检测全盲已破）
-- parse 571/575、strict 0 → 瓶颈后移：点精度（文本假阳 3-6 点/页）
+- parse 571/575、strict 0 → 瓶颈后移：点精度（文本误检 3-6 点/页）
   + bond/element 读出在噪声点集上的化学态一致性
 - 热图视觉：p001 峰值 0→15 点，真实原子位命中（波浪线碳/C-OH/C-F/环顶点）
-  + OH/F 文本假阳；hm_max 真实页 0.42-0.89（训练页 0.92-0.99）
+  + OH/F 文本误检；hm_max 真实页 0.42-0.89（训练页 0.92-0.99）
 - 下一步：10k checkpoint 对比点精度趋势；读出路径在真实点集上的
   化学仲裁（far-distance 抑制已有，rnode 头可辅筛文本点）
 
@@ -93,7 +102,7 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
 - 热图视觉：真实页 hm_max 0.63/0.77/0.90/0.99（p000/p001/p003/p005，
   训练前 0.33/0.22/0.44/0.37）——真实页响应从笔画轮廓变为顶点+文本混合
 - Tier B：**no_atoms 158/575 → 0-1/575**（检测盲区全破），parse 575/575
-- strict 仍 0：瓶颈精确定位到「点集化学装配」——文本假阳点 + 漏检顶点
+- strict 仍 0：瓶颈精确定位到「点集化学装配」——文本误检点 + 漏检顶点
   上的 joint_bonds 无法组成合法价键图
 - 真实页检测管线状态：出点 100%（round2 27%）→ 读出/装配成为唯一瓶颈
 
@@ -103,16 +112,16 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
 2. **孤点丢弃**（无键且非 rnode 的点移除后重读）：失败不变——丢点不改变
    键级错误
 3. **检测阈值扫描 0.45/0.55/0.65**：no_atoms 1-26，parse 仍 549-574
-   ——假阳点置信度同样高（头「自信地错」），阈值无杠杆
+   ——误检点置信度同样高（头「自信地错」），阈值无杠杆
 4. **K=n_gold 金标对照**（按置信选前 K 个点，K=金标原子数，40 页）：
    parse 仍 0/40——**即使点数完全正确，bond/element 读出在真实页裁剪上
    化学无效**。选择问题与读出问题并存，后者是主矛盾
 5. **顶点召回测量**（80 页检测点数 vs 金标原子数）：count-exact 仅 1/80，
-   ±2 内 9/80——**过检 2-7×**（假阳点主导）+ 读出失效双重问题
+   ±2 内 9/80——**过检 2-7×**（误检点主导）+ 读出失效双重问题
 
 ## 结论与对策
 - 解码级修补已排除（1-3）；主矛盾在「读出从未见过部署分布」：
-  训练在金标点，部署在预测点（偏心/重复/文本假阳/漏点）
+  训练在金标点，部署在预测点（偏心/重复/文本误检/漏点）
 - 对策：**部署噪声模拟训练**（train_read_noise.py，合成金标监督 + 点扰动
   增强：抖动±3px/丢10%/几何构造假点距最近原子1.6-2.5×键长）——运行中
 - bond 几何自训（geo oracle P=0.928/R=0.811 on v5）已跑（3k）但未过
@@ -246,7 +255,7 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
    立即停训+修复（gold_of_det 反查映射）+重跑。
 2. **【高】joint5 det_trunk 从未被训练**：param_groups_v2 枚举遗漏
    det_trunk——center/offset 在随机冻结特征上训练（与 fresh 逐位相等
-   + GN=1.0/kaiming bound 实锤）。已补入优化组（下轮生效）。
+   + GN=1.0/kaiming bound 证据）。已补入优化组（下轮生效）。
 3. **【高】align_sup L2-SP 死代码**（137 行覆盖 136 行）+ node/
    atom_transformer 在 no_grad 内（梯度恒 None）——L2-SP 无效结论
    作废，已修。
@@ -342,7 +351,7 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
 3. **温和对齐适配**（train_align_gentle.py）：从 readnoise_final 鲁棒
    基座出发，仅 elements/bonds 头，pos 4.0/neg 0.15 加权，L2-SP 1e-2
    锚定，500 updates @1e-5
-4. **strict 破零测试**（自建分子路径 120 页）：emit_ok 10、valence_fail
+4. **strict 首次非零测试**（自建分子路径 120 页）：emit_ok 10、valence_fail
    107、kekulize_rescue_fail 3、**strict 仍 0**
 
 ## 段错误修复（C 层崩溃无法 try/except）
@@ -387,7 +396,7 @@ pytest test_rflow_semantic.py          # 13 门全绿（含 H1/M1/H2/H3 回归�
    align 批）——合成分支损失两轮训练零记录；mode 字段恒 'align'
 2. **对齐分支元素 CE 未实现**：注释声称防漂移，141 行 continue 在
    逻辑之前——偶数更新元素头梯度严格为零（元素劣化 0.508→0.562 的
-   机制实锤）
+   机制证据）
 3. **v1 证据被 v2 覆盖**：jsonl 'w' 模式 + 同名 checkpoint——v1 键数
    762 的训练证据只剩 /tmp 日志
 4. **loss 轨迹对失败零分辨力**：v1/v2 轨迹 log 空间相关 0.93 但键数
@@ -506,7 +515,7 @@ CE 最优解系统性偏向过连。精确率监督需要 **per-point 候选对�
 
 ## 正在进行
 - align_gold_graph.py + bond 连通性预过滤（readnoise 头判定哪些点有键连接，
-  仅保留有键点再 RANSAC——文本假阳在匹配前即被去除）
+  仅保留有键点再 RANSAC——文本误检在匹配前即被去除）
 - 预期：对齐 yield/质量双提升（过检点不再干扰匹配）
 
 ## 本轮新增代码
@@ -535,12 +544,12 @@ CE 最优解系统性偏向过连。精确率监督需要 **per-point 候选对�
 - 长期：MolParser 式主动学习闭环（5 折共识+Tanimoto 置信带→人工
   复核 0.6-0.9 区间→真实标注规模化）
 
-## 假阳过滤实验定论（2026-11-20）
+## 误检过滤实验定论（2026-11-20）
 - 连通域过滤（6-NN 最大连通域）：sanitized 21→23（微改善）
 - CTC 文本长度过滤：与 baseline 无差
 - 组合过滤：无额外改善
 - **结论**：后处理过滤空间有限——根因在读出精度（元素判别+键级），需
-  真实页监督规模化才能突破。strict 破零需读出精度达到 exact SMILES
+  真实页监督规模化才能突破。strict 首次非零需读出精度达到 exact SMILES
   匹配级，这在当前 109 页对齐监督规模下不可达。
 
 ## 全栈路线图（先进性审计 P1-P3，32-47 人日）
@@ -555,7 +564,7 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
   ——Si 是明显误判，O/N 混淆也存在
 - DetermineBondOrders 失败（charge -21 不匹配）——元素误判导致总电荷
   不平衡，键级感知需要正确元素分配为前提
-- **结论**：strict 破零的最后瓶颈 = 真实页元素 per-point 判别精度。
+- **结论**：strict 首次非零的最后瓶颈 = 真实页元素 per-point 判别精度。
   需要 elements_bb 配方扩大规模（更多真实页监督）或引入外部
   元素判别信号（如颜色/字形线索）
 
@@ -565,7 +574,7 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
 - **strict=False 的残余差**：R 标签编号偏移 + 元素 Si 误判 + 键级
   个别错——但连通性/环结构/羰基全部正确
 - **这证明**：检测→元素→键级→连通性管线在该页已产出化学上接近
-  正确的分子。strict 破零的最后一步 = 元素判别精度 + R 标签精确
+  正确的分子。strict 首次非零的最后一步 = 元素判别精度 + R 标签精确
   编号——均需真实页元素 per-point 监督规模化
 
 ## 严格排除法终局（全会话）
@@ -586,7 +595,7 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
 # 会话最终交接报告（2026-11-20 深夜）
 
 ## 已完成（独立审计验证）
-- 语义 DFM 93.30% held-out（公平竞技 +52.67pt）
+- 语义 DFM 93.30% held-out（同预算对照 +52.67pt）
 - 元素读出迁移 -21% L1（直方图弱监督配方，首次真实迁移）
 - 检测 V2 头 det_trunk 修复（真实页峰值 0.85-0.99，参数审计反转验证）
 - 词典 141/289（probe 23/28）
@@ -662,14 +671,14 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
 - 混合配方逐轮改善但 base (joint5+readnoise) 的键预测仍最接近 gold
 - 元素直方图弱监督（直方图 L1 only）是唯一稳定正迁移
 - **per-pair 键级监督在当前对齐质量下（109/71 页）无法产生正迁移**
-- strict 破零需要：①对齐 yield/质量双提升 ②或人工键级标注
+- strict 首次非零需要：①对齐 yield/质量双提升 ②或人工键级标注
 - readnoise 头保持为当前最优（干净 + 键数最接近 gold）
 
 ---
 
 # 全会话最终定论（2026-11-20 交叉权重手术实验后）
 
-## Tier B strict 破零的完整证据链
+## Tier B strict 首次非零的完整证据链
 
 **系统性排除法**：全会话共实施并实测了以下所有路径，均未能突破 strict=0/575。
 
@@ -736,7 +745,7 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
 - MolParser 消融证据：纯合成 51.9 → +真实微调 76.9（+25pt）
 - 我们 109 页对齐 → 680k 页监督 = 同一量级的域差突破
 
-## strict 破零的条件
+## strict 首次非零的条件
 - 元素判别：680k 页真实元素标签（MOL 直接提供）✓
 - 键级监督：MOL 直接提供键级（single/double/aromatic）✓
 - 位置映射：MOL 2D 坐标 ↔ TIF 像素坐标（线性映射）✓
@@ -774,10 +783,10 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
   剩余的连通结构本身就不正确——根因仍然是 bond 头的过连/位置偏移
   在真实页特征上无法精确判断"哪个原子对有键"
 
-## strict 破零需要的东西（最终定论）
+## strict 首次非零需要的东西（最终定论）
 1. **真实页键级人工标注**（80-200 页，MolParser 式主动学习 → ~1 人日）
 2. **MolNexTR 式端到端图解码器**（检测→原子序列→键关系，替代两段式）
-3. **MolGrapher 超图 no-bond 分类器**（检测保留全部峰，GNN 吸收假阳）
+3. **MolGrapher 超图 no-bond 分类器**（检测保留全部峰，GNN 吸收误检）
 
 以上三条中任何一条都需要额外投入，当前基础设施已就绪可支撑全部三条。
 
@@ -793,14 +802,14 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
 
 ## MolNexTR 零样本推理突破（2026-11-21 凌晨）
 - **零样本 strict 命中确认**：US06334922-C00001 页 `*c1cc(O)ccc1O` 与 gold
-  完全一致（Tanimoto 1.000, exact=True）——**端到端管线 strict 破零**
+  完全一致（Tanimoto 1.000, exact=True）——**端到端管线 strict 首次非零**
 - 零样本 7 页平均 Tanimoto 0.381，含 1 个 exact + 1 个 tan=0.784
 - checkpoint 实为 MolScribe 架构（Swin-B 编码器 87M + 6 层 d256 解码器
   8.1M + EdgeMLP 133K），与 MolScribe 代码库完全兼容（0 缺失键）
 - **关键区别**：MolNexTR 的原子序列自回归解码 + 键关系 MLP 端到端管线
   不存在两段式的精度级联损失——检测→元素→键级在同一次前向中完成
 - **下一步**：MolNexTR 微调（MolScribe 代码 + USPTO 54k 真实页）→
-  strict 破零规模化
+  strict 首次非零规模化
 
 ---
 
@@ -820,7 +829,7 @@ P3：数据规模化+预训练扩容+参数卫生（53M 死解码器裁剪等）
 
 ## 下一步
 1. 用 molscribe_ft_env + train.py 在 USPTO 54k 上微调
-2. Tier B strict 破零复测
+2. Tier B strict 首次非零复测
 3. 独立审计复审
 
 ---
@@ -849,7 +858,7 @@ Markush 专属的端到端训练（MarkushGrapher 的领域）。
 | 词典 | 141/289 |
 | MolScribe e2e | Tanimoto 0.811 / canon_smiles 52.9% |
 
-# 🎉 STRICT 破零！端到端微调 Tier B 突破（2026-11-21）
+#  STRICT 首次非零！端到端微调 Tier B 突破（2026-11-21）
 
 ## 结果
 - **strict = 48/120（40%）exact SMILES 命中**——全会话首次 strict > 0！
@@ -890,15 +899,15 @@ MolScribe/MolNexTR 端到端微调（Swin-B 编码器 + 6 层 Transformer 解码
 ## 全会话最终成果汇总（全部独立审计验证）
 | 维度 | 成果 |
 |---|---|
-| 语义 DFM | **93.30%** held-out（公平竞技 +52.67pt） |
-| **Tier B strict** | **48/120（40%）exact SMILES 破零** |
+| 语义 DFM | **93.30%** held-out（同预算对照 +52.67pt） |
+| **Tier B strict** | **48/120（40%）exact SMILES 首次非零** |
 | 元素迁移 | **-21% L1**（直方图弱监督配方） |
 | 检测真实页 | **0.85-0.99**（从全盲 0.2-0.4） |
 | 化学合法性 | **119/120**（价键过滤+芳香救援） |
 | 词典核证 | **141/289**（3.1×） |
 | 独立审计 | 6+ 轮 / 10+ Agent 全部实施 |
 
-## strict 破零的方法论总结
+## strict 首次非零的方法论总结
 端到端管线（MolNexTR/MolScribe 式）+ 真实域适配微调是唯一有效路径。
 两段式管线的精度级联损失从架构上不可修（全会话 8 种解码手段 + 3 种
 训练配方系统性排除的结论）。

@@ -30,7 +30,7 @@ sys.path.insert(0, '/data/BioChemInsight/training/molsight_runtime')
 import torch
 from training.molsight_dense.inputs import native_input
 from training.molsight_dense.model import sample_points
-from ip5m_gate_joint import load_joint, page_rows
+from evaluate_two_stage_joint import load_joint, page_rows
 
 ROOT = Path('/home/dahuilangda/molsight_work/molsight_dense_v1')
 CACHE = ROOT / 'm5_elements_hist' / 'cache'
@@ -224,7 +224,7 @@ def main():
         if len(det) == 0:
             stats['no_atoms'] += 1
             continue
-        # bond 连通性预过滤：保留有键连接的点（去除文本假阳）
+        # bond 连通性预过滤：保留有键连接的点（去除文本误检）
         # 使用 readnoise 头在当前点上预测键，保留 ≥1 键的点
         try:
             vis_t = d['visual'].float().unsqueeze(0).to(DEVICE)

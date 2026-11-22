@@ -1,5 +1,5 @@
-"""M5 语义语料管线：渲染时按符号生成 (symbol → alternatives) 对并落盘
-（DESIGN §3.5 替代集监督唯一稠密来源）。
+"""语义语料管线：渲染时按符号生成 (symbol → alternatives) 对并落盘
+（替代集监督的稠密来源）。
 
 扩展 markush_render：scaffold 渲染后用 PIL 在页面下方叠加 R 定义表
 （真实 markush 页语义，供未来 table_cell 条件），每行
@@ -130,7 +130,7 @@ def write_corpus(out_dir: Path, items: list[tuple[str, dict]], source: str,
             json.dumps(rec, indent=1) + '\n')
         records.append(rec)
     json.dump({'records': records, 'rejected': len(rejected),
-               'note': 'DESIGN §3.5: 替代集监督 100% 渲染器提供'},
+               'note': '替代集监督 100% 渲染器提供'},
               open(out_dir / 'generation_report.json', 'w'), indent=1)
     print(f'{out_dir.name}: rendered {len(records)} rejected {len(rejected)}',
           flush=True)

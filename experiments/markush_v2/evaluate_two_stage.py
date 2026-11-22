@@ -1,10 +1,10 @@
-"""IP5-M strict_canon 回归门（DESIGN §6：感知+组装回归门）。
+"""IP5-M 真实页两段式评测（感知 + 装配，strict_canon）。
 
 全真实推理口径（零 oracle 输入）：IP5-M 575 页主分母（classify_dataset
 固定先验）→ 生产 v2 检测（native_input 768 + peaks）→ markush 头
 （rnode 分类 + glyph_box ROI + CTC 转写）→ dummy 化 + 契约 emit →
-strict_canon vs 金标。首个数字 = 基线；此后 flow/AR 更换不得回退
-（DESIGN §6：门槛 = 切换前已达标值，不参与判胜比较）。
+strict_canon vs 金标。首个数字 = 基线；此后语义头更换不得回退
+（回退门槛 = 切换前已达标值，不参与判胜比较）。
 
 失败桶（固定分母纪律：全部 575 页计入，失败不剔除）：
   no_atoms   检测无点
@@ -68,7 +68,7 @@ def load_models(peak_threshold: float = 0.5):
     model.backbone.load_state_dict(ckpt['backbone'])
     mh.backbone = model.backbone
     if DET_CKPT is not None:
-        # R1 微调检测头（center/offset 在同骨干上适配 markush 页）
+        # 微调检测头（center/offset 在同骨干上适配 markush 页）
         det = torch.load(DET_CKPT, map_location='cpu', weights_only=False)
         model.head.load_state_dict(det['head'])
         print(f"loaded det-ft head: updates={det.get('updates')}", flush=True)
@@ -108,7 +108,7 @@ def run_page(model, mh, vocab, row):
         except Exception as error:
             return f'read_error:{str(error)[:40]}', None
         if BOND_CONF > 0:
-            # R1 第三轮：bond 边置信过滤——低置信的非 none 类压回 none，
+            # bond 边置信过滤：低置信的非 none 类压回 none，
             # 攻击低阈值点上的过连接价爆炸（parse 桶）
             jb = states['joint_bonds']
             probs_jb = jb.softmax(-1)
@@ -240,7 +240,7 @@ def main():
         'bond_conf': BOND_CONF,
         'det_ckpt': str(DET_CKPT) if DET_CKPT else 'production',
         'seconds': round(time.monotonic() - began, 1),
-        'gate_meaning': ('感知+组装回归门基线（DESIGN §6）：首个数字为基线，'
+        'gate_meaning': ('感知+装配评测基线：首个数字为基线，'
                          'flow/AR 更换不得使其回退'),
     }
     out = ROOT / 'm2_perception_train_v3' / 'ip5m_gate_baseline.json'

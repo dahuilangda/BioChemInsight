@@ -1,21 +1,21 @@
-"""R-flow 语义阶段：masked-core 离散流匹配头（DESIGN §3 / §3.5 / §3.6）。
+"""语义头（masked-core 离散流匹配）。
 
 任务：每个 R-node 符号 → 替代值集合（集合值、无序，2–5 条短串为主）。
 条件 = 冻结感知的 detach 特征（节点 token、附着向量、字形 ROI 特征、
 CTC 转写嵌入）。trunk = d_model 192 × 3 层 + 1 层 cross-attention 条件器
-+ 嵌入/输出（DESIGN §3 重算账目 ≈2.1–2.2M @512 维缓存条件；实际参数
-账目随条件维度实例化而变，param_budget_report() 固化输出）。
++ 嵌入/输出（参数账目随条件维度实例化而变，param_budget_report()
+固化输出）。
 
 masked-core（MDLM/DFM-masked 参数化，吸收态 [MASK]）：
 - 训练目标 = 普通 CE（仅 mask 位）；线性掩码率；槽位基数 = 槽位存在头
-  的一维预测（§3「槽位 mask 使集合基数成为一维预测」）
+  的一维预测
 - 解码 = 8 步并行 remask + carry-over unmasking
 
-梯度纪律（§3.6.a）：条件特征一律 detach 进流；流参数梯度必须且仅来自
-DFM 损失——test_rflow_semantic.py 逐条落实 §3.6.e 三条件冒烟。
+梯度纪律：条件特征一律 detach 进流；流参数梯度必须且仅来自
+DFM 损失——test_rflow_semantic.py 逐条落实三条件冒烟。
 
 组装（确定性，非模型）：替代集 → dummy 替换枚举具体分子 → canonical
-SMILES，供 smoke 与回归门消费。
+SMILES，供冒烟测试与回归评测消费。
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ N_TRUNK = 3
 
 
 def param_budget_report(module: nn.Module) -> dict:
-    """DESIGN §3 重算账目的固化输出（禁止转抄手工数字）。分组键取
+    """参数账目的固化输出（禁止转抄手工数字）。分组键取
     参数名前两段（dfm.trunk / dfm.cross / cond_enc / …）。"""
     groups = {}
     for name, p in module.named_parameters():
@@ -57,9 +57,8 @@ def param_budget_report(module: nn.Module) -> dict:
 class ConditionEncoder(nn.Module):
     """每 R-node 的条件令牌化：五路特征（节点 token / 附着向量 / 字形
     ROI / CTC 转写嵌入 / 定义表文本嵌入）各投影到 d_model，各占一个
-    条件 token。定义文本是替代集信息的唯一载体（DESIGN §3「表 cell
-    框及 ROI 特征」的文本通道——真实页由表格解析给出，合成页由
-    渲染自标注给出）。§3.6.a：输入必须 detach。"""
+    条件 token。定义文本是替代集信息的唯一载体（真实页由表格解析
+    给出，合成页由渲染自标注给出）。输入必须 detach。"""
 
     def __init__(self, node_dim: int, attach_dim: int, roi_dim: int,
                  ctc_dim: int, defn_vocab: int = 96, defn_dim: int = 32,
@@ -105,7 +104,7 @@ class ConditionEncoder(nn.Module):
 
 
 class CrossConditioner(nn.Module):
-    """cross-attention 条件器（DESIGN §3 预算 ≈0.44M/层）：query = 槽位
+    """cross-attention 条件器（预算 ≈0.44M/层）：query = 槽位
     token 流，key/value = 条件 token。注意 nn.TransformerEncoderLayer 的
     第二位置参数是 attn_mask 而非 memory——必须显式 MultiheadAttention。"""
 
@@ -182,7 +181,7 @@ class MaskedCoreDFM(nn.Module):
              key_padding: torch.Tensor | None = None) -> dict:
         """masked-core 训练步。targets (B,N,K,L)：真实字符 id（≥3）或
         PAD(1)。线性掩码率：t~U(0,1] 每 (B,N,K)，字符位以概率 t 掩码。
-        §3.6.c 完备性：无 mask 位但有真实字符的样本强制掩其首个字符位；
+        完备性：无 mask 位但有真实字符的样本强制掩其首个字符位；
         全样本权重和 ≤ 0 → RuntimeError（零损失 = 零梯度）。"""
         b, n, k, l = targets.shape
         dev = targets.device
@@ -211,7 +210,7 @@ class MaskedCoreDFM(nn.Module):
         mask = mask | full_mask
         weights = mask.float()
         if float(weights.sum()) <= 0:
-            raise RuntimeError('mask 完备性失败：损失权重和为 0（§3.6.c）')
+            raise RuntimeError('mask 完备性失败：损失权重和为 0')
         noisy = torch.where(mask, torch.full_like(targets, MASK_ID), targets)
         logits, slot_logit = self.forward_tokens(noisy, cond_tokens,
                                                  key_padding=key_padding)
@@ -246,7 +245,7 @@ class MaskedCoreDFM(nn.Module):
 
 class RFlowSemantic(nn.Module):
     """完整语义头。条件维度按实例化传入；参数账目用
-    param_budget_report 输出（DESIGN 2.1–2.2M 为 512 维缓存条件的账目）。"""
+    param_budget_report 输出（2.1–2.2M 为 512 维缓存条件的账目）。"""
 
     def __init__(self, vocab_size: int, node_dim: int = 256, attach_dim: int = 3,
                  roi_dim: int = 96, ctc_dim: int = 64, d_model: int = D_MODEL):
@@ -257,7 +256,7 @@ class RFlowSemantic(nn.Module):
 
     def forward(self, node, attach, roi, ctc, targets, slot_exists,
                 rng: torch.Generator | None = None, defn_ids=None):
-        """node/attach/roi/ctc 必须 detach（§3.6.a——测试强制验证）。"""
+        """node/attach/roi/ctc 必须 detach（测试强制验证）。"""
         cond = self.cond_enc(node.detach(), attach.detach(), roi.detach(),
                              ctc.detach(), defn_ids)
         key_padding = (self.cond_enc.defn_pad_mask(defn_ids.detach())

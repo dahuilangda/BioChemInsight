@@ -1,11 +1,11 @@
-"""V2 工程化检测/读出头（生产 model.py 不动）。
+"""工程化检测/读出头（生产 model.py 不动）。
 
-替代的 DenseHead 局限：
+被替代的 DenseHead 局限：
 - center/offset 1×1 conv 共 291 参数、感受野 0.63 键长，38.9M 骨干
   容量被头截断（头级微调峰值平台 0.43-0.63）
 - AtomTransformer 几何盲（等变性探针 max|Δ|=4.8e-7，坐标不进 attention）
 
-V2 改动（其余结构/权重与 DenseHead 完全兼容，strict=False 载入）：
+改动（其余结构/权重与 DenseHead 完全兼容，strict=False 载入）：
 1. center/offset → CenterNet 式 2×(3×3 conv-256+GN+GELU) + 1×1 输出
 2. read() 节点特征拼接 2D Fourier 坐标（8 频带×sin/cos×2 坐标=32 维），
    node MLP 输入 c+32——环归属/官能团协调从内容隐式变显式
@@ -32,7 +32,7 @@ def coord_fourier(points: torch.Tensor) -> torch.Tensor:
         points.shape[0], points.shape[1], -1)
 
 
-class DenseHeadV2(DenseHead):
+class DetectionHead(DenseHead):
     """工程化头：compatible-load（strict=False）+ 深检测干 + 几何读出。
     检测干共享（CenterNet 原版设计）：单 trunk + 两个 1×1 输出头，
     encode() 重写走共享干（省一半激活与算力）。"""
