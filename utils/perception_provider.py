@@ -158,9 +158,6 @@ def visual_call(image_path: str, prompt: str, task_name: str,
             record["response_schema"] = response_schema
         with open(request_path, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1)
-    # The request is now on disk: block until the connected agent answers.
-    # Waiting here keeps the pipeline in one child process instead of
-    # surfacing an exception through every broad guard downstream.
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "900"))
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
@@ -183,8 +180,6 @@ def pending_requests() -> list[dict]:
     if not os.path.isdir(requests_dir):
         return []
     try:
-        # The stamp covers both directories: answering writes into
-        # answers/ and must invalidate the pending view immediately.
         stamp = (os.stat(requests_dir).st_mtime_ns,
                  os.stat(answers_dir).st_mtime_ns if os.path.isdir(answers_dir) else 0)
     except OSError:
