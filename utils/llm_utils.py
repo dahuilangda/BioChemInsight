@@ -2720,7 +2720,8 @@ def _shared_vision_provider_slots(url):
 
 
 def call_visual_model(image_file, prompt, retries=None, *, preserve_response=False,
-                      image_files=None, response_schema=None):
+                      image_files=None, response_schema=None,
+                      task_name: str = 'vision'):
     """Call the configured visual model with a hard outer timeout guard and retry.
 
     SDK-level timeout is unreliable, so the call runs in a daemon thread joined
@@ -2732,7 +2733,7 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
             from utils.perception_provider import visual_call
             from utils.perception_provider import current_task_id
             answer_text = visual_call(
-                str(primary), prompt, 'vision', lambda: "",
+                str(primary), prompt, task_name or 'vision', lambda: "",
                 context={"task_id": current_task_id()},
                 image_paths=[str(p) for p in image_files]
                 if image_files is not None else None,
@@ -3087,7 +3088,7 @@ def run_vision_json_task(
 
     if perception_provider.provider() == 'agent' and image_file is not None:
         sheet = str(image_file)
-        answer_text = call_visual_model(sheet, prompt, retries=1)
+        answer_text = call_visual_model(sheet, prompt, retries=1, task_name=task_name)
         if parser is not None:
             try:
                 return parser(answer_text)

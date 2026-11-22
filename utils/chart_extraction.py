@@ -15,7 +15,8 @@ import os
 import re
 from typing import Any
 
-from utils.model_harness import (
+from utils.model_harness import (ModelHarnessError,
+
     ModelContractError,
     ModelEvidenceError,
     ModelTimeoutError,
@@ -177,7 +178,7 @@ def extract_charts_for_assays(
                     audit_path=audit_path,
                     metadata={"page": int(page), "image": ref},
                 )
-            except (ModelEvidenceError, ModelContractError, ModelTimeoutError) as exc:
+            except ModelHarnessError as exc:
                 gaps.append({
                     "page": str(page), "image": ref, "reason": str(exc)[:300],
                 })

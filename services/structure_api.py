@@ -545,6 +545,7 @@ def agent_mode_start(payload: dict = Body(...)):
     if not pdf_path:
         return JSONResponse(status_code=400, content={"error": "pdf_path is required"})
     return create_session(pdf_path, output_dir,
+                          overwrite=bool(payload.get("overwrite")),
                           style=payload.get("style"))
 
 
