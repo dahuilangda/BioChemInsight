@@ -2707,6 +2707,27 @@ async def launch_full_pipeline_task(
             )
 
 
+@app.middleware("http")
+async def meter_api_requests(request: Request, call_next):
+    started = time.monotonic()
+    response = await call_next(request)
+    try:
+        from utils.metering import record_api
+        record_api(request.url.path, request.method,
+                   response.status_code,
+                   int((time.monotonic() - started) * 1000),
+                   caller=request.client.host if request.client else "")
+    except Exception:
+        pass
+    return response
+
+
+@app.get("/api/metering/summary")
+def metering_summary(since_ts: Optional[float] = None):
+    from utils.metering import summary
+    return summary(since_ts)
+
+
 @app.get("/api/capabilities")
 def platform_capabilities():
     from utils.structure_mode import markush_assembly_enabled
