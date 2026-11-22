@@ -1,5 +1,6 @@
-"""Tier B 门——联合域适配 checkpoint 版：backbone+head+mh 三件套加载。
-用法：python ip5m_gate_joint.py <ckpt.pth> <thr> [out_json]
+"""IP5-M 真实页两段式评测——联合域适配 checkpoint 版：
+backbone + detection head + MarkushHead 三件套加载。
+用法：python evaluate_two_stage_joint.py <ckpt.pth> <thr> [out_json]
 """
 from __future__ import annotations
 
@@ -58,9 +59,9 @@ def load_joint(ckpt_path: str, peak_threshold: float = 0.3,
                              DEVICE)
     model.backbone.load_state_dict(ckpt['backbone'])
     if any(k.startswith('det_trunk.') for k in ckpt['dense_head']):
-        # V2 工程化头（CenterNet 干 + Fourier 读出）
-        from heads_v2 import DenseHeadV2
-        model.head = DenseHeadV2(model.head.config)
+        # 工程化检测头（CenterNet 干 + Fourier 读出）
+        from detection_heads import DetectionHead
+        model.head = DetectionHead(model.head.config)
     model.head.load_state_dict(ckpt['dense_head'])
     ov = None
     if head_override:

@@ -1,4 +1,4 @@
-"""AR 语义头（DESIGN §4/§6）：d_model=192 × 3 层 causal self-attention +
+"""AR 语义头：d_model=192 × 3 层 causal self-attention +
 与 DFM 完全共享的条件器/冻结特征缓存/词表/长度上限，预算逐组对齐
 （≈2.1–2.2M）。输入序 = dummy k 升序各符号替代集拼接（表格阅读顺序），
 贪心解码。
@@ -81,7 +81,7 @@ def ar_parse(ids: list[int], itos: dict[int, str]) -> list[set[str]]:
 
 
 class ArcSemantic(nn.Module):
-    """同预算 AR 语义头（DESIGN §4：3 层 causal，预算与 flow 逐组对齐）。
+    """同预算 AR 语义头（3 层 causal，预算与 DFM 逐组对齐）。
     条件经 CrossConditioner 在 trunk 前注入 token 流（与 DFM 同构）。"""
 
     def __init__(self, ar_vocab: int, node_dim: int = 256, attach_dim: int = 3,

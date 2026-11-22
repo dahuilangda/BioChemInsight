@@ -1,5 +1,5 @@
-"""M5 语义头训练：条件缓存（§49 一次性生成）→ DFM masked-core 训练 →
-合成 held-out 符号级替代集 strict 评测（§3.5 双评测之合成侧）。
+"""语义头训练：条件缓存一次性生成 → DFM masked-core 训练 →
+合成 held-out 符号级替代集 strict 评测。
 
 监督 = markush_render_v5 / semheldout 渲染自标注 (symbol → alternatives)
 （100% 渲染器提供，无需人工）。条件 = v3 冻结感知（GT 点位约定）的
@@ -54,7 +54,7 @@ def load_perception():
     from markush_head import MarkushHead
     from training.retired_dense.artifact import load_artifact
     from training.retired_dense.model import DenseConfig
-    # 语义条件缓存与感知 checkpoint 配对（env 可覆盖；默认 M2.6 最佳）
+    # 语义条件缓存与感知 checkpoint 配对（env 可覆盖；默认最佳感知 checkpoint）
     ckpt_path = Path(os.environ.get(
         'MARKUSH_SEM_CKPT',
         str(ROOT / 'm26_perception_ft' / 'train' / 'final_head.pth')))
@@ -380,7 +380,7 @@ def mode_eval(ckpt_path=None):
 
 
 def mode_train_ar():
-    """AR 语义头：同缓存监督、同更新数（DESIGN §4 同预算竞技）。
+    """AR 语义头：同缓存监督、同更新数（与 DFM 同预算对比）。
     MARKUSH_SEM_CORPORA 可选多语料（如 v5+v5b：同 scaffold 双分配使
     查表失效，强制读 defn）。全局词表（H2）+ checkpoint 内保存 defn_stoi
     供评测重映射。"""
@@ -492,7 +492,7 @@ def mode_eval_ar(ckpt_path=None):
 
 
 def mode_judge():
-    """§6 主判据：DFM vs AR 符号级替代集 strict + paired bootstrap CI。"""
+    """主评测：DFM vs AR 符号级替代集 strict + paired bootstrap CI。"""
     import numpy as np
     dfm = json.load(open(ROOT / 'm5_semantic_train' /
                          'semheldout_eval_dfm.json'))

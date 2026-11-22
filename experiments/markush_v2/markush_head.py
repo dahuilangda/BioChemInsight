@@ -1,4 +1,4 @@
-"""MarkushHead: perception extensions for Markush structures (markush v2 M2).
+"""MarkushHead: perception extensions for Markush structures.
 
 Subclass of VisibleHead (the production lineage: context residual + alias
 head) — the complete-molecule decode path is untouched (rnode predicted-zero
@@ -7,11 +7,11 @@ on complete molecules is a no-op), all new heads live in this subclass so
 valid. Migration from a winner production checkpoint follows the
 validated-migration precedent of training/retired_dense/train.py.
 
-New perception (DESIGN.md §2):
+New perception heads:
   rnode      binary state head: is this atom a Markush variable node
   glyph_box  4-channel conv head: half-widths (left/right/top/bottom) of the
              glyph bounding box drawn at the R-node position
-  ctc        PER-GLYPH ROI transcription (DESIGN §2.3): each glyph ROI is
+  ctc        PER-GLYPH ROI transcription: each glyph ROI is
              sampled to a fixed 16×48 grid via sample_points, passed through
              a small conv stack, and decoded with CTC along the ROI width.
              Batched over the B×N glyphs of a batch. Charset is closed
@@ -21,8 +21,8 @@ New perception (DESIGN.md §2):
              glyph_ctc_loss. No fallback characters: the synthetic pool
              asserts symbol characters ⊆ charset; out-of-charset glyphs at
              inference count as label mismatches, no silent repair.
-  table_cell heatmap head (v1: localization only, offset deferred per
-             DESIGN §2 — connected-component analysis allowed)
+  table_cell heatmap head (localization only; connected-component
+             analysis allowed at decode time)
 
 Attachment geometry reads no new heads: the R-node's single neighbor comes
 from joint_bonds (fail-closed on degree != 1, mirroring expand_visible) and

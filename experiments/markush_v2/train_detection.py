@@ -1,8 +1,8 @@
-"""R1 检测域适配第三轮：center_loss 正项饱和修复。
+"""检测域适配：center_loss 正项饱和修复 + 扫描退化增广。
 
 v5 训练页热图峰值平台 0.43-0.63，真实 IP5-M 分母 100 页 max 中位
 0.356、仅 12/100 >0.5——objectives.center_loss 正项 (1-p)² 在 p≈0.5
-起梯度消失，损失收敛于半置信中心。第三轮：正项改 γ=1（(1-p)），
+起梯度消失，损失收敛于半置信中心。本轮：正项改 γ=1（(1-p)），
 中心必须推到 1.0；叠加扫描退化增广（模糊/MinFilter 加粗/JPEG/对比度）
 缩小合成→真实域差；训练循环内嵌 8 页真实 IP5-M 校准观察（仅热图
 统计，无标注、不训练）。
@@ -106,7 +106,7 @@ def page_tensors(model, rec, rng=None):
 def load_real_calibration():
     """8 页真实 IP5-M 校准页（仅图像，无任何标注参与训练）。"""
     import pyarrow.parquet as pq
-    from ip5m_gate import SNAP
+    from evaluate_two_stage import SNAP
     t = pq.read_table(SNAP / 'ip5-markush' / 'test-00000-of-00001.parquet')
     rows = t.to_pylist()[:8]
     return [{'png': Image.open(io.BytesIO(r['page_image']['bytes']))

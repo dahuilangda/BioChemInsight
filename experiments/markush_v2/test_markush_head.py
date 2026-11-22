@@ -143,7 +143,7 @@ def test_rnode_zero_keeps_complete_decode_path():
 
 
 def test_gradient_contract_all_heads_and_trunk():
-    """§3.6 gradient-flow smoke: every markush head and the shared trunk
+    """Gradient-flow smoke test: every markush head and the shared trunk
     must receive nonzero gradients from a combined markush loss."""
     from training.retired_dense.model import sample_points
     cfg = DenseConfig(peak_threshold=.5, channels=96, node_dim=256,

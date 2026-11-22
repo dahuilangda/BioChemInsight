@@ -1,11 +1,11 @@
-"""Markush v2 M2 perception training prototype (experiments lineage).
+"""Perception training on synthetic Markush corpora.
 
 Loads the production_v2 artifact (frozen backbone, mid-capacity head migrated
 to MarkushHead), trains the new markush heads (rnode / glyph_box / CTC) on
 the self-annotated markush_render_v1 corpus with the four-loss objective.
-Every training step asserts per-group gradients (DESIGN §3.6 contract).
+Every training step asserts per-group gradients.
 
-Known prototype scope (documented):
+Known scope (documented):
   - table_cell is NOT trained (the render corpus has no definition-table
     supervision); its head stays at init and is excluded from the optimizer
   - glyph_box targets use a constant per-character half-width approximation;
@@ -32,13 +32,13 @@ from markush_head import MarkushHead, glyph_ctc_loss  # noqa: E402
 
 ROOT = Path('/home/dahuilangda/retired_work/retired_dense_v1')
 # 语料混合（MARKUSH_CORPORA 环境变量可覆盖，逗号分隔目录名，等权）：
-# 默认 v2（原始标签）+ v4（label-swap）——M2.4 混合
+# 默认 v2（原始标签）+ v4（label-swap）等权混合
 _CORPORA_ENV = os.environ.get('MARKUSH_CORPORA',
                               'markush_render_v2,markush_render_v4')
 CORPORA = [(ROOT / name.strip(), 1.0) for name in _CORPORA_ENV.split(',')
            if name.strip()]
 ARTIFACT = ROOT / 'production_v2' / 'accept_artifact'
-# M2.6 微调：argv[2] 给定初始 checkpoint（v3 final）时从其继续
+# 微调模式：argv[2] 给定初始 checkpoint（v3 final）时从其继续
 INIT = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 OUT = (ROOT / 'm2_perception_train_v4' if INIT is None
        else ROOT / 'm26_perception_ft')
@@ -141,7 +141,7 @@ def main(updates=100000, batch=1, log_every=1000):
         (sorted(missing)[:8], sorted(unexpected)[:8])
     model.head = mh.to(device)
     if INIT is not None:
-        # M2.6 微调：从 v3 final 继续训练（head + 漂移骨干成对加载）
+        # 微调：从 v3 final 继续训练（head + 漂移骨干成对加载）
         init = torch.load(INIT, map_location='cpu', weights_only=False)
         mh.load_state_dict(init['head'])
         model.backbone.load_state_dict(init['backbone'])

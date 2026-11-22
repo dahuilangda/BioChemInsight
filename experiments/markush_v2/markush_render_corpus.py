@@ -1,4 +1,4 @@
-"""Markush synthetic corpus (markush v2 M2 data): self-annotated rendering.
+"""Markush synthetic corpus: self-annotated rendering.
 
 Source: uspto-mol-m-54k numbered cxsmiles fields — dummy isotopes = variable
 numbering, per-atom $ fields = variable glyph symbols. Each scaffold renders
