@@ -153,7 +153,7 @@ def run_queued_task(self, task_id: str) -> None:
         from . import main
 
         task_record = main.task_manager.get(task_id)
-        if task_record is not None and task_record.status in {"completed", "failed", "canceled"}:
+        if task_record is not None and task_record.status in {"completed", "failed", "canceled", "awaiting_perception"}:
             return
 
         started = time.monotonic()

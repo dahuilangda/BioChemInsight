@@ -26,34 +26,42 @@ class PerceptionPromptNeeded(RuntimeError):
         self.request_dir = request_dir
 
 
-_AGENT_ENV_MARKERS = (
-    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
-    "CODEX_SANDBOX", "CODEX_TASK",
-    "ZCODE", "ZCODE_SESSION",
-    "OPENCODE",
-    "DSH",
-)
+import contextvars
+import threading
 
-_PARENT_AGENT_NAMES = {"claude", "codex", "zcode", "opencode", "dsh"}
+_DECLARED_PROVIDER: contextvars.ContextVar = contextvars.ContextVar(
+    "declared_perception_provider", default="")
+_CURRENT_TASK_ID: contextvars.ContextVar = contextvars.ContextVar(
+    "perception_task_id", default="")
+_PROVIDER_LOCK = threading.Lock()
 
 
-def _detect_agent_runtime() -> bool:
-    for marker in _AGENT_ENV_MARKERS:
-        value = os.environ.get(marker)
-        if value and value.lower() not in {"0", "false", ""}:
-            return True
-    for key in ("PARENT_PROCESS", "TERM_PROGRAM", "_"):
-        name = os.path.basename(str(os.environ.get(key) or "")).lower()
-        if any(agent in name for agent in _PARENT_AGENT_NAMES):
-            return True
-    return False
+def set_provider(mode: str) -> None:
+    """Declare who answers perception calls for this context: the coding
+    agent ('agent') or the configured vision model ('gemma'). The caller
+    that owns the run is the only party that knows; nothing is sniffed."""
+    mode = str(mode or "").strip().lower()
+    if mode not in {"agent", "gemma", ""}:
+        raise ValueError(f"unknown perception provider: {mode!r}")
+    _DECLARED_PROVIDER.set(mode)
+
+
+def set_task_id(task_id: str) -> None:
+    _CURRENT_TASK_ID.set(str(task_id or ""))
+
+
+def current_task_id() -> str:
+    return _CURRENT_TASK_ID.get()
 
 
 def provider() -> str:
-    explicit = os.environ.get("PERCEPTION_PROVIDER", "").strip().lower()
-    if explicit in {"agent", "gemma"}:
-        return explicit
-    return "agent" if _detect_agent_runtime() else "gemma"
+    declared = _DECLARED_PROVIDER.get().strip().lower()
+    if declared in {"agent", "gemma"}:
+        return declared
+    env = os.environ.get("PERCEPTION_PROVIDER", "").strip().lower()
+    if env in {"agent", "gemma"}:
+        return env
+    return "gemma"
 
 
 def request_dir() -> str:
@@ -109,6 +117,7 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         shutil.copyfile(image_path, sheet_copy)
         with open(request_path, "w", encoding="utf-8") as handle:
             json.dump({"request_id": request_id, "task_name": task_name,
+                       "task_id": current_task_id(),
                        "prompt": prompt, "sheet": sheet_copy,
                        "context": context or {}},
                       handle, ensure_ascii=False, indent=1)
