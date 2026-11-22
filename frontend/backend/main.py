@@ -105,7 +105,7 @@ from .schemas import (
     UploadPDFResponse,
 )
 from .render_utils import apply_atom_render_labels, get_atom_render_label
-from .work_queue import cancel_queued_task, enqueue_task, get_queue_positions
+from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions
 from .task_manager import Task, create_task_manager
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -2679,6 +2679,8 @@ async def meter_api_requests(request: Request, call_next):
     started = time.monotonic()
     response = await call_next(request)
     try:
+        if request.url.path.startswith("/api/metering"):
+            return response
         from utils.metering import record_api
         record_api(request.url.path, request.method,
                    response.status_code,
@@ -2699,6 +2701,41 @@ def metering_summary(since_ts: Optional[float] = None):
 def platform_capabilities():
     from utils.structure_mode import markush_assembly_enabled
     return {"markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True}}
+
+
+RESUME_ARGS_BUILDERS = {
+    "full_pipeline": lambda params, pdf_id: [
+        pdf_id, params.get("structure_filter_strictness", "strict"),
+        params.get("lang", DEFAULT_OCR_LANG), params.get("assay_names") or []],
+    "auto_detect_plan": lambda params, pdf_id: [
+        pdf_id, params.get("assay_names") or [],
+        params.get("detect_structure_pages", True),
+        params.get("detect_assay_pages", True),
+        params.get("detect_assay_names", True)],
+    "structure_extraction": lambda params, pdf_id: [
+        pdf_id, params.get("pages") or [],
+        params.get("structure_filter_strictness", "strict"),
+        params.get("assemble_markush", True), params.get("auto_detect_pages", True)],
+    "bioactivity_extraction": lambda params, pdf_id: [
+        pdf_id, params.get("pages") or [], params.get("assay_names") or [],
+        params.get("auto_detect_pages", True),
+        params.get("auto_detect_assay_names", True), params.get("lang", DEFAULT_OCR_LANG),
+        params.get("structure_task_id")],
+}
+
+
+def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
+                   params: dict) -> None:
+    builder = RESUME_ARGS_BUILDERS.get(task_type)
+    if builder is None:
+        task_manager.update(task_id, status="failed",
+                            message=f"no resume path for task type {task_type}")
+        return
+    task = task_manager.get(task_id)
+    if task is None:
+        return
+    _enqueue_work_item(task, task_type, "default",
+                       args=builder(params, pdf_id))
 
 
 def _mark_awaiting_perception(task_id: str, exc) -> None:
@@ -2767,17 +2804,15 @@ def task_perception_answer(task_id: str, request_id: str,
     if remaining:
         return {"answered": safe, "task_id": task_id,
                 "pending": len(remaining)}
+    while has_execution_lock(task_id):
+        time.sleep(1.0)
     task = task_manager.get(task_id)
     if task is None or task.status != "awaiting_perception":
         return {"answered": safe, "task_id": task_id, "pending": 0}
     params = dict(task.params or {})
-    pdf_id = task.params.get("pdf_id") or (task.metadata or {}).get("pdf_id")
-    task_name = (task.metadata or {}).get("task_type") or "full_pipeline"
     task_manager.update(task_id, status="pending",
                         message="Resuming after perception answers")
-    args = [pdf_id, params.get("structure_filter_strictness", "strict"),
-            params.get("lang", DEFAULT_OCR_LANG), params.get("assay_names") or []]
-    _enqueue_work_item(task, task_name, "default", args=args)
+    enqueue_resume(task_id, task.type, task.pdf_id, params)
     return {"answered": safe, "task_id": task_id, "pending": 0,
             "resumed": True}
 

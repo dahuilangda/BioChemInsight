@@ -156,8 +156,10 @@ def visual_call(image_path: str, prompt: str, task_name: str,
             record["extra_sheets"] = extra_copies
         if response_schema is not None:
             record["response_schema"] = response_schema
-        with open(request_path, "w", encoding="utf-8") as handle:
+        tmp = request_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1)
+        os.replace(tmp, request_path)
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "900"))
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:

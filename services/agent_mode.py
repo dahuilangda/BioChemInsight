@@ -165,8 +165,12 @@ def _mutation(session_id: str, mutate, output_dir_hint: str | None = None) -> di
         return {"error": "unknown session"}
     lock = _session_lock(session_id)
     with lock:
+        current = _sessions.get(session_id)
+        if current is not None:
+            session = current
         result = mutate(session)
         if "error" not in result:
+            session["_created"] = time.time()
             _persist(session_id, session)
         return result
 

@@ -793,9 +793,8 @@ def run_json_task(
                 _circuit_record(circuit_key, "ok", is_probe=is_probe)
                 last_exc = None
                 break
-    except BaseException:
-        # Release half-open probes on cancellation.
-        _circuit_record(circuit_key, "provider_error", is_probe=is_probe)
+    except BaseException as exc:
+        _circuit_record(circuit_key, classify_exception(exc), is_probe=is_probe)
         raise
 
     if last_exc is None:
