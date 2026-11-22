@@ -16,7 +16,6 @@ _MODEL_LEDGER = "model_usage.jsonl"
 
 
 def _ledger_path(name: str) -> str:
-    os.makedirs(METER_DIR, exist_ok=True)
     return os.path.join(METER_DIR, name)
 
 
@@ -31,6 +30,7 @@ def record_api(endpoint: str, method: str, status_code: int,
         "caller": caller,
     }
     with _METER_LOCK:
+        os.makedirs(METER_DIR, exist_ok=True)
         with open(_ledger_path(_API_LEDGER), "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -53,6 +53,7 @@ def record_model(task_name: str, channel: str, ok: bool, attempts: int,
         "task_id": task_id,
     }
     with _METER_LOCK:
+        os.makedirs(METER_DIR, exist_ok=True)
         with open(_ledger_path(_MODEL_LEDGER), "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
