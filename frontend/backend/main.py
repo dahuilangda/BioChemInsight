@@ -1373,6 +1373,17 @@ async def launch_auto_detect_task(
                 message="Automatic detection timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            from utils.perception_provider import pending_requests
+            pending = pending_requests()
+            task_manager.update(
+                task_id,
+                status="awaiting_perception",
+                message=f"{len(pending)} perception request(s) pending",
+                params={"perception_pending": len(pending),
+                        "perception_request_dir": str(getattr(exc, "request_dir", ""))},
+            )
+            return
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -1501,6 +1512,17 @@ async def launch_structure_task(
                 message="Structure extraction timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            from utils.perception_provider import pending_requests
+            pending = pending_requests()
+            task_manager.update(
+                task_id,
+                status="awaiting_perception",
+                message=f"{len(pending)} perception request(s) pending",
+                params={"perception_pending": len(pending),
+                        "perception_request_dir": str(getattr(exc, "request_dir", ""))},
+            )
+            return
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -1743,6 +1765,17 @@ async def launch_assay_task(
                 message="Assay extraction timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            from utils.perception_provider import pending_requests
+            pending = pending_requests()
+            task_manager.update(
+                task_id,
+                status="awaiting_perception",
+                message=f"{len(pending)} perception request(s) pending",
+                params={"perception_pending": len(pending),
+                        "perception_request_dir": str(getattr(exc, "request_dir", ""))},
+            )
+            return
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -2255,6 +2288,7 @@ async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Reques
             "detect_structure_pages": payload.detect_structure_pages,
             "detect_assay_pages": payload.detect_assay_pages,
             "detect_assay_names": payload.detect_assay_names,
+            "perception_provider": payload.perception_provider or "gemma",
         },
     )
     _enqueue_work_item(
@@ -2294,6 +2328,7 @@ async def queue_structure_task(payload: StructureTaskRequest, request: Request) 
             "structure_filter_strictness": payload.structure_filter_strictness,
             "assemble_markush": payload.assemble_markush,
             "auto_detect_pages": payload.auto_detect_pages,
+            "perception_provider": payload.perception_provider or "gemma",
         },
     )
     _enqueue_work_item(
@@ -2334,6 +2369,7 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
             "auto_detect_assay_names": payload.auto_detect_assay_names,
             "lang": payload.lang,
             "structure_task_id": payload.structure_task_id,
+            "perception_provider": payload.perception_provider or "gemma",
         },
         metadata={
             "structure_task_id": payload.structure_task_id,
@@ -2653,11 +2689,8 @@ async def launch_full_pipeline_task(
             pending = pending_requests()
             task_manager.update(
                 task_id,
-                status="failed",
-                progress=1.0,
-                message=("Pipeline awaits external perception: "
-                         f"{len(pending)} request(s) pending"),
-                error=str(exc)[:500],
+                status="awaiting_perception",
+                message=(f"{len(pending)} perception request(s) pending"),
                 params={"perception_pending": len(pending),
                         "perception_request_dir": str(
                             getattr(exc, "request_dir", ""))},
@@ -2680,6 +2713,62 @@ def platform_capabilities():
     return {"markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True}}
 
 
+@app.get("/api/tasks/{task_id}/perception/requests")
+def task_perception_requests(task_id: str):
+    """Pending perception requests for one task. Each carries the prompt,
+    the rendered sheet path and its context so the connected coding agent
+    can read the sheet with its own vision and post an answer."""
+    from utils.perception_provider import pending_requests
+    requests = [r for r in pending_requests()
+                if r.get("task_id") == task_id]
+    return {"task_id": task_id, "requests": requests,
+            "pending": len(requests)}
+
+
+@app.post("/api/tasks/{task_id}/perception/{request_id}/answer")
+def task_perception_answer(task_id: str, request_id: str,
+                           payload: dict = Body(...)):
+    """Answer one perception request. When the last pending request for
+    the task is answered the task returns to pending and re-enqueues —
+    the run resumes from its checkpoints with every prior call replayed
+    from answer files."""
+    import os as _os
+    from utils.perception_provider import request_dir, pending_requests
+    answer = str(payload.get("answer") or "")
+    if not answer.strip():
+        return JSONResponse(status_code=422, content={"error": "answer is empty"})
+    safe = "".join(c for c in request_id if c.isalnum())
+    if not safe:
+        return JSONResponse(status_code=422, content={"error": "invalid request id"})
+    request_path = _os.path.join(request_dir(), "requests", f"{safe}.json")
+    if not _os.path.isfile(request_path):
+        return JSONResponse(status_code=404, content={"error": "unknown request"})
+    answers_dir = _os.path.join(request_dir(), "answers")
+    _os.makedirs(answers_dir, exist_ok=True)
+    tmp = _os.path.join(answers_dir, f".{safe}.tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(answer)
+    _os.replace(tmp, _os.path.join(answers_dir, f"{safe}.json"))
+
+    remaining = [r for r in pending_requests() if r.get("task_id") == task_id]
+    if remaining:
+        return {"answered": safe, "task_id": task_id,
+                "pending": len(remaining)}
+    task = task_manager.get(task_id)
+    if task is None or task.status != "awaiting_perception":
+        return {"answered": safe, "task_id": task_id, "pending": 0}
+    params = dict(task.params or {})
+    pdf_id = task.params.get("pdf_id") or (task.metadata or {}).get("pdf_id")
+    task_name = (task.metadata or {}).get("task_type") or "full_pipeline"
+    task_manager.update(task_id, status="pending",
+                        message="Resuming after perception answers")
+    args = [pdf_id, params.get("structure_filter_strictness", "strict"),
+            params.get("lang", DEFAULT_OCR_LANG), params.get("assay_names") or []]
+    _enqueue_work_item(task, task_name, "default", args=args)
+    return {"answered": safe, "task_id": task_id, "pending": 0,
+            "resumed": True}
+
+
 @app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse)
 async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Request) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
@@ -2692,6 +2781,7 @@ async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Reques
             "assemble_markush": payload.assemble_markush,
             "lang": payload.lang,
             "assay_names": payload.assay_names or [],
+            "perception_provider": payload.perception_provider or "gemma",
         },
     )
     _enqueue_work_item(

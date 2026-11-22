@@ -57,6 +57,11 @@ async def _run_job(job: dict) -> None:
     if task_record is not None and "assemble_markush" in (task_record.params or {}):
         os.environ['BCI_MARKUSH_ASSEMBLY'] = '1' if task_record.params['assemble_markush'] else '0'
 
+    from utils.perception_provider import set_provider, set_task_id
+    if task_record is not None:
+        set_provider((task_record.params or {}).get('perception_provider') or 'gemma')
+    set_task_id(task_id)
+
     if task_name == "auto_detect_plan":
         await main.launch_auto_detect_task(task_id, *args, **kwargs)
     elif task_name == "structure_extraction":

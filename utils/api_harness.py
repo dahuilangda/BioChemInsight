@@ -97,7 +97,8 @@ def run_workflow(client, *, pdf, task_id, report_path, wait_seconds, poll_second
         report['pdf'] = info
         save()
         task = client.request('POST', '/tasks/full-pipeline',
-                              json={'pdf_id': info['pdf_id'], 'assay_names': assay_names})
+                              json={'pdf_id': info['pdf_id'], 'assay_names': assay_names,
+                                    'perception_provider': 'agent'})
     task_id = task.get('task_id')
     if not task_id:
         raise RuntimeError('API did not return a task_id')
@@ -108,6 +109,11 @@ def run_workflow(client, *, pdf, task_id, report_path, wait_seconds, poll_second
     while True:
         report['task'] = task
         save()
+        if task.get('status') == 'awaiting_perception':
+            from utils.vision_reader import answer_task_requests
+            answer_task_requests(client, task_id)
+            task = client.request('GET', '/tasks/' + quote(task_id, safe=''))
+            continue
         message = f"{task_id}: {task.get('status')} · {task.get('message', '')}"
         if message != last_message:
             print(message, file=sys.stderr)
