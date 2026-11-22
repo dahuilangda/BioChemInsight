@@ -25,6 +25,7 @@ import torch
 from utils.structure_recognition import StructureRecognizer, normalize_segment_array
 
 from utils.structure_mode import markush_assembly_enabled
+from utils.perception_provider import PerceptionPromptNeeded
 from utils.structure_router import glyph_backend_available
 import constants as project_constants
 from utils.image_utils import save_box_image
@@ -1040,6 +1041,8 @@ def classify_segment_image(
             f"(complete={is_complete_compound})"
         )
         return result
+    except PerceptionPromptNeeded:
+        raise
     except Exception as e:
         print(f"Error classifying segment {idx} on page {page_num}: {e}")
         return {
