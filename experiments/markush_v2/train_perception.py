@@ -31,14 +31,16 @@ sys.path.insert(0, '/data/BioChemInsight/training/retired_runtime')
 from markush_head import MarkushHead, glyph_ctc_loss  # noqa: E402
 
 ROOT = Path('/home/dahuilangda/retired_work/retired_dense_v1')
-# 语料混合（MARKUSH_CORPORA 环境变量可覆盖，逗号分隔目录名，等权）：
-# 默认 v2（原始标签）+ v4（label-swap）等权混合
+# Corpus mix (overridable via the MARKUSH_CORPORA env var: comma-separated
+# directory names, equal weights):
+# default mixes v2 (original labels) + v4 (label-swap) at equal weight
 _CORPORA_ENV = os.environ.get('MARKUSH_CORPORA',
                               'markush_render_v2,markush_render_v4')
 CORPORA = [(ROOT / name.strip(), 1.0) for name in _CORPORA_ENV.split(',')
            if name.strip()]
 ARTIFACT = ROOT / 'production_v2' / 'accept_artifact'
-# 微调模式：argv[2] 给定初始 checkpoint（v3 final）时从其继续
+# Fine-tune mode: when argv[2] supplies an initial checkpoint (v3 final),
+# resume from it
 INIT = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 OUT = (ROOT / 'm2_perception_train_v4' if INIT is None
        else ROOT / 'm26_perception_ft')
@@ -56,8 +58,9 @@ def build_vocab(records):
 
 
 def load_records(max_symbol_chars=11):
-    """全部语料合并；超长符号记录剔除（>11 字符无法在 CTC 时间轴
-    T=48 内可靠转写；剔除数按语料披露）。"""
+    """Merge all corpora; drop records with over-long symbols (>11 chars
+    cannot be reliably transcribed within the CTC time axis T=48; skip
+    counts are reported per corpus)."""
     records, skipped_n = [], 0
     for ci, (corpus_dir, _w) in enumerate(CORPORA):
         report = json.load(open(corpus_dir / 'generation_report.json'))
@@ -65,7 +68,7 @@ def load_records(max_symbol_chars=11):
             if max(len(s) for s in r['glyph_symbols']) > max_symbol_chars:
                 skipped_n += 1
                 continue
-            r['_corpus'] = ci   # 语料 id 供加权采样（勿用运行索引）
+            r['_corpus'] = ci   # corpus id for weighted sampling (not the runtime index)
             records.append(r)
         print(f'corpus {corpus_dir.name}: {len(report["records"])} records',
               flush=True)
@@ -76,7 +79,8 @@ def load_records(max_symbol_chars=11):
 
 def sample_batch(records, vocab, batch, device, rng=None):
     """White-crop each render to INPUT_SIZE, sample all atoms, build targets.
-    语料按权重选择（v2/v4 等权），记录在语料内均匀抽取。"""
+    A corpus is chosen by weight (v2/v4 equal); records are drawn uniformly
+    within the chosen corpus."""
     from PIL import Image
     import numpy as np
     from training.retired_runtime.retired.dataset import get_transforms  # noqa: F401
@@ -136,12 +140,14 @@ def main(updates=100000, batch=1, log_every=1000):
     missing, unexpected = mh.load_state_dict(head_keys, strict=False)
     expected_missing = set(mh.state_dict()) - set(
         DenseHead(mid_cfg).state_dict())
-    # 子集语义：缺失必须 ⊆ markush 专有键（artifact 含 context/aliases 时不缺失）
+    # Subset semantics: missing keys must be a subset of the markush-only
+    # keys (none missing when the artifact includes context/aliases)
     assert set(missing) <= expected_missing and not unexpected, \
         (sorted(missing)[:8], sorted(unexpected)[:8])
     model.head = mh.to(device)
     if INIT is not None:
-        # 微调：从 v3 final 继续训练（head + 漂移骨干成对加载）
+        # Fine-tune: resume from the v3 final checkpoint (head and drifted
+        # backbone loaded as a pair)
         init = torch.load(INIT, map_location='cpu', weights_only=False)
         mh.load_state_dict(init['head'])
         model.backbone.load_state_dict(init['backbone'])
@@ -153,11 +159,13 @@ def main(updates=100000, batch=1, log_every=1000):
         p.requires_grad_(True)
     model.backbone.eval()
     trainable = [p for p in model.head.parameters() if p.requires_grad]
-    # 骨干保持冻结（naive 解冻破坏特征管线——骨干解冻需要专门的架构工程）
-    # 全骨干解冻端到端微调：layer-wise LR decay + eval 模式（BatchNorm 稳定）
+    # Backbone stays frozen (naive unfreezing breaks the feature pipeline —
+    # unfreezing the backbone needs dedicated architecture engineering)
+    # Full-backbone unfrozen end-to-end fine-tuning: layer-wise LR decay +
+    # eval mode (stabilizes BatchNorm)
     for p in model.parameters():
         p.requires_grad_(True)
-    model.backbone.eval()  # BatchNorm 用 running stats
+    model.backbone.eval()  # BatchNorm uses running stats
 
     # layer-wise LR decay: backbone 1e-5, head 1e-4, glyph_box 1e-5
     backbone_params = [p for n, p in model.backbone.named_parameters() if p.requires_grad]
@@ -172,8 +180,9 @@ def main(updates=100000, batch=1, log_every=1000):
     ], weight_decay=1e-4)
     trainable = [p for g in optimizer.param_groups for p in g['params']]
 
-    # WSD 式日程：1k 线性 warmup → cosine 衰减到 10% 下限（100k 长训
-    # 恒定 LR 会在终点留震荡，衰减段稳定收敛）
+    # WSD-style schedule: 1k linear warmup, then cosine decay to a 10% floor
+    # (a constant LR over a 100k-update run leaves oscillation at the end;
+    # the decay phase stabilizes convergence)
     import math
     warmup = 1000
 
@@ -206,8 +215,8 @@ def main(updates=100000, batch=1, log_every=1000):
         rnode_logits = mh.states['rnode'](nodes)
         # rnode CE over all atoms (batch=1: single record)
         rt = torch.as_tensor(rnode_tgt[0], dtype=torch.long, device=device)
-        # focal loss γ=2，α_t：正样本（rnode）0.75 / 负样本 0.25——
-        # 正类稀疏，加权抑制负类主导
+        # focal loss with gamma=2, alpha_t: positive (rnode) 0.75 / negative
+        # 0.25 — the positive class is sparse; weighting curbs negative dominance
         ce = F.cross_entropy(rnode_logits.reshape(-1, 2), rt,
                              reduction='none')
         pt = torch.exp(-ce)
@@ -215,8 +224,9 @@ def main(updates=100000, batch=1, log_every=1000):
                               torch.tensor(0.25, device=rt.device))
         loss_rnode = (alpha_t * (1 - pt) ** 2 * ce).mean()
         # glyph_box smooth-L1 indexed at each rnode's feature-grid cell.
-        # 只取 rnode 格点且通道在后：glyph_pred[0, :, gy, gx] 的通道优先
-        # 索引会产生 C×1×A 的广播错位（bug: loss_box 曾对错误张量求导）
+        # Index only rnode grid cells, channels last: the channel-first
+        # indexing glyph_pred[0, :, gy, gx] yields a C×1×A broadcast
+        # misalignment (bug: loss_box once differentiated the wrong tensor)
         Hf, Wf = glyph_pred.shape[2], glyph_pred.shape[3]
         rn_mask = torch.as_tensor(rnode_tgt[0], dtype=torch.bool, device=device)
         rn_pts = points[0][rn_mask]                            # R×2
@@ -258,7 +268,8 @@ def main(updates=100000, batch=1, log_every=1000):
                     raise RuntimeError(
                         f'{gname}: no nonzero gradient in 500 updates '
                         f'(disconnected) at {update}')
-        # 骨干梯度验证：解冻整条假设必须可观测（无梯度 = 解冻失效，立即暴露）
+        # Backbone gradient check: the unfrozen-backbone assumption must be
+        # observable (no gradient = the unfreeze is inert; surface it immediately)
         bgrads = [p.grad for p in backbone_params if p.grad is not None]
         bnorm = round(float(torch.norm(torch.stack(
             [g.norm() for g in bgrads]))), 4) if bgrads else 0.0
@@ -283,8 +294,9 @@ def main(updates=100000, batch=1, log_every=1000):
         if update % log_every == 0:
             print(json.dumps(row), flush=True)
         if update % 10000 == 0:
-            # 骨干解冻后随训练漂移：head 与 backbone 必须成对保存，
-            # 否则 held-out 评估会把已训练的 head 配到原始骨干（错配）
+            # After unfreezing, the backbone drifts with training: head and
+            # backbone must be saved as a pair, otherwise held-out evaluation
+            # pairs the trained head with the original backbone (mismatch)
             torch.save({'head': mh.state_dict(), 'vocab': vocab,
                         'backbone': model.backbone.state_dict(),
                         'updates': update},

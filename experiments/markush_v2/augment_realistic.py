@@ -1,9 +1,10 @@
-"""合成→真实域差缩小增强管线（模拟真实专利扫描退化与干扰）。
+"""Augmentation pipeline narrowing the synthetic-to-real domain gap
+(simulating real patent scan degradation and distractors).
 
-基于实测的真实页特征：
-- 笔画宽度 4.1-25.5px（合成 2.8px）
-- 文字干扰：结构周围有化学标签/表格线
-- 扫描伪影：JPEG、噪声、模糊、分辨率降低
+Based on measured real-page characteristics:
+- stroke width 4.1-25.5px (synthetic: 2.8px)
+- text distractors: chemical labels/table lines around structures
+- scan artifacts: JPEG, noise, blur, reduced resolution
 """
 import io
 import random
@@ -13,11 +14,11 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 
 def augment_realistic(img, rng):
-    """综合真实化增强。img: RGB PIL Image → RGB PIL Image。"""
+    """Composite realism augmentation. img: RGB PIL Image -> RGB PIL Image."""
     w, h = img.size
     arr = np.array(img)
 
-    # === 1a. 线宽变化 ===
+    # === 1a. Stroke width variation ===
     p = rng.random()
     if p < 0.30:
         img = img.filter(ImageFilter.MinFilter(3))
@@ -26,7 +27,7 @@ def augment_realistic(img, rng):
     elif p < 0.55:
         img = img.filter(ImageFilter.MaxFilter(3))
 
-    # === 1b. 分辨率降低 ===
+    # === 1b. Resolution reduction ===
     p = rng.random()
     if p < 0.35:
         sc = rng.uniform(0.25, 0.55)
@@ -34,12 +35,12 @@ def augment_realistic(img, rng):
         sh = max(1, int(h * sc))
         img = img.resize((sw, sh), Image.LANCZOS).resize((w, h), Image.LANCZOS)
 
-    # === 2a. 高斯模糊 ===
+    # === 2a. Gaussian blur ===
     p = rng.random()
     if p < 0.40:
         img = img.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.5)))
 
-    # === 2b. JPEG 压缩 ===
+    # === 2b. JPEG compression ===
     p = rng.random()
     if p < 0.45:
         q = int(rng.uniform(25, 85))
@@ -48,13 +49,13 @@ def augment_realistic(img, rng):
         buf.seek(0)
         img = Image.open(buf).convert('RGB')
 
-    # === 2c. 亮度/对比度 ===
+    # === 2c. Brightness/contrast ===
     p = rng.random()
     if p < 0.40:
         img = ImageEnhance.Brightness(img).enhance(rng.uniform(0.65, 1.35))
         img = ImageEnhance.Contrast(img).enhance(rng.uniform(0.6, 1.4))
 
-    # === 2d. 背景色变化 ===
+    # === 2d. Background color variation ===
     p = rng.random()
     if p < 0.25:
         a = np.array(img)
@@ -65,7 +66,7 @@ def augment_realistic(img, rng):
         a[bg_mask] = bc
         img = Image.fromarray(a)
 
-    # === 2e. 墨色变化 ===
+    # === 2e. Ink color variation ===
     p = rng.random()
     if p < 0.20:
         a = np.array(img)
@@ -76,7 +77,7 @@ def augment_realistic(img, rng):
         a[ink_mask] = ic
         img = Image.fromarray(a)
 
-    # === 3a. 文字块注入 ===
+    # === 3a. Text block injection ===
     p = rng.random()
     if p < 0.35:
         draw = ImageDraw.Draw(img)
@@ -88,7 +89,7 @@ def augment_realistic(img, rng):
             c = rng.choice([(80,80,80), (100,100,100), (60,60,60)])
             draw.rectangle([tx, ty, tx+bw, ty+bh], fill=c)
 
-    # === 3b. 线条注入 ===
+    # === 3b. Line injection ===
     p = rng.random()
     if p < 0.25:
         draw = ImageDraw.Draw(img)
@@ -101,7 +102,7 @@ def augment_realistic(img, rng):
             c = rng.choice([(100,100,100), (80,80,80)])
             draw.line([x1, y1, x2, y2], fill=c, width=lw)
 
-    # === 3c. 墨点/噪声 ===
+    # === 3c. Ink dots/noise ===
     p = rng.random()
     if p < 0.30:
         draw = ImageDraw.Draw(img)

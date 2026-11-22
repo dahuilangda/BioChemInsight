@@ -1,12 +1,14 @@
-"""AR 语义头：d_model=192 × 3 层 causal self-attention +
-与 DFM 完全共享的条件器/冻结特征缓存/词表/长度上限，预算逐组对齐
-（≈2.1–2.2M）。输入序 = dummy k 升序各符号替代集拼接（表格阅读顺序），
-贪心解码。
+"""AR semantic head: d_model=192 x 3-layer causal self-attention +
+conditioner / frozen-feature cache / vocabulary / length caps fully
+shared with the DFM, budget aligned group by group (~2.1-2.2M). Input
+sequence = per-symbol alternative sets concatenated in ascending dummy k
+order (table reading order); greedy decoding.
 
-序列格式（AR 词表：0=PAD, 1=BOS, 2=COMMA, 3=END, 4+=字符）：
-  BOS [alt alt COMMA alt …] END [alt COMMA …] END …
-每符号的替代集以 END 结尾；解码产出按 END 切分 → 每符号替代集合
-（与 DFM 同口径评测）。
+Sequence format (AR vocabulary: 0=PAD, 1=BOS, 2=COMMA, 3=END, 4+=chars):
+  BOS [alt alt COMMA alt ...] END [alt COMMA ...] END ...
+Each symbol's alternative set ends with END; decoded output is split on
+END -> per-symbol alternative sets (evaluated on the same terms as the
+DFM).
 """
 from __future__ import annotations
 
@@ -28,12 +30,13 @@ AR_PAD = 0
 AR_BOS = 1
 AR_COMMA = 2
 AR_END = 3
-AR_FIRST_CHAR = 4     # 4+i = 目标词表第 i 个字符
+AR_FIRST_CHAR = 4     # 4+i = the i-th char of the target vocabulary
 MAX_AR = 512
 
 
 def ar_build_vocab(tgt_stoi: dict[str, int]) -> (dict[str, int], dict[int, str]):
-    """目标字符词表 → AR 词表（4+i 对齐；0..3 为控制符）。"""
+    """Target char vocabulary -> AR vocabulary (aligned at 4+i; 0..3 are
+    control tokens)."""
     chars = sorted(tgt_stoi)
     stoi = {c: AR_FIRST_CHAR + i for i, c in enumerate(chars)}
     itos = {AR_FIRST_CHAR + i: c for i, c in enumerate(chars)}
@@ -42,8 +45,8 @@ def ar_build_vocab(tgt_stoi: dict[str, int]) -> (dict[str, int], dict[int, str])
 
 def ar_build_sequence(alternatives_per_symbol: list[list[str]],
                       stoi: dict[str, int], max_len: int = MAX_AR):
-    """每符号替代串列表（已 sorted）→ (seq (1,L), ) 教师强制序列。
-    末尾显式 AR_PAD 终止符。"""
+    """Per-symbol sorted alternative lists -> teacher-forced sequence
+    (seq (1,L)). Explicit AR_PAD terminator at the end."""
     ids = [AR_BOS]
     for alts in alternatives_per_symbol:
         first = True
@@ -60,7 +63,8 @@ def ar_build_sequence(alternatives_per_symbol: list[list[str]],
 
 
 def ar_parse(ids: list[int], itos: dict[int, str]) -> list[set[str]]:
-    """END 切分符号；COMMA 切分替代串。空段跳过。"""
+    """Split symbols on END; split alternatives on COMMA. Empty segments
+    are skipped."""
     parsed: list[set[str]] = []
     buf = ''
     for i in ids:
@@ -81,8 +85,10 @@ def ar_parse(ids: list[int], itos: dict[int, str]) -> list[set[str]]:
 
 
 class ArcSemantic(nn.Module):
-    """同预算 AR 语义头（3 层 causal，预算与 DFM 逐组对齐）。
-    条件经 CrossConditioner 在 trunk 前注入 token 流（与 DFM 同构）。"""
+    """Same-budget AR semantic head (3 causal layers, budget aligned with
+    the DFM group by group). Conditions are injected into the token
+    stream before the trunk via CrossConditioner (same structure as the
+    DFM)."""
 
     def __init__(self, ar_vocab: int, node_dim: int = 256, attach_dim: int = 3,
                  roi_dim: int = 96, ctc_dim: int = 64, defn_vocab: int = 96,
@@ -106,8 +112,10 @@ class ArcSemantic(nn.Module):
     def forward_tokens(self, tokens: torch.Tensor, cond_tokens: torch.Tensor,
                        key_padding=None):
         if cond_tokens.dim() == 4:
-            # ConditionEncoder 输出 (B, N, 4+MAX_DEFN, d)：AR 单流覆盖记录
-            # 内全部符号 → 节点维摊平进条件序列（defn 顺序 = 符号顺序）
+            # ConditionEncoder output (B, N, 4+MAX_DEFN, d): the single
+            # AR stream covers all symbols in a record -> flatten the
+            # node dimension into the condition sequence (defn order =
+            # symbol order)
             n_nodes = cond_tokens.shape[1]
             cond_tokens = cond_tokens.reshape(
                 tokens.shape[0], -1, cond_tokens.shape[-1])
@@ -118,20 +126,24 @@ class ArcSemantic(nn.Module):
             cond_pad = key_padding.reshape(tokens.shape[0], -1)
         x = self.embed(tokens) + self.pos[:, :tokens.shape[1]]
         x = self.cross(x, cond_tokens, key_padding=cond_pad)
-        # causal 层的 src_key_padding_mask 语义是目标序列填充，
-        # 与条件掩码不同，不得复用
+        # For causal layers, src_key_padding_mask refers to
+        # target-sequence padding, which differs from the condition mask
+        # and must not be reused
         causal = torch.triu(torch.ones(tokens.shape[1], tokens.shape[1],
                                        dtype=torch.bool,
                                        device=tokens.device), diagonal=1)
         for layer in self.layers:
-            # 密集序列（BOS..PAD 终止符均在监督内）无目标填充——恒 None
+            # Dense sequence (BOS..PAD terminator all supervised) has no
+            # target padding -- always None
             x = layer(x, src_mask=causal, src_key_padding_mask=None)
         return self.head(self.out_norm(x))
 
     def loss(self, seq: torch.Tensor, cond_tokens: torch.Tensor,
              key_padding=None):
-        """教师强制 CE。seq (B, L) 含 BOS 前缀与显式 AR_PAD 终止符，
-        终止符本身是训练目标：稠密序列无填充位，不做 PAD 掩码。"""
+        """Teacher-forced CE. seq (B, L) contains the BOS prefix and an
+        explicit AR_PAD terminator; the terminator itself is a training
+        target: the dense sequence has no padding positions, so no PAD
+        masking is applied."""
         logits = self.forward_tokens(seq[:, :-1], cond_tokens,
                                      key_padding=key_padding)
         tgt = seq[:, 1:]
@@ -144,8 +156,8 @@ class ArcSemantic(nn.Module):
     def greedy(self, cond_tokens: torch.Tensor, itos: dict[int, str],
                max_symbols: int = MAX_SLOTS,
                max_len: int = MAX_AR, key_padding=None) -> list[set[str]]:
-        """单样本贪心解码：PAD 终止 / MAX_SLOTS 段上限 / 长度上限。
-        不读金标符号数。"""
+        """Single-sample greedy decoding: PAD termination / MAX_SLOTS
+        segment cap / length cap. Does not read the gold symbol count."""
         tokens = torch.full((1, 1), AR_BOS, dtype=torch.long,
                             device=cond_tokens.device)
         ids_out: list[int] = []

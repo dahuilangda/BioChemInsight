@@ -1,4 +1,4 @@
-"""MolNexTR 原生 PyTorch 实现（零旧依赖，精确 key mapping）。"""
+"""Native PyTorch implementation of MolNexTR (zero legacy dependencies, exact key mapping)."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

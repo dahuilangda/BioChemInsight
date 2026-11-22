@@ -1,10 +1,11 @@
-"""54k CXSMILES → MarkushGenerator 渲染输入格式转换。
+"""Convert 54k CXSMILES into the MarkushGenerator rendering input format.
 
-源：MarkushGrapher-2 parquet `cxsmiles` 列（[n*] 同位素 dummy +
-|$label 槽|$ + Sg/m 扩展）。目标：裸 `*` + `|$label 槽|$`（CDK
-dummyLabel 直接可读）+ Sg/m 原样保留。
+Source: the MarkushGrapher-2 parquet `cxsmiles` column ([n*] isotope dummies
++ |$label slots|$ + Sg/m extensions). Target: bare `*` + `|$label slots|$`
+(readable directly as CDK dummyLabel) + Sg/m kept as-is.
 
-输出 JSONL：{id, cxsmiles}，仅保留 RDKit 可解析且槽位数 == 原子数的条目。
+Output JSONL: {id, cxsmiles}; keeps only entries that RDKit can parse and
+whose slot count == atom count.
 """
 from __future__ import annotations
 
@@ -26,12 +27,13 @@ ISOTOPE_DUMMY = re.compile(r'\[(\d+)\*]')
 
 
 def strip_isotope_dummies(smiles: str) -> str:
-    """[n*] → *（标签槽序与原子序不变，同位素只是编号，渲染层不需要）。"""
+    """[n*] -> * (label slot order and atom order unchanged; the isotope is
+    just a number that the rendering layer does not need)."""
     return ISOTOPE_DUMMY.sub('*', smiles)
 
 
 def validate(cxsmiles: str):
-    """RDKit 可解析 + $ 槽数 == 原子数。返回 (ok, 原子数)。"""
+    """RDKit-parseable + $ slot count == atom count. Returns (ok, atom count)."""
     main = cxsmiles.split(' |')[0]
     mol = Chem.MolFromSmiles(main, sanitize=False)
     if mol is None:

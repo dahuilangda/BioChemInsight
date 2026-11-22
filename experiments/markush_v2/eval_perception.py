@@ -1,8 +1,9 @@
 """Held-out evaluation: greedy CTC decode + R-node detection.
 
-评测集 = markush_render_heldout：88 个与训练 pool 三级不相交
-（exact+canonical+Murcko）的 test-shard scaffold × 3 渲染风格。
-骨干解冻后随训练漂移——优先从 checkpoint 成对加载 backbone+head。
+Eval set = markush_render_heldout: 88 test-shard scaffolds disjoint from the
+training pool at all three levels (exact+canonical+Murcko) × 3 render styles.
+The backbone drifts with training once unfrozen — prefer loading
+backbone+head as a pair from the checkpoint.
 """
 import json
 import sys
@@ -25,7 +26,7 @@ ROOT = Path('/home/dahuilangda/retired_work/retired_dense_v1')
 RUN = ROOT / 'm2_perception_train_v3'
 CORPUS = ROOT / 'markush_render_heldout'
 INPUT_SIZE = 768
-GLYPH_HALF_W_PER_CHAR = 0.012   # 与 train_perception 同一测量约定
+GLYPH_HALF_W_PER_CHAR = 0.012   # same measured convention as train_perception
 GLYPH_HALF_H = 0.018
 
 
@@ -51,7 +52,7 @@ def edit_distance(a, b):
 
 
 def main():
-    n_eval = int(sys.argv[1]) if len(sys.argv) > 1 else 0   # 0 = 全部
+    n_eval = int(sys.argv[1]) if len(sys.argv) > 1 else 0   # 0 = all
     ckpt_path = (Path(sys.argv[2]) if len(sys.argv) > 2
                  else RUN / 'train' / 'final_head.pth')
     device = 'cuda:0'
@@ -67,7 +68,8 @@ def main():
     mh.load_state_dict(ckpt['head'])
     mh = mh.to(device)
     if 'backbone' in ckpt:
-        # 骨干解冻随训练漂移：head 必须配训练终态骨干
+        # Unfrozen backbone drifts with training: the head must be paired
+        # with the final trained backbone
         model.backbone.load_state_dict(ckpt['backbone'])
         paired = 'trained-backbone (paired load)'
     else:
@@ -91,8 +93,9 @@ def main():
                                device=device).unsqueeze(0)
             nodes = mh.atom_transformer(
                 mh.node(sample_points(encoded['visual'], pts)))
-            # squeeze batch 维：argmax 保留 (1,N)，外层 zip 会拿 batch 元组
-            # 与 int 比较——恒假（此前评估的 0.0 是此形状 bug 的假阴性）
+            # Squeeze the batch dim: argmax keeps (1,N), so the outer zip
+            # would compare a batch tuple against an int — always false
+            # (the earlier 0.0 recall was a false negative of this shape bug)
             pred = mh.states['rnode'](nodes).argmax(-1).squeeze(0).tolist()
             gold = [1 if i in rec['rnode_atoms'] else 0
                     for i in range(rec['num_atoms'])]
@@ -103,9 +106,10 @@ def main():
                     rnode_pred += 1
                 if g_ == 1:
                     rnode_gold += 1
-            # CTC 与训练同调用（mh.ctc.forward）：手工 ROI 展开的 box
-            # 约定 (x0,y0,w,h) ≠ roi_grid 的 (cx,cy,half_w,half_h)，
-            # 且 permute 后 height-major 展平 ≠ forward 的 channels-major
+            # CTC is called the same way as in training (mh.ctc.forward): the
+            # hand-unrolled ROI box convention (x0,y0,w,h) differs from
+            # roi_grid's (cx,cy,half_w,half_h), and the post-permute
+            # height-major flattening differs from forward's channels-major
             boxes = [[x / INPUT_SIZE, y / INPUT_SIZE,
                       GLYPH_HALF_W_PER_CHAR * len(sym), GLYPH_HALF_H]
                      for (x, y), sym in zip(rec['rnode_coords_px'],

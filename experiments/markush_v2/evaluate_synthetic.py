@@ -1,13 +1,17 @@
-"""合成结构回归评测：oracle 骨架几何 + 预测符号转写的 strict_canon。
+"""Regression evaluation on synthetic structures: strict_canon over oracle
+scaffold geometry + predicted symbol transcription.
 
-链路：held-out 合成渲染 → v3 感知（GT 点位/框约定——合成自标注）→
-预测符号 → 契约 emit（oracle 骨架 mol + 预测标签）→ strict_canon vs
-注记金标 emit。
+Pipeline: held-out synthetic renders -> v3 perception (GT point/box
+convention -- synthetic self-annotation) -> predicted symbols -> contract
+emit (oracle scaffold mol + predicted labels) -> strict_canon vs the
+annotated gold emit.
 
-评测范围（如实披露）：检测域差（生产检测器在自渲染/真实页上盲）
-使点位采用合成自标注 oracle；本评测覆盖 rnode 分类 + 字形转写 +
-编号发射 + strict_canon——语义头（flow/AR）更换时不得回退。
-与真实页评测（evaluate_two_stage.py，全真实推理）分开披露。
+Evaluation scope (disclosed as-is): detection domain gap (the production
+detector is blind on self-rendered/real pages) means point positions use
+synthetic self-annotated oracles; this evaluation covers rnode
+classification + glyph transcription + label emit + strict_canon -- a
+semantic head (flow/AR) swap must not regress it. Disclosed separately
+from the real-page evaluation (evaluate_two_stage.py, fully real inference).
 """
 import json
 import sys
@@ -37,7 +41,7 @@ from training.retired_dense.model import DenseConfig, sample_points
 ROOT = Path('/home/dahuilangda/retired_work/retired_dense_v1')
 INPUT_SIZE = 768
 DEVICE = 'cuda:0'
-LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 0   # 0 = 全部 255
+LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 0   # 0 = all 255
 
 
 def load_perception():
@@ -57,7 +61,8 @@ def load_perception():
 
 
 def transcribe(mh, vocab, rec):
-    """感知转写：返回每 rnode 的预测符号（GT 点位/框，eval 同口径）。"""
+    """Perception transcription: returns the predicted symbol per rnode
+    (GT points/boxes, same convention as eval)."""
     im = np.asarray(Image.open(rec['file_path']).convert('RGB'))
     t = torch.tensor(im.transpose(2, 0, 1), dtype=torch.float32,
                      device=DEVICE) / 255
@@ -105,7 +110,7 @@ def main():
             counts['rnode_mismatch'] += 1
             detail.append({'i': ri, 'status': 'rnode_mismatch'})
             continue
-        # 金标 mol（core_smiles 含编号 dummy）+ 预测标签 emit
+        # gold mol (core_smiles with numbered dummies) + predicted-label emit
         gm = Chem.MolFromSmiles(rec['core_smiles'])
         if gm is None:
             counts['gold_unparsable'] += 1
@@ -139,8 +144,9 @@ def main():
         'label_exact_pages': counts['label_exact'],
         'buckets': {k: v for k, v in counts.items()},
         'seconds': round(time.monotonic() - began, 1),
-        'gate_meaning': ('合成回归评测：oracle 骨架几何 + '
-                         '预测符号转写的 strict_canon；flow/AR 更换不得使其回退'),
+        'gate_meaning': ('synthetic regression evaluation: strict_canon over '
+                         'oracle scaffold geometry + predicted symbol '
+                         'transcription; flow/AR swaps must not regress it'),
     }
     out = ROOT / 'm2_perception_train_v3' / 'synthetic_gate_baseline.json'
     out.write_text(json.dumps({'report': report, 'pages': detail},

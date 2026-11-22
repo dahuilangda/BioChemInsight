@@ -1,12 +1,17 @@
-"""AR pointer/copy 语义头：对 defn token 直接指向拷贝（架构级下一步）。
+"""AR pointer/copy semantic head: points directly at defn tokens and
+copies them (next architectural step).
 
-机制（pointer-generator）：解码每步分布 = λ·P_vocab + (1−λ)·P_copy。
-P_copy = 加性注意力（解码位 query，全部符号的 defn 字符位 key）散射到
-「defn 字符 id → AR 目标 id」映射的目标词表上——定义表里写了什么就
-直接抄什么，自由生成由混合权重 λ 控制。defn 条件为字符级可寻址
-（分组池化会塌缩顺序，无法寻址）。
+Mechanism (pointer-generator): the decode-time distribution at each step
+= lambda * P_vocab + (1 - lambda) * P_copy.
+P_copy = additive attention (decoder position as query, defn char
+positions of all symbols as keys) scattered onto the target vocabulary
+through the "defn char id -> AR target id" map -- whatever the definition
+table says is copied verbatim; free generation is controlled by the
+mixture weight lambda. The defn condition is char-level addressable
+(grouped pooling collapses order and cannot be addressed).
 
-词表约定与 AR 序列一致（0=PAD 1=BOS 2=COMMA 3=END 4+=字符）。
+Vocabulary conventions match the AR sequence (0=PAD 1=BOS 2=COMMA 3=END
+4+=chars).
 """
 from __future__ import annotations
 
@@ -27,8 +32,9 @@ from rflow_semantic import D_MODEL, MAX_DEFN
 
 
 class ArCharConditioner(nn.Module):
-    """AR 专用条件编码：4 路基础 token + MAX_DEFN 个字符级 defn token
-    （保序、可寻址——copy 注意力的键值对）。"""
+    """AR-specific condition encoding: 4 base tokens + MAX_DEFN
+    char-level defn tokens (order-preserving and addressable -- the
+    key/value pairs for copy attention)."""
 
     def __init__(self, node_dim: int, attach_dim: int, roi_dim: int,
                  ctc_dim: int, defn_vocab: int, defn_dim: int = 32,
@@ -44,7 +50,8 @@ class ArCharConditioner(nn.Module):
         self.d_model = d_model
 
     def forward(self, node, attach, roi, ctc, defn_ids):
-        """defn_ids (B, N, MAX_DEFN)。返回 (B, N, 4+MAX_DEFN, d_model)。"""
+        """defn_ids (B, N, MAX_DEFN). Returns (B, N, 4+MAX_DEFN,
+        d_model)."""
         base = torch.stack([
             self.node_proj(node), self.attach_proj(attach),
             self.roi_proj(roi), self.ctc_proj(ctc)], dim=2)
@@ -53,8 +60,8 @@ class ArCharConditioner(nn.Module):
 
 
 class ArcPointer(nn.Module):
-    """pointer/copy AR 语义头。copy_map: (defn_vocab+3,) LongTensor——
-    defn id → AR 目标 id（不可拷字符 = AR_PAD）。"""
+    """pointer/copy AR semantic head. copy_map: (defn_vocab+3,)
+    LongTensor -- defn id -> AR target id (non-copyable chars = AR_PAD)."""
 
     def __init__(self, ar_vocab: int, defn_vocab: int, copy_map: torch.Tensor,
                  node_dim: int = 256, attach_dim: int = 3, roi_dim: int = 96,
@@ -73,7 +80,7 @@ class ArcPointer(nn.Module):
                 d_model=d_model, nhead=n_heads, dim_feedforward=768,
                 batch_first=True, norm_first=True) for _ in range(n_layers)])
         self.head = nn.Linear(d_model, ar_vocab)
-        # copy 加性注意力
+        # copy additive attention
         self.W_q = nn.Linear(d_model, d_model)
         self.W_k = nn.Linear(d_model, d_model)
         self.v = nn.Parameter(torch.randn(d_model) * 0.1)
@@ -83,8 +90,9 @@ class ArcPointer(nn.Module):
                              persistent=False)
 
     def _cond_flat(self, cond_tokens, defn_ids):
-        """(B,N,n_cond,d) + (B,N,MAX_DEFN) → (扁平 token, defn 字符段,
-        defn id 平铺)。defn 字符段 = 每符号条件 token 的后 MAX_DEFN 位。"""
+        """(B,N,n_cond,d) + (B,N,MAX_DEFN) -> (flattened tokens, defn
+        char segment, flattened defn ids). The defn char segment = the
+        last MAX_DEFN condition tokens of each symbol."""
         b, n = cond_tokens.shape[:2]
         flat = cond_tokens.reshape(b, -1, cond_tokens.shape[-1])
         defn = cond_tokens[:, :, 4:, :].reshape(b, -1,
@@ -102,14 +110,15 @@ class ArcPointer(nn.Module):
         return x
 
     def _mix_probs(self, h, defn_flat, defn_ids_flat):
-        """h (B,L,d)；defn_flat (B,ND,d)；defn_ids_flat (B,ND)。
-        返回 (B,L,V) 混合概率。"""
+        """h (B,L,d); defn_flat (B,ND,d); defn_ids_flat (B,ND).
+        Returns (B,L,V) mixture probabilities."""
         q = self.W_q(h)                                   # (B,L,d)
         k = self.W_k(torch.tanh(defn_flat))               # (B,ND,d)
         e = torch.tanh(q.unsqueeze(2) + k.unsqueeze(1)) @ self.v
-        alpha = F.softmax(e, dim=-1)                      # (B,L,ND)：对 defn 位 softmax
+        alpha = F.softmax(e, dim=-1)                      # (B,L,ND): softmax over defn positions
         mapped = self.copy_map[defn_ids_flat]             # (B,ND)
-        # 可拷掩码沿 defn 维取、L 维广播（copyable 索引 defn id 本身）
+        # copyable mask taken along the defn dim, broadcast over L
+        # (copyable is indexed by the defn id itself)
         alpha = alpha * self.copyable[defn_ids_flat].float().unsqueeze(1)
         alpha = alpha / alpha.sum(-1, keepdim=True).clamp_min(1e-8)
         copy_p = torch.zeros(h.shape[0], h.shape[1], self.ar_vocab,
@@ -121,8 +130,8 @@ class ArcPointer(nn.Module):
         return lam * gen + (1 - lam) * copy_p
 
     def loss(self, seq, cond_tokens, defn_ids):
-        """混合分布 NLL（教师强制）。seq (B,L) 含 BOS；
-        cond_tokens (B,N,n_cond,d)；defn_ids (B,N,D)。"""
+        """Mixture-distribution NLL (teacher forcing). seq (B,L) includes
+        BOS; cond_tokens (B,N,n_cond,d); defn_ids (B,N,D)."""
         cond_flat, defn_flat, defn_ids_flat = self._cond_flat(cond_tokens,
                                                               defn_ids)
         h = self._states(seq[:, :-1], cond_flat)

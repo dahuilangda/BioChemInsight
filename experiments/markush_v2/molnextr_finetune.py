@@ -1,8 +1,11 @@
-"""MolNexTR 端到端微调（最终版）：USPTO 54k 真实页。
+"""MolNexTR end-to-end finetuning (final version): USPTO 54k real pages.
 
-管线：图像 → Swin encoder → 6层 Transformer decoder → 自回归原子 token 序列
-Token 格式：SOS [atom_char x_bin y_bin] [atom_char x_bin y_bin] ... EOS
-每个原子后跟 x/y 坐标 bin。推理时从序列解析原子元素+坐标，然后全对键级预测。
+Pipeline: image → Swin encoder → 6-layer Transformer decoder → autoregressive
+atom token sequence.
+Token format: SOS [atom_char x_bin y_bin] [atom_char x_bin y_bin] ... EOS
+Each atom is followed by its x/y coordinate bins. At inference, atom elements
+and coordinates are parsed from the sequence, followed by all-pair bond-order
+prediction.
 """
 import hashlib
 import io, os, sys, time, json, glob, random
@@ -54,7 +57,8 @@ def load_vocab():
 
 
 def smiles_to_tokens(smiles, coords_norm, vocab):
-    """SMILES + 归一化坐标 → token 序列（原子字符后跟 x_bin, y_bin）。"""
+    """SMILES + normalized coordinates → token sequence (each atom character
+    followed by x_bin, y_bin)."""
     tokens = [SOS_ID]
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -127,7 +131,7 @@ def main():
     vocab, itos = load_vocab()
     pages = build_dataset(vocab)
 
-    # 构建模型
+    # Build the model
     model = MolNexTR()
     model = load_pretrained(
         model, '/data/BioChemInsight/models/molnextr_best.pth')

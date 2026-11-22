@@ -1,6 +1,6 @@
-"""IP5-M 真实页两段式评测——联合域适配 checkpoint 版：
-backbone + detection head + MarkushHead 三件套加载。
-用法：python evaluate_two_stage_joint.py <ckpt.pth> <thr> [out_json]
+"""Two-stage evaluation on IP5-M real pages -- joint domain adaptation
+checkpoint edition: loads backbone + detection head + MarkushHead as one.
+Usage: python evaluate_two_stage_joint.py <ckpt.pth> <thr> [out_json]
 """
 from __future__ import annotations
 
@@ -43,8 +43,9 @@ def page_rows():
     t = pq.read_table(SNAP / 'ip5-markush' / 'test-00000-of-00001.parquet')
     rows = t.to_pylist()
     out = contract.classify_dataset(rows)
-    print(f"分母: {len(out['denominator'])} "
-          f"(Sg 排除 {out['excluded_sg']}, 多组分排除 {out['excluded_multi']})",
+    print(f"denominator: {len(out['denominator'])} "
+          f"(Sg excluded {out['excluded_sg']}, "
+          f"multi-component excluded {out['excluded_multi']})",
           flush=True)
     return out['denominator']
 
@@ -59,7 +60,7 @@ def load_joint(ckpt_path: str, peak_threshold: float = 0.3,
                              DEVICE)
     model.backbone.load_state_dict(ckpt['backbone'])
     if any(k.startswith('det_trunk.') for k in ckpt['dense_head']):
-        # 工程化检测头（CenterNet 干 + Fourier 读出）
+        # engineered detection head (CenterNet trunk + Fourier readout)
         from detection_heads import DetectionHead
         model.head = DetectionHead(model.head.config)
     model.head.load_state_dict(ckpt['dense_head'])
@@ -74,8 +75,9 @@ def load_joint(ckpt_path: str, peak_threshold: float = 0.3,
     mid_cfg = DenseConfig(peak_threshold=peak_threshold, channels=96,
                           node_dim=256, line_channels=16)
     mh = MarkushHead(mid_cfg)
-    # 训练脚本保存时 mh.backbone = model.backbone 把骨干注册成了 mh 子模块
-    # ——过滤 backbone.* 键（骨干从 ckpt['backbone'] 独立加载）
+    # At save time the training script assigned mh.backbone = model.backbone,
+    # registering the backbone as an mh submodule -- filter out backbone.*
+    # keys (the backbone is loaded separately from ckpt['backbone'])
     mh_src = ckpt.get('mh') or torch.load(
         str(ROOT / 'm5_domain_joint5' / 'train' / 'joint5_final.pth'),
         map_location='cpu', weights_only=False)['mh']
@@ -83,7 +85,8 @@ def load_joint(ckpt_path: str, peak_threshold: float = 0.3,
                 if not k.startswith('backbone.')}
     mh.load_state_dict(mh_state)
     if head_override and 'mh' in ov:
-        # 读出噪声训练的 mh（rnode/ctc 头）覆盖——同样过滤 backbone.*
+        # override with the readout-noise-trained mh (rnode/ctc heads) --
+        # filter backbone.* the same way
         ov_mh = {k: v for k, v in ov['mh'].items()
                  if not k.startswith('backbone.')}
         mh.load_state_dict(ov_mh, strict=False)

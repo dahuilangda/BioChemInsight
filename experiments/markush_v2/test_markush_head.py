@@ -58,7 +58,8 @@ def test_migration_from_production_v2_whitelist_exact():
                  if k.startswith('head.')}
     mh = MarkushHead(CFG)
     missing, unexpected = mh.load_state_dict(head_keys, strict=False)
-    # 动态期望：缺失键 = MarkushHead 键 − 生产头键（恰为 markush 专有新头）
+    # dynamic expectation: missing keys = MarkushHead keys - production head
+    # keys (exactly the markush-specific new heads)
     expected_missing = set(mh.state_dict()) - set(head_keys)
     assert set(missing) == expected_missing
     assert not unexpected

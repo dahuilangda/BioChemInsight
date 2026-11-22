@@ -1,12 +1,16 @@
-"""联合域适配：工程化检测头 + 几何增强 + 真实页校准。
+"""Joint domain adaptation: engineered detection head + geometric
+augmentation + real-page calibration.
 
-在 joint_final 基础上：
-1. model.head 换 DetectionHead（CenterNet 式检测干 + Fourier 几何读出），
-   兼容权重 strict=False 载入（center/offset/node fresh，其余继承）
-2. 几何增强打开：keypoints=(coords+rnode_coords) 合并送 native_input
-   （augment=True 走 retired_spatial 几何分支，同步变换；此前
-   keypoints 未送入，几何增强整条未生效）
-3. 四路监督（检测 γ=1 / 读出 / rnode / CTC），真实页校准内嵌
+On top of joint_final:
+1. model.head is swapped for DetectionHead (CenterNet-style detection trunk
+   + Fourier geometric readout); compatible weights load with strict=False
+   (center/offset/node fresh, the rest inherited)
+2. Geometric augmentation enabled: keypoints=(coords+rnode_coords) are
+   merged and passed to native_input (augment=True takes the retired_spatial
+   geometric branch and transforms them in sync; previously the keypoints
+   were not passed in, so the geometric augmentation was entirely inactive)
+3. Four-way supervision (detection gamma=1 / readout / rnode / CTC), with
+   real-page calibration embedded
 """
 from __future__ import annotations
 
@@ -105,7 +109,8 @@ def build_v2():
     model.backbone.load_state_dict(v3['backbone'])
     model.head.config = dataclasses.replace(
         model.head.config, peak_threshold=0.3)
-    # V2 头：兼容权重继承（center/offset/node fresh，其余继承 v3 头）
+    # V2 head: compatible-weight inheritance (center/offset/node fresh, the
+    # rest inherited from the v3 head)
     model.head = DetectionHead(model.head.config)
     joint = torch.load(BASE_CKPT, map_location='cpu', weights_only=False)
     model.backbone.load_state_dict(joint['backbone'])
@@ -114,7 +119,7 @@ def build_v2():
                if k in cur and cur[k].shape == v.shape}
     fresh = [k for k in cur if k not in matched]
     model.head.load_state_dict(matched, strict=False)
-    print(f'V2 head: 继承 {len(matched)} 张量, fresh {len(fresh)} '
+    print(f'V2 head: inherited {len(matched)} tensors, fresh {len(fresh)} '
           f'({sorted(set(k.split(".")[0] for k in fresh))})', flush=True)
     ckpt = torch.load(ROOT / 'm26_perception_ft' / 'train' /
                       'final_head.pth', map_location='cpu',
@@ -153,7 +158,7 @@ def param_groups_v2(model, mh):
                  if n.split('.')[0] in ('center', 'offset', 'fuse',
                                         'pixel', 'semantic', 'det_trunk')]
     add(det_named, 1e-4)
-    # node 是 fresh 权重（Fourier 输入）——进 1e-4 组
+    # node is fresh weights (Fourier inputs) — goes into the 1e-4 group
     node_named = [(f'head.{n}', p) for n, p in
                   model.head.named_parameters()
                   if n.startswith('node.')]
@@ -205,8 +210,9 @@ def main():
             t1 = time.monotonic()
             if update <= 3:
                 print(f'  u{update}: open+aug={t1-t0:.2f}s', flush=True)
-            # 几何增强打开：coords+rnode_coords 合并送 native_input
-            # （augment=True 的几何分支同步变换全部 keypoints）
+            # Geometric augmentation enabled: coords+rnode_coords merged and
+            # passed to native_input (the augment=True geometric branch
+            # transforms all keypoints in sync)
             all_pts = np.concatenate([pts_px, rn_px], 0)
             try:
                 image, coords_all, _ = native_input(img_aug, all_pts,
@@ -214,7 +220,8 @@ def main():
                                                     seed=update * 7 + ri % 7,
                                                     augment=True)
             except ValueError:
-                # white-crop 边界校验（边缘 rnode 点越界为罕见页）——跳过
+                # white-crop bounds validation (rare pages with an edge rnode
+                # point out of bounds) — skip
                 continue
             t2 = time.monotonic()
             if update <= 3:
@@ -288,7 +295,8 @@ def main():
                 torch.cuda.synchronize()
                 print(f'  u{update}: fwd done loss={float(page_loss):.3f}',
                       flush=True)
-            # 逐页 backward：骨干带梯度时两页图共存会双倍占激活显存
+            # Per-page backward: with the backbone carrying gradients, holding
+            # two page graphs at once doubles activation memory
             page_loss.backward()
             t3 = time.monotonic()
             if update <= 20:
@@ -300,9 +308,9 @@ def main():
         loss = torch.stack(losses).mean()
         group_params = [p for g in groups for p in g['params']]
         if all(p.grad is None for p in group_params):
-            raise RuntimeError('优化组零梯度')
-        # 完备性校验必须在 backward 后、zero_grad 前（set_to_none 后查
-        # grad 必全 None）
+            raise RuntimeError('zero gradients across all optimizer groups')
+        # The completeness check must run after backward and before zero_grad
+        # (after set_to_none every grad is None by construction)
         if update % 200 == 0:
             n_dead = sum(1 for p in group_params
                          if p.grad is None

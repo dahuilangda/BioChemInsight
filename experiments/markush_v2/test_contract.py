@@ -28,8 +28,9 @@ SWAP = 'NC([1*])=NC1=N[2*]=[3*]C([4*])=[5*]1 |$;;Z;;;;SCH3;Y;;R4;X;$|'
 EXTRA = 'NC([1*])=NC1=N[2*]=[3*]C([4*])=[5*]1[6*] |$;;SCH3;;;;Z;Y;;R4;X;;$|'
 BENZ = 'c1ccccc1 |$[4*];;$|'
 CYCLO = 'C1CCCCC1 |$[4*];;$|'
-# 真实 kekulé 变体由 emit() 动态生成（RDKit 规范化的芳香/kekulé 形式），
-# 手写串容易价键非法而变成不同分子
+# Real kekule variants are generated dynamically by emit() (the RDKit
+# normalized aromatic/kekule forms); hand-written strings tend to violate
+# valence and become different molecules
 KEK_ALT = emit(parse_row(GOLD).mol, parse_row(GOLD).labels)
 UNPARSABLE = '[Ar][1*]C1CO1'
 

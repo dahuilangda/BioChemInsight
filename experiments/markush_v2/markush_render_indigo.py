@@ -1,12 +1,16 @@
-"""R1 第二轮：Indigo 版式页渲染（版式多样性 → 检测域差收缩）。
+"""R1 round two: Indigo-layout page rendering (layout diversity shrinks the
+detection domain gap).
 
-分工：Indigo mol.layout() 产生与 RDKit 不同的 2D 版式（键角/环取向
-模式），saveMolfile 桥接（同位素编号保留 → 标签对齐硬校验），RDKit
-MolDraw2DCairo 以 Indigo 坐标为固定位置渲染墨迹（GetDrawCoords 精确
-回读）。页下部叠加 R 定义表（真实页布局）。
+Division of labor: Indigo mol.layout() produces 2D layouts different from
+RDKit (bond-angle / ring-orientation patterns); saveMolfile bridges them
+(isotope numbering preserved -> hard label-alignment check); RDKit
+MolDraw2DCairo renders the ink with Indigo coordinates as fixed positions
+(exact readback via GetDrawCoords). An R definition table is overlaid at
+the bottom of the page (real-page layout).
 
-产出 markush_render_v6_indigo：pool scaffold × 1 Indigo 版式，供
-检测微调第二轮（train_detection_markush 复用，数据目录换 v6）。
+Output markush_render_v6_indigo: pool scaffolds x 1 Indigo layout, for
+detection fine-tuning round two (train_detection_markush reused with the
+data directory switched to v6).
 """
 from __future__ import annotations
 
@@ -32,7 +36,8 @@ MAX_SYMBOL_CHARS = 11
 
 
 def render_indigo_page(scaff: dict) -> dict | None:
-    """Indigo 版式 + RDKit 墨迹 + 定义表。同位素编号做标签对齐硬校验。"""
+    """Indigo layout + RDKit ink + definition table. Isotope numbering serves
+    as the hard label-alignment check."""
     from indigo import Indigo
     from markush_render_semantic import draw_definition_table
     from alternatives_gen import assign_alternatives
@@ -59,8 +64,10 @@ def render_indigo_page(scaff: dict) -> dict | None:
     mb = Chem.MolFromMolBlock(molblock, removeHs=False)
     if mb is None or mb.GetNumAtoms() != mol_rd.GetNumAtoms():
         return None
-    # 索引对齐硬校验（molfile 丢 dummy 同位素——实测）：原子序、元素序列、
-    # dummy 位三者逐一相等才允许索引直join；任一不符整 scaffold 拒绝
+    # hard index-alignment check (the molfile drops dummy isotopes --
+    # verified empirically): atom counts, element sequences, and dummy
+    # positions must all match element-wise before a direct index join is
+    # allowed; any mismatch rejects the whole scaffold
     rd_elems = [a.GetSymbol() for a in mol_rd.GetAtoms()]
     mb_elems = [a.GetSymbol() for a in mb.GetAtoms()]
     mb_dummies = [a.GetIdx() for a in mb.GetAtoms() if a.GetAtomicNum() == 0]
@@ -71,8 +78,9 @@ def render_indigo_page(scaff: dict) -> dict | None:
         if not sym:
             return None
         mb.GetAtomWithIdx(i).SetProp('atomLabel', sym)
-    # RDKit 固定坐标渲染（Indigo 版式）：mb 的 conformer 已带 Indigo
-    # 坐标——DrawMolecule 对有构象的分子直接采用并缩放适配画布
+    # RDKit fixed-coordinate rendering (Indigo layout): mb's conformer
+    # already carries the Indigo coordinates -- DrawMolecule adopts them
+    # directly for molecules with a conformer and scales to fit the canvas
     drawer = rdMolDraw2D.MolDraw2DCairo(768, 768)
     opts = drawer.drawOptions()
     opts.bondLineWidth = 2
@@ -93,7 +101,7 @@ def render_indigo_page(scaff: dict) -> dict | None:
         'num_atoms': mb.GetNumAtoms(),
         'width': 768, 'height': 768,
     }
-    # 定义表（供检测页布局鲁棒 + 未来 table 条件）
+    # definition table (robustifies detection to page layout + future table conditioning)
     rng = np.random.default_rng(int(hashlib.sha256(
         scaff['core'].encode()).hexdigest()[:8], 16))
     alternatives = assign_alternatives(scaff['core'], scaff['labels'], rng)
@@ -104,7 +112,7 @@ def render_indigo_page(scaff: dict) -> dict | None:
 
 
 def main():
-    from indigo import Indigo   # noqa: F401  提前失败
+    from indigo import Indigo   # noqa: F401  fail early
     pool = json.load(open('/tmp/markush_pool.json'))
     items = sorted(pool.items())
     OUT.mkdir(parents=True, exist_ok=True)
