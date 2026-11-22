@@ -3086,7 +3086,18 @@ def run_vision_json_task(
         sheet = str(image_file)
         answer_text = call_visual_model(sheet, prompt, retries=1)
         if parser is not None:
-            return parser(answer_text)
+            try:
+                return parser(answer_text)
+            except Exception:
+                from utils.perception_provider import request_dir, PerceptionPromptNeeded
+                import hashlib as _hl
+                digest = _hl.sha256(json.dumps({
+                    "image_sha256": _hl.sha256(open(sheet, 'rb').read()).hexdigest(),
+                }, sort_keys=True).encode()).hexdigest()[:24]
+                bad = os.path.join(request_dir(), "answers", f"{digest}.json")
+                if os.path.isfile(bad):
+                    os.remove(bad)
+                raise PerceptionPromptNeeded(digest, request_dir())
         return answer_text
     if image_files is not None:
         image_files = tuple(paths)
