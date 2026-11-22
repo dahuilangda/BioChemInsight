@@ -165,21 +165,22 @@ def pending_requests() -> list[dict]:
     """Pending request records, cached on the requests-dir mtime so the
     task_status poll loop does not re-read thousands of files."""
     requests_dir = os.path.join(request_dir(), "requests")
+    answers_dir = os.path.join(request_dir(), "answers")
     if not os.path.isdir(requests_dir):
         return []
     try:
-        stamp = os.stat(requests_dir).st_mtime_ns
+        # The stamp covers both directories: answering writes into
+        # answers/ and must invalidate the pending view immediately.
+        stamp = (os.stat(requests_dir).st_mtime_ns,
+                 os.stat(answers_dir).st_mtime_ns if os.path.isdir(answers_dir) else 0)
     except OSError:
         return []
     with _PENDING_CACHE_LOCK:
         if _PENDING_CACHE["stamp"] == stamp:
             return _PENDING_CACHE["value"]
-    answered = set()
-    answers_dir = os.path.join(request_dir(), "answers")
-    if os.path.isdir(answers_dir):
-        answered = {name.rsplit(".", 1)[0]
-                    for name in os.listdir(answers_dir)
-                    if name.endswith(".json")}
+    answered = {name.rsplit(".", 1)[0]
+                for name in os.listdir(answers_dir)
+                if name.endswith(".json")}
     out = []
     for name in sorted(os.listdir(requests_dir)):
         if not name.endswith(".json") or name.rsplit(".", 1)[0] in answered:
