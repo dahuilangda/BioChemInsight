@@ -15,6 +15,7 @@ import threading
 import time
 import zipfile
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 try:  # optional user runtime configuration
@@ -141,7 +142,56 @@ TASK_STEP_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_STEP_TIMEOUT_SECONDS",
 task_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
 
-app = FastAPI(title="BioChemInsight API", version="0.1.0")
+PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWEEP_SECONDS", 5.0))
+
+
+def _task_pending_requests(task_id: str) -> list[dict]:
+    from utils.perception_provider import pending_requests
+    return [r for r in pending_requests() if r.get("task_id") == task_id]
+
+
+def _resume_after_perception(task_id: str) -> bool:
+    if not task_id or _task_pending_requests(task_id):
+        return False
+    if has_execution_lock(task_id):
+        return False
+    task = task_manager.get(task_id)
+    if task is None or task.status != "awaiting_perception":
+        return False
+    params = dict(task.params or {})
+    task_manager.update(task_id, status="pending",
+                        message="Resuming after perception answers")
+    enqueue_resume(task_id, task.type, task.pdf_id, params)
+    return True
+
+
+def _resume_unblocked_awaiting_tasks() -> int:
+    resumed = 0
+    for summary in task_manager.list_summaries():
+        if summary.get("status") != "awaiting_perception":
+            continue
+        if _resume_after_perception(str(summary.get("task_id") or "")):
+            resumed += 1
+    return resumed
+
+
+def _perception_resume_sweeper() -> None:
+    while True:
+        time.sleep(PERCEPTION_RESUME_SWEEP_SECONDS)
+        try:
+            _resume_unblocked_awaiting_tasks()
+        except Exception:
+            continue
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    threading.Thread(target=_perception_resume_sweeper,
+                     name="perception-resume-sweeper", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="BioChemInsight API", version="0.1.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -2741,8 +2791,7 @@ def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
 
 
 def _mark_awaiting_perception(task_id: str, exc) -> None:
-    from utils.perception_provider import pending_requests
-    pending = pending_requests()
+    pending = _task_pending_requests(task_id)
     task_manager.update(
         task_id,
         status="awaiting_perception",
@@ -2770,9 +2819,7 @@ def task_perception_requests(task_id: str):
     """Pending perception requests for one task. Each carries the prompt,
     the rendered sheet path and its context so the connected coding agent
     can read the sheet with its own vision and post an answer."""
-    from utils.perception_provider import pending_requests
-    requests = [r for r in pending_requests()
-                if r.get("task_id") == task_id]
+    requests = _task_pending_requests(task_id)
     for r in requests:
         r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
                           f"{r['request_id']}/sheet")
@@ -2818,21 +2865,13 @@ def task_perception_answer(task_id: str, request_id: str,
         handle.write(answer)
     _os.replace(tmp, _os.path.join(answers_dir, f"{safe}.json"))
 
-    remaining = [r for r in pending_requests() if r.get("task_id") == task_id]
+    remaining = _task_pending_requests(task_id)
     if remaining:
         return {"answered": safe, "task_id": task_id,
                 "pending": len(remaining)}
-    while has_execution_lock(task_id):
-        time.sleep(1.0)
-    task = task_manager.get(task_id)
-    if task is None or task.status != "awaiting_perception":
-        return {"answered": safe, "task_id": task_id, "pending": 0}
-    params = dict(task.params or {})
-    task_manager.update(task_id, status="pending",
-                        message="Resuming after perception answers")
-    enqueue_resume(task_id, task.type, task.pdf_id, params)
+    resumed = _resume_after_perception(task_id)
     return {"answered": safe, "task_id": task_id, "pending": 0,
-            "resumed": True}
+            "resumed": resumed}
 
 
 @app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse)

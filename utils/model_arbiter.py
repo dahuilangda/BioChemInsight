@@ -37,6 +37,31 @@ def render_candidate(smiles: str) -> str | None:
         return None
 
 
+def _comparison_sheet(crop_path: str, render_path: str) -> str:
+    """Side-by-side sheet so the agent path sees the same two images the
+    VLM path receives: original crop left, candidate decode right."""
+    from PIL import Image, ImageDraw
+    left = Image.open(crop_path).convert("RGB")
+    right = Image.open(render_path).convert("RGB")
+    height = 512
+
+    def scaled(img):
+        w, h = img.size
+        return img.resize((max(1, int(w * height / h)), height))
+
+    left, right = scaled(left), scaled(right)
+    label_h = 40
+    canvas = Image.new("RGB", (left.width + right.width + 30, height + label_h), "white")
+    canvas.paste(left, (10, label_h))
+    canvas.paste(right, (left.width + 20, label_h))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((10, 8), "IMAGE 1: original", fill="black")
+    draw.text((left.width + 20, 8), "IMAGE 2: candidate decode", fill="black")
+    path = tempfile.NamedTemporaryFile(prefix="arbcmp_", suffix=".png", dir="/tmp", delete=False).name
+    canvas.save(path)
+    return path
+
+
 class ModelArbiter:
     def __init__(self):
         self._client = None
@@ -55,7 +80,8 @@ class ModelArbiter:
         from utils.perception_provider import provider, visual_call
         if provider() == 'agent':
             import hashlib
-            text = visual_call(str(crop_path), question,
+            sheet = _comparison_sheet(crop_path, render_path)
+            text = visual_call(sheet, question,
                                'structure_arbitration',
                                lambda: "", context={
                                    "render_sha256": hashlib.sha256(
