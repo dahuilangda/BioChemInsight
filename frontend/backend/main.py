@@ -150,6 +150,18 @@ def _task_pending_requests(task_id: str) -> list[dict]:
     return [r for r in pending_requests() if r.get("task_id") == task_id]
 
 
+def _perception_batch(requests: list[dict]) -> list[dict]:
+    raw = os.environ.get("PERCEPTION_BATCH_SIZE", "")
+    try:
+        size = int(raw)
+    except ValueError:
+        size = 8
+    ordered = sorted(requests,
+                     key=lambda r: (str(r.get("task_name", "")),
+                                    str(r.get("request_id", ""))))
+    return ordered[:max(1, size)]
+
+
 def _resume_after_perception(task_id: str) -> bool:
     if not task_id or _task_pending_requests(task_id):
         return False
@@ -2816,15 +2828,18 @@ def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
 
 @app.get("/api/tasks/{task_id}/perception/requests")
 def task_perception_requests(task_id: str):
-    """Pending perception requests for one task. Each carries the prompt,
-    the rendered sheet path and its context so the connected coding agent
-    can read the sheet with its own vision and post an answer."""
-    requests = _task_pending_requests(task_id)
-    for r in requests:
+    """Pending perception requests for one task as a bounded batch
+    (PERCEPTION_BATCH_SIZE, default 8): every sheet is an image in the
+    answering agent's context, so never surface the whole backlog at
+    once. `pending` is the true total; answer the batch and re-poll —
+    answered requests drop out and the next batch appears."""
+    pending = _task_pending_requests(task_id)
+    batch = _perception_batch(pending)
+    for r in batch:
         r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
                           f"{r['request_id']}/sheet")
-    return {"task_id": task_id, "requests": requests,
-            "pending": len(requests)}
+    return {"task_id": task_id, "requests": batch,
+            "pending": len(pending)}
 
 
 @app.post("/api/tasks/{task_id}/perception/{request_id}/answer")
