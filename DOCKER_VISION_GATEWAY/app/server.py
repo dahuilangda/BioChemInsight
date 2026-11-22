@@ -1,16 +1,16 @@
-"""Serial admission gateway for the shared vision model."""
+"""Shared vision model, serial access: one request at a time, retry hint when busy."""
 from __future__ import annotations
 import logging, os, time
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-LOG = logging.getLogger("vision_gateway")
+LOG = logging.getLogger("image_service")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-UPSTREAM_URL = os.environ.get("VISION_UPSTREAM_URL", "http://219.146.211.42:29568/v1").rstrip("/")
-UPSTREAM_TIMEOUT_S = float(os.environ.get("VISION_UPSTREAM_TIMEOUT_S", "300"))
-RETRY_AFTER_S = float(os.environ.get("VISION_RETRY_AFTER_S", "15"))
-app = FastAPI(title="vision-gateway", version="0.1.0")
+UPSTREAM_URL = os.environ.get("UPSTREAM_URL", "http://219.146.211.42:29568/v1").rstrip("/")
+UPSTREAM_TIMEOUT_S = float(os.environ.get("UPSTREAM_TIMEOUT_S", "300"))
+RETRY_AFTER_S = float(os.environ.get("RETRY_AFTER_S", "15"))
+app = FastAPI(title="image-recognition", version="0.1.0")
 _IN_FLIGHT = False
 
 @app.get("/healthz")

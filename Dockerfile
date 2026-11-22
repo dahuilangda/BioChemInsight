@@ -12,7 +12,9 @@ FROM docker.io/nvidia/cuda:12.9.1-cudnn-runtime-ubuntu24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+ARG ZENODO_HOST=
 ARG HF_ENDPOINT=https://hf-mirror.com
+ARG DECIMER_WEIGHTS_URL="https://zenodo.org/records/10663579/files/mask_rcnn_molecule.h5?download=1"
 ARG HF_REPO="dahuilangda/BioChemInsight"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -88,9 +90,21 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         qudida \
         albumentations==1.0.3 \
         timm==0.5.4 \
-        ultralytics==8.4.199 \
         py2opsin && \
     python -c "import numpy, qudida, cv2; assert numpy.__version__ == '1.26.4', numpy.__version__; assert cv2.__version__.startswith('4.'), cv2.__version__"
+
+RUN mkdir -p /app/models && \
+    if [ -n "$ZENODO_HOST" ] && [ "$ZENODO_HOST" != "zenodo.org" ]; then \
+        echo "Downloading DECIMER weights with zenodo.org resolved to ${ZENODO_HOST}" && \
+        curl --fail --location --retry 3 --retry-delay 5 --show-error --resolve "zenodo.org:443:${ZENODO_HOST}" \
+            -o /tmp/mask_rcnn_molecule.h5 \
+            "$DECIMER_WEIGHTS_URL"; \
+    else \
+        echo "Downloading DECIMER weights with normal DNS resolution" && \
+        curl --fail --location --retry 3 --retry-delay 5 --show-error \
+            -o /tmp/mask_rcnn_molecule.h5 \
+            "$DECIMER_WEIGHTS_URL"; \
+    fi
 
 # Download base model + MoE weights from HuggingFace
 RUN mkdir -p /app/models /app/experiments/moe/production && \
@@ -103,20 +117,19 @@ RUN mkdir -p /app/models /app/experiments/moe/production && \
             "${HF_ENDPOINT}/datasets/${HF_REPO}/resolve/main/moe/$f"; \
     done
 
+COPY utils/convert_decimer_weights.py /app/utils/convert_decimer_weights.py
+RUN python -c "import sys; sys.path.insert(0,'/app'); from utils.convert_decimer_weights import convert_weights; convert_weights('/tmp/mask_rcnn_molecule.h5','/app/models/mask_rcnn_molecule.pth')" && \
+    rm -f /tmp/mask_rcnn_molecule.h5
+
 COPY pipeline.py /app/pipeline.py
 COPY structure_parser.py /app/structure_parser.py
 COPY activity_parser.py /app/activity_parser.py
 COPY constants.py /app/constants.py
 COPY utils /app/utils
 COPY model_skills /app/model_skills
-COPY skills /app/skills
-COPY services /app/services
-COPY packages /app/packages
 COPY data /app/data
 COPY bin /app/bin
-RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')" && \
-    python -c "import ultralytics; print('detector runtime import ok')" && \
-    python -c "import hashlib,sys; assert 'do_POST' in open('/app/docker/static-server.py').read() if __import__('os').path.exists('/app/docker/static-server.py') else True; print('static-server proxy ok')" 
+RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')"
 
 COPY frontend/backend /app/frontend/backend
 
@@ -125,15 +138,6 @@ COPY --from=frontend-builder /frontend/dist /app/frontend/ui/dist
 COPY frontend/ui/package*.json /app/frontend/ui/
 
 RUN mkdir -p /app/frontend/backend/data /app/output
-
-# PP-OCR venv for text-line OCR (grid reconstruction skill). paddle 2.6
-# pinned: the 3.x CPU executor hits a PIR/oneDNN defect on these models;
-# the venv isolates its numpy<2 from the main conda env.
-RUN python -m venv /opt/ppocr_venv && \
-    /opt/ppocr_venv/bin/pip install --no-cache-dir setuptools && \
-    /opt/ppocr_venv/bin/pip install --no-cache-dir \
-        "paddlepaddle==2.6.2" "paddleocr==2.7.3" "numpy<2" && \
-    /opt/ppocr_venv/bin/python -c "import scipy.ndimage, skimage.morphology; import paddleocr, paddle; print('ppocr venv ok', paddle.__version__)"
 
 ENV PYTHONPATH=/app
 

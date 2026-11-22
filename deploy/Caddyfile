@@ -26,6 +26,14 @@
 		}
 	}
 
+	handle /v1/* {
+		reverse_proxy harness-api:8011 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
 	handle {
 		reverse_proxy web:3000
 	}

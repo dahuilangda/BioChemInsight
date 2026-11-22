@@ -1,12 +1,21 @@
 services:
-  vision-gateway:
-    build: .
-    image: vision-gateway
-    container_name: vision-gateway
+  image-recognition:
+    image: image-recognition
+    container_name: image-recognition
     ports:
       - "8015:8015"
     environment:
-      VISION_UPSTREAM_URL: ${VISION_UPSTREAM_URL:-http://219.146.211.42:29568/v1}
-      VISION_UPSTREAM_TIMEOUT_S: "300"
-      VISION_RETRY_AFTER_S: "15"
+      UPSTREAM_URL: ${UPSTREAM_URL:-http://219.146.211.42:29568/v1}
+      UPSTREAM_TIMEOUT_S: "300"
+      RETRY_AFTER_S: "15"
     restart: unless-stopped
+    networks:
+      - image_net
+
+networks:
+  image_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.26.0.0/16
+          gateway: 172.26.0.1
