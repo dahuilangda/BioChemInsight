@@ -1,16 +1,20 @@
-"""IP5-M 真实页两段式评测（感知 + 装配，strict_canon）。
+"""Two-stage evaluation on IP5-M real pages (perception + assembly,
+strict_canon).
 
-全真实推理口径（零 oracle 输入）：IP5-M 575 页主分母（classify_dataset
-固定先验）→ 生产 v2 检测（native_input 768 + peaks）→ markush 头
-（rnode 分类 + glyph_box ROI + CTC 转写）→ dummy 化 + 契约 emit →
-strict_canon vs 金标。首个数字 = 基线；此后语义头更换不得回退
-（回退门槛 = 切换前已达标值，不参与判胜比较）。
+Fully real inference, zero oracle inputs: the 575-page IP5-M main
+denominator (classify_dataset fixed priors) -> production v2 detection
+(native_input 768 + peaks) -> markush head (rnode classification +
+glyph_box ROI + CTC transcription) -> dummy-ization + contract emit ->
+strict_canon vs gold. The first number is the baseline; later semantic
+head swaps must not regress it (regression threshold = the pre-swap
+passing value, which does not participate in win comparison).
 
-失败桶（固定分母纪律：全部 575 页计入，失败不剔除）：
-  no_atoms   检测无点
-  parse      图谱解析/清洗失败
-  emit       契约发射失败
-  mismatch   strict_canon 不等
+Failure buckets (fixed-denominator discipline: all 575 pages count,
+failures are never dropped):
+  no_atoms   detection found no points
+  parse      graph parse/cleanup failure
+  emit       contract emit failure
+  mismatch   strict_canon mismatch
 """
 import io
 import json
@@ -46,10 +50,10 @@ SNAP = Path('/home/dahuilangda/.cache/huggingface/hub/datasets--'
             'docling-project--MarkushGrapher-2-Datasets/snapshots/'
             'e90868cdd3b62f1fe175d9ede9e0c65485c4a96c')
 DEVICE = 'cuda:0'
-LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 0   # 0 = 全部分母
-DET_CKPT = Path(sys.argv[2]) if len(sys.argv) > 2 else None  # 微调检测头
-THR = float(sys.argv[3]) if len(sys.argv) > 3 else 0.5       # 检测工作点
-BOND_CONF = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0  # bond 边置信过滤（0=关）
+LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 0   # 0 = full denominator
+DET_CKPT = Path(sys.argv[2]) if len(sys.argv) > 2 else None  # fine-tuned detection head
+THR = float(sys.argv[3]) if len(sys.argv) > 3 else 0.5       # detection operating point
+BOND_CONF = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0  # bond edge confidence filter (0 = off)
 
 
 def load_models(peak_threshold: float = 0.5):
@@ -59,7 +63,7 @@ def load_models(peak_threshold: float = 0.5):
                           node_dim=256, line_channels=16)
     model, _ = load_artifact(str(ROOT / 'production_v2' / 'accept_artifact'),
                              DEVICE)
-    # DenseConfig 是 frozen dataclass：用 replace 换检测工作点
+    # DenseConfig is a frozen dataclass: use replace to change the detection operating point
     model.head.config = replace(model.head.config,
                                 peak_threshold=peak_threshold)
     mh = MarkushHead(mid_cfg)
@@ -68,7 +72,8 @@ def load_models(peak_threshold: float = 0.5):
     model.backbone.load_state_dict(ckpt['backbone'])
     mh.backbone = model.backbone
     if DET_CKPT is not None:
-        # 微调检测头（center/offset 在同骨干上适配 markush 页）
+        # fine-tuned detection head (center/offset adapted to markush pages
+        # on the same backbone)
         det = torch.load(DET_CKPT, map_location='cpu', weights_only=False)
         model.head.load_state_dict(det['head'])
         print(f"loaded det-ft head: updates={det.get('updates')}", flush=True)
@@ -83,14 +88,16 @@ def page_rows():
     t = pq.read_table(SNAP / 'ip5-markush/test-00000-of-00001.parquet')
     rows = t.to_pylist()
     out = contract.classify_dataset(rows)
-    print(f"分母: {len(out['denominator'])} "
-          f"(Sg 排除 {out['excluded_sg']}, 多组分排除 {out['excluded_multi']})",
+    print(f"denominator: {len(out['denominator'])} "
+          f"(Sg excluded {out['excluded_sg']}, "
+          f"multi-component excluded {out['excluded_multi']})",
           flush=True)
     return out['denominator']
 
 
 def run_page(model, mh, vocab, row):
-    """单页全真实推理：返回 (status, predicted_emit|原因)。"""
+    """Fully real inference on a single page: returns (status,
+    predicted_emit | reason)."""
     img = Image.open(io.BytesIO(row['page_image']['bytes']))
     image, _, _ = native_input(img, np.empty((0, 2)), 768, augment=False)
     image = image.unsqueeze(0).to(DEVICE)
@@ -108,14 +115,16 @@ def run_page(model, mh, vocab, row):
         except Exception as error:
             return f'read_error:{str(error)[:40]}', None
         if BOND_CONF > 0:
-            # bond 边置信过滤：低置信的非 none 类压回 none，
-            # 攻击低阈值点上的过连接价爆炸（parse 桶）
+            # bond edge confidence filter: push low-confidence non-none
+            # classes back to none, attacking over-connected valence
+            # explosions on low-threshold points (parse bucket)
             jb = states['joint_bonds']
             probs_jb = jb.softmax(-1)
             conf_j, cls_j = probs_jb.max(-1)
-            # 几何先验：bond 键长有物理范围（归一化坐标 < 0.12），
-            # 远距对无论置信多高一律抑制（置信过滤无效：头是
-            # 自信地错，不是弱置信）
+            # geometric prior: bond lengths have a physical range
+            # (normalized coords < 0.12); suppress far pairs regardless of
+            # confidence (confidence filtering alone does not work: the head
+            # is confidently wrong, not weakly confident)
             n_pts = points.shape[1]
             pd = torch.cdist(points[0], points[0])          # (N,N)
             far = pd > 0.12
@@ -124,9 +133,9 @@ def run_page(model, mh, vocab, row):
             weak = (((cls_j != 0) & (conf_j < BOND_CONF)) | far_both | diag
                     ).unsqueeze(-1)
             suppress = torch.full_like(jb, -1e4)
-            suppress[..., 0] = jb[..., 0]   # none 类 logit 保留
+            suppress[..., 0] = jb[..., 0]   # keep the none-class logit
             states['joint_bonds'] = torch.where(weak, suppress, jb)
-        # decode_graph 组装（与 predict_image 同路径）
+        # decode_graph assembly (same path as predict_image)
         try:
             result = decode_graph(points, states)
         except Exception as error:
@@ -135,14 +144,15 @@ def run_page(model, mh, vocab, row):
             return 'parse', None
         raw = result['raw_graph']
         chosen = raw['selected_query_indices']
-        # markush：检出点上的 rnode 分类
+        # markush: rnode classification on detected points
         nodes = mh.atom_transformer(mh.node(sample_points(encoded['visual'],
                                                           points)))
         pred = mh.states['rnode'](nodes).argmax(-1).squeeze(0).tolist()
         flagged = [ci for ci in chosen if pred[ci] == 1]
         if not flagged:
             return 'no_rnode', None
-        # glyph ROI（glyph_box 预测半宽，异常回退默认）
+        # glyph ROI (glyph_box predicts half-widths; fall back to defaults
+        # on anomalies)
         Hf, Wf = encoded['visual'].shape[2], encoded['visual'].shape[3]
         labels = {}
         inv = {v: k for k, v in vocab.items()}
@@ -158,7 +168,8 @@ def run_page(model, mh, vocab, row):
             logits = mh.ctc(encoded['visual'],
                             torch.as_tensor([box], device=DEVICE))
             labels[ci] = greedy_decode(logits[0, 0], vocab)
-        # 构图：raw_graph atoms/edges（序 = chosen 序）→ dummy 化 → emit
+        # build molecule: raw_graph atoms/edges (order = chosen order)
+        # -> dummy-ization -> emit
         mol = Chem.RWMol()
         atom_map = {}
         for ai, atom in enumerate(raw['atoms']):
@@ -201,7 +212,7 @@ def run_page(model, mh, vocab, row):
 def main():
     model, mh, vocab = load_models(peak_threshold=THR)
     denom = page_rows()
-    print(f'工作点 peak_threshold={THR}', flush=True)
+    print(f'operating point peak_threshold={THR}', flush=True)
 
     def guarded(row):
         try:
@@ -240,8 +251,9 @@ def main():
         'bond_conf': BOND_CONF,
         'det_ckpt': str(DET_CKPT) if DET_CKPT else 'production',
         'seconds': round(time.monotonic() - began, 1),
-        'gate_meaning': ('感知+装配评测基线：首个数字为基线，'
-                         'flow/AR 更换不得使其回退'),
+        'gate_meaning': ('perception+assembly evaluation baseline: the first '
+                         'number is the baseline; flow/AR swaps must not '
+                         'regress it'),
     }
     out = ROOT / 'm2_perception_train_v3' / 'ip5m_gate_baseline.json'
     out.write_text(json.dumps({'report': report,

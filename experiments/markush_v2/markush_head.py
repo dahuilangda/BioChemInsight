@@ -71,8 +71,9 @@ def install_markush_heads(head) -> None:
     c = head.config.channels
     if hasattr(head, 'glyph_box'):
         raise ValueError('glyph_box already exists')
-    # 4 channels（监督约定为 ch0=half_w, ch1=half_h，
-    # ch2/ch3 目前无监督——消费方不得按 left/right/top/bottom 读)；
+    # 4 channels (supervision convention: ch0=half_w, ch1=half_h;
+    # ch2/ch3 currently unsupervised -- consumers must not read them as
+    # left/right/top/bottom);
     # positive branch of a softplus read (boxes are sizes, not offsets)
     head.glyph_box = nn.Conv2d(c, 4, 1)
 

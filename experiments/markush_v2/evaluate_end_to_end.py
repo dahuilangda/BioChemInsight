@@ -1,7 +1,8 @@
-"""端到端跨域真实页门：MolScribe checkpoint 在本地 MarkushGrapher-2 真实页
-split 上的 strict / Tanimoto / sanitize 评测。
+"""End-to-end cross-domain real-page gate: strict / Tanimoto / sanitize
+evaluation of a MolScribe checkpoint on the local MarkushGrapher-2 real-page
+splits.
 
-运行环境为 molscribe_ft_env（torch 2.1.2+cu121，与 MolScribe 训练一致）：
+Run inside molscribe_ft_env (torch 2.1.2+cu121, matching MolScribe training):
   /home/dahuilangda/molsight_work/molscribe_ft_env/bin/python evaluate_end_to_end.py \
       --ckpt <swin_base_transformer_best.pth> \
       --splits ip5-markush,m2s,uspto-markush [--limit N]
@@ -38,8 +39,8 @@ FPGEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
 
 
 def standard_mol(smiles: str):
-    """解析 + 归一（dummy 去同位素、清 atom map、关闭异构）→ SMILES。
-    解析失败返回 None。"""
+    """Parse + normalize (strip dummy isotopes, clear atom maps, disable
+    isomerism) -> SMILES. Returns None on parse failure."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None

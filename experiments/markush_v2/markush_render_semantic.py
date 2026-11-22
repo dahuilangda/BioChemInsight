@@ -1,16 +1,20 @@
-"""语义语料管线：渲染时按符号生成 (symbol → alternatives) 对并落盘
-（替代集监督的稠密来源）。
+"""Semantic corpus pipeline: generates (symbol -> alternatives) pairs at
+render time and writes them to disk (dense source of alternatives
+supervision).
 
-扩展 markush_render：scaffold 渲染后用 PIL 在页面下方叠加 R 定义表
-（真实 markush 页语义，供未来 table_cell 条件），每行
-「SYM = alt1, alt2, …」；记录 cell bbox（table_cell 监督数据）。
-每个符号的替代集经 RDKit 替换验证（化学有效硬保证）。
+Extends markush_render: after rendering the scaffold, overlays an R
+definition table below the structure with PIL (real markush-page semantics,
+for future table_cell conditioning), one line per entry, "SYM = alt1,
+alt2, ..."; records cell bboxes (table_cell supervision data). Each
+symbol's alternatives are validated by RDKit substitution (hard
+chemical-validity guarantee).
 
-产出：
-  markush_render_v5         训练语料（v2 pool 17,072 scaffold × 1 风格）
-  markush_render_semheldout 语义 held-out（协议 test 分片未见 scaffold，
-                            与感知 held-out 同一接受逻辑——三级不相交）
-确定性：每 scaffold 的 rng = key 哈希种子，可复现。
+Outputs:
+  markush_render_v5         training corpus (v2 pool 17,072 scaffolds x 1 style)
+  markush_render_semheldout semantic held-out (unseen scaffolds from the
+                            protocol test shards; same acceptance logic as
+                            the perception held-out -- three-level disjointness)
+Determinism: each scaffold's rng is seeded from the key hash; reproducible.
 """
 from __future__ import annotations
 
@@ -33,14 +37,15 @@ sys.path.insert(0, '/data/BioChemInsight/experiments/markush_v2')
 ROOT = Path('/home/dahuilangda/molsight_work/molsight_dense_v1')
 OUT_TRAIN = ROOT / 'markush_render_v5'
 OUT_HELD = ROOT / 'markush_render_semheldout'
-CANVAS = 1024          # 页面画布（表在下部；结构区仍 768）
+CANVAS = 1024          # page canvas (table in the lower part; structure area still 768)
 MAX_SYMBOL_CHARS = 11
 MAX_DUMMIES = 8
 
 
 def draw_definition_table(png_bytes: bytes,
                           alternatives: dict[str, list[str]]):
-    """在结构图下方叠加 R 定义表。返回 (新 PNG, cell 记录含 bbox)。"""
+    """Overlay the R definition table below the structure. Returns the new
+    PNG and the cell records (with bboxes)."""
     base = Image.open(io.BytesIO(png_bytes)).convert('RGB')
     page = Image.new('RGB', (CANVAS, CANVAS), 'white')
     page.paste(base, (0, 0))
@@ -67,9 +72,11 @@ def draw_definition_table(png_bytes: bytes,
 
 
 def build_one(key: str, scaff: dict, rng, assign_variant: int = 0) -> dict | None:
-    """单 scaffold 的语义渲染。assign_variant 决定替代集分配种子——
-    同 scaffold 多变体分配使 scaffold→alternatives 查表失效（记忆捷径
-    移除），读 defn 文本成为唯一可学策略。"""
+    """Semantic render of a single scaffold. assign_variant decides the
+    alternatives-assignment seed -- multiple assignment variants per scaffold
+    invalidate the scaffold -> alternatives lookup table (removes the
+    memorization shortcut), making reading the definition text the only
+    learnable strategy."""
     from markush_render_multi import render_variant
     from alternatives_gen import assign_alternatives
     mol = Chem.MolFromSmiles(scaff['core'])
@@ -88,7 +95,8 @@ def build_one(key: str, scaff: dict, rng, assign_variant: int = 0) -> dict | Non
         record, png = render_variant(scaff, 0)
     except ValueError:
         return None
-    # 全符号覆盖约束：每个渲染出的字形符号必须有替代集（语义监督完整性）
+    # full-symbol coverage constraint: every rendered glyph symbol must have
+    # alternatives (semantic supervision completeness)
     if set(record['glyph_symbols']) != set(alternatives.keys()):
         return None
     syms = list(alternatives.keys())
@@ -130,7 +138,7 @@ def write_corpus(out_dir: Path, items: list[tuple[str, dict]], source: str,
             json.dumps(rec, indent=1) + '\n')
         records.append(rec)
     json.dump({'records': records, 'rejected': len(rejected),
-               'note': '替代集监督 100% 渲染器提供'},
+               'note': 'alternatives supervision provided 100% by the renderer'},
               open(out_dir / 'generation_report.json', 'w'), indent=1)
     print(f'{out_dir.name}: rendered {len(records)} rejected {len(rejected)}',
           flush=True)
@@ -146,8 +154,10 @@ def murcko_mol(mol):
 
 
 def heldout_items():
-    """test 分片重扫描：与 build_heldout_corpus 同一接受逻辑（索引配对
-    + 原子数一致 + ≤8 dummy + 字符集 + 三级不相交），产出 scaffold 字典。"""
+    """Rescan of the test shards: same acceptance logic as
+    build_heldout_corpus (index pairing + matching atom counts + <= 8
+    dummies + charset + three-level disjointness); produces the scaffold
+    dictionary."""
     pool = json.load(open('/tmp/markush_pool.json'))
     used_exact = set(pool)
     used_canon, used_murcko = set(), set()
@@ -227,13 +237,14 @@ def heldout_items():
                 used_murcko.add(mk)
             items.append((canon_core, {'core': core, 'labels': labels,
                                        'n_dummies': len(dummies)}))
-    print(f'语义 held-out 候选: {len(items)} scaffold', flush=True)
+    print(f'semantic held-out candidates: {len(items)} scaffolds', flush=True)
     return items
 
 
 def main():
     pool = json.load(open('/tmp/markush_pool.json'))
-    # 变体由 argv[1] 选择（0=既有 v5；1=同 scaffold 新替代集分配 → v5b）
+    # variant selected by argv[1] (0 = existing v5; 1 = new alternatives
+    # assignment for the same scaffolds -> v5b)
     variant = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     if variant == 0:
         write_corpus(OUT_TRAIN, sorted(pool.items()),
@@ -243,7 +254,8 @@ def main():
                      'semantic held-out: protocol test-shard scaffolds, '
                      'pool-disjoint')
     elif variant == -1:
-        # 评测扩展：held-out scaffold × 分配变体 1..3（符号 500+ 可分辨性）
+        # evaluation extension: held-out scaffolds x assignment variants 1..3
+        # (500+ symbols for discriminability)
         out_ext = ROOT / 'markush_render_semheldout_ext'
         merged = []
         for av in (1, 2, 3, 4, 5):
@@ -255,13 +267,17 @@ def main():
                   open(out_ext / 'generation_report.json', 'w'), indent=1)
         print(f'EXT merged records: {len(merged)}', flush=True)
     else:
-        # variant 1→v5b, 2→v5c, 3→v5d …（各变体独立输出目录）
+        # variant 1 -> v5b, 2 -> v5c, 3 -> v5d, ... (independent output dir
+        # per variant)
         suffix = chr(ord('b') + variant - 1)
         out_v = ROOT / f'markush_render_v5{suffix}'
         write_corpus(out_v, sorted(pool.items()),
-                     f'semantic corpus assign-variant {variant}: 同 scaffold '
-                     '新替代集分配（查表失效 → 强制读 defn）', variant)
-        # semheldout 不重建：评测集替代集分配保持既有口径（AR 基线可比）
+                     f'semantic corpus assign-variant {variant}: new '
+                     'alternatives assignment for the same scaffolds '
+                     '(lookup table invalidated -> forced to read defn)',
+                     variant)
+        # semheldout is not rebuilt: the evaluation set keeps its existing
+        # alternatives assignment (comparable AR baseline)
 
 
 if __name__ == '__main__':

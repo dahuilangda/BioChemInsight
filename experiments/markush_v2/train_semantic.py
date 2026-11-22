@@ -1,14 +1,17 @@
-"""语义头训练：条件缓存一次性生成 → DFM masked-core 训练 →
-合成 held-out 符号级替代集 strict 评测。
+"""Semantic head training: one-shot condition cache generation -> DFM
+masked-core training -> strict symbol-level alternative-set evaluation on
+synthetic held-out data.
 
-监督 = markush_render_v5 / semheldout 渲染自标注 (symbol → alternatives)
-（100% 渲染器提供，无需人工）。条件 = v3 冻结感知（GT 点位约定）的
-节点 token / 附着向量 / 字形 ROI / CTC conv / 定义表文本（detach）。
+Supervision = markush_render_v5 / semheldout renderer self-annotation
+(symbol -> alternatives) (100% renderer-provided, no manual labeling).
+Conditions = v3 frozen perception (GT point-position convention): node
+tokens / attachment vectors / glyph ROI / CTC conv / definition text
+(detached).
 
-用法：
-  python train_semantic.py cache    # 感知条件缓存（GPU）
-  python train_semantic.py train    # DFM 训练 20k updates（缓存后 CPU/GPU 均可）
-  python train_semantic.py eval     # semheldout 符号级替代集 strict
+Usage:
+  python train_semantic.py cache    # perception condition cache (GPU)
+  python train_semantic.py train    # DFM training, 20k updates (CPU/GPU after caching)
+  python train_semantic.py eval     # semheldout symbol-level alternative-set strict
 """
 from __future__ import annotations
 
@@ -41,20 +44,23 @@ ROOT = Path('/home/dahuilangda/molsight_work/molsight_dense_v1')
 INPUT_SIZE = 768
 DEVICE = 'cuda:0'
 SEED = 47
-LR = 1e-4          # trunk/embed/head 基础 lr（5e-5 下有效 Adam
-                   # 步 <1%，系统性欠训练）
-LR_COND = 3e-4     # 条件通路（cond_enc/cross）分组 lr——死连接修复后
-                   # 该通路需要更多有效步
+LR = 1e-4          # base lr for trunk/embed/head (at 5e-5, fewer than 1%
+                   # of Adam steps are effective -> systematic
+                   # undertraining)
+LR_COND = 3e-4     # group lr for the condition path (cond_enc/cross) --
+                   # after the dead-connection fix this path needs more
+                   # effective steps
 UPDATES = int(os.environ.get('MARKUSH_SEM_UPDATES', 40000))
 BATCH = 8
-DEFN_VOCAB_CAP = 96   # ConditionEncoder defn_vocab 硬上限
+DEFN_VOCAB_CAP = 96   # hard cap on ConditionEncoder defn_vocab
 
 
 def load_perception():
     from markush_head import MarkushHead
     from training.molsight_dense.artifact import load_artifact
     from training.molsight_dense.model import DenseConfig
-    # 语义条件缓存与感知 checkpoint 配对（env 可覆盖；默认最佳感知 checkpoint）
+    # pair the semantic condition cache with the perception checkpoint
+    # (overridable via env; defaults to the best perception checkpoint)
     ckpt_path = Path(os.environ.get(
         'MARKUSH_SEM_CKPT',
         str(ROOT / 'm26_perception_ft' / 'train' / 'final_head.pth')))
@@ -73,7 +79,8 @@ def load_perception():
 
 
 def corpus_vocabs(records):
-    """替代串目标词表 + 定义文本词表（闭集，语料内统计）。"""
+    """Target vocabulary for alternative strings + definition-text
+    vocabulary (closed set, computed over the corpus)."""
     tgt_chars = sorted({ch for r in records
                         for alts in r['alternatives'].values()
                         for a in alts for ch in a})
@@ -86,7 +93,7 @@ def corpus_vocabs(records):
 
 
 def build_targets(alts: list[str], tgt_stoi):
-    """替代串列表 → (targets (K,L), slot_exists (K,))。"""
+    """Alternative string list -> (targets (K,L), slot_exists (K,))."""
     targets = torch.full((MAX_SLOTS, MAX_LEN), PAD_ID, dtype=torch.long)
     slot_exists = torch.zeros(MAX_SLOTS)
     for ki, alt in enumerate(sorted(alts)[:MAX_SLOTS]):
@@ -97,7 +104,8 @@ def build_targets(alts: list[str], tgt_stoi):
 
 
 def build_defn(symbol: str, alts: list[str], defn_stoi):
-    """「SYM = a, b, c」→ 固定长 token（超出截断，不足 PAD）。"""
+    """'SYM = a, b, c' -> fixed-length tokens (truncated when longer,
+    PAD-padded when shorter)."""
     text = f'{symbol} = ' + ', '.join(sorted(alts))
     ids = [defn_stoi[ch] for ch in text[:MAX_DEFN]]
     ids += [PAD_ID] * (MAX_DEFN - len(ids))
@@ -105,9 +113,12 @@ def build_defn(symbol: str, alts: list[str], defn_stoi):
 
 
 def extract_conditioning(mh, vocab, rec, tgt_stoi, defn_stoi):
-    """感知条件 + 监督目标（GT 点位约定，eval 同口径）。
-    语义语料页为 1024px 而 mh 在整页 resize 768 帧下训练：整页
-    resize 768 + 坐标 ×(768/max(w,h))/768（与 train_perception 帧一致）。"""
+    """Perception conditions + supervision targets (GT point-position
+    convention, same terms as eval).
+    Semantic corpus pages are 1024px while mh was trained on full-page
+    resize-to-768 frames: resize the full page to 768 and scale
+    coordinates by (768/max(w,h))/768 (consistent with the
+    train_perception frame)."""
     img = Image.open(rec['file_path']).convert('RGB')
     factor = INPUT_SIZE / max(img.size)
     im = np.asarray(img.resize((INPUT_SIZE, INPUT_SIZE)))
@@ -139,8 +150,9 @@ def extract_conditioning(mh, vocab, rec, tgt_stoi, defn_stoi):
         rois, ctcs = [], []
         for (x, y), sym in zip(rec['rnode_coords_px'], symbols):
             hw = GLYPH_HALF_W_PER_CHAR * len(sym)
-            # 坐标 ×factor 后再 /INPUT_SIZE；hw/GLYPH_HALF_H 已是
-            # 归一化单位（0.012/字符），不缩放
+            # coordinates scaled by factor, then divided by INPUT_SIZE;
+            # hw/GLYPH_HALF_H is already in normalized units (0.012 per
+            # char) and is not scaled
             box = torch.tensor([[(x * factor / INPUT_SIZE,
                                   y * factor / INPUT_SIZE,
                                   hw, GLYPH_HALF_H)]], device=DEVICE)
@@ -204,10 +216,13 @@ def mode_cache():
 
 
 def load_split(corpus: Path, canon=None):
-    """载入缓存；canon=(tgt_stoi, defn_stoi) 时把 per-corpus id 重映射到
-    全局词表（各语料词表独立排序编码，40/41 公共字符 id 互异
-    ——跨语料训练混用两套 id 空间、跨语料评测直接喂缓存 id = 模型读到
-    乱码定义文本，DFM 真实 held-out 能力被完全掩盖）。"""
+    """Load cache; when canon=(tgt_stoi, defn_stoi) is given, remap
+    per-corpus ids to the global vocabulary (each corpus vocabulary
+    encodes sorted chars independently, so shared chars get different ids
+    in different corpora -- mixing the two id spaces in cross-corpus
+    training, or feeding cached ids directly in cross-corpus evaluation,
+    gives the model garbled definition text and completely masks the
+    DFM's true held-out capability)."""
     records = json.load(open(corpus / 'generation_report.json'))['records']
     vocabs = json.load(open(corpus / 'cache' / 'vocabs.json'))
     cache = corpus / 'cache'
@@ -228,23 +243,26 @@ def load_split(corpus: Path, canon=None):
 
 
 def canonical_vocabs(corpus_names: list[str]):
-    """跨语料统一 defn/tgt 词表（H2 修复的另一半：训练侧多语料共享同一
-    id 空间；checkpoint 内保存全局词表供评测重映射）。"""
+    """Cross-corpus unified defn/tgt vocabularies (the other half of the
+    H2 fix: training-side corpora share a single id space; the global
+    vocabulary is saved in the checkpoint for eval-time remapping)."""
     tgt_chars, defn_chars = set(), set()
     for name in corpus_names:
         v = json.load(open(str(ROOT / name / 'cache' / 'vocabs.json')))
         tgt_chars |= set(v['tgt_stoi'])
         defn_chars |= set(v['defn_stoi'])
     assert len(defn_chars) + VOCAB_OFFSET <= DEFN_VOCAB_CAP, \
-        f'defn 词表超上限：{len(defn_chars)} 字符（cap {DEFN_VOCAB_CAP}）'
+        f'defn vocabulary exceeds cap: {len(defn_chars)} chars (cap {DEFN_VOCAB_CAP})'
     tgt_stoi = {c: VOCAB_OFFSET + i for i, c in enumerate(sorted(tgt_chars))}
     defn_stoi = {c: VOCAB_OFFSET + i for i, c in enumerate(sorted(defn_chars))}
     return tgt_stoi, defn_stoi
 
 
 def remap_ids(t: torch.Tensor, from_stoi: dict, to_stoi: dict) -> torch.Tensor:
-    """per-corpus id → 全局 id。控制 id（< VOCAB_OFFSET）恒定；目标词表
-    没有的字符 → PAD(1)（defn 侧信息损失，targets 侧训练集不应出现）。"""
+    """per-corpus id -> global id. Control ids (< VOCAB_OFFSET) stay
+    constant; chars missing from the target vocabulary -> PAD(1) (an
+    information loss on the defn side; should not occur on the targets
+    side for training data)."""
     lut = torch.arange(VOCAB_OFFSET, dtype=torch.long)
     mx = max(from_stoi.values()) + 1 if from_stoi else VOCAB_OFFSET
     lut = torch.cat([lut, torch.full((mx - VOCAB_OFFSET,), PAD_ID,
@@ -255,9 +273,11 @@ def remap_ids(t: torch.Tensor, from_stoi: dict, to_stoi: dict) -> torch.Tensor:
 
 
 def param_groups(model, cond_prefixes=('cond_enc.',)):
-    """条件通路（cond_enc / cross）单独 lr 组：条件注入与对齐集中在
-    该通路，需要高于 trunk 的有效步数。'.cross.' 与 startswith('cross.')
-    同时覆盖子模块与顶层 cross.*。"""
+    """Separate lr group for the condition path (cond_enc / cross):
+    condition injection and alignment are concentrated in this path, which
+    needs more effective steps than the trunk. '.cross.' and
+    startswith('cross.') together cover both submodules and top-level
+    cross.*."""
     cond, base = [], []
     for name, p in model.named_parameters():
         (cond if name.startswith(cond_prefixes) or '.cross.' in name
@@ -292,13 +312,17 @@ def mode_train():
     began = time.monotonic()
     for update in range(1, UPDATES + 1):
         picks = rng.choice(len(items), size=BATCH, replace=False)
-        # 每样本符号数不同（ragged R）→ 逐样本 (1,R,…) 前向后聚合
+        # per-sample symbol counts differ (ragged R) -> per-sample
+        # (1,R,...) forward, then aggregate
         losses = []
         for i in picks:
             d = items[int(i)][1]
-            # 感知特征 dropout（p=0.5 整样本置零）：砍掉「记忆 scaffold→
-            # 替代集」的捷径，强制语义头读取 defn 文本（反事实探针证明
-            # 通道有效但被记忆路线压制——held-out 上的失败模式）
+            # Perception-feature dropout (p=0.5, whole samples zeroed):
+            # cuts off the "memorize scaffold -> alternatives" shortcut
+            # and forces the semantic head to read the defn text
+            # (counterfactual probes show the channel works but is
+            # suppressed by the memorization route -- the held-out
+            # failure mode)
             drop = rng.random() < 0.5
             node_f = torch.zeros_like(d['node']) if drop else d['node']
             roi_f = torch.zeros_like(d['roi']) if drop else d['roi']
@@ -343,8 +367,9 @@ def mode_eval(ckpt_path=None):
     model.eval()
     tgt_itos = {v: k for k, v in ckpt['tgt_stoi'].items()}
     items, held_vocabs = load_split(ROOT / 'markush_render_semheldout_ext')
-    # held-out 缓存 defn id 是该语料自己的词表空间——按
-    # checkpoint 全局词表重映射后再喂模型
+    # held-out cached defn ids live in the corpus's own vocabulary space
+    # -- remap to the checkpoint's global vocabulary before feeding the
+    # model
     for i, (rec, d) in enumerate(items):
         rd = dict(d)
         rd['defn'] = remap_ids(d['defn'], held_vocabs['defn_stoi'],
@@ -380,10 +405,12 @@ def mode_eval(ckpt_path=None):
 
 
 def mode_train_ar():
-    """AR 语义头：同缓存监督、同更新数（与 DFM 同预算对比）。
-    MARKUSH_SEM_CORPORA 可选多语料（如 v5+v5b：同 scaffold 双分配使
-    查表失效，强制读 defn）。全局词表（H2）+ checkpoint 内保存 defn_stoi
-    供评测重映射。"""
+    """AR semantic head: same cached supervision, same update count
+    (same-budget comparison with the DFM).
+    MARKUSH_SEM_CORPORA accepts multiple corpora (e.g. v5+v5b: dual
+    assignments of the same scaffold invalidate lookup and force reading
+    the defn). Global vocabulary (H2) + defn_stoi saved in the checkpoint
+    for eval-time remapping."""
     torch.manual_seed(SEED)
     from ar_semantic import ArcSemantic, ar_build_sequence, ar_build_vocab
     corpora = sem_corpora()
@@ -407,7 +434,7 @@ def mode_train_ar():
         losses = []
         for i in picks:
             rec, d = items[int(i)]
-            # 感知特征 dropout（与 DFM 同一捷径移除纪律）
+            # Perception-feature dropout (same shortcut-removal discipline as the DFM)
             drop = rng.random() < 0.5
             node_f = torch.zeros_like(d['node']) if drop else d['node']
             roi_f = torch.zeros_like(d['roi']) if drop else d['roi']
@@ -456,7 +483,7 @@ def mode_eval_ar(ckpt_path=None):
     model.load_state_dict(ckpt['model'])
     model.eval()
     items, held_vocabs = load_split(ROOT / 'markush_render_semheldout_ext')
-    # held-out defn id → checkpoint 全局词表重映射
+    # held-out defn ids -> remap to the checkpoint's global vocabulary
     for i, (rec, d) in enumerate(items):
         rd = dict(d)
         rd['defn'] = remap_ids(d['defn'], held_vocabs['defn_stoi'],
@@ -492,7 +519,8 @@ def mode_eval_ar(ckpt_path=None):
 
 
 def mode_judge():
-    """主评测：DFM vs AR 符号级替代集 strict + paired bootstrap CI。"""
+    """Primary evaluation: DFM vs AR symbol-level alternative-set strict
+    + paired bootstrap CI."""
     import numpy as np
     dfm = json.load(open(ROOT / 'm5_semantic_train' /
                          'semheldout_eval_dfm.json'))
@@ -525,11 +553,11 @@ def mode_judge():
     diff_pt = round(100 * (a_hit - d_hit) / max(1, total), 2)
     ci = [round(100 * lo, 2), round(100 * hi, 2)]
     if ci[1] < 0 or (diff_pt <= -1.5 and ci[0] < 0):
-        verdict = f'DFM 胜（AR−DFM {diff_pt}pt，95%CI {ci}，CI 不含 0）'
+        verdict = f'DFM wins (AR-DFM {diff_pt}pt, 95% CI {ci}, CI excludes 0)'
     elif ci[0] > 0 or (diff_pt >= 1.5 and ci[1] > 0):
-        verdict = f'AR 胜（AR−DFM {diff_pt}pt，95%CI {ci}，CI 不含 0）'
+        verdict = f'AR wins (AR-DFM {diff_pt}pt, 95% CI {ci}, CI excludes 0)'
     else:
-        verdict = f'平（AR−DFM {diff_pt}pt，95%CI {ci} 含 0）'
+        verdict = f'tie (AR-DFM {diff_pt}pt, 95% CI {ci} includes 0)'
     report = {'symbols': total,
               'dfm_strict': d_hit, 'dfm_rate': round(d_hit / max(1, total), 4),
               'ar_strict': a_hit, 'ar_rate': round(a_hit / max(1, total), 4),
@@ -544,8 +572,10 @@ def mode_judge():
 
 
 def mode_train_pointer():
-    """pointer/copy AR：同缓存监督（v5+v5b+c+d 多分配）。
-    copy_map: defn id → AR 目标 id（可拷字符）；不可拷 = AR_PAD。"""
+    """pointer/copy AR: same cached supervision (v5+v5b+c+d
+    multi-assignment).
+    copy_map: defn id -> AR target id (copyable chars); non-copyable =
+    AR_PAD."""
     torch.manual_seed(SEED)
     from ar_pointer import ArcPointer
     from ar_semantic import (ar_build_sequence, ar_build_vocab,
@@ -554,7 +584,8 @@ def mode_train_pointer():
         'MARKUSH_SEM_CORPORA',
         'markush_render_v5,markush_render_v5b,markush_render_v5c,'
         'markush_render_v5d').split(',') if n.strip()]
-    # 多语料统一走全局词表 + remap（per-corpus id 空间互不兼容）
+    # multi-corpus always goes through the global vocabulary + remap
+    # (per-corpus id spaces are mutually incompatible)
     canon_t, canon_d = canonical_vocabs([c.name for c in corpora])
     items = []
     for corpus in corpora:
@@ -625,7 +656,8 @@ def mode_eval_pointer(ckpt_path=None):
     ar_stoi = ckpt['ar_stoi']
     ar_itos = {v: k for k, v in ar_stoi.items()}
     n_char = max(ar_stoi.values()) + 1
-    # defn 词表取训练时全量（checkpoint 内），保证 embed 形状一致
+    # take the full training-time defn vocabulary (from the checkpoint) to
+    # keep embed shapes consistent
     defn_stoi = ckpt['defn_stoi']
     n_defn = max(defn_stoi.values()) + 3
     copy_map = torch.full((n_defn + 1,), AR_PAD, dtype=torch.long)
@@ -639,7 +671,7 @@ def mode_eval_pointer(ckpt_path=None):
     sym_total = sym_hit = 0
     preds = {}
     items, held_vocabs = load_split(ROOT / 'markush_render_semheldout_ext')
-    # held-out defn id → checkpoint 全局词表重映射
+    # held-out defn ids -> remap to the checkpoint's global vocabulary
     for i, (rec, d) in enumerate(items):
         rd = dict(d)
         rd['defn'] = remap_ids(d['defn'], held_vocabs['defn_stoi'],
@@ -652,7 +684,8 @@ def mode_eval_pointer(ckpt_path=None):
                                   d['roi'].unsqueeze(0).to(DEVICE).float(),
                                   d['ctc'].unsqueeze(0).to(DEVICE).float(),
                                   d['defn'].unsqueeze(0).to(DEVICE))
-            # 停止由模型自决（不读金标符号数）
+            # stopping is decided by the model itself (does not read the
+            # gold symbol count)
             sets = model.greedy(cond, d['defn'].unsqueeze(0).to(DEVICE),
                                 ar_itos)
         key = rec['record_key']

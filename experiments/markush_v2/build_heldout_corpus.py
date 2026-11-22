@@ -1,13 +1,17 @@
 """Held-out markush render corpus: scaffolds disjoint from training pool.
 
-v2 训练语料 = 17,072 scaffold × 3 bond styles，全部出自 54k train 分片。
-此前 eval 取 v1 语料尾部 300 条——同 scaffold 不同画法，属 scaffold 污染，
-不是泛化评测。本脚本从协议级 held-out 的三个 test 分片取 scaffold：
-  m2s test (100 可解析) + uspto-markush test (70) 全部与 pool 不相交；
-  54k test (200) 中 54 条 canon-fresh。
-排除判据三级：精确 core ∈ pool ∨ canonical core ∈ pool ∨ Murcko ∈ pool。
-每 scaffold 渲染 3 个风格 variant（与训练 VARIANTS 同参数）→ ~650 条
-双重建构（未见 scaffold × 未见风格组合）的 held-out 评测集。
+The v2 training corpus = 17,072 scaffolds x 3 bond styles, all drawn from
+the 54k train shard. Earlier evals took the last 300 records of the v1
+corpus -- same scaffold, different drawing, i.e. scaffold contamination,
+not a generalization evaluation. This script takes scaffolds from the three
+protocol-level held-out test shards:
+  m2s test (100 parseable) + uspto-markush test (70) all disjoint from the
+  pool; 54 of the 54k test (200) are canon-fresh.
+Three-level exclusion criteria: exact core in pool OR canonical core in
+pool OR Murcko in pool.
+Each scaffold renders 3 style variants (same parameters as the training
+VARIANTS) -> ~650 doubly held-out records (unseen scaffold x unseen style
+combination) for the held-out evaluation set.
 """
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ ROOT = Path('/home/dahuilangda/molsight_work/molsight_dense_v1')
 OUT = ROOT / 'markush_render_heldout'
 POOL = json.load(open('/tmp/markush_pool.json'))
 N_VARIANTS = 3
-MAX_SYMBOL_CHARS = 11   # 与 train_perception.load_records 同约束 (CTC T=24)
+MAX_SYMBOL_CHARS = 11   # same constraint as train_perception.load_records (CTC T=24)
 SHARDS = ['uspto-mol-m-54k/test-00000-of-00001.parquet',
           'm2s/test-00000-of-00001.parquet',
           'uspto-markush/test-00000-of-00001.parquet']
@@ -44,7 +48,7 @@ def main():
     from markush_render_multi import render_variant
     import hashlib
 
-    # 训练排除宇宙：pool 全 key 的精确 / canonical / Murcko 索引
+    # training exclusion universe: exact / canonical / Murcko indices over all pool keys
     used_exact = set(POOL)
     used_canon, used_murcko = set(), set()
     for key in POOL:
@@ -58,8 +62,10 @@ def main():
     print(f'exclusion universe: {len(used_exact)} exact / '
           f'{len(used_canon)} canon / {len(used_murcko)} murcko', flush=True)
 
-    # 训练字形词表（评测符号必须 ⊆ 训练 charset，见 markush_head docstring）。
-    # 与 load_records 同过滤（≤11 字符）——词表由实际参与训练的记录构成
+    # training glyph vocabulary (evaluation symbols must be a subset of the
+    # training charset; see the markush_head docstring). Same filtering as
+    # load_records (<= 11 chars) -- the vocabulary is built from the records
+    # that actually participated in training
     train_report = json.load(open(ROOT / 'markush_render_v2' /
                                   'generation_report.json'))
     train_charset = {ch for r in train_report['records']
@@ -89,12 +95,15 @@ def main():
             m = re.search(r'\|\$([^$]*)\$', numbered)
             fields = m.group(1).split(';')
             core = numbered.split('|')[0].strip()
-            # 标签按原始 SMILES 原子序（$ fields 即按此序）索引配对。
-            # removeHs=False 解析：bracket [H] 会被默认 removeHs 合并、
-            # 索引后移；plain * dummy 的 isotope=0 会让 isotope join
-            # 把多位点坍缩成同一符号——禁止 isotope join。
-            # 一致性约束：渲染解析（removeHs=True）必须同原子数，否则
-            # 索引错位 → 整行拒绝，不猜测。
+            # Labels are paired by original SMILES atom order (the $ fields
+            # follow exactly that order).
+            # removeHs=False parse: bracket [H] atoms would be merged away by
+            # the default removeHs and shift indices downstream; the plain *
+            # dummy's isotope=0 would let an isotope join collapse multiple
+            # sites into one symbol -- isotope joins are forbidden.
+            # Consistency constraint: the render parse (removeHs=True) must
+            # yield the same atom count, otherwise indices are misaligned ->
+            # reject the whole row rather than guess.
             params = Chem.SmilesParserParams()
             params.removeHs = False
             mol_raw = Chem.MolFromSmiles(core, params)
@@ -107,7 +116,7 @@ def main():
             if len(fields) != n_atoms:
                 stats['parse_fail'] += 1
                 continue
-            mol = Chem.MolFromSmiles(core)   # render_variant 同一解析方式
+            mol = Chem.MolFromSmiles(core)   # same parse as render_variant
             if mol is None or mol.GetNumAtoms() != n_atoms:
                 stats['parse_fail'] += 1
                 continue
@@ -118,11 +127,12 @@ def main():
             labels = {}
             for i in dummies:
                 sym = fields[i] if i < len(fields) else ''
-                # 索引处必须仍是 dummy（索引对齐的硬校验）
+                # the indexed position must still be a dummy
+                # (hard check for index alignment)
                 if not sym or mol.GetAtomWithIdx(i).GetAtomicNum() != 0:
                     labels = None
                     break
-                labels[str(i)] = sym   # render_variant 以 str(idx) 查表
+                labels[str(i)] = sym   # render_variant looks up by str(idx)
             if labels is None:
                 stats['parse_fail'] += 1
                 continue
@@ -136,10 +146,11 @@ def main():
             canon_core = Chem.MolToSmiles(mol)
             mk = murcko_mol(mol)
             if mk is None:
-                # Murcko 失败 = 第三级排除不可用 → fail-closed 拒绝
+                # Murcko failure = third exclusion level unavailable ->
+                # fail-closed rejection
                 stats['parse_fail'] += 1
                 continue
-            # 三级不相交性：精确 / canonical / Murcko 任一命中即排除
+            # three-level disjointness: excluded if exact / canonical / Murcko hits
             if (core in used_exact or canon_core in used_canon or
                     (mk and mk in used_murcko)):
                 stats['in_pool'] += 1
@@ -167,7 +178,7 @@ def main():
                 record['file_path'] = str(png_path)
                 record['record_key'] = f'markush_render_heldout:{suffix}'
                 record['scaffold_key'] = scaffold_key[:50]
-                record['core_smiles'] = canon_core   # 金标 emit 重建用
+                record['core_smiles'] = canon_core   # for gold emit reconstruction
                 record['variant'] = vi
                 record['source'] = (f'{shard_name} test scaffold, '
                                     'pool-disjoint (exact+canon+murcko)')

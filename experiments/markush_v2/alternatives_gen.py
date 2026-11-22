@@ -1,9 +1,13 @@
-"""替代集生成器：替代集监督 100% 由渲染器提供。
+"""Alternatives generator: alternatives supervision is provided 100% by the
+renderer.
 
-按 dummy 附着位上下文选基团族，展开 2–5 个具体成员；每个替代串
-经 RDKit 替换+清洗验证（化学有效保证）。符号→族分配在同一 scaffold
-内去重（不同符号不同族，同符号多位点共享一族——符号语义一致性）。
-fragment 库供组装枚举（enumerate_molecules 同格式）。
+Selects a group family by the dummy attachment-site context and expands 2-5
+concrete members; every alternative string is validated by RDKit
+substitution + sanitization (chemical validity guarantee). The symbol ->
+family assignment is deduplicated within a scaffold (different symbols get
+different families; multiple sites with the same symbol share one family --
+symbol semantic consistency). The fragment library supports assembly
+enumeration (same format as enumerate_molecules).
 """
 from __future__ import annotations
 
@@ -12,7 +16,7 @@ from rdkit.Chem import rdMolDescriptors
 
 RDLogger.DisableLog('rdApp.*')
 
-# 基团族：成员串 → (fragment SMILES, attach_idx)
+# Group families: member string -> (fragment SMILES, attach_idx)
 FAMILIES: dict[str, dict[str, tuple[str, int]]] = {
     'halogen': {
         'F': ('N[C@H](C(F)(F)F)C(=O)O', 0),
@@ -181,7 +185,7 @@ FAMILIES: dict[str, dict[str, tuple[str, int]]] = {
     },
 }
 
-# 附着上下文 → 候选族（按优先序）
+# Attachment context -> candidate families (in priority order)
 _AROMATIC_C = ['halogen', 'alkyl_linear', 'alkoxy', 'electronwith', 'heteroaryl', 'benzyl', 'carbonyl']
 _ALIPHATIC_C = ['alkyl_linear', 'halogen', 'hydroxy', 'cycloalkyl']
 _N_ATTACH = ['amino', 'carboxyl', 'alkyl_linear', 'heteroaryl']
@@ -190,7 +194,8 @@ _FALLBACK = ['halogen', 'alkyl_linear']
 
 
 def attach_context(mol, dummy_idx: int) -> str:
-    """dummy 附着位上下文分类（芳香 C / 脂肪 C / N / O / 其他）。"""
+    """Classify the dummy attachment-site context (aromatic C / aliphatic C /
+    N / O / other)."""
     dummy = mol.GetAtomWithIdx(dummy_idx)
     neighbors = [n for n in dummy.GetNeighbors() if n.GetAtomicNum() != 0]
     if not neighbors:
@@ -219,7 +224,8 @@ _CONTEXT_FAMILIES = {
 
 
 def _members_valid(mol, dummy_idx: int, family: str, frag_lib) -> list[str]:
-    """按 RDKit 替换+清洗验证族成员（化学有效性硬保证）。"""
+    """Validate family members via RDKit substitution + sanitization
+    (hard chemical-validity guarantee)."""
     valid = []
     for alt, (frag_smiles, attach) in FAMILIES[family].items():
         frag = Chem.MolFromSmiles(frag_smiles)
@@ -239,8 +245,10 @@ def _members_valid(mol, dummy_idx: int, family: str, frag_lib) -> list[str]:
 
 def assign_alternatives(core_smiles: str, labels: dict[str, str],
                         rng) -> dict[str, list[str]] | None:
-    """按符号生成替代列表（2–5 条）。同 scaffold 内不同符号去重族；
-    每条经 RDKit 替换验证。返回 {symbol: [alts]}；不可用返回 None。"""
+    """Generate the alternatives list per symbol (2-5 entries). Different
+    symbols within a scaffold get deduplicated families; every entry is
+    validated by RDKit substitution. Returns {symbol: [alts]}; None if
+    unusable."""
     mol = Chem.MolFromSmiles(core_smiles)
     if mol is None:
         return None
@@ -285,7 +293,7 @@ def assign_alternatives(core_smiles: str, labels: dict[str, str],
 
 
 def fragment_library(alts: list[str]) -> dict[str, tuple]:
-    """替代串 → (frag_mol, attach_idx)（enumerate_molecules 格式）。"""
+    """Alternative string -> (frag_mol, attach_idx) (enumerate_molecules format)."""
     lib = {}
     for fam in FAMILIES.values():
         for alt, (smi, at) in fam.items():

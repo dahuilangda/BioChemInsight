@@ -1,21 +1,26 @@
-"""语义头（masked-core 离散流匹配）。
+"""Semantic head (masked-core discrete flow matching).
 
-任务：每个 R-node 符号 → 替代值集合（集合值、无序，2–5 条短串为主）。
-条件 = 冻结感知的 detach 特征（节点 token、附着向量、字形 ROI 特征、
-CTC 转写嵌入）。trunk = d_model 192 × 3 层 + 1 层 cross-attention 条件器
-+ 嵌入/输出（参数账目随条件维度实例化而变，param_budget_report()
-固化输出）。
+Task: each R-node symbol -> a set of alternative values (set-valued,
+unordered, mostly 2-5 short strings).
+Condition = frozen-perception detached features (node token, attachment
+vector, glyph ROI features, CTC transcription embedding).
+trunk = d_model 192 x 3 layers + 1 cross-attention conditioner layer
++ embedding/output heads (the parameter budget varies with the condition
+dimensions at instantiation; param_budget_report() emits the
+authoritative accounting).
 
-masked-core（MDLM/DFM-masked 参数化，吸收态 [MASK]）：
-- 训练目标 = 普通 CE（仅 mask 位）；线性掩码率；槽位基数 = 槽位存在头
-  的一维预测
-- 解码 = 8 步并行 remask + carry-over unmasking
+masked-core (MDLM/DFM-masked parameterization, absorbing state [MASK]):
+- training objective = plain CE (masked positions only); linear mask
+  rate; slot cardinality = 1-D prediction from the slot-existence head
+- decoding = 8-step parallel remask + carry-over unmasking
 
-梯度纪律：条件特征一律 detach 进流；流参数梯度必须且仅来自
-DFM 损失——test_rflow_semantic.py 逐条落实三条件冒烟。
+Gradient discipline: condition features always enter the flow detached;
+flow parameters must receive gradients from the DFM loss and nothing else
+-- test_rflow_semantic.py covers all three conditions as smoke tests.
 
-组装（确定性，非模型）：替代集 → dummy 替换枚举具体分子 → canonical
-SMILES，供冒烟测试与回归评测消费。
+Assembly (deterministic, non-model): alternatives -> dummy substitution
+enumerates concrete molecules -> canonical SMILES, consumed by smoke
+tests and regression evaluation.
 """
 from __future__ import annotations
 
@@ -30,20 +35,21 @@ _repo = Path(__file__).resolve().parents[2]
 if str(_repo) not in sys.path:
     sys.path.insert(0, str(_repo))
 
-MASK_ID = 0          # 吸收态（词表 0 位；真实字符 token 从 3 起）
-PAD_ID = 1           # 槽内 padding（不计损失）
-DEFN_PAD = 2         # 定义文本 padding
-VOCAB_OFFSET = 3     # id < 3 为控制符
-MAX_SLOTS = 8        # 替代集基数上限（2–5 为主，8 冗余）
-MAX_LEN = 24         # 单条替代串 token 长度上限
-MAX_DEFN = 64        # 定义文本「SYM = a, b, c」token 上限
+MASK_ID = 0          # absorbing state (vocabulary slot 0; real char tokens start at 3)
+PAD_ID = 1           # in-slot padding (excluded from loss)
+DEFN_PAD = 2         # definition-text padding
+VOCAB_OFFSET = 3     # ids < 3 are control tokens
+MAX_SLOTS = 8        # alternatives cardinality cap (mostly 2-5; 8 is headroom)
+MAX_LEN = 24         # token length cap per alternative string
+MAX_DEFN = 64        # token cap for definition text "SYM = a, b, c"
 D_MODEL = 192
 N_TRUNK = 3
 
 
 def param_budget_report(module: nn.Module) -> dict:
-    """参数账目的固化输出（禁止转抄手工数字）。分组键取
-    参数名前两段（dfm.trunk / dfm.cross / cond_enc / …）。"""
+    """Authoritative parameter accounting (never copy manual numbers).
+    Group keys are the first two segments of each parameter name
+    (dfm.trunk / dfm.cross / cond_enc / ...)."""
     groups = {}
     for name, p in module.named_parameters():
         parts = name.split('.')[:2]
@@ -55,10 +61,13 @@ def param_budget_report(module: nn.Module) -> dict:
 
 
 class ConditionEncoder(nn.Module):
-    """每 R-node 的条件令牌化：五路特征（节点 token / 附着向量 / 字形
-    ROI / CTC 转写嵌入 / 定义表文本嵌入）各投影到 d_model，各占一个
-    条件 token。定义文本是替代集信息的唯一载体（真实页由表格解析
-    给出，合成页由渲染自标注给出）。输入必须 detach。"""
+    """Per-R-node condition tokenization: five feature streams (node
+    token / attachment vector / glyph ROI / CTC transcription embedding /
+    definition-text embedding) are each projected to d_model, each
+    occupying one condition token. The definition text is the sole
+    carrier of alternatives information (real pages provide it via table
+    parsing; synthetic pages via renderer self-annotation). Inputs must
+    be detached."""
 
     def __init__(self, node_dim: int, attach_dim: int, roi_dim: int,
                  ctc_dim: int, defn_vocab: int = 96, defn_dim: int = 32,
@@ -69,17 +78,19 @@ class ConditionEncoder(nn.Module):
         self.roi_proj = nn.Linear(roi_dim, d_model)
         self.ctc_proj = nn.Linear(ctc_dim, d_model)
         self.defn_embed = nn.Embedding(defn_vocab + VOCAB_OFFSET, defn_dim)
-        # 字符级 defn token + 位置嵌入：字符分组线性混叠会丢字符
-        # （iPr→iP/Br→B 类组边界读出错误）；位置嵌入解重复片段
-        # 的跨组寻址歧义
+        # Char-level defn tokens + positional embedding: grouped linear
+        # mixing of characters drops chars (group-boundary readout errors
+        # such as iPr->iP / Br->B); positional embeddings resolve the
+        # cross-group addressing ambiguity of repeated segments
         self.defn_proj = nn.Linear(defn_dim, d_model)
         self.defn_pos = nn.Parameter(torch.zeros(MAX_DEFN, d_model))
         self.norm = nn.LayerNorm(d_model)
         self.d_model = d_model
 
     def forward(self, node, attach, roi, ctc, defn_ids=None):
-        """前四路 (B, N, D)；defn_ids (B, N, MAX_DEFN) 整型 token。
-        返回 (B, N, 4 + MAX_DEFN, d_model) 条件 token。"""
+        """First four streams are (B, N, D); defn_ids are
+        (B, N, MAX_DEFN) integer tokens. Returns (B, N, 4 + MAX_DEFN,
+        d_model) condition tokens."""
         base = torch.stack([
             self.node_proj(node), self.attach_proj(attach),
             self.roi_proj(roi), self.ctc_proj(ctc)], dim=2)
@@ -93,8 +104,9 @@ class ConditionEncoder(nn.Module):
         return self.norm(torch.cat([base, defn_seq], dim=2))
 
     def defn_pad_mask(self, defn_ids):
-        """defn PAD 位（含前 4 个基础 token 恒有效）的
-        key_padding 掩码，形状 (B*N, 4+MAX_DEFN)，True=忽略。"""
+        """key_padding mask for defn PAD positions (the first 4 base
+        tokens are always valid), shape (B*N, 4+MAX_DEFN);
+        True = ignore."""
         b, n = defn_ids.shape[:2]
         valid_defn = defn_ids != PAD_ID                   # (B,N,MAX_DEFN)
         base_valid = torch.ones(b, n, 4, dtype=torch.bool,
@@ -104,9 +116,10 @@ class ConditionEncoder(nn.Module):
 
 
 class CrossConditioner(nn.Module):
-    """cross-attention 条件器（预算 ≈0.44M/层）：query = 槽位
-    token 流，key/value = 条件 token。注意 nn.TransformerEncoderLayer 的
-    第二位置参数是 attn_mask 而非 memory——必须显式 MultiheadAttention。"""
+    """cross-attention conditioner (budget ~0.44M/layer): query = slot
+    token stream, key/value = condition tokens. Note that the second
+    positional argument of nn.TransformerEncoderLayer is attn_mask, not
+    memory -- an explicit MultiheadAttention is required."""
 
     def __init__(self, d_model: int, n_heads: int, ffn: int = 768):
         super().__init__()
@@ -127,8 +140,8 @@ class CrossConditioner(nn.Module):
 
 
 class MaskedCoreDFM(nn.Module):
-    """masked-core 离散流：cross-attention 条件器 + 3 层 trunk + 输出头
-    + 槽位存在头。"""
+    """masked-core discrete flow: cross-attention conditioner + 3-layer
+    trunk + output head + slot-existence head."""
 
     def __init__(self, vocab_size: int, d_model: int = D_MODEL,
                  n_trunk: int = N_TRUNK, n_heads: int = 4,
@@ -138,26 +151,30 @@ class MaskedCoreDFM(nn.Module):
         self.cond_tokens = cond_tokens
         self.embed = nn.Embedding(vocab_size + VOCAB_OFFSET, d_model)
         self.pos = nn.Parameter(torch.zeros(1, MAX_LEN, d_model))
-        # 槽位索引嵌入：目标槽按 sorted(alternatives) 规范序填充——没有槽
-        # 身份，模型无法学会「slot k = 定义表第 k 个串」（全 MASK 起点
-        # 必须能定位内容），实测 PAD 先验会淹没一切
+        # Slot-index embedding: target slots are filled in the canonical
+        # sorted(alternatives) order -- without slot identity the model
+        # cannot learn "slot k = the k-th string of the definition" (the
+        # all-MASK start must be able to locate content); empirically the
+        # PAD prior floods everything otherwise
         self.slot_embed = nn.Embedding(MAX_SLOTS, d_model)
         self.cross = CrossConditioner(d_model, n_heads)
         self.trunk = nn.ModuleList([
             nn.TransformerEncoderLayer(
                 d_model=d_model, nhead=n_heads, dim_feedforward=768,
                 batch_first=True, norm_first=True) for _ in range(n_trunk)])
-        # norm_first 栈无最终归一化：残差流范数逐层自由增长，
-        # head 读到未归一化特征——栈末尾显式 LayerNorm
+        # A norm_first stack has no final normalization: the residual
+        # stream norm grows freely layer by layer and the head sees
+        # unnormalized features -- add an explicit LayerNorm at the end
+        # of the stack
         self.out_norm = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size + VOCAB_OFFSET)
-        self.slot_head = nn.Linear(d_model, 1)   # 集合基数 = 一维预测
+        self.slot_head = nn.Linear(d_model, 1)   # set cardinality = 1-D prediction
 
     def forward_tokens(self, tokens: torch.Tensor,
                        cond_tokens: torch.Tensor,
                        key_padding: torch.Tensor | None = None):
-        """tokens (B,N,K,L)；cond (B,N,4,d_model)。返回
-        logits (B,N,K,L,V+3) 与槽位 logit (B,N,K)。"""
+        """tokens (B,N,K,L); cond (B,N,4,d_model). Returns logits
+        (B,N,K,L,V+3) and slot logits (B,N,K)."""
         b, n, k, l = tokens.shape
         slot_ids = torch.arange(k, device=tokens.device)
         x = (self.embed(tokens)
@@ -171,7 +188,8 @@ class MaskedCoreDFM(nn.Module):
             x = layer(x)
         x = self.out_norm(x)
         x = x.reshape(b, n, k, l, -1)
-        # 槽位存在 = 槽内 token 特征池化后的一维预测（非 per-token）
+        # slot existence = 1-D prediction over pooled in-slot token
+        # features (not per-token)
         slot_logit = self.slot_head(x.mean(dim=3)).squeeze(-1)   # (b,n,k)
         return self.head(x), slot_logit
 
@@ -179,14 +197,17 @@ class MaskedCoreDFM(nn.Module):
              cond_tokens: torch.Tensor, rng: torch.Generator | None = None,
              min_masked: int = 1,
              key_padding: torch.Tensor | None = None) -> dict:
-        """masked-core 训练步。targets (B,N,K,L)：真实字符 id（≥3）或
-        PAD(1)。线性掩码率：t~U(0,1] 每 (B,N,K)，字符位以概率 t 掩码。
-        完备性：无 mask 位但有真实字符的样本强制掩其首个字符位；
-        全样本权重和 ≤ 0 → RuntimeError（零损失 = 零梯度）。"""
+        """masked-core training step. targets (B,N,K,L): real char ids
+        (>=3) or PAD(1). Linear mask rate: t ~ U(0,1] per (B,N,K); char
+        positions are masked with probability t. Completeness: samples
+        with no masked position but at least one real char get their
+        first char position force-masked; if the total weight over all
+        samples is <= 0 -> RuntimeError (zero loss = zero gradient)."""
         b, n, k, l = targets.shape
         dev = targets.device
-        # 可掩码位 = 一切真实 token（字符 + PAD）：PAD 也必须是预测目标，
-        # 否则模型学不会「串终止」，解码会填满整个槽
+        # Maskable positions = all real tokens (chars + PAD): PAD must
+        # also be a prediction target, otherwise the model never learns
+        # string termination and decoding fills entire slots
         is_char = targets >= PAD_ID
         t = torch.rand(b, n, k, 1, generator=rng, device=dev).clamp_min(1e-4)
         mask = is_char & (torch.rand(b, n, k, l, generator=rng,
@@ -202,15 +223,16 @@ class MaskedCoreDFM(nn.Module):
             mask = torch.where(
                 no_mask.reshape(b, n, 1, 1), new_mask.reshape(b, n, k, l),
                 mask)
-        # t=1 课程：以概率 0.15 整槽完全掩码（对齐 single-shot 解码
-        # 起点分布）
-        # weights 在 full_mask 并集之后计算：新增掩码位同样是监督目标
+        # t=1 curriculum: fully mask entire slots with probability 0.15
+        # (aligns with the single-shot decoding start distribution)
+        # weights computed after the full_mask union: newly masked
+        # positions are supervision targets too
         full = torch.rand(b, n, k, generator=rng, device=dev) < 0.15
         full_mask = is_char & full.unsqueeze(-1)
         mask = mask | full_mask
         weights = mask.float()
         if float(weights.sum()) <= 0:
-            raise RuntimeError('mask 完备性失败：损失权重和为 0')
+            raise RuntimeError('mask completeness failure: loss weight sum is 0')
         noisy = torch.where(mask, torch.full_like(targets, MASK_ID), targets)
         logits, slot_logit = self.forward_tokens(noisy, cond_tokens,
                                                  key_padding=key_padding)
@@ -228,10 +250,12 @@ class MaskedCoreDFM(nn.Module):
     @torch.no_grad()
     def decode(self, cond_tokens: torch.Tensor,
                steps: int = 1, key_padding: torch.Tensor | None = None):
-        """全掩码单发解码。训练集 107 符号对照：single-shot 83.2% >
-        8 步 remask 76.6% > 16 步 61.7% > 24 步 57.0%——模型在 t=1
-        全掩码条件最强（对应 15% 全槽掩码课程），迭代 remask 调度
-        劣化预测。slot 头过滤空槽（压 PAD 先验）。"""
+        """Fully-masked single-shot decoding. On 107 training-set symbols:
+        single-shot 83.2% > 8-step remask 76.6% > 16-step 61.7% > 24-step
+        57.0% -- the model is strongest under the t=1 all-mask condition
+        (matching the 15% full-slot-mask curriculum); iterative remask
+        schedules degrade predictions. The slot head filters empty slots
+        (suppressing the PAD prior)."""
         b, n = cond_tokens.shape[:2]
         dev = cond_tokens.device
         tokens = torch.full((b, n, MAX_SLOTS, MAX_LEN), MASK_ID,
@@ -244,8 +268,9 @@ class MaskedCoreDFM(nn.Module):
 
 
 class RFlowSemantic(nn.Module):
-    """完整语义头。条件维度按实例化传入；参数账目用
-    param_budget_report 输出（2.1–2.2M 为 512 维缓存条件的账目）。"""
+    """Full semantic head. Condition dimensions are passed at
+    instantiation; parameter accounting via param_budget_report
+    (2.1-2.2M corresponds to the 512-d cached-condition accounting)."""
 
     def __init__(self, vocab_size: int, node_dim: int = 256, attach_dim: int = 3,
                  roi_dim: int = 96, ctc_dim: int = 64, d_model: int = D_MODEL):
@@ -256,7 +281,7 @@ class RFlowSemantic(nn.Module):
 
     def forward(self, node, attach, roi, ctc, targets, slot_exists,
                 rng: torch.Generator | None = None, defn_ids=None):
-        """node/attach/roi/ctc 必须 detach（测试强制验证）。"""
+        """node/attach/roi/ctc must be detached (enforced by tests)."""
         cond = self.cond_enc(node.detach(), attach.detach(), roi.detach(),
                              ctc.detach(), defn_ids)
         key_padding = (self.cond_enc.defn_pad_mask(defn_ids.detach())
@@ -267,7 +292,8 @@ class RFlowSemantic(nn.Module):
     @torch.no_grad()
     def decode_sets(self, node, attach, roi, ctc, id2char,
                     defn_ids=None):
-        """解码每符号替代集：槽位过滤 + PAD/MASK 剥离 + token→字符。"""
+        """Decode per-symbol alternative sets: slot filtering + PAD/MASK
+        stripping + token-to-char mapping."""
         cond = self.cond_enc(node.detach(), attach.detach(), roi.detach(),
                              ctc.detach(), defn_ids)
         key_padding = (self.cond_enc.defn_pad_mask(defn_ids.detach())
@@ -291,11 +317,12 @@ class RFlowSemantic(nn.Module):
         return out
 
 
-# ---------- 组装：替代集 → 具体分子枚举（确定性，非模型） ----------
+# ---------- Assembly: alternatives -> concrete molecule enumeration (deterministic, non-model) ----------
 
 def substitute_dummy(scaffold, dummy_idx: int, frag, attach_atom: int = 0):
-    """RWMol 替换：dummy 位换入 frag（attachment 原子 = frag 索引
-    attach_atom），继承 dummy 的键与另一端连接。"""
+    """RWMol substitution: replace the dummy position with frag
+    (attachment atom = frag index attach_atom), inheriting the dummy's
+    bond type and its connection to the other end."""
     from rdkit import Chem
     rw = Chem.RWMol(scaffold)
     dummy = rw.GetAtomWithIdx(dummy_idx)
@@ -303,7 +330,7 @@ def substitute_dummy(scaffold, dummy_idx: int, frag, attach_atom: int = 0):
     bt = (dummy.GetBonds()[0].GetBondType()
           if dummy.GetDegree() else Chem.BondType.SINGLE)
     rw.RemoveAtom(dummy_idx)
-    n_off = rw.GetNumAtoms()   # 移除后取：frag 首原子索引 = n_off
+    n_off = rw.GetNumAtoms()   # taken after removal: first frag atom index = n_off
     for a in frag.GetAtoms():
         rw.AddAtom(Chem.Atom(a))
     for b in frag.GetBonds():
@@ -319,9 +346,12 @@ def substitute_dummy(scaffold, dummy_idx: int, frag, attach_atom: int = 0):
 
 def enumerate_molecules(scaffold, symbol: str, alternatives, label_map,
                         frag_lib: dict[str, tuple]):
-    """确定性枚举：symbol 的每个替代串，把该 symbol 的全部 dummy 位同步
-    替换为对应基团（多位点同符号同替换），返回 [(canonical_smiles, alt)]。
-    frag_lib: alt → (frag_mol, attach_idx)；不在库中的替代跳过。"""
+    """Deterministic enumeration: for each alternative string of symbol,
+    replace all dummy positions of that symbol simultaneously with the
+    corresponding group (same replacement at every site of the same
+    symbol); returns [(canonical_smiles, alt)].
+    frag_lib: alt -> (frag_mol, attach_idx); alternatives not in the
+    library are skipped."""
     from rdkit import Chem
     results = []
     dummies = [a.GetIdx() for a in scaffold.GetAtoms()
@@ -334,7 +364,7 @@ def enumerate_molecules(scaffold, symbol: str, alternatives, label_map,
             continue
         frag, attach = frag_lib[alt]
         rw = Chem.RWMol(scaffold)
-        for di in sorted(dummies, reverse=True):   # 高索引先换避免位移
+        for di in sorted(dummies, reverse=True):   # replace high indices first to avoid shifting
             rw = substitute_dummy(rw, di, frag, attach)
         mol = rw.GetMol()
         try:

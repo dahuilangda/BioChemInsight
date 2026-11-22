@@ -1,13 +1,16 @@
-"""Graph-to-image 对齐：金标分子图（RDKit 2D embed）× 检测点集 RANSAC
-相似变换匹配。对齐成功页 → per-atom 真实页监督（元素/键级/芳香）。
+"""Graph-to-image alignment: RANSAC similarity-transform matching between the
+gold molecular graph (RDKit 2D embed) and the detected point set. Aligned
+pages yield per-atom real-page supervision (element / bond order / aromatic).
 
-方法：
-1. 金标 cxsmiles → RDKit Compute2DCoords → 归一化金标坐标
-2. RANSAC：采样金标 3 点与检测 3 点 → 相似变换（含反射，2D 立体
-   描绘手性镜像）→ 全金标原子投影 → 贪心一对一内点匹配（ε=0.45ℓ̂）
-3. 内点率 ≥0.8 → 最小二乘精化 + 重匹配
-产出：alignments.json {page: [{det,gold,elem}, ...], inlier, residual}，
-本身即决定性测量——多少真实页可承载 per-atom 监督。
+Method:
+1. Gold cxsmiles -> RDKit Compute2DCoords -> normalized gold coordinates
+2. RANSAC: sample 3 gold points + 3 detected points -> similarity transform
+   (reflection allowed; 2D depictions draw chiral mirror images) -> project
+   all gold atoms -> greedy one-to-one inlier matching (eps = 0.45 l-hat)
+3. Inlier ratio >= 0.8 -> least-squares refinement + rematch
+Output: alignments.json {page: [{det,gold,elem}, ...], inlier, residual} --
+itself the decisive measurement of how many real pages can carry per-atom
+supervision.
 """
 from __future__ import annotations
 
@@ -40,8 +43,9 @@ SEED = 47
 
 
 def gold_coords(gold: str):
-    """双布局：default RDKit + CoordGen（拓扑布局不同 → 对齐假设翻倍，
-    反射由相似变换覆盖 → 每分子 4 个假设基）。"""
+    """Dual layouts: default RDKit + CoordGen (different topological layouts
+    double the alignment hypotheses; reflection is covered by the similarity
+    transform -> 4 hypothesis bases per molecule)."""
     from rdkit.Chem import rdDepictor
     base = gold.split(' |')[0] if ' |' in gold else gold
     layouts = []
@@ -69,7 +73,8 @@ def gold_coords(gold: str):
     return None, None, None
 
 def _similarity(a: np.ndarray, b: np.ndarray, allow_reflection=True):
-    """Kabsch 相似变换（旋转+缩放+平移，可含反射）：a→b。返回 (R,s,t)。"""
+    """Kabsch similarity transform (rotation + scale + translation, with
+    optional reflection): a -> b. Returns (R, s, t)."""
     ca, cb = a.mean(0), b.mean(0)
     a0, b0 = a - ca, b - cb
     scale = np.sqrt((b0 ** 2).sum() / max(1e-9, (a0 ** 2).sum()))
@@ -82,7 +87,8 @@ def _similarity(a: np.ndarray, b: np.ndarray, allow_reflection=True):
 
 
 def greedy_match(proj: np.ndarray, det: np.ndarray, eps: float):
-    """贪心一对一匹配：|proj-det|<ε。返回 {gold_idx: det_idx}。"""
+    """Greedy one-to-one matching: |proj - det| < eps.
+    Returns {gold_idx: det_idx}."""
     pairs = []
     for gi, g in enumerate(proj):
         for di, dpt in enumerate(det):
@@ -102,9 +108,10 @@ def greedy_match(proj: np.ndarray, det: np.ndarray, eps: float):
 
 def ransac_align(gold_layouts, gold_bonds, det_xy, iters=1600,
                  min_inlier=0.8):
-    """键种子假设（金标键 × 键长带内检测对）为主 + 随机三角为辅；
-    多布局各自竞争取最优。返回 {'matches', 'inlier', 'residual_px',
-    'layout'} 或 None。"""
+    """Bond-seeded hypotheses (gold bonds x detected pairs within the bond
+    length band) as the primary sampler, random triangles as the fallback;
+    layouts compete and the best one wins. Returns {'matches', 'inlier',
+    'residual_px', 'layout'} or None."""
     N = len(det_xy)
     d = np.hypot(det_xy[:, None, 0] - det_xy[None, :, 0],
                  det_xy[:, None, 1] - det_xy[None, :, 1])
@@ -112,7 +119,8 @@ def ransac_align(gold_layouts, gold_bonds, det_xy, iters=1600,
     ell = float(np.median(d.min(axis=1)))
     if not (0.005 < ell < 0.15):
         return None
-    # 孤立点预过滤（实验否决：109→86，误删稀疏绘图真实端点）——默认关
+    # isolated-point prefilter (rejected experimentally: 109 -> 86, it drops
+    # genuine endpoints of sparse depictions) -- off by default
     import os as _os
     if _os.environ.get('ALIGN_PREFILTER') == '1':
         keep_mask = d.min(axis=1) <= 1.6 * ell
@@ -159,7 +167,7 @@ def ransac_align(gold_layouts, gold_bonds, det_xy, iters=1600,
                 R = np.array([[np.cos(dth), -np.sin(dth)],
                               [np.sin(dth), np.cos(dth)]])
                 pts = g
-                if rng.random() < 0.15:          # 反射变体
+                if rng.random() < 0.15:          # reflection variant
                     pts = g * np.array([1.0, -1.0])
                 proj = (R @ pts.T).T * s + det_xy[p]
             else:
@@ -174,7 +182,7 @@ def ransac_align(gold_layouts, gold_bonds, det_xy, iters=1600,
         return None
     matches = best['matches']
     g = best['layout']
-    for _ in range(2):                            # 最小二乘精化 + 重匹配
+    for _ in range(2):                            # least-squares refine + rematch
         gi_arr = np.array(sorted(matches))
         di_arr = np.array([matches[gi][0] for gi in gi_arr])
         R, s, t = _similarity(g[gi_arr], det_xy[di_arr])
@@ -224,8 +232,9 @@ def main():
         if len(det) == 0:
             stats['no_atoms'] += 1
             continue
-        # bond 连通性预过滤：保留有键连接的点（去除文本误检）
-        # 使用 readnoise 头在当前点上预测键，保留 ≥1 键的点
+        # bond-connectivity prefilter: keep points with bond connections
+        # (removes text false positives); predict bonds on the current
+        # points with the readout head, keep points with >= 1 bond
         try:
             vis_t = d['visual'].float().unsqueeze(0).to(DEVICE)
             pts_t = d['points'].to(DEVICE).unsqueeze(0)

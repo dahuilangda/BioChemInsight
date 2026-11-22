@@ -1,5 +1,6 @@
-"""语义头测试：参数账目、mask 完备性、三条件梯度通路冒烟、
-解码形状、置换对称性、组装枚举正确性。"""
+"""Semantic head tests: parameter accounting, mask completeness,
+three-condition gradient-path smoke, decode shapes, permutation symmetry,
+assembly enumeration correctness."""
 import sys
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from rflow_semantic import (MASK_ID, MAX_LEN, MAX_SLOTS, PAD_ID, VOCAB_OFFSET,
                             RFlowSemantic, enumerate_molecules,
                             param_budget_report)
 
-VOCAB = 70   # 68 实测字符 + 余量
+VOCAB = 70   # 68 observed chars + headroom
 
 
 def make_inputs(b=2, n=3, vocab=VOCAB, seed=0):
@@ -23,7 +24,7 @@ def make_inputs(b=2, n=3, vocab=VOCAB, seed=0):
     attach = torch.randn(b, n, 3, generator=g)
     roi = torch.randn(b, n, 96, generator=g)
     ctc = torch.randn(b, n, 64, generator=g)
-    # 2 个真实槽（3 字符 + 2 字符），其余空槽
+    # 2 real slots (3 chars + 2 chars), remaining slots empty
     targets = torch.full((b, n, MAX_SLOTS, MAX_LEN), PAD_ID, dtype=torch.long)
     slot_exists = torch.zeros(b, n, MAX_SLOTS)
     for bi in range(b):
@@ -38,14 +39,15 @@ def make_inputs(b=2, n=3, vocab=VOCAB, seed=0):
 
 
 def test_param_budget_documented():
-    """参数账目固化输出：默认实例化 ≤ 2.42M（512 维缓存条件账目
-    上限），trunk+条件器占大头。"""
+    """Authoritative parameter accounting: default instantiation <= 2.42M
+    (upper bound for the 512-d cached-condition accounting), with
+    trunk+conditioner dominating."""
     model = RFlowSemantic(VOCAB)
     report = param_budget_report(model)
     assert report['total_M'] <= 2.42, report
-    assert report['groups']['dfm.trunk'] >= 1.2, report     # 3 层 trunk
-    assert report['groups']['dfm.cross'] >= 0.35, report    # 条件器
-    # 单独按 512 维缓存条件实例化——参数上限档位
+    assert report['groups']['dfm.trunk'] >= 1.2, report     # 3-layer trunk
+    assert report['groups']['dfm.cross'] >= 0.35, report    # conditioner
+    # instantiate separately with 512-d cached conditions -- the top parameter tier
     big = RFlowSemantic(VOCAB, node_dim=512, attach_dim=512, roi_dim=512,
                         ctc_dim=512)
     big_report = param_budget_report(big)
@@ -53,9 +55,11 @@ def test_param_budget_documented():
 
 
 def test_mask_completeness():
-    """mask 完备性：无 mask 样本强制掩首字符位；权重和恒 > 0。
-    （PAD 位自引入为可监督 token 后，全 PAD 也是合法内容——不再抛错，
-    改验证全 PAD 时 mask 数 = t 率 × 全部位 > 0。）"""
+    """Mask completeness: samples with no mask get their first char
+    position force-masked; the weight sum is always > 0.
+    (since PAD was introduced as a supervisable token, all-PAD is also
+    legal content -- no longer raises; instead verifies that with all-PAD
+    the mask count = t rate x all positions > 0.)"""
     model = RFlowSemantic(VOCAB)
     node, attach, roi, ctc, targets, slot_exists = make_inputs()
     t2 = targets.clone()
@@ -72,14 +76,15 @@ def test_mask_completeness():
 
 
 def test_gradient_path_s3_6e():
-    """梯度纪律三条件：(i) 冻结 flow 参数 → 全部 grad None；
-    (ii) detach 前向基线 = 活跃前向，DFM 损失逐位相等；
-    (iii) 扰动 flow 权重 → DFM 损失必须改变。"""
+    """Three gradient-discipline conditions: (i) freeze flow params ->
+    all grads None; (ii) detached-forward baseline = live forward, DFM
+    loss bitwise equal; (iii) perturb flow weights -> DFM loss must
+    change."""
     torch.manual_seed(47)
     model = RFlowSemantic(VOCAB)
     node, attach, roi, ctc, targets, slot_exists = make_inputs(seed=1)
 
-    # (i) 冻结全部 flow 参数 → 梯度必须为 None
+    # (i) freeze all flow params -> gradients must be None
     for p in model.parameters():
         p.requires_grad_(False)
     out = model(node, attach, roi, ctc, targets, slot_exists)
@@ -87,7 +92,8 @@ def test_gradient_path_s3_6e():
     for p in model.parameters():
         p.requires_grad_(True)
 
-    # (ii) detach 基线：同 seed 下 detach 条件前向 vs 活跃前向逐位相等
+    # (ii) detach baseline: under the same seed, detached-condition
+    # forward vs live forward must be bitwise equal
     torch.manual_seed(123)
     out_live = model(node, attach, roi, ctc, targets, slot_exists)
     torch.manual_seed(123)
@@ -97,7 +103,7 @@ def test_gradient_path_s3_6e():
     torch.testing.assert_close(out_live['loss'], out_det['loss'],
                                rtol=0, atol=0)
 
-    # (iii) 固定扰动 flow 权重 → 损失必须改变
+    # (iii) fixed perturbation of flow weights -> loss must change
     base = float(out_live['loss'].detach())
     with torch.no_grad():
         for p in model.dfm.parameters():
@@ -107,8 +113,10 @@ def test_gradient_path_s3_6e():
 
 
 def test_backward_flow_only():
-    """flow 参数从 DFM 损失拿到梯度；条件编码器同样在流内（属于语义头）
-    ——但感知侧张量（输入）绝不出现在流梯度之外的新叶子上。"""
+    """Flow params receive gradients from the DFM loss; the condition
+    encoder is also inside the flow (part of the semantic head) -- but
+    perception-side tensors (inputs) must never appear as new leaves
+    outside the flow's gradient path."""
     model = RFlowSemantic(VOCAB)
     node, attach, roi, ctc, targets, slot_exists = make_inputs(seed=2)
     out = model(node, attach, roi, ctc, targets, slot_exists)
@@ -121,7 +129,8 @@ def test_backward_flow_only():
 
 
 def test_decode_shapes_and_remask():
-    """8 步并行 remask：终态无 MASK 残留；槽位头输出基数。"""
+    """8-step parallel remask: the final state has no residual MASK; the
+    slot head outputs cardinality."""
     model = RFlowSemantic(VOCAB)
     model.eval()
     node, attach, roi, ctc, _, _ = make_inputs(seed=3)
@@ -130,14 +139,16 @@ def test_decode_shapes_and_remask():
                                                          ctc))
     assert tokens.shape == (2, 3, MAX_SLOTS, MAX_LEN)
     assert slot_p.shape == (2, 3, MAX_SLOTS)
-    assert not (tokens == MASK_ID).any()   # 终态全解
+    assert not (tokens == MASK_ID).any()   # fully unmasked in the final state
 
 
 def test_set_permutation_invariance():
-    """槽序设计：槽位嵌入赋予槽身份——集合
-    无序性通过 targets 的规范排序（sorted(alternatives)）实现，而非架构
-    置换对称。本测试验证：(a) 同输入前向确定（可复现）；(b) 槽位嵌入
-    使不同槽的预测可区分（非退化为同一输出）。"""
+    """Slot-order design: slot embeddings give slots identity -- set
+    unorderedness is realized through canonical ordering of targets
+    (sorted(alternatives)), not architectural permutation symmetry. This
+    test verifies: (a) forward on the same input is deterministic
+    (reproducible); (b) slot embeddings make predictions distinguishable
+    across slots (not degenerate to identical outputs)."""
     torch.manual_seed(7)
     model = RFlowSemantic(VOCAB)
     model.eval()
@@ -148,21 +159,22 @@ def test_set_permutation_invariance():
         logits_a, slot_a = model.dfm.forward_tokens(tokens, cond)
         logits_b, slot_b = model.dfm.forward_tokens(tokens, cond)
     torch.testing.assert_close(logits_a, logits_b, rtol=0, atol=0)
-    # 槽身份：不同槽的 logits 不同（嵌入生效）
+    # Slot identity: logits differ across slots (embedding is effective)
     assert not torch.allclose(logits_a[:, :, 0], logits_a[:, :, 1])
 
 
 def test_assembly_enumeration():
-    """组装：dummy 替换枚举与 RDKit 金标逐分子一致。"""
+    """Assembly: dummy-substitution enumeration matches the RDKit gold
+    per molecule."""
     from rdkit import Chem
-    # scaffold: [1*]c1ccccc1 （苯环一个变量位）
+    # scaffold: [1*]c1ccccc1 (benzene ring with one variable position)
     scaffold = Chem.MolFromSmiles('[1*]c1ccccc1')
     label_map = {0: 'R1'}
     frag_lib = {
         'F': (Chem.MolFromSmiles('F'), 0),
         'Cl': (Chem.MolFromSmiles('Cl'), 0),
-        'C': (Chem.MolFromSmiles('C'), 0),          # 甲基（root C 带 3H）
-        'CO': (Chem.MolFromSmiles('CO'), 1),        # 甲氧基（root O 接环）
+        'C': (Chem.MolFromSmiles('C'), 0),          # methyl (root C carries 3H)
+        'CO': (Chem.MolFromSmiles('CO'), 1),        # methoxy (root O bonds to the ring)
     }
     got = dict((a, s) for s, a in enumerate_molecules(
         scaffold, 'R1', {'F', 'Cl', 'C', 'CO'}, label_map, frag_lib))
@@ -171,17 +183,19 @@ def test_assembly_enumeration():
     assert got['Cl'] == canon('Clc1ccccc1')
     assert got['C'] == canon('Cc1ccccc1')
     assert got['CO'] == canon('COc1ccccc1')
-    # 多位点同符号同步替换：对二取代苯（R2 不在库 → 其 dummy 保留为 *）
+    # same-symbol multi-site synchronized replacement: para-disubstituted
+    # benzene (R2 not in the library -> its dummy stays as *)
     scaffold2 = Chem.MolFromSmiles('[1*]c1ccc([2*])cc1')
     label_map2 = {0: 'R1', 4: 'R2'}
     got2 = dict((a, s) for s, a in enumerate_molecules(
         scaffold2, 'R1', {'F'}, label_map2, frag_lib))
     m2 = Chem.MolFromSmiles(got2['F'])
-    assert got2['F'] == canon('[2*]c1ccc(F)cc1')   # 未替换的 R2 保留编号
+    assert got2['F'] == canon('[2*]c1ccc(F)cc1')   # unsubstituted R2 keeps its ring numbering
 
 
 def test_substitute_preserves_ring():
-    """替换不破坏骨架：吡啶 N 位外的 dummy 替换后杂环保留。"""
+    """Substitution does not break the scaffold: after replacing the dummy
+    off the pyridine N position, the heteroaromatic ring is preserved."""
     from rdkit import Chem
     scaffold = Chem.MolFromSmiles('[1*]c1ncccc1')
     label_map = {0: 'R1'}
@@ -193,20 +207,22 @@ def test_substitute_preserves_ring():
     assert sum(1 for a in m.GetAtoms() if a.GetAtomicNum() == 17) == 1
 
 
-# ---------- 条件通路与词表回归测试 ----------
+# ---------- Condition path and vocabulary regression tests ----------
 
 def test_defn_char_level_condition_tokens():
-    """defn 条件必须是字符级 token（4 基础 + MAX_DEFN 字符），
-    不得 4 字符分组线性混叠（组边界字符会丢失）。"""
+    """The defn condition must be char-level tokens (4 base + MAX_DEFN
+    chars), not 4-char grouped linear mixing (group-boundary chars would
+    be lost)."""
     model = RFlowSemantic(VOCAB)
     node, attach, roi, ctc, _, _ = make_inputs()
     cond = model.cond_enc(node, attach, roi, ctc)
-    assert cond.shape[2] == 4 + 64, cond.shape   # 4 基础 + 64 defn 字符
+    assert cond.shape[2] == 4 + 64, cond.shape   # 4 base + 64 defn chars
 
 
 def test_condition_perturbation_changes_dfm_loss():
-    """替换 defn 文本内容 → DFM 损失必须改变（条件通路静默断连的
-    回归测试）。"""
+    """Changing the defn text content -> the DFM loss must change
+    (regression test against silent disconnection of the condition
+    path)."""
     torch.manual_seed(47)
     model = RFlowSemantic(VOCAB)
     model.eval()
@@ -214,19 +230,19 @@ def test_condition_perturbation_changes_dfm_loss():
     defn_a = torch.full((2, 3, 64), PAD_ID, dtype=torch.long)
     defn_a[:, :, :10] = 3 + torch.arange(10)
     defn_b = defn_a.clone()
-    defn_b[:, :, :10] = 13 + torch.arange(10)      # 不同 defn 文本
+    defn_b[:, :, :10] = 13 + torch.arange(10)      # different defn text
     with torch.no_grad():
         la = model.dfm.loss(targets, slot_exists,
                             model.cond_enc(node, attach, roi, ctc, defn_a))
         lb = model.dfm.loss(targets, slot_exists,
                             model.cond_enc(node, attach, roi, ctc, defn_b))
     assert float((la['loss'] - lb['loss']).abs()) > 1e-6, \
-        'defn 扰动未改变损失——条件通路死连接回归'
+        'defn perturbation did not change the loss -- condition-path dead-connection regression'
 
 
 def test_ar_condition_wired_and_grad_flows():
-    """(a) 不同 defn → logits 差 ≠ 0；(b) AR loss backward 后
-    cond_enc 参数梯度非 None 非零。"""
+    """(a) Different defn -> logits difference != 0; (b) after AR loss
+    backward, cond_enc parameter gradients are not None and non-zero."""
     from ar_semantic import ArcSemantic, ar_build_sequence
     torch.manual_seed(47)
     model = ArcSemantic(30)
@@ -244,40 +260,42 @@ def test_ar_condition_wired_and_grad_flows():
         cb = model.cond_enc(node[:1], attach[:1], roi[:1], ctc[:1], defn_b)
         diff = float((model.forward_tokens(seq[:, :-1], ca)
                       - model.forward_tokens(seq[:, :-1], cb)).abs().max())
-    assert diff > 1e-6, f'AR 条件死连接回归：logits 差 {diff}'
+    assert diff > 1e-6, f'AR condition dead-connection regression: logits diff {diff}'
     cond = model.cond_enc(node[:1], attach[:1], roi[:1], ctc[:1], defn_a)
     model.loss(seq, cond).backward()
     g = model.cond_enc.defn_proj.weight.grad
     assert g is not None and float(g.abs().sum()) > 0, \
-        'cond_enc 无梯度——AR 条件通路死连接回归'
+        'cond_enc has no gradient -- AR condition-path dead-connection regression'
 
 
 def test_ar_terminator_and_fair_decode():
-    """训练序列含显式 PAD 终止符；greedy 解码不读金标符号数，
-    PAD 自停 + MAX_SLOTS 段上限。"""
+    """Training sequences contain an explicit PAD terminator; greedy
+    decoding does not read the gold symbol count -- PAD self-termination
+    + MAX_SLOTS segment cap."""
     from ar_semantic import (AR_PAD, ArcSemantic, ar_build_sequence,
                              ar_parse)
     stoi = {'M': 4, 'e': 5, 't': 6}
     seq = ar_build_sequence([['Me']], stoi)
-    assert int(seq[0, -1]) == AR_PAD          # 终止符显式在训练目标末尾
+    assert int(seq[0, -1]) == AR_PAD          # terminator explicit at the end of training targets
     model = ArcSemantic(10)
     model.eval()
     cond = torch.randn(1, 68, 192)
-    sets = model.greedy(cond, {4: 'M', 5: 'e', 6: 't'})   # 无金标长度
+    sets = model.greedy(cond, {4: 'M', 5: 'e', 6: 't'})   # no gold length
     assert isinstance(sets, list) and len(sets) <= 8
     assert ar_parse([4, 5, 3], {4: 'M', 5: 'e'}) == [{'Me'}]
 
 
 def test_remap_ids_control_and_unknown():
-    """控制 id 恒定；目标词表没有的字符 → PAD；已知字符 → 全局 id。"""
+    """Control ids stay constant; chars missing from the target
+    vocabulary -> PAD; known chars -> global ids."""
     from train_semantic import PAD_ID, VOCAB_OFFSET, remap_ids
     from_stoi = {'a': 3, 'b': 4}
-    to_stoi = {'b': 3, 'c': 4}                 # 'a' 不在全局词表
+    to_stoi = {'b': 3, 'c': 4}                 # 'a' not in the global vocabulary
     t = torch.tensor([[3, 4, 1, 0]])
     r = remap_ids(t, from_stoi, to_stoi)
-    assert int(r[0, 0]) == PAD_ID              # 'a' → PAD
-    assert int(r[0, 1]) == 3                   # 'b' → 全局 id
-    assert int(r[0, 2]) == 1 and int(r[0, 3]) == 0   # 控制 id 恒定
+    assert int(r[0, 0]) == PAD_ID              # 'a' -> PAD
+    assert int(r[0, 1]) == 3                   # 'b' -> global id
+    assert int(r[0, 2]) == 1 and int(r[0, 3]) == 0   # control ids stay constant
     assert VOCAB_OFFSET == 3
 
 

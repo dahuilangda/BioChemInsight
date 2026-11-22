@@ -1,14 +1,19 @@
-"""工程化检测/读出头（生产 model.py 不动）。
+"""Engineered detection/readout head (production model.py untouched).
 
-被替代的 DenseHead 局限：
-- center/offset 1×1 conv 共 291 参数、感受野 0.63 键长，38.9M 骨干
-  容量被头截断（头级微调峰值平台 0.43-0.63）
-- AtomTransformer 几何盲（等变性探针 max|Δ|=4.8e-7，坐标不进 attention）
+Limitations of the DenseHead being replaced:
+- center/offset are 1×1 convs totalling 291 parameters with a 0.63-bond
+  receptive field; 38.9M backbone capacity is truncated by the head
+  (head-level fine-tuning peak plateau 0.43-0.63)
+- AtomTransformer is geometry-blind (equivariance probe max|Δ|=4.8e-7;
+  coordinates never enter attention)
 
-改动（其余结构/权重与 DenseHead 完全兼容，strict=False 载入）：
-1. center/offset → CenterNet 式 2×(3×3 conv-256+GN+GELU) + 1×1 输出
-2. read() 节点特征拼接 2D Fourier 坐标（8 频带×sin/cos×2 坐标=32 维），
-   node MLP 输入 c+32——环归属/官能团协调从内容隐式变显式
+Changes (all other structure/weights fully compatible with DenseHead,
+loaded with strict=False):
+1. center/offset become CenterNet-style 2×(3×3 conv-256+GN+GELU) + 1×1 output
+2. read() concatenates 2D Fourier coordinates into node features
+   (8 bands × sin/cos × 2 coordinates = 32 dims), so the node MLP input is
+   c+32 — ring-membership/functional-group coordination moves from implicit
+   in content to explicit
 """
 from __future__ import annotations
 
@@ -21,11 +26,11 @@ from torch.nn import functional as F
 from training.molsight_dense.model import DenseHead, sample_points
 
 FOURIER_BANDS = 8
-FOURIER_DIM = 4 * FOURIER_BANDS   # 2 坐标 × 8 频带 × (sin+cos)
+FOURIER_DIM = 4 * FOURIER_BANDS   # 2 coordinates × 8 bands × (sin+cos)
 
 
 def coord_fourier(points: torch.Tensor) -> torch.Tensor:
-    """归一化坐标 (B,N,2) → Fourier 特征 (B,N,FOURIER_DIM)。"""
+    """Normalized coordinates (B,N,2) to Fourier features (B,N,FOURIER_DIM)."""
     bands = 2 ** torch.arange(FOURIER_BANDS, device=points.device) * math.pi
     ang = points.unsqueeze(-1) * bands          # (B,N,2,BANDS)
     return torch.cat([ang.sin(), ang.cos()], dim=-1).reshape(
@@ -33,9 +38,11 @@ def coord_fourier(points: torch.Tensor) -> torch.Tensor:
 
 
 class DetectionHead(DenseHead):
-    """工程化头：compatible-load（strict=False）+ 深检测干 + 几何读出。
-    检测干共享（CenterNet 原版设计）：单 trunk + 两个 1×1 输出头，
-    encode() 重写走共享干（省一半激活与算力）。"""
+    """Engineered head: compatible load (strict=False) + deep detection
+    trunk + geometric readout. Shared detection trunk (original CenterNet
+    design): a single trunk feeding two 1×1 output heads; encode() is
+    overridden to route through the shared trunk (saves half the activations
+    and compute)."""
 
     def __init__(self, config):
         super().__init__(config)
@@ -48,7 +55,8 @@ class DetectionHead(DenseHead):
         self.center = nn.Conv2d(128, 1, 1)
         nn.init.constant_(self.center.bias, -4.6)
         self.offset = nn.Conv2d(128, 2, 1)
-        # node MLP 输入扩 Fourier 维（fresh 权重，v5 轮以 1e-4 训练）
+        # node MLP input extended with Fourier dims (fresh weights; trained
+        # at 1e-4 in the v5 round)
         d_in = c + FOURIER_DIM
         self.node = nn.Sequential(
             nn.Linear(d_in, config.node_dim), nn.GELU(),
@@ -61,9 +69,11 @@ class DetectionHead(DenseHead):
                                  size=pixel.shape[-2:], mode='bilinear',
                                  align_corners=False)
         visual = self.fuse(torch.cat((pixel, semantic), 1))
-        # 梯度检查点：重算换显存（384² 高分辨率干的激活是大头）。
-        # 条件只用 is_grad_enabled——训练全程 eval（BN 统计纪律），
-        # 校准在 no_grad 下自然直通
+        # Gradient checkpointing: trade recompute for memory (the 384²
+        # high-resolution trunk activations dominate).
+        # Condition on is_grad_enabled only — training runs eval throughout
+        # (BN running-stats discipline); calibration under no_grad passes
+        # through naturally
         if torch.is_grad_enabled():
             det = torch.utils.checkpoint.checkpoint(
                 self.det_trunk, visual, use_reentrant=False)

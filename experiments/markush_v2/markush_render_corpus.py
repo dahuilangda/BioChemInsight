@@ -35,7 +35,7 @@ def render_one(scaffold, seed):
     dummies = [a for a in mol.GetAtoms() if a.GetAtomicNum() == 0]
     if not dummies:
         raise ValueError('no dummy atoms')
-    # dummy 符号 = 该 dummy 的 atomLabel（渲染为字形文本）
+    # dummy symbol = that dummy's atomLabel (rendered as glyph text)
     for a in mol.GetAtoms():
         if a.GetAtomicNum() == 0:
             sym = scaffold['labels'].get(str(a.GetIdx()), '')
