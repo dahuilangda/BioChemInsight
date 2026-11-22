@@ -2745,6 +2745,28 @@ def task_perception_answer(task_id: str, request_id: str,
         return JSONResponse(status_code=404, content={"error": "unknown request"})
     answers_dir = _os.path.join(request_dir(), "answers")
     _os.makedirs(answers_dir, exist_ok=True)
+    with open(_os.path.join(request_dir(), "requests", f"{safe}.json"), "r", encoding="utf-8") as handle:
+        request = json.load(handle)
+    expected_task = request.get("task_name")
+    try:
+        submitted = json.loads(answer)
+    except ValueError:
+        return JSONResponse(status_code=422, content={"error": "answer must be JSON"})
+    CONTRACT_KEYS = {
+        "local_structure_evidence": {"compound_id", "annotation_text", "confidence", "gap", "observations"},
+        "review_structure_box_completeness": {"box_status", "is_single_structure", "is_complete_box", "confidence", "evidence"},
+        "structure_to_id": {"COMPOUND_ID", "VISUAL_ROLE", "ID_SOURCE", "EVIDENCE", "CONFIDENCE"},
+        "border_review": {"structure_type", "is_complete_compound", "confidence", "reason"},
+        "classify_structure_candidate": {"structure_type", "is_complete_compound", "confidence", "reason"},
+        "crop_check": {"crop_status", "is_cropped", "confidence", "reason"},
+        "review_page_scheme_roles": {"boxes", "confidence"},
+        "extract_page_entities": {"compounds", "sequences", "has_sequence_table", "rgroup_definitions", "page_summary"},
+        "read_markush_definitions_from_page": {"assignments"},
+    }
+    expected_keys = CONTRACT_KEYS.get(expected_task)
+    if expected_keys and isinstance(submitted, dict) and set(submitted.keys()) != expected_keys:
+        return JSONResponse(status_code=422, content={
+            "error": f"answer for {expected_task} must have exactly {sorted(expected_keys)}, got {sorted(submitted.keys())}"})
     tmp = _os.path.join(answers_dir, f".{safe}.tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(answer)
