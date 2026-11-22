@@ -141,3 +141,4 @@ experiments/markush_v2/notes/
 experiments/markush_v2/.pytest_cache/
 experiments/markush_v2/__pycache__/
 experiments/markush_v2/data/
+caddy_auth.conf
