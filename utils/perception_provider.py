@@ -160,7 +160,7 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1)
         os.replace(tmp, request_path)
-    wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "900"))
+    wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "60"))
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         time.sleep(2.0)
