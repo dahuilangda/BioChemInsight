@@ -134,3 +134,10 @@ docker-compose.override.yml
 !/evals/measurement_review_cases.json
 
 !/evals/literature_measurement_cases.json
+
+# markush_v2 experiment artifacts
+experiments/markush_v2/_archive/
+experiments/markush_v2/notes/
+experiments/markush_v2/.pytest_cache/
+experiments/markush_v2/__pycache__/
+experiments/markush_v2/data/
