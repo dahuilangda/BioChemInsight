@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import hashlib
+import time
 
 
 class PerceptionPromptNeeded(RuntimeError):
@@ -157,6 +158,16 @@ def visual_call(image_path: str, prompt: str, task_name: str,
             record["response_schema"] = response_schema
         with open(request_path, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1)
+    # The request is now on disk: block until the connected agent answers.
+    # Waiting here keeps the pipeline in one child process instead of
+    # surfacing an exception through every broad guard downstream.
+    wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "900"))
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        time.sleep(2.0)
+        if os.path.isfile(answer_path):
+            with open(answer_path, "r", encoding="utf-8") as handle:
+                return handle.read()
     raise PerceptionPromptNeeded(request_id, base)
 
 
