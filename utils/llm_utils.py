@@ -2725,11 +2725,17 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
     with a slightly larger timeout; failures retry, then re-raise.
     """
     def operation():
-        if perception_provider.provider() == 'agent' and image_file and image_files is None and response_schema is None:
-            from utils.perception_provider import visual_call
-            answer_text = visual_call(str(image_file), prompt, 'vision',
-                                      lambda: "", context={})
-            return sanitize_model_response_text(answer_text)
+        if perception_provider.provider() == 'agent':
+            primary = image_file or (image_files[0] if image_files else None)
+            if primary:
+                from utils.perception_provider import visual_call
+                answer_text = visual_call(
+                    str(primary), prompt, 'vision', lambda: "",
+                    context={},
+                    image_paths=[str(p) for p in image_files]
+                    if image_files is not None else None,
+                    response_schema=response_schema)
+                return sanitize_model_response_text(answer_text)
         if image_files is not None or response_schema is not None:
             return _call_visual_model_inner(
                 image_file, prompt, preserve_response=preserve_response,
