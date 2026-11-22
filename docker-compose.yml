@@ -32,9 +32,9 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-    ports:
-      - "3000:3000"
-      - "8000:8000"
+    expose:
+      - "3000"
+      - "8000"
     environment: &app_env
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
@@ -184,8 +184,8 @@ services:
       dockerfile: Dockerfile.harness
     image: biocheminsight-harness
     container_name: biocheminsight-harness-api
-    ports:
-      - "8011:8011"
+    expose:
+      - "8011"
     environment:
       PYTHONPATH: /app
       RETIRED_CHECKPOINT: /models/retired/model.pth

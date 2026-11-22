@@ -14,6 +14,8 @@
 :6066 {
 	tls /certs/fullchain.pem /certs/privkey.pem
 
+	import caddy_auth.conf
+
 	encode zstd gzip
 
 	handle /api/* {
