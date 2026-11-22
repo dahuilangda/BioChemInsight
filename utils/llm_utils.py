@@ -46,6 +46,7 @@ except ImportError:
 from utils.skill_prompt_loader import load_merged_skill_json, render_skill_reference
 from utils.compound_id_utils import canonicalize_alias_token, parse_compound_id_parts
 from utils import perception_provider
+from utils.perception_provider import PerceptionPromptNeeded
 from utils.model_harness import (
     ModelCapacityError,
     ModelContractError,
@@ -3274,6 +3275,8 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
             metadata={'strictness': strictness},
             audit_path=audit_path,
         )
+    except PerceptionPromptNeeded:
+        raise
     except Exception as e:
         logger.warning("classify_structure_candidate failed for %s: %s", image_file, e)
         return {
