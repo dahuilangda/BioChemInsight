@@ -26,36 +26,41 @@ class PerceptionPromptNeeded(RuntimeError):
         self.request_dir = request_dir
 
 
-import contextvars
 import threading
 
-_DECLARED_PROVIDER: contextvars.ContextVar = contextvars.ContextVar(
-    "declared_perception_provider", default="")
-_CURRENT_TASK_ID: contextvars.ContextVar = contextvars.ContextVar(
-    "perception_task_id", default="")
+_DECLARED_PROVIDER = ""
+_CURRENT_TASK_ID = ""
 _PROVIDER_LOCK = threading.Lock()
 
 
 def set_provider(mode: str) -> None:
-    """Declare who answers perception calls for this context: the coding
-    agent ('agent') or the configured vision model ('gemma'). The caller
-    that owns the run is the only party that knows; nothing is sniffed."""
+    """Declare who answers perception calls: the coding agent ('agent')
+    or the configured vision model ('gemma'). The caller that owns the
+    run is the only party that knows; nothing is sniffed. A module
+    global is the right scope: one child process runs exactly one task,
+    and plain globals propagate into worker threads where contextvars
+    do not."""
+    global _DECLARED_PROVIDER
     mode = str(mode or "").strip().lower()
     if mode not in {"agent", "gemma", ""}:
         raise ValueError(f"unknown perception provider: {mode!r}")
-    _DECLARED_PROVIDER.set(mode)
+    with _PROVIDER_LOCK:
+        _DECLARED_PROVIDER = mode
 
 
 def set_task_id(task_id: str) -> None:
-    _CURRENT_TASK_ID.set(str(task_id or ""))
+    global _CURRENT_TASK_ID
+    with _PROVIDER_LOCK:
+        _CURRENT_TASK_ID = str(task_id or "")
 
 
 def current_task_id() -> str:
-    return _CURRENT_TASK_ID.get()
+    with _PROVIDER_LOCK:
+        return _CURRENT_TASK_ID
 
 
 def provider() -> str:
-    declared = _DECLARED_PROVIDER.get().strip().lower()
+    declared = _DECLARED_PROVIDER.strip().lower()
     if declared in {"agent", "gemma"}:
         return declared
     env = os.environ.get("PERCEPTION_PROVIDER", "").strip().lower()
@@ -69,20 +74,31 @@ def request_dir() -> str:
         os.sep, "tmp", "biocheminsight_perception_requests")
 
 
-def _digest(prompt: str, image_path: str, context: dict | None = None) -> str:
-    """Identity = task image + stable context. Prompt text is excluded:
-    calls like extract_page_entities embed a per-pass ledger digest in
-    the prompt, and the agent's answer about a page does not depend on
-    it. The latest prompt text is stored in the request file."""
+def _digest(prompt: str, image_path: str, context: dict | None = None,
+            extra_image_paths: list | None = None,
+            response_schema=None) -> str:
+    """Identity = task images + stable context (+ schema for schema-bound
+    calls). Prompt text is excluded: calls like extract_page_entities embed
+    a per-pass ledger digest in the prompt, and the agent's answer about a
+    page does not depend on it. The latest prompt text is stored in the
+    request file."""
     stable_context = {
         key: value for key, value in (context or {}).items()
         if key not in {"attempt", "context_padding"}
     }
-    payload = json.dumps({
+    payload = {
         "image_sha256": _file_sha256(image_path),
         "context": stable_context,
-    }, sort_keys=True)
-    return hashlib.sha256(payload.encode()).hexdigest()[:24]
+    }
+    if extra_image_paths:
+        payload["extra_image_sha256"] = [
+            _file_sha256(path) for path in extra_image_paths]
+    if response_schema is not None:
+        payload["response_schema_sha256"] = hashlib.sha256(
+            json.dumps(response_schema, sort_keys=True,
+                       default=str).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(payload, sort_keys=True)
+                          .encode()).hexdigest()[:24]
 
 
 def _file_sha256(path: str) -> str:
@@ -94,11 +110,15 @@ def _file_sha256(path: str) -> str:
 
 
 def visual_call(image_path: str, prompt: str, task_name: str,
-                gemma_callable, context: dict | None = None):
+                gemma_callable, context: dict | None = None,
+                image_paths: list | None = None,
+                response_schema=None):
     """Route one vision call. agent mode answers from files or records
     the request; gemma mode delegates unchanged. Context (page numbers
     and the like) rides in the request file so the answering agent knows
-    what it is looking at."""
+    what it is looking at. Multi-image calls pass the full list via
+    ``image_paths`` (``image_path`` stays the primary sheet); schema-bound
+    calls carry ``response_schema`` in the request file."""
     if provider() != "agent":
         return gemma_callable()
     base = request_dir()
@@ -106,7 +126,9 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     answers_dir = os.path.join(base, "answers")
     os.makedirs(requests_dir, exist_ok=True)
     os.makedirs(answers_dir, exist_ok=True)
-    request_id = _digest(prompt, image_path, context)
+    extras = [str(p) for p in (image_paths or []) if str(p) != str(image_path)]
+    request_id = _digest(prompt, image_path, context, extras,
+                         response_schema)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
         with open(answer_path, "r", encoding="utf-8") as handle:
@@ -115,12 +137,23 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     if not os.path.isfile(request_path):
         sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
         shutil.copyfile(image_path, sheet_copy)
+        extra_copies = []
+        for i, path in enumerate(extras):
+            suffix = os.path.splitext(path)[1] or ".png"
+            copy_path = os.path.join(requests_dir,
+                                     f"{request_id}_extra{i}{suffix}")
+            shutil.copyfile(path, copy_path)
+            extra_copies.append(copy_path)
+        record = {"request_id": request_id, "task_name": task_name,
+                  "task_id": current_task_id(),
+                  "prompt": prompt, "sheet": sheet_copy,
+                  "context": context or {}}
+        if extra_copies:
+            record["extra_sheets"] = extra_copies
+        if response_schema is not None:
+            record["response_schema"] = response_schema
         with open(request_path, "w", encoding="utf-8") as handle:
-            json.dump({"request_id": request_id, "task_name": task_name,
-                       "task_id": current_task_id(),
-                       "prompt": prompt, "sheet": sheet_copy,
-                       "context": context or {}},
-                      handle, ensure_ascii=False, indent=1)
+            json.dump(record, handle, ensure_ascii=False, indent=1)
     raise PerceptionPromptNeeded(request_id, base)
 
 
