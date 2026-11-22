@@ -41,10 +41,8 @@ _session_locks: dict[str, threading.Lock] = {}
 _REGISTRY_LOCK = threading.Lock()
 _SESSION_TTL = 8 * 3600
 
-
 def _session_path(output_dir: str, session_id: str) -> str:
     return os.path.join(output_dir, "session.json")
-
 
 def _persist(session_id: str, session: dict[str, Any]) -> None:
     path = _session_path(session["output_dir"], session_id)
@@ -54,7 +52,6 @@ def _persist(session_id: str, session: dict[str, Any]) -> None:
                   ensure_ascii=False, indent=1, allow_nan=False)
     os.replace(tmp, path)
 
-
 def _sweep() -> None:
     cutoff = time.time() - _SESSION_TTL
     stale = [sid for sid, s in _sessions.items()
@@ -62,7 +59,6 @@ def _sweep() -> None:
     for sid in stale:
         _sessions.pop(sid, None)
         _session_locks.pop(sid, None)
-
 
 def create_session(pdf_path: str, output_dir: str,
                    overwrite: bool = False,
@@ -105,7 +101,6 @@ def create_session(pdf_path: str, output_dir: str,
         _persist(session_id, _sessions[session_id])
     return {"session_id": session_id}
 
-
 def get_session(session_id: str,
                 output_dir_hint: str | None = None) -> dict[str, Any] | None:
     """Registry first; then the caller-supplied output_dir; then the
@@ -134,7 +129,6 @@ def get_session(session_id: str,
             return _sessions[session_id]
     return None
 
-
 def _session_files(session_id: str, output_dir_hint: str | None) -> list[str]:
     candidates = []
     if output_dir_hint:
@@ -144,7 +138,6 @@ def _session_files(session_id: str, output_dir_hint: str | None) -> list[str]:
         candidates.append(_session_path(root, session_id))
     return candidates
 
-
 def _sorted_pages(session: dict) -> list:
     """Decision keys may be strings (JSON round-trip); numeric order beats
     lexicographic for page lists."""
@@ -153,11 +146,9 @@ def _sorted_pages(session: dict) -> list:
                    for value in pages),
                   key=lambda value: value if isinstance(value, int) else 0)
 
-
 def _session_lock(session_id: str) -> threading.Lock:
     with _REGISTRY_LOCK:
         return _session_locks.setdefault(session_id, threading.Lock())
-
 
 def _mutation(session_id: str, mutate, output_dir_hint: str | None = None) -> dict:
     session = get_session(session_id, output_dir_hint)
@@ -174,12 +165,10 @@ def _mutation(session_id: str, mutate, output_dir_hint: str | None = None) -> di
             _persist(session_id, session)
         return result
 
-
 def _require_list(payload_value, name: str) -> list:
     if not isinstance(payload_value, list):
         raise ValueError(f"{name} must be a list")
     return payload_value
-
 
 def _clean_pages(row: dict) -> list[int]:
     raw = row.get("pages") or [row.get("page")]
@@ -191,7 +180,6 @@ def _clean_pages(row: dict) -> list[int]:
             raise ValueError(f"row {row.get('alias', '')}: invalid page {page!r}")
         pages.append(page)
     return pages
-
 
 def _validated_rows(rows: list) -> list[dict]:
     rows = _require_list(rows, "rows")
@@ -208,7 +196,6 @@ def _validated_rows(rows: list) -> list[dict]:
         _clean_pages(row)
     return rows
 
-
 def _validated_observations(observations: list) -> list:
     observations = _require_list(observations, "observations")
     for obs in observations:
@@ -218,7 +205,6 @@ def _validated_observations(observations: list) -> list:
             if not str(obs.get(field, "")).strip():
                 raise ValueError(f"observation missing {field}")
     return observations
-
 
 def _validated_decisions(decisions: list) -> list[dict]:
     decisions = _require_list(decisions, "decisions")
@@ -232,7 +218,6 @@ def _validated_decisions(decisions: list) -> list[dict]:
             raise ValueError(f"decision page {page}: has_structure must be a boolean")
     return decisions
 
-
 def _validated_dictionary(entries: list) -> list[tuple[str, str]]:
     entries = _require_list(entries, "entries")
     pairs = []
@@ -245,7 +230,6 @@ def _validated_dictionary(entries: list) -> list[tuple[str, str]]:
             raise ValueError("entries need non-empty code and smiles")
         pairs.append((code, smiles))
     return pairs
-
 
 def record_structure_decisions(session_id: str,
                                decisions: list[dict[str, Any]],
@@ -262,7 +246,6 @@ def record_structure_decisions(session_id: str,
 
     return _mutation(session_id, mutate, output_dir_hint)
 
-
 def record_measurements(session_id: str,
                         observations: list[dict[str, Any]],
                         output_dir_hint: str | None = None) -> dict:
@@ -275,7 +258,6 @@ def record_measurements(session_id: str,
 
     return _mutation(session_id, mutate, output_dir_hint)
 
-
 def record_notation_rows(session_id: str,
                          rows: list[dict[str, Any]],
                          output_dir_hint: str | None = None) -> dict:
@@ -287,7 +269,6 @@ def record_notation_rows(session_id: str,
         return {"total": len(session["notation_rows"])}
 
     return _mutation(session_id, mutate, output_dir_hint)
-
 
 def record_monomer_dictionary(session_id: str, entries: list[dict[str, Any]],
                               output_dir_hint: str | None = None) -> dict:
@@ -303,7 +284,6 @@ def record_monomer_dictionary(session_id: str, entries: list[dict[str, Any]],
                 "added": len(pairs)}
 
     return _mutation(session_id, mutate, output_dir_hint)
-
 
 def run_chemistry(session_id: str,
                   output_dir_hint: str | None = None) -> dict[str, Any]:
@@ -323,7 +303,6 @@ def run_chemistry(session_id: str,
     with lock:
         return _run_chemistry(session_id, session)
 
-
 def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     sys_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if sys_path not in os.sys.path:
@@ -335,8 +314,6 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     _attach_ion_observations(
         session["notation_rows"], session["measurement_observations"])
 
-    # Later transcriptions supersede earlier ones: a corrected reading
-    # replaces its first pass instead of inflating the row count.
     superseded: dict[str, dict] = {}
     for r in session["notation_rows"]:
         seq_id = str(r.get("seq_id") or "").strip()
@@ -345,10 +322,6 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
         superseded[key] = r
     row_records = list(superseded.values())
 
-    # Codes are document-local: this document's definitions are the
-    # codebook, its verified readings stay with it. Nothing leaks to or
-    # from other documents. The assembly style comes from the document's
-    # own declared chemistry (notation conventions, cap chemistry).
     style = session.get("style")
     style_opts = None
     if style:
@@ -437,9 +410,6 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     }
     if dictionary:
         coverage["monomer_dictionary"] = len(dictionary)
-    # Demand signal for targeted definition harvest: the codes chemistry
-    # could not resolve, so the caller knows exactly which definitions to
-    # read from the document and feed back.
     unknown_codes = sorted(
         {code for record in harness.audit for code in record.get("unknown", [])
          if code})
@@ -457,14 +427,12 @@ def _run_chemistry(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
     return {"status": "complete", "report": report_path,
             "coverage": coverage}
 
-
 def _ion_seq_number(*texts) -> int | None:
     for text in texts:
         match = _SEQ_NUM_RE.search(str(text or ""))
         if match:
             return int(match.group(1))
     return None
-
 
 def _attach_ion_observations(rows: list, observations: list) -> int:
     """LC-MS tables print observed m/z at a charge state rather than a
@@ -494,7 +462,6 @@ def _attach_ion_observations(rows: list, observations: list) -> int:
             row["ion_mz"], row["ion_charge"] = ion_by_seq[seq]
             attached += 1
     return attached
-
 
 def _verify_sequence_sources(row_objs, audit) -> dict:
     """Dual-source agreement for massless rows: the same notation with
@@ -526,15 +493,12 @@ def _verify_sequence_sources(row_objs, audit) -> dict:
                            "page": sorted(pages), "reason": reason})
     return {"dual_source_accepted": dual, "single_source": single}
 
-
 def _clean_page(page) -> str:
     return str(page or "").strip()
-
 
 def _normalize_value(value) -> str:
     text = str(value or "").strip().casefold()
     return text.lstrip("~≈")
-
 
 def _values_agree(values: set) -> bool:
     """Numeric-looking readings compare within measurement precision;
@@ -550,7 +514,6 @@ def _values_agree(values: set) -> bool:
     if None not in parsed:
         return max(parsed) - min(parsed) <= 0.05 + 1e-9
     return len(values) == 1
-
 
 def _verify_measurements(observations: list) -> dict:
     """Text- and table-grounded readings with high confidence are
@@ -590,7 +553,6 @@ def _verify_measurements(observations: list) -> dict:
                               for o in group)
     return {"accepted": accepted, "unverified": unverified}
 
-
 def _write_report(session: dict, report_path: str) -> None:
     coverage = session.get("coverage", {})
     rows = session.get("notation_rows", [])
@@ -626,7 +588,6 @@ def _write_report(session: dict, report_path: str) -> None:
             f.write("\n## Named gaps\n\n")
             for reason, count in sorted(gaps.items(), key=lambda x: -x[1])[:15]:
                 f.write(f"- ({count}x) {reason}\n")
-
 
 def get_result(session_id: str,
                output_dir_hint: str | None = None) -> dict[str, Any]:
