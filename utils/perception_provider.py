@@ -84,10 +84,13 @@ def _digest(prompt: str, image_path: str, context: dict | None = None,
     and the agent's answer about a page does not depend on it. The
     latest prompt text is stored in the request file. task_name is part
     of the identity: different tasks asking about the same image expect
-    different answer contracts."""
+    different answer contracts. task_id never enters the identity:
+    identical calls from different tasks share one answer, and task
+    attribution rides in the request record and the metering row
+    instead."""
     stable_context = {
         key: value for key, value in (context or {}).items()
-        if key not in {"attempt", "context_padding"}
+        if key not in {"attempt", "context_padding", "task_id"}
     }
     payload = {
         "task_name": task_name,

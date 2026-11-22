@@ -2731,10 +2731,8 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
         primary = image_file or (image_files[0] if image_files else None)
         if primary:
             from utils.perception_provider import visual_call
-            from utils.perception_provider import current_task_id
             answer_text = visual_call(
                 str(primary), prompt, task_name or 'vision', lambda: "",
-                context={"task_id": current_task_id()},
                 image_paths=[str(p) for p in image_files]
                 if image_files is not None else None,
                 response_schema=response_schema)
