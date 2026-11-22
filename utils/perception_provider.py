@@ -135,6 +135,7 @@ def visual_call(image_path: str, prompt: str, task_name: str,
                          response_schema, task_name)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
+        _meter_perception(task_name, True, time.monotonic())
         with open(answer_path, "r", encoding="utf-8") as handle:
             return handle.read()
     request_path = os.path.join(requests_dir, f"{request_id}.json")
@@ -162,12 +163,27 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         os.replace(tmp, request_path)
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "60"))
     deadline = time.monotonic() + wait_s
+    started = time.monotonic()
     while time.monotonic() < deadline:
         time.sleep(2.0)
         if os.path.isfile(answer_path):
+            _meter_perception(task_name, True, started)
             with open(answer_path, "r", encoding="utf-8") as handle:
                 return handle.read()
+    _meter_perception(task_name, False, started)
     raise PerceptionPromptNeeded(request_id, base)
+
+
+def _meter_perception(task_name: str, answered: bool, started: float) -> None:
+    """One metering row per blocking visual_call so the answering agent's
+    consumption is visible in the same ledgers as every other call."""
+    try:
+        from utils.metering import record_model
+        record_model(f"perception:{task_name}", "perception", answered,
+                     attempts=1, elapsed_ms=int((time.monotonic() - started) * 1000),
+                     provider="agent", task_id=current_task_id())
+    except Exception:
+        pass
 
 
 _PENDING_CACHE: dict = {"stamp": None, "value": []}
