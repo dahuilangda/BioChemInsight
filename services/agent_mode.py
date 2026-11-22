@@ -33,7 +33,7 @@ import uuid
 from collections import Counter
 from typing import Any
 
-_ION_RE = re.compile(r"\[M\+(\d*)H\]\s*(\d+)?\+")
+_ION_RE = re.compile(r"\[M\+(\d*)H\]\s*(\d+)?\+", re.IGNORECASE)
 _SEQ_NUM_RE = re.compile(r"SEQ ID\s*No[.:s]*\s*(\d+)", re.IGNORECASE)
 
 _sessions: dict[str, dict[str, Any]] = {}
