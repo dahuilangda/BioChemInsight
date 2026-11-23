@@ -21,3 +21,5 @@ Return only JSON:
   "reason": "short reason"
 }
 ```
+
+`is_cropped` follows `crop_status`: `true` for `fragment`; `false` for `not_cropped` and `uncertain`.
