@@ -1168,14 +1168,16 @@ def parse_crop_check_payload(response_text):
     require_object_contract(payload, schema, task_name, prefix='payload')
     crop_status = str(payload.get('crop_status') or '').strip().lower()
     is_cropped = payload.get('is_cropped')
-    # Reconcile the boolean from the status when they contradict: the specific
-    # status carries more information than the boolean (same philosophy as the
+    # Reconcile the boolean from the status: the specific status carries
+    # more information than the boolean (same philosophy as the
     # structure_type/is_complete_compound reconciliation in
     # parse_structure_classification_payload). Rejecting the whole payload
     # here used to discard an otherwise usable verdict after two attempts.
-    if crop_status == 'fragment' and not is_cropped:
+    # `uncertain` is not a clipping verdict: a true boolean there would
+    # reclassify the structure as a fragment and skip the border review.
+    if crop_status == 'fragment':
         is_cropped = True
-    elif crop_status == 'not_cropped' and is_cropped:
+    elif crop_status in ('not_cropped', 'uncertain'):
         is_cropped = False
     return {
         'crop_status': crop_status,
