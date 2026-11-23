@@ -10,8 +10,9 @@ source page.
 ## Highlights
 
 - Structure recognition: MolDetv2 boxes the candidates, a fine-tuned MolNexTR
-  (with Markush/fragment mixture-of-experts sidecars) decodes them to SMILES,
-  and a Retired arbitration router re-reads flagged segments. Markush
+  (with Markush/fragment mixture-of-experts sidecars) decodes them to SMILES.
+  Segments whose decode comes back empty or ring-broken are re-read by a
+  second decoder and replaced only when a visual judge agrees. Markush
   scaffolds are assembled from their fragments and visually verified against
   the source crop.
 - Bioactivity extraction keeps measured values only — docking scores and
@@ -40,9 +41,9 @@ docker compose up --build -d
 
 - UI: `http://localhost:3000` — API: `http://localhost:8000`
 - Single-GPU machine: set `BIOCHEMINSIGHT_GPU=0` in `.env` (default is GPU 1).
-- `harness-api` (agent perception) additionally needs the model cache from
-  [Model deployment](docs/model-deployment.md); skip it with
-  `docker compose up -d web worker dispatcher redis`.
+- `harness-api` (structure and chemistry API) additionally needs the model
+  release described in [Model deployment](docs/model-deployment.md); skip it
+  with `docker compose up -d web worker dispatcher redis`.
 
 ### Models
 
