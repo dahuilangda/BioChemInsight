@@ -3084,23 +3084,20 @@ def run_vision_json_task(
         if not os.path.isfile(path):
             raise FileNotFoundError(f"Image file for {task_name} not found: {path}")
 
-    if perception_provider.provider() == 'agent' and image_file is not None:
-        sheet = str(image_file)
-        answer_text = call_visual_model(sheet, prompt, retries=1, task_name=task_name)
-        if parser is not None:
-            try:
-                return parser(answer_text)
-            except Exception:
-                from utils.perception_provider import request_dir, PerceptionPromptNeeded
-                import hashlib as _hl
-                digest = _hl.sha256(json.dumps({
-                    "image_sha256": _hl.sha256(open(sheet, 'rb').read()).hexdigest(),
-                }, sort_keys=True).encode()).hexdigest()[:24]
-                bad = os.path.join(request_dir(), "answers", f"{digest}.json")
-                if os.path.isfile(bad):
-                    os.remove(bad)
-                raise PerceptionPromptNeeded(digest, request_dir())
-        return answer_text
+    if perception_provider.provider() == 'agent':
+        from utils.perception_provider import reasking_parser
+        answer_text = call_visual_model(
+            image_file, prompt, retries=1,
+            image_files=tuple(paths) if image_files is not None else None,
+            response_schema=response_schema, task_name=task_name)
+        if parser is None:
+            return answer_text
+        return reasking_parser(
+            parser, prompt=prompt, image_path=str(paths[0]),
+            extra_image_paths=[str(p) for p in paths[1:]]
+            if image_files is not None else None,
+            response_schema=response_schema, task_name=task_name,
+        )(answer_text)
     if image_files is not None:
         image_files = tuple(paths)
 
