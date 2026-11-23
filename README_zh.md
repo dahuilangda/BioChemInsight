@@ -9,8 +9,8 @@ SMILES，活性为数值行（IC50、EC50、Ki 等），按化合物编号合并
 ## 功能
 
 - 结构识别：MolDetv2 框选候选，微调版 MolNexTR（含 Markush/片段混合专家旁路）
-  解码为 SMILES，MolSight 仲裁路由对被标记的候选仲裁重读。Markush 骨架与其
-  分离片段自动组装，并对照原图视觉验证。
+  解码为 SMILES；解码为空或断环的片段由第二解码器重读，经视觉仲裁确认后才替换。
+  Markush 骨架与其分离片段自动组装，并对照原图视觉验证。
 - 活性提取只保留实验测量值，排除 docking 打分与计算预测值。
 - 扫描版密集表格中的肽序列：分块读取 + 证据阶梯 + 双约定质量仲裁作为唯一验收
   标准。
@@ -35,8 +35,8 @@ docker compose up --build -d
 
 - 界面：`http://localhost:3000` — API：`http://localhost:8000`
 - 单 GPU 机器：在 `.env` 中设置 `BIOCHEMINSIGHT_GPU=0`（默认使用 GPU 1）。
-- `harness-api`（agent 感知）还需要 [Model deployment](docs/model-deployment.md)
-  中的模型缓存；不需要时显式指定服务：`docker compose up -d web worker dispatcher redis`。
+- `harness-api`（结构与化学 API）还需要 [Model deployment](docs/model-deployment.md)
+  中描述的模型发布；不需要时显式指定服务：`docker compose up -d web worker dispatcher redis`。
 
 ### 模型
 
