@@ -432,7 +432,7 @@ def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
 
 
 def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import PerceptionPromptNeeded
+    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser
     from utils.llm_utils import call_visual_model
 
     page_numbers = [int(page) for page in page_numbers]
@@ -455,7 +455,10 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
                     operation=lambda: _agent_visual_call(
                         contact_sheet, prompt, 'structure_page_detection',
                         lambda: call_visual_model(contact_sheet, prompt, retries=1)),
-                    parser=lambda text: _parse_structure_page_detection_response(text, batch_pages),
+                    parser=reasking_parser(
+                        lambda text: _parse_structure_page_detection_response(text, batch_pages),
+                        prompt=prompt, image_path=contact_sheet,
+                        task_name='structure_page_detection'),
                     retry=attempts,
                     audit_path=audit_path,
                     metadata={
@@ -482,7 +485,7 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
 
 
 def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import PerceptionPromptNeeded
+    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser
     from utils.llm_utils import call_visual_model
 
     candidate_pages = sorted({int(page) for page in candidate_pages})
@@ -516,7 +519,10 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                     operation=lambda: _agent_visual_call(
                         contact_sheet, prompt, 'structure_page_review',
                         lambda: call_visual_model(contact_sheet, prompt, retries=1)),
-                    parser=lambda text: _parse_structure_page_detection_response(text, batch_pages),
+                    parser=reasking_parser(
+                        lambda text: _parse_structure_page_detection_response(text, batch_pages),
+                        prompt=prompt, image_path=contact_sheet,
+                        task_name='structure_page_review'),
                     retry=attempts,
                     audit_path=audit_path,
                     metadata={

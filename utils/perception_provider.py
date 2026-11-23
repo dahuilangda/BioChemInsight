@@ -189,6 +189,47 @@ def _meter_perception(task_name: str, answered: bool, started: float) -> None:
         pass
 
 
+def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
+                    response_schema=None, task_name):
+    """Wrap a response parser so a rejected agent answer gets another
+    turn. The retry loop would only replay the same cached answer, so
+    instead the rejected answer is deleted, the rejection reason is
+    recorded on the request for the answering agent, and
+    PerceptionPromptNeeded is raised with the real request id — the run
+    pauses at awaiting_perception until a fresh answer lands. Non-agent
+    providers fail over unchanged: their retry re-queries the model."""
+    def wrapped(response_text):
+        try:
+            return parse(response_text)
+        except Exception as exc:
+            if provider() != 'agent':
+                raise
+            request_id = _digest(prompt, image_path, None, extra_image_paths,
+                                 response_schema, task_name)
+            answers_dir = os.path.join(request_dir(), "answers")
+            answer_path = os.path.join(answers_dir, f"{request_id}.json")
+            if os.path.isfile(answer_path):
+                os.remove(answer_path)
+            record_path = os.path.join(request_dir(), "requests",
+                                       f"{request_id}.json")
+            if os.path.isfile(record_path):
+                try:
+                    with open(record_path, "r", encoding="utf-8") as handle:
+                        record = json.load(handle)
+                    rejected = record.get("rejected_answers") or []
+                    rejected.append({"error": str(exc)[:300],
+                                     "answer_preview": str(response_text)[:300]})
+                    record["rejected_answers"] = rejected[-5:]
+                    tmp = record_path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as handle:
+                        json.dump(record, handle, ensure_ascii=False, indent=1)
+                    os.replace(tmp, record_path)
+                except (OSError, ValueError):
+                    pass
+            raise PerceptionPromptNeeded(request_id, request_dir()) from exc
+    return wrapped
+
+
 _PENDING_CACHE: dict = {"stamp": None, "value": []}
 _PENDING_CACHE_LOCK = threading.Lock()
 
