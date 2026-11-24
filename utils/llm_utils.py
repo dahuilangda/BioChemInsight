@@ -855,10 +855,13 @@ def build_review_structure_confidence_batch_prompt(items):
     lines = [
         "You are reviewing several decoded chemical structures, each against its source crop.",
         "The image contains sections stacked vertically, each introduced by a dark banner reading",
-        "'STRUCTURE X' (X = A, B, C, ...). Within each section: LEFT = rendered decoded structure,",
-        "RIGHT = source crop from the document. Review EVERY section independently.",
+        "'STRUCTURE X' (X = A, B, C, ...). Within each section: LEFT = source crop from the",
+        "document (panel A), RIGHT = rendered decoded structure (panel B, drawn with the same",
+        "2D layout as panel A). Review EVERY section independently.",
         "For each section judge whether the decoded structure faithfully represents the source crop",
         "(atoms, bonds, ring scaffold, substituents, charge, and stereochemistry as printed).",
+        "Rendering differences are never a difference: stroke weight, fonts, notation, scale,",
+        "hydrogens shown or omitted, and stereo wedges present only in the source crop.",
         'Return STRICT JSON exactly shaped: {"results": [{"label": "A", "consistent": true, '
         '"confidence": "high", "issues": [], "evidence": "one sentence"}, ...]}',
         "One object per label, all labels covered, no extra keys. Field meanings are identical to",
