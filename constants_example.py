@@ -164,9 +164,10 @@ TASK_CHILD_TIMEOUT_SECONDS = 0
 # Set to 0 to disable.
 QUEUE_DISPATCHER_STALE_RUNNING_SECONDS = 300
 # Prevent duplicate Celery deliveries of the same BioChemInsight task id from
-# running concurrently after Docker/Redis recovery. Dispatcher clears stale
-# locks when it has verified that Celery no longer has the task active.
-QUEUE_TASK_EXECUTION_LOCK_SECONDS = 86400
+# running concurrently after Docker/Redis recovery. The lock is a lease the
+# worker renews while its child runs; a worker that dies frees the task after
+# this many seconds.
+QUEUE_TASK_EXECUTION_LOCK_SECONDS = 300
 # Structure extraction often uses the GPU heavily. Keep this aligned with
 # available GPU memory; docker-compose.yml starts with 2 by default.
 STRUCTURE_TASK_CONCURRENCY = 2

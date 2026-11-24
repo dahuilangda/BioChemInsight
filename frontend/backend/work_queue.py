@@ -18,7 +18,10 @@ from .task_manager import TASK_KEY_PREFIX
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 WORK_QUEUE_KEY_PREFIX = os.getenv("WORK_QUEUE_KEY_PREFIX", f"{TASK_KEY_PREFIX}:work_queue")
-TASK_EXECUTION_LOCK_SECONDS = int(os.getenv("QUEUE_TASK_EXECUTION_LOCK_SECONDS", "86400") or "86400")
+# An execution lock is a lease: the worker that holds it renews it while its
+# child runs, so a worker that dies mid-task frees the task within minutes
+# instead of keeping it locked for the length of the longest task.
+TASK_EXECUTION_LOCK_SECONDS = int(os.getenv("QUEUE_TASK_EXECUTION_LOCK_SECONDS", "300") or "300")
 
 
 def record_queue_event(task_id: str, event: str, **fields: Any) -> None:
@@ -296,6 +299,20 @@ def acquire_execution_lock(task_id: str, ttl_seconds: int = TASK_EXECUTION_LOCK_
 
 def has_execution_lock(task_id: str) -> bool:
     return bool(get_redis().exists(execution_lock_key(task_id)))
+
+
+def renew_execution_lock(task_id: str, token: str,
+                         ttl_seconds: int = TASK_EXECUTION_LOCK_SECONDS) -> bool:
+    """Extend the lease of a task whose worker is still alive. False when the
+    lock is gone or belongs to another worker."""
+    return bool(get_redis().eval(
+        """
+        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+        redis.call('EXPIRE', KEYS[1], ARGV[2])
+        return 1
+        """,
+        1, execution_lock_key(task_id), token, max(60, int(ttl_seconds)),
+    ))
 
 
 def release_execution_lock(task_id: str, token: Optional[str] = None) -> None:
