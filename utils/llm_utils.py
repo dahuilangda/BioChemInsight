@@ -993,11 +993,21 @@ def review_structure_confidence_batch(items, audit_path=None):
 
 
 def build_review_assay_values_prompt(assay_dicts, review_payload):
+    """The draft is cut down to the requested cells: the review never looks
+    at the rest, and a whole table runs to a hundred thousand characters."""
+    draft = {}
+    for assay_name, items in (review_payload or {}).items():
+        values = (assay_dicts or {}).get(assay_name)
+        subjects = {str(item.get('compound_id') or '') for item in items or [] if isinstance(item, dict)}
+        draft[assay_name] = {
+            compound_id: value for compound_id, value in (values or {}).items()
+            if isinstance(values, dict) and compound_id in subjects
+        }
     return render_skill_reference(
         'biocheminsight-vision-models',
         'references/review_assay_values_prompt.md',
         {
-            'ASSAY_DICTS_JSON': json.dumps(assay_dicts or {}, ensure_ascii=False, indent=2),
+            'ASSAY_DICTS_JSON': json.dumps(draft, ensure_ascii=False, indent=2),
             'REVIEW_PAYLOAD_JSON': json.dumps(review_payload or {}, ensure_ascii=False, indent=2),
         },
     )
