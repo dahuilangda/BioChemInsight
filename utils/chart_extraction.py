@@ -10,6 +10,7 @@ instead of being dropped.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from utils.model_harness import (ModelHarnessError,
 TASK = "read_assay_chart"
 
 _IMG_RE = re.compile(r'''src=["']?(imgs/[^"'\s>]+)''', re.IGNORECASE)
+_BOX_IN_NAME = re.compile(r"box_(\d+)_(\d+)_(\d+)_(\d+)")
 
 
 def chart_image_refs(page_content: str) -> list[str]:
@@ -36,6 +38,49 @@ def chart_image_refs(page_content: str) -> list[str]:
         if name and ref not in refs:
             refs.append(ref)
     return refs
+
+
+def embedded_box(ref: str) -> tuple[int, int, int, int] | None:
+    """Pixel box of an embedded image, as the OCR service printed it in the
+    image name; None when the name carries none."""
+    match = _BOX_IN_NAME.search(os.path.basename(str(ref or "")))
+    return tuple(int(value) for value in match.groups()) if match else None
+
+
+def detected_structure_boxes(output_dir: str) -> dict[int, list[tuple[int, int, int, int]]]:
+    """Structure boxes the detector found on each page, filtered ones
+    included. They share the page raster with the OCR image names."""
+    boxes: dict[int, list[tuple[int, int, int, int]]] = {}
+    for path in sorted(glob.glob(os.path.join(output_dir, "structures_group_*", "segment", "highlight_*.json"))):
+        match = re.fullmatch(r"highlight_(\d+)_\d+\.json", os.path.basename(path))
+        if not match:
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                box = json.load(handle).get("box")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(box, list) and len(box) == 4:
+            boxes.setdefault(int(match.group(1)), []).append(tuple(int(value) for value in box))
+    return boxes
+
+
+def is_structure_drawing(box, structure_boxes) -> bool:
+    """True when the box lies mostly inside one detected structure of
+    about its own size."""
+    if not box or not structure_boxes:
+        return False
+    x0, y0, x1, y1 = box
+    area = max(1, (x1 - x0) * (y1 - y0))
+    for sx0, sy0, sx1, sy1 in structure_boxes:
+        width = min(x1, sx1) - max(x0, sx0)
+        height = min(y1, sy1) - max(y0, sy0)
+        if width <= 0 or height <= 0:
+            continue
+        structure_area = max(1, (sx1 - sx0) * (sy1 - sy0))
+        if width * height / area >= 0.5 and 0.5 <= structure_area / area <= 2:
+            return True
+    return False
 
 
 def build_chart_schema(endpoint_candidates: list[str]) -> dict[str, Any]:
@@ -141,8 +186,11 @@ def extract_charts_for_assays(
     output_dir: str,
     audit_path: str | None = None,
     retries: int = 2,
+    structure_boxes: dict[int, list[tuple[int, int, int, int]]] | None = None,
 ) -> tuple[dict[str, dict[str, dict[str, str]]], list[dict[str, str]]]:
-    """Read each chart crop once. Returns ({assay: {label: record}}, gaps)."""
+    """Read each chart crop once. An embedded image that sits where a
+    structure was detected is a structure drawing and is not read. Returns
+    ({assay: {label: record}}, gaps)."""
     from utils.llm_utils import run_vision_json_task
 
     per_assay: dict[str, dict[str, dict[str, str]]] = {}
@@ -160,6 +208,9 @@ def extract_charts_for_assays(
             if ref in seen:
                 continue
             seen.add(ref)
+            if is_structure_drawing(embedded_box(ref), (structure_boxes or {}).get(page)):
+                gaps.append({"page": str(page), "image": ref, "reason": "structure drawing, not a chart"})
+                continue
             image_path = os.path.join(output_dir, ref)
             if not os.path.isfile(image_path):
                 gaps.append({
