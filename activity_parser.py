@@ -31,9 +31,12 @@ from utils.llm_utils import (
     run_vision_json_task,
     text_model_capacity,
 )
+from utils import perception_provider
 from utils.model_harness import ModelCapacityError, classify_exception
+from utils.perception_provider import PerceptionPromptNeeded
 from utils.file_utils import file_sha256, write_json_file
 from utils.compound_id_utils import (
+    normalize_compound_id_text,
     parse_compound_id_parts,
     remap_assay_dict_to_official_ids,
 )
@@ -1537,6 +1540,68 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
     return assay_dicts
 
 
+def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warnings=None):
+    """Result tables of one page as the answering agent read them, shaped
+    {assay: {subject: value}}. None when the page shows no compound-level
+    result table; a failed read also returns None, after recording why."""
+    from utils.measurement_evidence import read_measurement_page, visual_measurement_reason
+    try:
+        report = read_measurement_page(pdf_file, page_number, audit_path=audit_path,
+                                       assay_names=list(assay_names or []))
+    except (ModelCapacityError, PerceptionPromptNeeded):
+        raise
+    except Exception as exc:
+        print(f"Warning: result table read failed on page {page_number}: {exc}")
+        if warnings is not None:
+            warnings.append({'scope': 'assay_table_review', 'page': page_number,
+                             'error_type': classify_exception(exc), 'error': str(exc)})
+        return None
+    if warnings is not None:
+        warnings.extend({'scope': 'assay_table_review', 'page': page_number, **error}
+                        for error in report.get('window_errors', ()))
+    results = {}
+    for record in report['records']:
+        subject = record['compound_id']
+        for cell in record['observations']:
+            assay_name = str(cell.get('assay') or '').strip() or cell['column']
+            header = cell.get('header_evidence') or ''
+            match = {
+                'compound_id_verified_by': 'read_measurement_table',
+                'compound_id_verification_confidence': 'high',
+                'compound_id_verification_reason': f'Identifier read from the table row on PDF page {page_number}',
+                'verified_by': 'read_measurement_table',
+                'verification_confidence': 'high',
+                'verification_reason': header,
+                'value_verified_by': 'read_measurement_table',
+                'value_verification_confidence': 'high',
+                'value_verification_reason': header,
+                'target': assay_name,
+                'candidate': header,
+                'compatible': True,
+                'best_requested_assay': assay_name,
+                'reason': header,
+                'visual_header': header,
+                'visual_row': cell.get('evidence') or '',
+                'visual_subject': subject,
+                'visual_page': page_number,
+            }
+            for field in ('table_index', 'source_region', 'source_bbox'):
+                if cell.get(field) is not None:
+                    match[f'visual_{field}'] = cell[field]
+            current = _ensure_rich_assay_value({
+                'endpoint': cell.get('endpoint') or '',
+                'target': cell.get('target') or '',
+                'value': cell['value'],
+                'unit': cell.get('unit') or '',
+                'source_kind': cell.get('source_kind') or '',
+                'confidence': 'high',
+                'assay_match': match,
+            }, assay_name)
+            current['reason'] = visual_measurement_reason(cell)
+            results.setdefault(assay_name, {})[subject] = current
+    return results or None
+
+
 def _apply_visual_value_review(pdf_file, page_numbers, assay_dicts, ocr_context, audit_path=None):
     if not ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
         return assay_dicts
@@ -2044,6 +2109,31 @@ def extract_activity_data_multi(
                 'error': str(exc),
             })
         total_model_calls = max(1, sum(len(chunks) for chunks in page_content_chunks) * len(assay_names))
+
+        def merge_page_assays(page_results, names, page_content, candidate_ids, *, flag_unlinked=False):
+            """Map a page's raw subject keys onto official compound ids and
+            fold the page into the run's assays."""
+            for assay_name in names:
+                page_assay_dict = page_results.get(assay_name, {}) or {}
+                if not page_assay_dict:
+                    continue
+                context_by_key = {
+                    raw_key: build_alias_resolution_context(page_content, assay_name, raw_key, raw_value)
+                    for raw_key, raw_value in page_assay_dict.items()
+                }
+                page_assay_dict = remap_assay_dict_to_official_ids(
+                    page_assay_dict,
+                    candidate_ids,
+                    resolver_fn=resolve_compound_id_alias,
+                    context_by_key=context_by_key,
+                    preserve_unresolved=True,
+                )
+                if flag_unlinked:
+                    official = {normalize_compound_id_text(name) for name in candidate_ids}
+                    for subject, value in page_assay_dict.items():
+                        if normalize_compound_id_text(subject) not in official:
+                            value['assay_match']['structure_id_supported'] = False
+                merge_assay_results(assay_dicts.setdefault(assay_name, {}), page_assay_dict)
         completed_model_calls = 0
         chunk_workers = min(ASSAY_CHUNK_WORKERS, text_model_capacity())
         sticky_header_context = ''
@@ -2207,6 +2297,16 @@ def extract_activity_data_multi(
 
             chunks = list(enumerate(chunks_for_page, 1))
             report_progress(page_offset, total_pages, f"Extracting assays from page {page_number}")
+            if not perception_provider.resampling_enabled():
+                # The agent reads the page's tables directly; the text draft
+                # exists only for pages that show no result table.
+                table_results = _read_page_tables(
+                    pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
+                if table_results is not None:
+                    merge_page_assays(table_results, list(table_results), page_content,
+                                      list(compound_id_list or []), flag_unlinked=True)
+                    report_progress(page_offset + 1, total_pages, f"Read result tables on page {page_number}")
+                    continue
             if len(chunks) > 1 and chunk_workers > 1:
                 with ThreadPoolExecutor(max_workers=min(len(chunks), chunk_workers)) as executor:
                     chunk_outputs = list(executor.map(extract_chunk, chunks))
@@ -2244,23 +2344,9 @@ def extract_activity_data_multi(
                 print(f"Page {page_number} produced no assay records.")
                 continue
 
-            for assay_name in assay_names:
-                page_assay_dict = reviewed_page_results.get(assay_name, {}) or {}
-                if not page_assay_dict:
-                    continue
-                context_by_key = {
-                    raw_key: build_alias_resolution_context(page_content, assay_name, raw_key, raw_value)
-                    for raw_key, raw_value in page_assay_dict.items()
-                }
-                page_assay_dict = remap_assay_dict_to_official_ids(
-                    page_assay_dict,
-                    page_candidate_ids,
-                    resolver_fn=resolve_compound_id_alias,
-                    context_by_key=context_by_key,
-                    preserve_unresolved=True,
-                )
-                merge_assay_results(assay_dicts[assay_name], page_assay_dict)
+            merge_page_assays(reviewed_page_results, assay_names, page_content, page_candidate_ids)
 
+        artifact_stems = assay_artifact_stems(list(assay_dicts))
         for assay_name, assay_dict in assay_dicts.items():
             assay_name_clean = artifact_stems[assay_name]
             assay_dir = os.path.join(output_dir, assay_name_clean)
