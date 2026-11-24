@@ -354,6 +354,8 @@ def parse_measurement_table(text):
                 raise ValueError('Endpoint lacks header/provenance evidence')
             if 'conditions' in column and not isinstance(column['conditions'], str):
                 raise ValueError('Invalid result conditions')
+            if 'assay' in column and not isinstance(column['assay'], str):
+                raise ValueError('Invalid endpoint assignment')
             label = measurement_column(column)
             if label in labels:
                 raise ValueError('Indistinguishable result columns require better header context')
@@ -392,7 +394,20 @@ def nearby_result_notes(document, page_number):
     return list(dict.fromkeys(notes))[:12]
 
 
-def read_measurement_page(pdf_file, page_number, *, audit_path=None):
+def _detected_endpoints_instruction(assay_names):
+    """Endpoints detected elsewhere in the document, for the reader to
+    assign its columns to."""
+    names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
+    if not names:
+        return ''
+    return (
+        '\n\nEndpoints already detected in this document. Assign each column to the one it'
+        '\nmeasures, copied verbatim, in a string field `assay` of that column; leave the'
+        '\nfield out when none of them applies:\n' + '\n'.join(f'- {name}' for name in names)
+    )
+
+
+def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None):
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -412,6 +427,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None):
             source_notes=nearby_result_notes(document,page_number)
         selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
         prompt=render_skill_reference('biocheminsight-vision-models','references/read_measurement_table_prompt.md',{})
+        prompt+=_detected_endpoints_instruction(assay_names)
         def read_window(selection):
             instruction = prompt
             if windows:

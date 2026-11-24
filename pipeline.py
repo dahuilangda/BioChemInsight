@@ -5031,8 +5031,8 @@ def extract_assays(
 
         pages_completed_so_far += len(group)
         for assay_name, assay_dict in (group_results or {}).items():
-            if assay_name in all_assay_data_dicts and assay_dict:
-                merge_assay_results(all_assay_data_dicts[assay_name], assay_dict)
+            if assay_dict:
+                merge_assay_results(all_assay_data_dicts.setdefault(assay_name, {}), assay_dict)
 
     empty_assays = [name for name in assay_names if not all_assay_data_dicts.get(name)]
     if empty_assays:
@@ -5060,7 +5060,7 @@ def extract_assays(
     record_assay_warnings(output_dir, warnings, all_assay_data_dicts)
     write_json_file(os.path.join(output_dir, 'assay_results.json'), all_assay_data_dicts)
 
-    artifact_stems = assay_artifact_stems(assay_names)
+    artifact_stems = assay_artifact_stems(list(all_assay_data_dicts))
     for assay_name, assay_dict in all_assay_data_dicts.items():
         assay_name_clean = artifact_stems[assay_name]
         assay_json = os.path.join(output_dir, f"{assay_name_clean}_assay_data.json")
