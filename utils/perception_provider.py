@@ -55,6 +55,17 @@ def set_task_id(task_id: str) -> None:
         _CURRENT_TASK_ID = str(task_id or "")
 
 
+# Called when a call starts waiting for an answer and again when its answer
+# lands, so the owner can publish the task as waiting and resume it.
+_BLOCK_HOOK = None
+_UNBLOCK_HOOK = None
+
+
+def set_wait_hooks(block, unblock) -> None:
+    global _BLOCK_HOOK, _UNBLOCK_HOOK
+    _BLOCK_HOOK, _UNBLOCK_HOOK = block, unblock
+
+
 def current_task_id() -> str:
     with _PROVIDER_LOCK:
         return _CURRENT_TASK_ID
@@ -164,12 +175,16 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1)
         os.replace(tmp, request_path)
+    if _BLOCK_HOOK is not None:
+        _BLOCK_HOOK(current_task_id())
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "60"))
     deadline = time.monotonic() + wait_s
     started = time.monotonic()
     while time.monotonic() < deadline:
         time.sleep(2.0)
         if os.path.isfile(answer_path):
+            if _UNBLOCK_HOOK is not None:
+                _UNBLOCK_HOOK(current_task_id())
             _meter_perception(task_name, True, started)
             with open(answer_path, "r", encoding="utf-8") as handle:
                 return handle.read()

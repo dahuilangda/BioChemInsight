@@ -62,6 +62,7 @@ async def _run_job(job: dict) -> None:
         set_provider((task_record.params or {}).get('perception_provider')
                      or os.environ.get('PERCEPTION_PROVIDER') or 'gemma')
     set_task_id(task_id)
+    main._install_perception_wait_hooks()
 
     if task_name == "auto_detect_plan":
         await main.launch_auto_detect_task(task_id, *args, **kwargs)
