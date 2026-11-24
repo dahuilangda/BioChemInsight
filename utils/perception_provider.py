@@ -104,6 +104,43 @@ def request_dir() -> str:
         os.sep, "tmp", "biocheminsight_perception_requests")
 
 
+# Per-thread record of time spent blocked on an answer, so a caller with a
+# processing budget can leave the answering agent's time out of it.
+_WAIT_TOTAL: dict[int, float] = {}
+_WAIT_SINCE: dict[int, float] = {}
+_WAIT_LOCK = threading.Lock()
+
+
+def waited_seconds(ident) -> float:
+    """Seconds the thread has waited for answers so far, the open wait included."""
+    with _WAIT_LOCK:
+        total = _WAIT_TOTAL.get(ident, 0.0)
+        since = _WAIT_SINCE.get(ident)
+    return total + (time.monotonic() - since if since is not None else 0.0)
+
+
+def reset_wait_clock(ident=None) -> None:
+    """Drop a thread's record. Thread idents are reused, so every owner
+    clears its own record on entry and on exit."""
+    with _WAIT_LOCK:
+        ident = ident if ident is not None else threading.get_ident()
+        _WAIT_TOTAL.pop(ident, None)
+        _WAIT_SINCE.pop(ident, None)
+
+
+def _wait_started() -> None:
+    with _WAIT_LOCK:
+        _WAIT_SINCE[threading.get_ident()] = time.monotonic()
+
+
+def _wait_ended() -> None:
+    ident = threading.get_ident()
+    with _WAIT_LOCK:
+        since = _WAIT_SINCE.pop(ident, None)
+        if since is not None:
+            _WAIT_TOTAL[ident] = _WAIT_TOTAL.get(ident, 0.0) + time.monotonic() - since
+
+
 def _digest(prompt: str, image_path: str, context: dict | None = None,
             extra_image_paths: list | None = None,
             response_schema=None, task_name: str = "") -> str:
@@ -198,14 +235,18 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "60"))
     deadline = time.monotonic() + wait_s
     started = time.monotonic()
-    while time.monotonic() < deadline:
-        time.sleep(2.0)
-        if os.path.isfile(answer_path):
-            if _UNBLOCK_HOOK is not None:
-                _UNBLOCK_HOOK(current_task_id())
-            _meter_perception(task_name, True, started)
-            with open(answer_path, "r", encoding="utf-8") as handle:
-                return handle.read()
+    _wait_started()
+    try:
+        while time.monotonic() < deadline:
+            time.sleep(2.0)
+            if os.path.isfile(answer_path):
+                if _UNBLOCK_HOOK is not None:
+                    _UNBLOCK_HOOK(current_task_id())
+                _meter_perception(task_name, True, started)
+                with open(answer_path, "r", encoding="utf-8") as handle:
+                    return handle.read()
+    finally:
+        _wait_ended()
     _meter_perception(task_name, False, started)
     raise PerceptionPromptNeeded(request_id, base)
 

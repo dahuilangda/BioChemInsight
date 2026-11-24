@@ -25,6 +25,7 @@ import torch
 from utils.structure_recognition import StructureRecognizer, normalize_segment_array
 
 from utils.structure_mode import markush_assembly_enabled
+from utils import perception_provider
 from utils.perception_provider import PerceptionPromptNeeded
 from utils.structure_router import glyph_backend_available
 import constants as project_constants
@@ -1715,6 +1716,7 @@ def process_page(
         bboxes = None
         detected_structures = None
         try:
+            perception_provider.reset_wait_clock()
             if progress_callback and page_idx is not None and total_pages is not None:
                 progress_callback(page_idx + 1, total_pages, f"Processing page {i}")
 
@@ -1879,7 +1881,16 @@ def process_page(
     process_thread = threading.Thread(target=run_process_page)
     process_thread.daemon = True
     process_thread.start()
-    process_thread.join(timeout=PAGE_PROCESSING_TIMEOUT)
+    # The budget bounds the page's own work. Time spent waiting for an
+    # answering agent is not the page's, so it is left out before judging.
+    started = time.monotonic()
+    while process_thread.is_alive():
+        waited = perception_provider.waited_seconds(process_thread.ident)
+        remaining = PAGE_PROCESSING_TIMEOUT - (time.monotonic() - started - waited)
+        if remaining <= 0:
+            break
+        process_thread.join(timeout=1.0 if waited else remaining)
+    perception_provider.reset_wait_clock(process_thread.ident)
 
     if process_thread.is_alive():
         print(f"Timeout processing page {i}, terminating...")
