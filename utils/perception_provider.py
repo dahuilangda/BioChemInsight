@@ -81,6 +81,12 @@ def provider() -> str:
     return "gemma"
 
 
+def resampling_enabled() -> bool:
+    """Second-pass reviews exist to steady a small vision model. A coding
+    agent is asked each question once and its first answer stands."""
+    return provider() != "agent"
+
+
 def sheet_layout(model_batch, model_columns):
     """Pages per contact sheet and columns, for whoever reads the sheet.
 

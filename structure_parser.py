@@ -790,6 +790,8 @@ def resolve_structure_id_candidate(
                 'OUTPUT_CONTRACT_ERROR': str(e),
             }
     id_result = parse_structure_id_response(raw_result)
+    if not perception_provider.resampling_enabled():
+        return id_result
     if is_label_only_product_role(id_result):
         id_result = review_label_only_structure_role(image_file, id_result, audit_path=audit_path)
     id_result = verify_structure_id_with_visual_review(image_file, id_result, audit_path=audit_path)
