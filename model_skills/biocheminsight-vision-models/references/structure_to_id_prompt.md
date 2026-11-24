@@ -47,6 +47,9 @@ ID rules
 3) A local label only proves which molecule it is; it does not automatically prove `final_product`.
 4) Continuation-table context may only identify which column is the ID column. The current-row ID value must be visible.
 5) If no reliable ID belongs to the red-boxed molecule, output `COMPOUND_ID="None"` and `ID_SOURCE="none"`.
+6) A caption naming a general formula (Formula I, Formula (II), Structure A) is the
+   record label of the scaffold it captions: return it verbatim with `ID_SOURCE="local_label"`.
+   Figure, table, scheme and chart numbers are not compound IDs.
 
 Invalid ID sources
 - Paragraph numbers, page numbers, line numbers, table/figure/scheme numbers, footnotes
