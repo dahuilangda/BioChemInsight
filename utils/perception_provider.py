@@ -191,13 +191,14 @@ def _file_sha256(path: str) -> str:
 def visual_call(image_path: str, prompt: str, task_name: str,
                 gemma_callable, context: dict | None = None,
                 image_paths: list | None = None,
-                response_schema=None):
+                response_schema=None, about: dict | None = None):
     """Route one vision call. agent mode answers from files or records
-    the request; gemma mode delegates unchanged. Context (page numbers
-    and the like) rides in the request file so the answering agent knows
-    what it is looking at. Multi-image calls pass the full list via
-    ``image_paths`` (``image_path`` stays the primary sheet); schema-bound
-    calls carry ``response_schema`` in the request file."""
+    the request; gemma mode delegates unchanged. ``context`` is part of the
+    request's identity; ``about`` only tells the answering agent where the
+    call comes from (page, scope) and never separates two identical calls.
+    Multi-image calls pass the full list via ``image_paths`` (``image_path``
+    stays the primary sheet); schema-bound calls carry ``response_schema``
+    in the request file."""
     if provider() != "agent":
         return gemma_callable()
     base = request_dir()
@@ -232,9 +233,11 @@ def visual_call(image_path: str, prompt: str, task_name: str,
             record["extra_sheets"] = extra_copies
         if response_schema is not None:
             record["response_schema"] = response_schema
+        if about:
+            record["about"] = about
         tmp = request_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, ensure_ascii=False, indent=1)
+            json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
         os.replace(tmp, request_path)
     if _BLOCK_HOOK is not None:
         _BLOCK_HOOK(current_task_id())

@@ -2736,7 +2736,7 @@ def _shared_vision_provider_slots(url):
 
 def call_visual_model(image_file, prompt, retries=None, *, preserve_response=False,
                       image_files=None, response_schema=None,
-                      task_name: str = 'vision'):
+                      task_name: str = 'vision', about=None):
     """Call the configured visual model with a hard outer timeout guard and retry.
 
     SDK-level timeout is unreliable, so the call runs in a daemon thread joined
@@ -2750,7 +2750,7 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
                 str(primary), prompt, task_name or 'vision', lambda: "",
                 image_paths=[str(p) for p in image_files]
                 if image_files is not None else None,
-                response_schema=response_schema)
+                response_schema=response_schema, about=about)
             _thread_local_meter_provider.value = 'agent'
         return sanitize_model_response_text(answer_text)
     def operation():
@@ -3104,7 +3104,7 @@ def run_vision_json_task(
         answer_text = call_visual_model(
             image_file, prompt, retries=1,
             image_files=tuple(paths) if image_files is not None else None,
-            response_schema=response_schema, task_name=task_name)
+            response_schema=response_schema, task_name=task_name, about=metadata)
         if parser is None:
             return answer_text
         return reasking_parser(
