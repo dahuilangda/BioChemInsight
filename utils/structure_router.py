@@ -15,6 +15,10 @@ ROUTE_KEEPER = "keeper"
 ROUTE_GLYPH = "glyph"
 ROUTE_RETIRED = "retired"
 
+# The broken-ring question concerns rings at least this large; smaller rings
+# are ordinary chemistry and never trigger the probe.
+MACRO_RING_ATOMS = 10
+
 # Model-decision cache (verdicts are pure functions of crop+decode; one VLM
 # call per unique pair per process).
 _VERDICT_CACHE: dict[tuple, dict] = {}
@@ -47,6 +51,19 @@ def has_dummy_count(smiles: str) -> int:
         return 0
 
 
+def largest_ring_size(smiles: str) -> int:
+    """Atoms in the decode's largest ring; 0 when it has none or does not parse."""
+    try:
+        from rdkit import Chem, RDLogger
+        RDLogger.DisableLog("rdApp.*")
+        mol = Chem.MolFromSmiles(str(smiles or ""))
+        if mol is None:
+            return 0
+        return max((len(ring) for ring in mol.GetRingInfo().AtomRings()), default=0)
+    except Exception:
+        return 0
+
+
 def declared_kind(structure_type: str) -> str:
     text = str(structure_type or "").lower()
     if "markush" in text:
@@ -63,8 +80,14 @@ def glyph_backend_available():
     )
 
 
-def judge(structure_type: str, keeper_smiles: str, image_path) -> RouteDecision:
-    """Route decision: declared type + chemistry facts + model judgment."""
+def judge(structure_type: str, keeper_smiles: str, image_path,
+          drawn_largest_ring: int | None = None) -> RouteDecision:
+    """Route decision: declared type + chemistry facts + model judgment.
+
+    ``drawn_largest_ring`` is the reader's count of atoms in the largest ring
+    of the crop, when it reported one. A large ring the decode still carries
+    is intact, and no large ring in the crop leaves nothing to break; only a
+    large drawn ring missing from the decode goes to the model."""
     kind = declared_kind(structure_type)
     dummies = has_dummy_count(keeper_smiles)
     keeper_ok = bool(str(keeper_smiles or "").strip())
@@ -81,9 +104,20 @@ def judge(structure_type: str, keeper_smiles: str, image_path) -> RouteDecision:
         return RouteDecision("complete", ROUTE_RETIRED,
                              "keeper_empty_escalation", signals)
 
+    decoded_ring = largest_ring_size(keeper_smiles)
+    if isinstance(drawn_largest_ring, bool) or not isinstance(drawn_largest_ring, int):
+        drawn_largest_ring = None
+    if drawn_largest_ring is not None:
+        signals["drawn_largest_ring"] = drawn_largest_ring
+        signals["decoded_largest_ring"] = decoded_ring
+    ring_intact = (
+        drawn_largest_ring is not None
+        and (drawn_largest_ring < MACRO_RING_ATOMS or decoded_ring >= drawn_largest_ring)
+    )
+
     # Ring-broken macrocycle: the model decides by reading the image.
     verdict = {"verdict": "unavailable"}
-    if image_path and os.path.exists(str(image_path)):
+    if image_path and os.path.exists(str(image_path)) and not ring_intact:
         from utils.model_arbiter import model_arbiter
         cache_key = ("macro", str(image_path), str(keeper_smiles)[:120])
         if cache_key in _VERDICT_CACHE:
