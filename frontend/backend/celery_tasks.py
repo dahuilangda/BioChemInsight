@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Optional
 
 # Thread limits must be set before importing numpy/TF/torch
 for _ek, _ev in [
@@ -23,7 +24,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from .celery_app import celery_app
-from .work_queue import acquire_execution_lock, finish_execution, get_job, record_queue_event
+from .work_queue import (
+    acquire_execution_lock,
+    finish_execution,
+    get_job,
+    record_queue_event,
+    renew_execution_lock,
+)
 
 
 def _float_setting(name: str, default: float) -> float:
@@ -66,7 +73,9 @@ def _terminate_child(process: subprocess.Popen, grace_seconds: float) -> None:
             pass
 
 
-def _run_job_in_child(task_id: str, job: dict) -> None:
+def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None) -> None:
+    """Run the task in its own process and keep its execution lease alive
+    for as long as the child runs."""
     from . import main
 
     payload = dict(job)
@@ -108,6 +117,8 @@ def _run_job_in_child(task_id: str, job: dict) -> None:
                     return
                 raise ChildProcessStopped(f"Task child process exited with code {return_code}")
 
+            if lock_token:
+                renew_execution_lock(task_id, lock_token)
             task = main.task_manager.get(task_id)
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
@@ -158,7 +169,7 @@ def run_queued_task(self, task_id: str) -> None:
 
         started = time.monotonic()
         record_queue_event(task_id, "worker_started", claim_id=claim_id)
-        _run_job_in_child(task_id, job)
+        _run_job_in_child(task_id, job, lock_token)
     except ChildProcessStopped as exc:
         from . import main
 
