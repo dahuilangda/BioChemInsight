@@ -3312,11 +3312,23 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
     response_text = payload.get('raw_response', '')
 
     border_contact = analyze_border_contact(image_file)
-    should_run_crop_check = structure_type == 'complete_compound' and border_contact.get('suspicious')
+    # A confident complete_compound from the answering agent has already
+    # settled the boundary question; an unsure one gets the stricter border
+    # review alone, without a crop check in front of it.
+    first_answer_settles = (
+        structure_type == 'complete_compound'
+        and str(payload.get('confidence') or '').strip().lower() == 'high'
+        and not perception_provider.resampling_enabled()
+    )
+    should_run_crop_check = (
+        structure_type == 'complete_compound'
+        and border_contact.get('suspicious')
+        and perception_provider.resampling_enabled()
+    )
     if strictness == 'permissive':
         should_run_crop_check = False
 
-    crop_check_confirmed_not_cropped = False
+    crop_check_confirmed_not_cropped = first_answer_settles
     visual_review_errors = []
     if should_run_crop_check:
         crop_check_prompt = build_crop_check_prompt(', '.join(border_contact.get('sides', [])) or 'none', strictness=strictness)
@@ -3335,6 +3347,8 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
                 audit_path=audit_path,
             )
             crop_check_response_text = crop_check_payload.get('raw_response', '')
+        except PerceptionPromptNeeded:
+            raise
         except Exception as e:
             logger.warning("crop-check visual model failed for %s: %s", image_file, e)
             crop_check_response_text = ''
@@ -3355,7 +3369,11 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
             elif crop_status == 'not_cropped':
                 crop_check_confirmed_not_cropped = True
 
-    should_run_border_review = structure_type == 'complete_compound' and border_contact.get('suspicious')
+    should_run_border_review = (
+        structure_type == 'complete_compound'
+        and border_contact.get('suspicious')
+        and not first_answer_settles
+    )
     if strictness == 'permissive':
         should_run_border_review = False
 
@@ -3381,6 +3399,8 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
                 audit_path=audit_path,
             )
             review_response_text = review_payload.get('raw_response', '')
+        except PerceptionPromptNeeded:
+            raise
         except Exception as e:
             logger.warning("border-review visual model failed for %s: %s", image_file, e)
             review_response_text = ''
