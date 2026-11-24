@@ -87,7 +87,7 @@ and results still show in the same frontend.
 
 ```bash
 git clone https://github.com/dahuilangda/biocheminsight-harness
-cd biocheminsight-harness && pip install -e ".[mcp,dev]"
+cd biocheminsight-harness && pip install -e ".[dev]"
 ```
 
 Register the harness MCP server in your coding agent, then follow
