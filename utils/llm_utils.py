@@ -401,11 +401,20 @@ def build_strictness_instruction(strictness):
     )
 
 
+_AGENT_RING_SIZE = (
+    "Also report `largest_ring`: the number of atoms in the largest closed ring "
+    "of the drawn molecule, each ring of a fused system counted by its own "
+    "atoms, and 0 when it has no ring. It joins the JSON object above."
+)
+
+
 def build_classify_structure_prompt(strictness='strict'):
     base_prompt = render_skill_reference(
         'biocheminsight-vision-models',
         'references/classify_structure_candidate_prompt.md',
     )
+    if perception_provider.provider() == 'agent':
+        base_prompt = f"{base_prompt}\n\n{_AGENT_RING_SIZE}"
     return f"{base_prompt}\n\n{build_strictness_instruction(strictness)}".strip()
 
 
@@ -1161,6 +1170,7 @@ def parse_structure_classification_payload(response_text, schema_name, task_name
         'is_complete_compound': is_complete_compound,
         'confidence': str(payload.get('confidence') or '').strip().lower(),
         'reason': str(payload.get('reason') or '').strip(),
+        'largest_ring': payload.get('largest_ring'),
     }
 
 
@@ -3310,6 +3320,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
     structure_type = payload['structure_type']
     is_complete_compound = payload['is_complete_compound']
     response_text = payload.get('raw_response', '')
+    largest_ring = payload.get('largest_ring')
 
     border_contact = analyze_border_contact(image_file)
     # A confident complete_compound from the answering agent has already
@@ -3450,6 +3461,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
         'raw_response': response_text or '',
         'border_contact': border_contact,
         'strictness': strictness,
+        'largest_ring': largest_ring,
         'MODEL_CALL_OK': True,
     }
 

@@ -18,6 +18,9 @@
       "confidence",
       "reason"
     ],
+    "payload_nullable_integer_keys": [
+      "largest_ring"
+    ],
     "payload_allowed_values": {
       "structure_type": [
         "complete_compound",

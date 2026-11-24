@@ -1351,7 +1351,8 @@ def process_segment(
                                     from utils.structure_router import judge as _route_judge
                                     _route_decision = _route_judge(
                                         structure_type, str(prediction.smiles or ''),
-                                        segment_name)
+                                        segment_name,
+                                        drawn_largest_ring=classification.get('largest_ring'))
                                 except Exception as _route_exc:
                                     print(f"Warning: structure router failed on segment {idx}/{i}: {_route_exc}")
                             if _route_decision is not None:
@@ -1601,7 +1602,9 @@ def process_segment(
                     arbitrate as _arbitrate,
                     ROUTE_MOLSIGHT as _ROUTE_MOLSIGHT,
                 )
-                _route_decision = _route_judge(structure_type, smiles, segment_name)
+                _route_decision = _route_judge(
+                    structure_type, smiles, segment_name,
+                    drawn_largest_ring=classification.get('largest_ring'))
                 if molnextr_meta or _route_decision is not None:
                     molnextr_meta = dict(molnextr_meta or {})
                     molnextr_meta['ROUTER_KIND'] = _route_decision.kind
