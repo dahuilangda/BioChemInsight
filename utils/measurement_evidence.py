@@ -13,6 +13,7 @@ import unicodedata
 from pathlib import Path
 
 import constants
+from utils import perception_provider
 
 KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
@@ -180,7 +181,9 @@ def review_structure_regions(jobs, *, audit_path=None):
             evidence = None
             last_error = None
             with tempfile.TemporaryDirectory(prefix='bci-local-evidence-') as temporary:
-                for attempt in (1, 2, 0):
+                # The agent reads a page strip first: a label usually sits at
+                # the edge of the cell, outside a tightly padded crop.
+                for attempt in ((2, 1) if not perception_provider.resampling_enabled() else (1, 2, 0)):
                     padding = 0 if attempt == 0 else max(36, int(max(core[2]-core[0], core[3]-core[1]) * .25))
                     region = (max(0, core[0]-padding), max(0, core[1]-padding), min(image.width, core[2]+padding), min(image.height, core[3]+padding))
                     if attempt == 2:
