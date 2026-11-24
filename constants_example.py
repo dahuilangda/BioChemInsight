@@ -167,7 +167,7 @@ QUEUE_DISPATCHER_STALE_RUNNING_SECONDS = 300
 # running concurrently after Docker/Redis recovery. The lock is a lease the
 # worker renews while its child runs; a worker that dies frees the task after
 # this many seconds.
-QUEUE_TASK_EXECUTION_LOCK_SECONDS = 300
+QUEUE_TASK_EXECUTION_LOCK_SECONDS = 60
 # Structure extraction often uses the GPU heavily. Keep this aligned with
 # available GPU memory; docker-compose.yml starts with 2 by default.
 STRUCTURE_TASK_CONCURRENCY = 2

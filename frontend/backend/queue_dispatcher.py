@@ -59,6 +59,9 @@ RECOVERY_INTERVAL_SECONDS = max(POLL_SECONDS, _float_setting("QUEUE_DISPATCHER_R
 # requeues orphaned running tasks. Set 0 to disable.
 STALE_RUNNING_SECONDS = _float_setting("QUEUE_DISPATCHER_STALE_RUNNING_SECONDS", 300.0)
 PENDING_STALE_SECONDS = _float_setting("QUEUE_DISPATCHER_PENDING_STALE_SECONDS", 600.0)
+# A worker renews its task's execution lease every few seconds. A task that
+# is inflight without a lease for this long has lost its worker.
+WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
 TERMINAL_STATUSES = {"completed", "failed", "canceled"}
 STRUCTURE_HEAVY_TASKS = {"structure_extraction", "full_pipeline"}
 task_manager = create_task_manager()
@@ -121,6 +124,14 @@ def prune_stale_inflight() -> int:
     inspected_workers = False
     for task_id in inflight_task_ids():
         task = task_manager.get(task_id)
+        if task is not None and task.status == "awaiting_perception":
+            # Waiting for answers needs no worker: the resume sweep starts a
+            # new run. A worker that died here must not hold an inflight slot.
+            age_seconds = (datetime.utcnow() - task.updated_at).total_seconds()
+            if not has_execution_lock(task_id) and age_seconds >= WORKER_LOST_SECONDS:
+                clear_inflight(task_id)
+                pruned += 1
+            continue
         if task is None or task.status in TERMINAL_STATUSES:
             if has_execution_lock(task_id) or (task is not None and task.status == "canceled"):
                 if task is not None and (datetime.utcnow() - task.updated_at).total_seconds() < POLL_SECONDS:
@@ -157,6 +168,8 @@ def prune_stale_inflight() -> int:
                 STALE_RUNNING_SECONDS, PENDING_STALE_SECONDS
             )
             age_seconds = (datetime.utcnow() - task.updated_at).total_seconds()
+            if not has_execution_lock(task_id):
+                stale_window = min(stale_window, WORKER_LOST_SECONDS)
             if age_seconds < stale_window:
                 continue
             if not inspected_workers:
