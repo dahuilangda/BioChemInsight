@@ -47,7 +47,7 @@ services:
       VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
       PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-gemma}"
       PERCEPTION_WAIT_SECONDS: "${PERCEPTION_WAIT_SECONDS:-900}"
-      PERCEPTION_REQUEST_DIR: /app/output/.perception
+      PERCEPTION_REQUEST_DIR: /app/output/${PERCEPTION_DIR:-.perception}
       STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE:-18}"
       STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
       VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
@@ -202,7 +202,7 @@ services:
       VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
       PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-gemma}"
       PERCEPTION_WAIT_SECONDS: "${PERCEPTION_WAIT_SECONDS:-900}"
-      PERCEPTION_REQUEST_DIR: /app/output/.perception
+      PERCEPTION_REQUEST_DIR: /app/output/${PERCEPTION_DIR:-.perception}
       STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE:-18}"
       STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
       VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
@@ -211,7 +211,7 @@ services:
       no_proxy: localhost,127.0.0.1
     volumes:
       - ./output/.vision-slots:/app/output/.vision-slots
-      - ./output/.perception:/app/output/.perception
+      - ./output/${PERCEPTION_DIR:-.perception}:/app/output/${PERCEPTION_DIR:-.perception}
       - ${RETIRED_MODEL_DIR:-./models/retired}:/models/retired:ro
       - ./training:/app/training:ro
       # HF cache for offline encoder/transformer loads
