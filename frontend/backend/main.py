@@ -139,6 +139,8 @@ MAX_CONCURRENT_TASKS = _int_setting("MAX_CONCURRENT_TASKS", 3)
 STRUCTURE_TASK_CONCURRENCY = _int_setting("STRUCTURE_TASK_CONCURRENCY", 3)
 TASK_STEP_HEARTBEAT_SECONDS = max(1.0, _float_setting("TASK_STEP_HEARTBEAT_SECONDS", 10.0))
 TASK_STEP_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_STEP_TIMEOUT_SECONDS", 0.0))
+# A perception call gives up after this long without a status poll for its task.
+PERCEPTION_WAIT_SECONDS = max(0.0, _float_setting("PERCEPTION_WAIT_SECONDS", 900.0))
 task_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
 
@@ -148,6 +150,28 @@ PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWE
 def _task_pending_requests(task_id: str) -> list[dict]:
     from utils.perception_provider import pending_requests
     return [r for r in pending_requests() if r.get("task_id") == task_id]
+
+
+def _note_reader(task_id: str) -> None:
+    """Stamp the poll so a waiting perception call knows its reader is around."""
+    if task_manager.get(task_id) is None:
+        return
+    seen = TASK_OUTPUT_ROOT / task_id / "reader_seen"
+    try:
+        seen.touch(exist_ok=False)
+    except FileExistsError:
+        os.utime(seen, None)
+    except OSError:
+        pass
+
+
+def _reader_present(task_id: str) -> bool:
+    """The answering agent is around while it keeps asking about the task."""
+    try:
+        age = time.time() - (TASK_OUTPUT_ROOT / task_id / "reader_seen").stat().st_mtime
+    except OSError:
+        return False
+    return age < PERCEPTION_WAIT_SECONDS
 
 
 def _perception_batch(requests: list[dict]) -> list[dict]:
@@ -2836,7 +2860,7 @@ def _publish_running(task_id: str) -> None:
 
 def _install_perception_wait_hooks() -> None:
     from utils.perception_provider import set_wait_hooks
-    set_wait_hooks(_publish_waiting, _publish_running)
+    set_wait_hooks(_publish_waiting, _publish_running, _reader_present)
 
 
 @app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
@@ -2859,6 +2883,7 @@ def task_perception_requests(task_id: str):
     answering agent's context, so never surface the whole backlog at
     once. `pending` is the true total; answer the batch and re-poll —
     answered requests drop out and the next batch appears."""
+    _note_reader(task_id)
     pending = _task_pending_requests(task_id)
     batch = _perception_batch(pending)
     for r in batch:
@@ -3093,6 +3118,7 @@ async def list_tasks(
 @app.get("/api/tasks/{task_id}", response_model=TaskStatusResponse)
 async def get_task_status(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
+    _note_reader(task_id)
     return _task_status_response(task, compact_params=task.type == "full_pipeline")
 
 

@@ -3,10 +3,10 @@
 ``gemma`` (default) keeps the standalone behavior: vision calls go to
 the configured model. ``agent`` reroutes them through a file protocol:
 each call checks an answers directory first; on a miss the request
-(prompt + rendered sheet) is written to a requests directory and a
-``PerceptionPromptNeeded`` names it. The calling agent reads the
-sheet with its own vision, writes the answer file, and re-runs — the
-re-run then answers every call from files, no model involved.
+(prompt + rendered sheet) is written to a requests directory and the
+call blocks until the answering agent writes the answer file. It gives
+up, raising ``PerceptionPromptNeeded``, only once the agent has stopped
+asking about the task for ``PERCEPTION_WAIT_SECONDS``.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import hashlib
+import threading
 import time
 
 
@@ -26,8 +27,6 @@ class PerceptionPromptNeeded(RuntimeError):
         self.request_id = request_id
         self.request_dir = request_dir
 
-
-import threading
 
 _DECLARED_PROVIDER = ""
 _CURRENT_TASK_ID = ""
@@ -53,17 +52,32 @@ def set_task_id(task_id: str) -> None:
     global _CURRENT_TASK_ID
     with _PROVIDER_LOCK:
         _CURRENT_TASK_ID = str(task_id or "")
+    _WAIT_ABORTED.clear()
 
 
 # Called when a call starts waiting for an answer and again when its answer
-# lands, so the owner can publish the task as waiting and resume it.
+# lands, so the owner can publish the task as waiting and resume it. The
+# third hook answers whether the agent is still asking about the task.
 _BLOCK_HOOK = None
 _UNBLOCK_HOOK = None
+_READER_HOOK = None
+_WAIT_ABORTED = threading.Event()
 
 
-def set_wait_hooks(block, unblock) -> None:
-    global _BLOCK_HOOK, _UNBLOCK_HOOK
-    _BLOCK_HOOK, _UNBLOCK_HOOK = block, unblock
+def set_wait_hooks(block, unblock, reader_present=None) -> None:
+    global _BLOCK_HOOK, _UNBLOCK_HOOK, _READER_HOOK
+    _BLOCK_HOOK, _UNBLOCK_HOOK, _READER_HOOK = block, unblock, reader_present
+
+
+def abort_waits() -> None:
+    """Give up every current and further wait of this run at once. One wait
+    running out means the run stops and is redone once the answers land, so
+    nothing else may block on the same missing answers."""
+    _WAIT_ABORTED.set()
+
+
+def _reader_present(task_id: str) -> bool:
+    return _READER_HOOK is not None and bool(task_id) and bool(_READER_HOOK(task_id))
 
 
 def current_task_id() -> str:
@@ -239,6 +253,8 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
         os.replace(tmp, request_path)
+    if _WAIT_ABORTED.is_set():
+        raise PerceptionPromptNeeded(request_id, base)
     if _BLOCK_HOOK is not None:
         _BLOCK_HOOK(current_task_id())
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "60"))
@@ -246,7 +262,10 @@ def visual_call(image_path: str, prompt: str, task_name: str,
     started = time.monotonic()
     _wait_started()
     try:
-        while time.monotonic() < deadline:
+        # The window bounds the agent's silence, not the wait: while it keeps
+        # polling, the call stays where it is and continues the moment the
+        # answer lands.
+        while time.monotonic() < deadline or _reader_present(current_task_id()):
             time.sleep(2.0)
             if os.path.isfile(answer_path):
                 if _UNBLOCK_HOOK is not None:
