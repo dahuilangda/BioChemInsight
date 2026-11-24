@@ -2813,6 +2813,32 @@ def _mark_awaiting_perception(task_id: str, exc) -> None:
     )
 
 
+def _publish_waiting(task_id: str) -> None:
+    """A call has started waiting for an answer: surface the task as waiting
+    now, not when its wait budget runs out, so the next status poll returns
+    the request."""
+    task = task_manager.get(task_id) if task_id else None
+    if task is None or task.status != "running":
+        return
+    task_manager.update(task_id, status="awaiting_perception",
+                        message="Perception request(s) pending")
+
+
+def _publish_running(task_id: str) -> None:
+    """An answer landed: back to running while the process continues, so the
+    resume sweep does not start a second process for the same task."""
+    task = task_manager.get(task_id) if task_id else None
+    if task is None or task.status != "awaiting_perception":
+        return
+    task_manager.update(task_id, status="running",
+                        message="Processing perception answers")
+
+
+def _install_perception_wait_hooks() -> None:
+    from utils.perception_provider import set_wait_hooks
+    set_wait_hooks(_publish_waiting, _publish_running)
+
+
 @app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
 def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
     """The rendered sheet image for one perception request, so a coding
