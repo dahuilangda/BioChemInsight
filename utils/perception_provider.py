@@ -81,6 +81,24 @@ def provider() -> str:
     return "gemma"
 
 
+def sheet_layout(model_batch, model_columns):
+    """Pages per contact sheet and columns, for whoever reads the sheet.
+
+    A vision model takes a fixed-size input, so many small pages per sheet
+    cost it one call. A coding agent reads the whole image and large sheets
+    are scaled down until a page is too small to judge, so it gets fewer
+    pages in fewer columns and each page keeps its pixels.
+    """
+    if provider() != "agent":
+        return model_batch, model_columns
+    override = os.environ.get("PERCEPTION_SHEET_PAGES", "").strip()
+    try:
+        pages = max(1, int(override))
+    except ValueError:
+        pages = 6
+    return pages, min(2, model_columns)
+
+
 def request_dir() -> str:
     return os.environ.get("PERCEPTION_REQUEST_DIR") or os.path.join(
         os.sep, "tmp", "biocheminsight_perception_requests")
