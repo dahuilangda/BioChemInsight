@@ -215,18 +215,24 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
         cache_payload['measurement_discovery_dpi'] = MEASUREMENT_DISCOVERY_DPI
         references.append('discover_measurement_page_prompt.md')
     if stage in {'plan', 'structure'}:
+        from utils.perception_provider import sheet_layout
+
         references.extend(('detect_structure_pages_prompt.md', 'review_structure_pages_prompt.md'))
+        detect_batch, detect_columns = sheet_layout(
+            STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
+        review_batch, review_columns = sheet_layout(
+            STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS)
         cache_payload['structure_detection'] = {
-            'batch_size': STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE,
-            'columns': STRUCTURE_AUTO_DETECT_VISION_COLUMNS,
+            'batch_size': detect_batch,
+            'columns': detect_columns,
             'render_scale': STRUCTURE_AUTO_DETECT_VISION_RENDER_SCALE,
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH,
             'schema': VISION_MODEL_OUTPUT_SCHEMAS.get('structure_page_detection'),
         }
         cache_payload['structure_review'] = {
             'enabled': STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED,
-            'batch_size': STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE,
-            'columns': STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS,
+            'batch_size': review_batch,
+            'columns': review_columns,
             'render_scale': STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
         }
@@ -432,19 +438,21 @@ def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
 
 
 def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser
+    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser, sheet_layout
     from utils.llm_utils import call_visual_model
 
     page_numbers = [int(page) for page in page_numbers]
     detected_pages = set()
     decisions_by_page = {}
+    batch_size, columns = sheet_layout(
+        STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_detect_') as tmp_dir:
-        for batch_index, batch_pages in enumerate(_chunked(page_numbers, STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE), start=1):
+        for batch_index, batch_pages in enumerate(_chunked(page_numbers, batch_size), start=1):
             if check_cancel:
                 check_cancel()
             contact_sheet = os.path.join(tmp_dir, f'structure_pages_batch_{batch_index}.png')
-            _build_structure_page_contact_sheet(pdf_file, batch_pages, contact_sheet)
+            _build_structure_page_contact_sheet(pdf_file, batch_pages, contact_sheet, columns=columns)
             prompt = _build_structure_page_detection_prompt(batch_pages)
 
             attempts = max(1, int(STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES or 1) + 1)
@@ -485,7 +493,7 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
 
 
 def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser
+    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser, sheet_layout
     from utils.llm_utils import call_visual_model
 
     candidate_pages = sorted({int(page) for page in candidate_pages})
@@ -494,7 +502,9 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
 
     reviewed_pages = set()
     decisions_by_page = {}
-    batch_size = max(1, int(STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE or 1))
+    batch_size, columns = sheet_layout(
+        STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE or 1,
+        STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS)
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_review_') as tmp_dir:
         for batch_index, batch_pages in enumerate(_chunked(candidate_pages, batch_size), start=1):
@@ -505,7 +515,7 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 pdf_file,
                 batch_pages,
                 contact_sheet,
-                columns=STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS,
+                columns=columns,
                 thumb_width=STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
                 render_scale=STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             )
