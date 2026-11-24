@@ -1686,7 +1686,7 @@ def process_segment(
             row_data['MOLBLOCK'] = molblock
             row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
-    except ModelCapacityError:
+    except (ModelCapacityError, PerceptionPromptNeeded):
         raise
     except Exception as e:
         print(f"Error processing segment {idx} on page {i}: {e}")
@@ -1836,6 +1836,10 @@ def process_page(
                         page_image=job.get('page_image'),
                         segment_bbox=job.get('segment_bbox'),
                     )
+                except PerceptionPromptNeeded:
+                    # The run stops here and is redone once the answers land;
+                    # this page is not a failure to record, only to leave be.
+                    raise
                 except ModelCapacityError as error:
                     if not isinstance(timeout_page_log, dict):
                         raise
@@ -2128,6 +2132,11 @@ def extract_structures_from_pdf(
                 page_num, page_idx = pending_futures.pop(future)
                 try:
                     page_results[page_idx] = future.result(timeout=MODEL_TIMEOUT)
+                except PerceptionPromptNeeded:
+                    perception_provider.abort_waits()
+                    for queued in pending_futures:
+                        queued.cancel()
+                    raise
                 except TimeoutError:
                     print(f"Timeout collecting results for page {page_num}")
                     failed_pages[page_idx] = {'page': page_num, 'error_type': 'collect_timeout'}
