@@ -78,7 +78,7 @@ mv /tmp/bci_weights/moe/* experiments/moe/production/
 
 ```bash
 git clone https://github.com/dahuilangda/biocheminsight-harness
-cd biocheminsight-harness && pip install -e ".[mcp,dev]"
+cd biocheminsight-harness && pip install -e ".[dev]"
 ```
 
 在你的 coding agent 中注册 harness MCP server，然后按
