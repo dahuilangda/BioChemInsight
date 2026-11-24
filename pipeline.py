@@ -5038,6 +5038,7 @@ def extract_assays(
     if empty_assays:
         from utils.chart_extraction import (
             append_chart_gaps,
+            detected_structure_boxes,
             extract_charts_for_assays,
             load_assay_snapshot_pages,
         )
@@ -5048,6 +5049,7 @@ def extract_assays(
                 snapshot,
                 output_dir,
                 audit_path=os.path.join(output_dir, 'model_calls.jsonl'),
+                structure_boxes=detected_structure_boxes(output_dir),
             )
             for assay_name, chart_records in chart_results.items():
                 if chart_records:
