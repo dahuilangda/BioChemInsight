@@ -253,10 +253,17 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
             record["response_schema"] = response_schema
         if about:
             record["about"] = about
-        tmp = request_path + ".tmp"
+        # Two threads can reach the same request at once (the same drawing
+        # on two crops, or two pages): the first record stands, the temp
+        # name is each thread's own.
+        tmp = f"{request_path}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
-        os.replace(tmp, request_path)
+        if not os.path.exists(request_path):
+            os.replace(tmp, request_path)
+            _records_changed()
+        else:
+            os.unlink(tmp)
     else:
         _note_waiter(request_path)
     if _WAIT_ABORTED.is_set():
