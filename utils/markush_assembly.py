@@ -634,6 +634,7 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
         assembled_molblock = ""
         assembly_status = "blocked"
         normalization_notes = list(relaxation_notes)
+        filled_defaults = []
         if not blocked_reasons and fragments and scaffold:
             scaffold_molblock = _molblock_text(scaffold.get("molblock_full")) or _molblock_text(scaffold.get("molblock"))
             if not scaffold_molblock:
@@ -704,6 +705,9 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                         f"text_default_invalid_smiles:{default_variable}")
                     continue
                 parsed_fragments.append((default_variable, default_mol))
+                filled_defaults.append({
+                    "variable": default_variable,
+                    "substituent_text": _text(text_default.get("substituent_text"))})
                 normalization_notes.append(
                     f"text_default_filled:{default_variable}="
                     f"{_text(text_default.get('substituent_text'))[:40]}")
@@ -788,5 +792,8 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                 "scaffold_pose_preserved",
             ],
             "method": "rdkit_label_mapped_dummy_attachment",
+            # Shown to the assembled-structure review: these sites are filled
+            # from the patent's text and are not drawn in either panel.
+            **({"text_default_assignments": filled_defaults} if filled_defaults else {}),
         })
     return assembly_candidates

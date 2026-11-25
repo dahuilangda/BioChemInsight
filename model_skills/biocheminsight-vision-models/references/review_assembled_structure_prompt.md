@@ -93,3 +93,10 @@ name-derived graph evidence, not a drawn-fragment OCSR claim. The scaffold must 
 match the original drawing atom-for-atom; extra/missing linker atoms are rejections.
 Ambiguous names, missing source-row ownership or unverifiable core topology are
 rejections. A successful database lookup alone never establishes attachment geometry.
+
+Text-filled variables
+When the assembly JSON lists `text_default_assignments`, those scaffold variables
+were filled from text printed for the compound (a table cell such as "Me"). Neither
+panel draws that substituent: the scaffold drawing shows the variable's label in its
+place. Do not count it as an extra atom. Check that it sits at the labeled position
+and that its rendering agrees with the text read for it.
