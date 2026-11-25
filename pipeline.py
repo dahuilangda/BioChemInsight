@@ -2808,6 +2808,11 @@ def _promote_relationship_if_complete_graph_evidence(relationship, candidates_by
     return relationship
 
 
+# Questions a relationship asks in turn: its fragment review, the fragment's
+# SMILES, its pose review. Every relationship is asked its next one per round.
+_MARKUSH_REVIEW_ROUNDS = 8
+
+
 def review_markush_relationships_with_visual_evidence(
     plan,
     page_contexts,
@@ -2821,6 +2826,7 @@ def review_markush_relationships_with_visual_evidence(
     if not isinstance(relationships, list) or not relationships:
         return plan
 
+    from utils import perception_provider
     from utils.llm_utils import (
         MARKUSH_VISUAL_REVIEW_MAX_RELATIONSHIPS,
         review_markush_fragment_candidate,
@@ -2859,6 +2865,7 @@ def review_markush_relationships_with_visual_evidence(
     # MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS sampled rounds.
     fragment_review_cache = {}
     pose_review_cache = {}
+    reserved_reviews = set()
 
     def _vote_bool(values):
         return sum(1 for value in values if value) * 2 > len(values)
@@ -2895,10 +2902,13 @@ def review_markush_relationships_with_visual_evidence(
         return merged
 
     reviewed = 0
-    for relationship in relationships:
-        _promote_relationship_if_complete_graph_evidence(relationship, candidates_by_ref)
+    scratch = []
+
+    def _review(relationship):
+        nonlocal reviewed
         if not _relationship_needs_markush_visual_review(relationship):
-            continue
+            return
+
         fragment_refs = [str(ref or '').strip() for ref in relationship.get('fragment_refs') or [] if str(ref or '').strip()]
         fragment_candidate = next((candidates_by_ref.get(ref) for ref in fragment_refs if candidates_by_ref.get(ref)), None)
         scaffold_ref = str(relationship.get('scaffold_ref') or '').strip()
@@ -2915,7 +2925,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'no matching scaffold candidate',
             }
-            continue
+            return
         if str(scaffold_candidate.get('structure_type') or '').strip() != 'markush':
             _downgrade_markush_relationship(
                 relationship,
@@ -2928,7 +2938,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'scaffold candidate is not classified as markush',
             }
-            continue
+            return
         if not fragment_candidate:
             _downgrade_markush_relationship(
                 relationship,
@@ -2941,7 +2951,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'no matching fragment candidate',
             }
-            continue
+            return
         if str(fragment_candidate.get('structure_type') or '').strip() == 'text_substituent':
             _downgrade_markush_relationship(
                 relationship,
@@ -2955,7 +2965,7 @@ def review_markush_relationships_with_visual_evidence(
                 'evidence': 'text substituent cell requires explicit structure evidence before pose-sensitive assembly',
                 'markush_cell': fragment_candidate.get('markush_cell') or {},
             }
-            continue
+            return
         if not str(fragment_candidate.get('molblock_full') or fragment_candidate.get('molblock') or '').strip():
             _downgrade_markush_relationship(
                 relationship,
@@ -2968,7 +2978,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'fragment MOLBLOCK missing',
             }
-            continue
+            return
         relationship_id = str(relationship.get('compound_id') or '').strip()
         if relationship_id.lower() == 'none':
             relationship_id = ''
@@ -3047,7 +3057,7 @@ def review_markush_relationships_with_visual_evidence(
                     'evidence': 'fragment inherited scaffold scope did not match relationship scaffold_ref',
                     'inherited_markush_context': inherited_context,
                 }
-                continue
+                return
         if variable_scope_is_enforced and relationship_variables:
             missing_variables = [item for item in relationship_variables if item not in inherited_variables]
             if missing_variables:
@@ -3063,7 +3073,7 @@ def review_markush_relationships_with_visual_evidence(
                     'evidence': 'relationship variable positions did not match inherited table headers',
                     'inherited_markush_context': inherited_context,
                 }
-                continue
+                return
         image_file = _resolve_app_path(fragment_candidate.get('image_file'))
         if not image_file or not os.path.exists(image_file):
             _downgrade_markush_relationship(
@@ -3077,7 +3087,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'red-box image not found',
             }
-            continue
+            return
         if reviewed >= max_reviews:
             _downgrade_markush_relationship(
                 relationship,
@@ -3090,7 +3100,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'visual review limit reached',
             }
-            continue
+            return
 
         source_pages = relationship.get('source_pages') or []
         page_context = fragment_page_context or contexts_by_page.get(_safe_int(source_pages[0] if source_pages else None), {})
@@ -3106,6 +3116,10 @@ def review_markush_relationships_with_visual_evidence(
         if _review_cache_key in fragment_review_cache:
             fragment_review = dict(fragment_review_cache[_review_cache_key])
         else:
+            if _review_cache_key not in reserved_reviews:
+                # Counted when asked: the answer may land rounds later.
+                reserved_reviews.add(_review_cache_key)
+                reviewed += 1
             # within-run rounds are byte-identical here too — one
             # round; cross-run stability comes from the stable prompt below.
             _review_rounds = []
@@ -3134,7 +3148,6 @@ def review_markush_relationships_with_visual_evidence(
                 ('visual_role', 'compound_id', 'variable_position', 'confidence'),
             )
             fragment_review_cache[_review_cache_key] = dict(fragment_review)
-            reviewed += 1
         fragment_review = _enforce_molnextr_attachment_atom_evidence(fragment_candidate, fragment_review)
         fragment_candidate['fragment_visual_review'] = fragment_review
 
@@ -3178,7 +3191,7 @@ def review_markush_relationships_with_visual_evidence(
                 'evidence': 'relationship-scoped fragment review did not satisfy unique mapping gate',
                 'fragment_visual_review': fragment_review,
             }
-            continue
+            return
         # Set the relationship compound_id from the visual review so assembled
         # records carry the real compound_id, not the placeholder "None".
         if fragment_review_id and not relationship_id:
@@ -3197,7 +3210,7 @@ def review_markush_relationships_with_visual_evidence(
                 'model_call_ok': False,
                 'evidence': 'scaffold red-box image not found',
             }
-            continue
+            return
         # Side-by-side composite [fragment crop | rendered SMILES] so the
         # vision model can compare atom-level detail.
         _fragment_smiles = str(fragment_candidate.get('smiles') or '').strip()
@@ -3208,6 +3221,8 @@ def review_markush_relationships_with_visual_evidence(
                 image_file, _fragment_rendered,
                 box_coords_file=fragment_candidate.get('box_coords_file'),
             ) if _fragment_rendered is not None else None)
+        if _fragment_composite is not None:
+            scratch.append(_fragment_composite)
         _pose_image_file = _fragment_composite if _fragment_composite is not None else image_file
 
         # VLM-assisted correction: read the fragment SMILES from a
@@ -3400,6 +3415,44 @@ def review_markush_relationships_with_visual_evidence(
                 f"{str(relationship.get('reason') or '').strip()}; "
                 f"visual review: {review.get('evidence')}"
             ).strip('; ')
+
+    if perception_provider.resampling_enabled():
+        for relationship in relationships:
+            _promote_relationship_if_complete_graph_evidence(relationship, candidates_by_ref)
+            _review(relationship)
+        return plan
+    # One ask per round for every relationship: one that waits for an answer
+    # is left there and taken up again next round, when the answers it has
+    # are cached.
+    entered, settled = set(), set()
+    with perception_provider.collect_requests() as batch:
+        for _ in range(_MARKUSH_REVIEW_ROUNDS):
+            for index, relationship in enumerate(relationships):
+                if index in settled:
+                    continue
+                try:
+                    if index not in entered:
+                        # A relationship enters once. Taken up again in the
+                        # middle of its review, the fragment would carry that
+                        # review and pass for a finished one.
+                        entered.add(index)
+                        _promote_relationship_if_complete_graph_evidence(
+                            relationship, candidates_by_ref)
+                    _review(relationship)
+                except perception_provider._Deferred:
+                    continue
+                else:
+                    settled.add(index)
+                finally:
+                    # Images built for the review go with its pass.
+                    for path in scratch:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+                    scratch.clear()
+            if not batch.flush():
+                break
 
     return plan
 
