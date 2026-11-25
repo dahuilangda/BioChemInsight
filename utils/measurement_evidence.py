@@ -246,6 +246,11 @@ def review_structure_regions(jobs, *, audit_path=None):
     return reviewed
 
 
+# Passes over a document's pages: the first asks every page, the second
+# reads them, and a page asked again gets one more.
+_DISCOVERY_ROUNDS = 4
+
+
 def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_callback=None, check_cancel=None):
     import fitz
     import tempfile
@@ -276,40 +281,61 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
         }, text
 
     markdowns = {}
-    workers = min(4, VISION_MODEL_CONCURRENCY)
-    executor = ThreadPoolExecutor(max_workers=workers)
-    try:
-        remaining = iter(pages)
-        futures = {}
-        completed = 0
-        while True:
-            if check_cancel:
-                check_cancel()
-            for _ in range(workers - len(futures)):
-                number = next(remaining, None)
-                if number is None:
+    if perception_provider.resampling_enabled():
+        workers = min(4, VISION_MODEL_CONCURRENCY)
+        executor = ThreadPoolExecutor(max_workers=workers)
+        try:
+            remaining = iter(pages)
+            futures = {}
+            completed = 0
+            while True:
+                if check_cancel:
+                    check_cancel()
+                for _ in range(workers - len(futures)):
+                    number = next(remaining, None)
+                    if number is None:
+                        break
+                    futures[executor.submit(read, number)] = number
+                if not futures:
                     break
-                futures[executor.submit(read, number)] = number
-            if not futures:
-                break
-            ready, _ = wait(futures, return_when=FIRST_COMPLETED)
-            for future in ready:
-                number = futures.pop(future)
-                try:
-                    decisions[number], markdowns[number] = future.result()
-                except ModelCapacityError:
-                    raise
-                except Exception as exc:
-                    if is_retryable_exception(exc):
-                        retry_pages.append(number)
-                    decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
-                        'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
-                completed += 1
-                if progress_callback:
-                    progress_callback({'stage': 'llm', 'current': completed, 'total': len(pages),
-                        'message': f'Reviewed measurement evidence on {completed}/{len(pages)} pages'})
-    finally:
-        executor.shutdown(cancel_futures=True)
+                ready, _ = wait(futures, return_when=FIRST_COMPLETED)
+                for future in ready:
+                    number = futures.pop(future)
+                    try:
+                        decisions[number], markdowns[number] = future.result()
+                    except ModelCapacityError:
+                        raise
+                    except Exception as exc:
+                        if is_retryable_exception(exc):
+                            retry_pages.append(number)
+                        decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
+                            'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
+                    completed += 1
+                    if progress_callback:
+                        progress_callback({'stage': 'llm', 'current': completed, 'total': len(pages),
+                            'message': f'Reviewed measurement evidence on {completed}/{len(pages)} pages'})
+        finally:
+            executor.shutdown(cancel_futures=True)
+    else:
+        with perception_provider.collect_requests() as batch:
+            for _ in range(_DISCOVERY_ROUNDS):
+                for number in pages:
+                    if number in decisions:
+                        continue
+                    try:
+                        decisions[number], markdowns[number] = read(number)
+                    except perception_provider._Deferred:
+                        continue
+                    except Exception as exc:
+                        if is_retryable_exception(exc):
+                            retry_pages.append(number)
+                        decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
+                            'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
+                    if progress_callback:
+                        progress_callback({'stage': 'llm', 'current': len(decisions), 'total': len(pages),
+                            'message': f'Reviewed measurement evidence on {len(decisions)}/{len(pages)} pages'})
+                if not batch.flush():
+                    break
     if retry_pages:
         deadline = time.monotonic() + getattr(constants, 'MEASUREMENT_RETRY_COOLDOWN_SECONDS', 20)
         while (remaining_seconds := deadline - time.monotonic()) > 0:
