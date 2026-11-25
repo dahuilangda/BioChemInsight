@@ -163,6 +163,9 @@ TASK_CHILD_TIMEOUT_SECONDS = 0
 # Celery has no active/reserved copy for this many seconds, requeue it.
 # Set to 0 to disable.
 QUEUE_DISPATCHER_STALE_RUNNING_SECONDS = 300
+# A task that is inflight without its execution lease for this many seconds
+# in a row has lost its worker and is recovered.
+QUEUE_DISPATCHER_WORKER_LOST_SECONDS = 30
 # Prevent duplicate Celery deliveries of the same BioChemInsight task id from
 # running concurrently after Docker/Redis recovery. The lock is a lease the
 # worker renews while its child runs; a worker that dies frees the task after
