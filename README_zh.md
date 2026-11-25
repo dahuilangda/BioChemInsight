@@ -73,8 +73,8 @@ mv /tmp/bci_weights/moe/* experiments/moe/production/
 
 ### Agent 感知（biocheminsight-harness）
 
-把"看"交给你的 coding plan：无需视觉模型 key，用你自己的 token 完成感知——
-更省钱，在密集专利页上效果更好——进度与结果仍在同一个前端查看。
+把所有模型调用交给你的 coding plan：无需部署模型或配置密钥，读取和判断都用
+你自己的 token——更省钱，在密集专利页上效果更好——进度与结果仍在同一个前端查看。
 
 ```bash
 git clone https://github.com/dahuilangda/biocheminsight-harness
@@ -83,8 +83,8 @@ cd biocheminsight-harness && pip install -e ".[dev]"
 
 在你的 coding agent 中注册 harness MCP server，然后按
 [WORKFLOW.md](https://github.com/dahuilangda/biocheminsight-harness/blob/main/WORKFLOW.md)
-操作：启动管线，按批回答感知请求（任务在 `awaiting_perception` 暂停并自动恢复），
-进度在前端查看。
+操作：启动管线，按批回答感知请求（你回答时任务停在 `awaiting_perception`，答完
+自动继续），进度在前端查看。
 
 ### CLI
 
