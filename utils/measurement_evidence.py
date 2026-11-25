@@ -575,6 +575,14 @@ def assay_source_columns(column, item):
     return values
 
 
+def assigned_assay(value) -> str:
+    """The detected endpoint a table read was assigned to, if any."""
+    match = value.get('assay_match') if isinstance(value, dict) else None
+    if not isinstance(match, dict) or match.get('value_verified_by') != 'read_measurement_table':
+        return ''
+    return str(match.get('best_requested_assay') or '').strip()
+
+
 def condition_measurement_values(item):
     if not isinstance(item, dict):
         return {}

@@ -1007,7 +1007,11 @@ def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, An
 
 
 def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dict[str, object]], Dict[str, Dict[str, str]]]:
-    from utils.measurement_evidence import assay_source_columns, condition_measurement_values
+    from utils.measurement_evidence import (
+        assigned_assay,
+        assay_source_columns,
+        condition_measurement_values,
+    )
 
     record_map: Dict[str, Dict[str, object]] = {}
     metadata_by_column: Dict[str, Dict[str, str]] = {}
@@ -1031,9 +1035,14 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 record.update(qualified)
                 continue
             value_text, metadata = _flatten_assay_value(str(assay_name), value)
-            if metadata.get("endpoint"):
+            assigned = assigned_assay(value)
+            if metadata.get("endpoint") and not assigned:
                 from utils.measurement_evidence import measurement_column
                 column_name = measurement_column(metadata)
+            elif assigned:
+                # A read assigned to a detected endpoint is reported under
+                # that name, however each table prints its own header.
+                column_name = _assay_column_name(str(assigned), str(metadata.get("unit") or ""))
             else:
                 column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
             record[column_name] = value_text

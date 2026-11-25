@@ -1330,6 +1330,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
                     'value_verified_by', 'value_verification_confidence', 'value_verification_reason',
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
                     'visual_table_index', 'visual_source_region', 'visual_source_bbox',
+                'visual_table_caption',
                 ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
                 'candidate': str(raw_match.get('candidate') or raw_match.get('CANDIDATE') or '').strip(),
@@ -1588,6 +1589,8 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
             for field in ('table_index', 'source_region', 'source_bbox'):
                 if cell.get(field) is not None:
                     match[f'visual_{field}'] = cell[field]
+            if cell.get('table_caption'):
+                match['visual_table_caption'] = cell['table_caption']
             current = _ensure_rich_assay_value({
                 'endpoint': cell.get('endpoint') or '',
                 'target': cell.get('target') or '',
@@ -1939,9 +1942,49 @@ def load_assay_page_contents(
     return content_list
 
 
+def _from_another_table(previous, value):
+    """Whether a value contradicts the one already held for the subject and
+    comes from a different printed table."""
+    if not isinstance(previous, dict) or not isinstance(value, dict):
+        return False
+    before, after = previous.get('assay_match') or {}, value.get('assay_match') or {}
+    if not before.get('visual_table_caption') or not after.get('visual_table_caption'):
+        return False
+    return previous.get('value') != value.get('value') and (
+        before.get('visual_table_caption') != after.get('visual_table_caption')
+        or before.get('visual_page') != after.get('visual_page'))
+
+
+def _table_observation(assay_name, value, caption=''):
+    """A table-read value as a cell qualified by its table's caption."""
+    match = value.get('assay_match') or {}
+    return {
+        'column': f'{assay_name} · {caption}' if caption else assay_name,
+        'conditions': caption,
+        'value': value.get('value', ''),
+        'unit': value.get('unit', ''),
+        'endpoint': value.get('endpoint', ''),
+        'target': value.get('target', ''),
+        'source_kind': value.get('source_kind', ''),
+        'page': match.get('visual_page'),
+        'table_index': match.get('visual_table_index'),
+        'header_evidence': match.get('visual_header', ''),
+        'evidence': match.get('visual_row', ''),
+    }
+
+
 def merge_assay_results(target, incoming):
     for subject, value in incoming.items():
         previous = target.get(subject)
+        if _from_another_table(previous, value):
+            # Two tables measure the same endpoint of one subject differently:
+            # the first stays in its column and each later one is kept beside it.
+            name = (previous.get('assay_match') or {}).get('best_requested_assay') or ''
+            earlier = list(previous.get('condition_observations') or [_table_observation(name, previous)])
+            caption = (value.get('assay_match') or {}).get('visual_table_caption') or ''
+            target[subject] = {**previous, 'condition_observations': [
+                *earlier, _table_observation(name, value, caption)]}
+            continue
         earlier = previous.get('condition_observations') if isinstance(previous, dict) else None
         if not earlier:
             target[subject] = value
