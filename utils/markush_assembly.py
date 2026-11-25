@@ -704,6 +704,12 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                     blocked_reasons.append(
                         f"text_default_invalid_smiles:{default_variable}")
                     continue
+                # Laid out like a decoded fragment: one from SMILES has no
+                # coordinates and would be drawn wherever the origin is.
+                try:
+                    Chem.rdDepictor.Compute2DCoords(default_mol)
+                except Exception:
+                    pass
                 parsed_fragments.append((default_variable, default_mol))
                 filled_defaults.append({
                     "variable": default_variable,
