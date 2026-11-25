@@ -1432,10 +1432,13 @@ def _extract_markush_variable_positions(candidate):
         values.append(variable)
     for field in ('smiles', 'molblock', 'molblock_full', 'filter_reason'):
         text = str(candidate.get(field) or '')
-        for match in re.findall(r'\bR\s*(\d+)\b|\[(\d+)\*\]', text):
-            number = next((item for item in match if item), '')
-            if number:
-                values.append(f'R{number}')
+        for number in re.findall(r'\[(\d+)\*\]', text):
+            values.append(f'R{number}')
+        # A molblock writes a dummy atom as "R" in its symbol column, with
+        # the number columns after it: "R   0" is not R0.
+        numbered = r'\bR\d+\b' if field.startswith('molblock') else r'\bR\s*(\d+)\b'
+        for match in re.findall(numbered, text):
+            values.append(match if match.startswith('R') else f'R{match}')
     return list(dict.fromkeys(values))
 
 
