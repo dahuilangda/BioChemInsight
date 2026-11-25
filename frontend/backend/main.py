@@ -2887,8 +2887,9 @@ def task_perception_requests(task_id: str):
     pending = _task_pending_requests(task_id)
     batch = _perception_batch(pending)
     for r in batch:
-        r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
-                          f"{r['request_id']}/sheet")
+        if r.get("sheet"):
+            r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
+                              f"{r['request_id']}/sheet")
     return {"task_id": task_id, "requests": batch,
             "pending": len(pending)}
 
