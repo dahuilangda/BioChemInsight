@@ -66,21 +66,24 @@ def detected_structure_boxes(output_dir: str) -> dict[int, list[tuple[int, int, 
 
 
 def is_structure_drawing(box, structure_boxes) -> bool:
-    """True when the box lies mostly inside one detected structure of
-    about its own size."""
+    """True when detected structures cover most of the box: one structure
+    of about its size, or a group of them filling it together."""
     if not box or not structure_boxes:
         return False
     x0, y0, x1, y1 = box
     area = max(1, (x1 - x0) * (y1 - y0))
     for sx0, sy0, sx1, sy1 in structure_boxes:
-        width = min(x1, sx1) - max(x0, sx0)
-        height = min(y1, sy1) - max(y0, sy0)
-        if width <= 0 or height <= 0:
-            continue
         structure_area = max(1, (sx1 - sx0) * (sy1 - sy0))
-        if width * height / area >= 0.5 and 0.5 <= structure_area / area <= 2:
+        if _overlap(box, (sx0, sy0, sx1, sy1)) / area >= 0.5 and 0.5 <= structure_area / area <= 2:
             return True
-    return False
+    covered = sum(_overlap(box, structure) for structure in structure_boxes)
+    return covered / area >= 0.5
+
+
+def _overlap(a, b) -> float:
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    return width * height if width > 0 and height > 0 else 0.0
 
 
 def build_chart_schema(endpoint_candidates: list[str]) -> dict[str, Any]:
