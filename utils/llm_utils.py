@@ -2751,7 +2751,7 @@ def _shared_vision_provider_slots(url):
 
 def call_visual_model(image_file, prompt, retries=None, *, preserve_response=False,
                       image_files=None, response_schema=None,
-                      task_name: str = 'vision', about=None):
+                      task_name: str = 'vision', about=None, context=None):
     """Call the configured visual model with a hard outer timeout guard and retry.
 
     SDK-level timeout is unreliable, so the call runs in a daemon thread joined
@@ -2765,7 +2765,7 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
                 str(primary), prompt, task_name or 'vision', lambda: "",
                 image_paths=[str(p) for p in image_files]
                 if image_files is not None else None,
-                response_schema=response_schema, about=about)
+                response_schema=response_schema, about=about, context=context)
             _thread_local_meter_provider.value = 'agent'
         return sanitize_model_response_text(answer_text)
     def operation():
@@ -3143,7 +3143,12 @@ def run_vision_json_task(
     preserve_response=False,
     image_files=None,
     response_schema=None,
+    context=None,
 ):
+    """``context`` names what the question refers to besides the image.
+    The answering agent's answers are kept per request, and the prompt's
+    text is not part of a request's identity: a list of names the answer
+    has to fit belongs in ``context``."""
     if image_files is not None and image_file is not None:
         raise ValueError('Specify image_file or image_files, not both')
     paths = image_files if image_files is not None else [image_file]
@@ -3160,14 +3165,15 @@ def run_vision_json_task(
         ask = lambda: call_visual_model(
             image_file, prompt, retries=1,
             image_files=tuple(paths) if image_files is not None else None,
-            response_schema=response_schema, task_name=task_name, about=metadata)
+            response_schema=response_schema, task_name=task_name, about=metadata,
+            context=context)
         if parser is None:
             return ask()
         reject = reasking_parser(
             parser, prompt=prompt, image_path=str(paths[0]),
             extra_image_paths=[str(p) for p in paths[1:]]
             if image_files is not None else None,
-            response_schema=response_schema, task_name=task_name,
+            response_schema=response_schema, task_name=task_name, context=context,
         )
         return ask_agent(ask, reject, parser)
     if image_files is not None:

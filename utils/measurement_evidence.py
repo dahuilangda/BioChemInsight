@@ -472,6 +472,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
         selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
         prompt=render_skill_reference('biocheminsight-vision-models','references/read_measurement_table_prompt.md',{})
         prompt+=_detected_endpoints_instruction(assay_names)
+        detected_names=sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
         def read_window(selection):
             instruction = prompt
             if windows:
@@ -483,6 +484,9 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     parser=parse_measurement_table, audit_path=audit_path,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
+                    # The columns are assigned to these names: another list
+                    # is another question.
+                    context={'assay_names': detected_names},
                 )
             except Exception as exc:
                 return exc
