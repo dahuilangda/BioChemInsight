@@ -3085,6 +3085,22 @@ def run_text_json_task(
         _text_task_deadline.reset(deadline_token)
 
 
+def ask_agent(ask, reject, parse):
+    """Get the answering agent's reply through the output contract. A reply
+    that breaks the contract is rejected and asked again in place, up to
+    REASK_LIMIT times; the last reply is parsed as is, so a hopeless one
+    fails the call and stays on record instead of lingering as a pending
+    request."""
+    for attempt in range(perception_provider.REASK_LIMIT):
+        answer = ask()
+        if attempt == perception_provider.REASK_LIMIT - 1:
+            return parse(answer)
+        try:
+            return reject(answer)
+        except PerceptionPromptNeeded:
+            continue
+
+
 def run_vision_json_task(
     *,
     task_name,
@@ -3111,18 +3127,19 @@ def run_vision_json_task(
 
     if perception_provider.provider() == 'agent':
         from utils.perception_provider import reasking_parser
-        answer_text = call_visual_model(
+        ask = lambda: call_visual_model(
             image_file, prompt, retries=1,
             image_files=tuple(paths) if image_files is not None else None,
             response_schema=response_schema, task_name=task_name, about=metadata)
         if parser is None:
-            return answer_text
-        return reasking_parser(
+            return ask()
+        reject = reasking_parser(
             parser, prompt=prompt, image_path=str(paths[0]),
             extra_image_paths=[str(p) for p in paths[1:]]
             if image_files is not None else None,
             response_schema=response_schema, task_name=task_name,
-        )(answer_text)
+        )
+        return ask_agent(ask, reject, parser)
     if image_files is not None:
         image_files = tuple(paths)
 
