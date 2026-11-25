@@ -3457,6 +3457,11 @@ def review_markush_relationships_with_visual_evidence(
     return plan
 
 
+# Passes over the assembled structures: the first asks every review, the
+# second applies them, and a review asked again gets one more.
+_ASSEMBLY_REVIEW_ROUNDS = 4
+
+
 def review_assembled_structures(
     plan_payload,
     audit_path=None,
@@ -3467,6 +3472,7 @@ def review_assembled_structures(
     Only an explicit consistent=true verdict with a successful model call
     keeps an assembly; blocking is fail-closed (unverified => excluded).
     """
+    from utils import perception_provider
     from utils.llm_utils import (
         MARKUSH_ASSEMBLY_VISUAL_REVIEW_MAX_ASSEMBLIES,
         review_assembled_structure,
@@ -3545,11 +3551,16 @@ def review_assembled_structures(
             return True
 
     reviewed = 0
-    for assembly in assemblies:
+
+    def _review(assembly):
+        nonlocal reviewed
         if not isinstance(assembly, dict):
-            continue
+            return
+
+        if not isinstance(assembly, dict):
+            return
         if str(assembly.get('assembly_status') or '').strip() != 'assembled':
-            continue
+            return
         if reviewed >= max_reviews:
             assembly['assembled_visual_review'] = {
                 'model_call_ok': False,
@@ -3557,7 +3568,7 @@ def review_assembled_structures(
                 'consistent': None,
             }
             _block_assembly(assembly, 'review_cap_reached')
-            continue
+            return
         scaffold = candidates_by_ref.get(str(assembly.get('scaffold_ref') or '').strip())
         fragments = [
             c for ref in assembly.get('fragment_refs') or []
@@ -3572,7 +3583,7 @@ def review_assembled_structures(
                 'consistent': None,
             }
             _block_assembly(assembly, 'missing_scaffold_or_fragment_candidate')
-            continue
+            return
         # variant-aware graph check: assembled scaffold backbone must
         # match the scaffold candidate's own decode, else the pairing is a
         # formula-variant mispair the VLM review cannot see.
@@ -3582,7 +3593,7 @@ def review_assembled_structures(
                 'scaffold_backbone_present': False,
                 'scaffold_ref': scaffold.get('ref'),
             }
-            continue
+            return
         composite_file = _build_assembled_review_composite(
             assembly,
             scaffold,
@@ -3595,7 +3606,7 @@ def review_assembled_structures(
                 'consistent': None,
             }
             _block_assembly(assembly, 'composite_image_unavailable')
-            continue
+            return
         try:
             review = review_assembled_structure(
                 composite_file,
@@ -3617,7 +3628,7 @@ def review_assembled_structures(
                 'evidence': 'visual_review_exception: %s' % exc,
                 'consistent': None,
             }
-            continue
+            return
         finally:
             try:
                 os.remove(composite_file)
@@ -3626,7 +3637,7 @@ def review_assembled_structures(
         assembly['assembled_visual_review'] = review
         reviewed += 1
         if review.get('model_call_ok') and review.get('consistent'):
-            continue
+            return
         if not review.get('model_call_ok'):
             _block_assembly(assembly, 'visual_review_model_call_failed')
         else:
@@ -3635,6 +3646,28 @@ def review_assembled_structures(
                 assembly,
                 ';'.join(issues) if issues else 'inconsistent',
             )
+
+    if perception_provider.resampling_enabled():
+        for assembly in assemblies:
+            _review(assembly)
+        return plan_payload
+    # One ask per round for every assembled structure, each on the image
+    # built for its own review.
+    settled = set()
+    with perception_provider.collect_requests() as batch:
+        for _ in range(_ASSEMBLY_REVIEW_ROUNDS):
+            for index, assembly in enumerate(assemblies):
+                if index in settled:
+                    continue
+                try:
+                    _review(assembly)
+                except perception_provider._Deferred:
+                    continue
+                settled.add(index)
+            if not batch.flush():
+                break
+
+
     return plan_payload
 
 
