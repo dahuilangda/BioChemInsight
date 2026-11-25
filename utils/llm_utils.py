@@ -3551,6 +3551,8 @@ def structure_to_id(image_file, prompt=None, audit_path=None, metadata=None):
         )
         payload['MODEL_CALL_OK'] = True
         return payload
+    except (PerceptionPromptNeeded, perception_provider._Deferred):
+        raise
     except Exception as e:
         logger.warning("structure_to_id failed for %s: %s", image_file, e)
         return {

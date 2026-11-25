@@ -18,7 +18,16 @@ import threading
 import time
 
 
-class PerceptionPromptNeeded(RuntimeError):
+class _ControlFlow(BaseException):
+    """Base of the two signals that steer a run waiting for answers. Not an
+    ``Exception``: the pipeline reports model failures through broad
+    handlers all along the way, and a wait is not a failure."""
+
+    def __str__(self) -> str:
+        return self.args[0] if self.args else ""
+
+
+class PerceptionPromptNeeded(_ControlFlow):
     error_type = "perception_prompt_needed"
 
     def __init__(self, request_id: str, request_dir: str):
@@ -26,6 +35,14 @@ class PerceptionPromptNeeded(RuntimeError):
             f"perception request {request_id} awaits an answer in {request_dir}")
         self.request_id = request_id
         self.request_dir = request_dir
+
+
+class _Deferred(_ControlFlow):
+    """A request was written and its wait is left to the enclosing stage."""
+
+    def __init__(self, request_id: str):
+        super().__init__(f"perception request {request_id} waits with its stage")
+        self.request_id = request_id
 
 
 _DECLARED_PROVIDER = ""
@@ -52,6 +69,8 @@ def set_task_id(task_id: str) -> None:
     global _CURRENT_TASK_ID
     with _PROVIDER_LOCK:
         _CURRENT_TASK_ID = str(task_id or "")
+    with _SERVED_LOCK:
+        _SERVED.clear()
     _WAIT_ABORTED.clear()
 
 
@@ -228,7 +247,7 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
                          response_schema, task_name)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
-        _meter_perception(task_name, True, time.monotonic())
+        _meter_served(request_id, task_name, time.monotonic())
         with open(answer_path, "r", encoding="utf-8") as handle:
             return handle.read()
     request_path = os.path.join(requests_dir, f"{request_id}.json")
@@ -268,28 +287,127 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
         _note_waiter(request_path)
     if _WAIT_ABORTED.is_set():
         raise PerceptionPromptNeeded(request_id, base)
+    if _collecting():
+        # The enclosing stage gathers its requests before waiting for any.
+        _COLLECTORS[threading.get_ident()]._note(request_id, base, task_name)
+        raise _Deferred(request_id)
+    return wait_for_answer(request_id, base, task_name)
+
+
+def wait_for_answer(request_id: str, base: str, task_name: str = "") -> str:
+    """Block until the answer of a written request lands, and return it."""
+    wait_for_answers([(request_id, base, task_name)])
+    with open(os.path.join(base, "answers", f"{request_id}.json"), "r",
+              encoding="utf-8") as handle:
+        return handle.read()
+
+
+def wait_for_answers(requests) -> None:
+    """Block until every answer of the written requests has landed.
+
+    One window covers the whole set: it bounds the agent's silence, not
+    the wait. While the agent keeps polling, the calls stay here and go
+    on the moment the answers land. A request nobody answered stops the
+    run with ``PerceptionPromptNeeded`` for that request.
+    """
+    waiting = {}
+    started = time.monotonic()
+    for request_id, base, task_name in requests:
+        if os.path.isfile(os.path.join(base, "answers", f"{request_id}.json")):
+            _meter_served(request_id, task_name, started)
+        else:
+            waiting[request_id] = (base, task_name)
+    if not waiting:
+        return
     if _BLOCK_HOOK is not None:
         _BLOCK_HOOK(current_task_id())
     wait_s = float(os.environ.get("PERCEPTION_WAIT_SECONDS", "60"))
     deadline = time.monotonic() + wait_s
-    started = time.monotonic()
     _wait_started()
     try:
-        # The window bounds the agent's silence, not the wait: while it keeps
-        # polling, the call stays where it is and continues the moment the
-        # answer lands.
-        while time.monotonic() < deadline or _reader_present(current_task_id()):
-            time.sleep(2.0)
-            if os.path.isfile(answer_path):
-                if _UNBLOCK_HOOK is not None:
-                    _UNBLOCK_HOOK(current_task_id())
-                _meter_perception(task_name, True, started)
-                with open(answer_path, "r", encoding="utf-8") as handle:
-                    return handle.read()
+        while True:
+            for request_id in list(waiting):
+                base, task_name = waiting[request_id]
+                if os.path.isfile(os.path.join(base, "answers", f"{request_id}.json")):
+                    _meter_served(request_id, task_name, started)
+                    del waiting[request_id]
+            if not waiting or not (time.monotonic() < deadline
+                                   or _reader_present(current_task_id())):
+                break
+            time.sleep(0.5)
     finally:
         _wait_ended()
-    _meter_perception(task_name, False, started)
-    raise PerceptionPromptNeeded(request_id, base)
+    if waiting:
+        request_id, (base, task_name) = next(iter(waiting.items()))
+        _meter_perception(task_name, False, started)
+        raise PerceptionPromptNeeded(request_id, base)
+    if _UNBLOCK_HOOK is not None:
+        _UNBLOCK_HOOK(current_task_id())
+
+
+_COLLECTORS: dict[int, "collect_requests"] = {}
+
+
+def _collecting() -> bool:
+    return threading.get_ident() in _COLLECTORS
+
+
+def propagate(fn):
+    """Wrap a function run in worker threads so it joins the calling
+    thread's collection: its requests are gathered by the same stage."""
+    collector = _COLLECTORS.get(threading.get_ident())
+
+    def joined(*args, **kwargs):
+        if collector is None:
+            return fn(*args, **kwargs)
+        ident = threading.get_ident()
+        _COLLECTORS[ident] = collector
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _COLLECTORS.pop(ident, None)
+
+    return joined
+
+
+class collect_requests:
+    """Gather the requests of a stage instead of waiting for each one.
+
+    Inside the block a call that needs an answer writes its request and
+    raises ``_Deferred``; the loop over candidates lets that exception skip
+    the candidate and goes on with the next, so one pass writes every
+    request of the stage. ``flush`` then waits for all of them together,
+    and the loop runs again with every answer in place.
+
+        with collect_requests() as batch:
+            for _ in range(ROUNDS):
+                run_stage()            # lets _Deferred skip a candidate
+                if not batch.flush():
+                    break
+
+    Work done in threads goes through ``propagate`` to join the collection.
+    """
+
+    def __init__(self):
+        self._requests: list = []
+
+    def _note(self, request_id: str, base: str, task_name: str) -> None:
+        self._requests.append((request_id, base, task_name))
+
+    def __enter__(self):
+        _COLLECTORS[threading.get_ident()] = self
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        _COLLECTORS.pop(threading.get_ident(), None)
+        return False
+
+    def flush(self) -> bool:
+        """Wait for the requests written so far. False when there were none,
+        which is the stage's sign that every answer is already in place."""
+        requests, self._requests = self._requests, []
+        wait_for_answers(requests)
+        return bool(requests)
 
 
 def text_call(prompt: str, task_name: str, context: dict | None = None,
@@ -340,6 +458,22 @@ def _meter_perception(task_name: str, answered: bool, started: float) -> None:
         pass
 
 
+# Requests whose answer this run has used already.
+_SERVED: set = set()
+_SERVED_LOCK = threading.Lock()
+
+
+def _meter_served(request_id: str, task_name: str, started: float) -> None:
+    """Count an answer the first time a run uses it. A stage asks in rounds
+    and reads the earlier answers again in each, which is one answer of the
+    agent's and not several."""
+    with _SERVED_LOCK:
+        first_use = request_id not in _SERVED
+        _SERVED.add(request_id)
+    if first_use:
+        _meter_perception(task_name, True, started)
+
+
 # How many times the answering agent is asked again in place after its
 # reply broke the output contract.
 REASK_LIMIT = 3
@@ -370,6 +504,9 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
             answer_path = os.path.join(answers_dir, f"{request_id}.json")
             if os.path.isfile(answer_path):
                 os.remove(answer_path)
+                # The next answer is a new one of the agent's, to be counted.
+                with _SERVED_LOCK:
+                    _SERVED.discard(request_id)
             record_path = os.path.join(request_dir(), "requests",
                                        f"{request_id}.json")
             if os.path.isfile(record_path):
