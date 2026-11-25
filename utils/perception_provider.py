@@ -178,11 +178,12 @@ def _digest(prompt: str, image_path: str, context: dict | None = None,
         key: value for key, value in (context or {}).items()
         if key not in {"attempt", "context_padding", "task_id"}
     }
-    payload = {
-        "task_name": task_name,
-        "image_sha256": _file_sha256(image_path),
-        "context": stable_context,
-    }
+    payload = {"task_name": task_name, "context": stable_context}
+    if image_path:
+        payload["image_sha256"] = _file_sha256(image_path)
+    else:
+        # A text question is its prompt: nothing else tells two apart.
+        payload["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
     if extra_image_paths:
         payload["extra_image_sha256"] = [
             _file_sha256(path) for path in extra_image_paths]
@@ -202,17 +203,19 @@ def _file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def visual_call(image_path: str, prompt: str, task_name: str,
+def visual_call(image_path: str | None, prompt: str, task_name: str,
                 gemma_callable, context: dict | None = None,
                 image_paths: list | None = None,
                 response_schema=None, about: dict | None = None):
-    """Route one vision call. agent mode answers from files or records
-    the request; gemma mode delegates unchanged. ``context`` is part of the
-    request's identity; ``about`` only tells the answering agent where the
-    call comes from (page, scope) and never separates two identical calls.
-    Multi-image calls pass the full list via ``image_paths`` (``image_path``
-    stays the primary sheet); schema-bound calls carry ``response_schema``
-    in the request file."""
+    """Route one model call. agent mode answers from files or records the
+    request; gemma mode delegates unchanged. With an image the request
+    carries the sheet; without one it is a text question whose prompt is
+    the whole request. ``context`` is part of the request's identity;
+    ``about`` only tells the answering agent where the call comes from
+    (page, scope) and never separates two identical calls. Multi-image
+    calls pass the full list via ``image_paths`` (``image_path`` stays the
+    primary sheet); schema-bound calls carry ``response_schema`` in the
+    request file."""
     if provider() != "agent":
         return gemma_callable()
     base = request_dir()
@@ -230,21 +233,22 @@ def visual_call(image_path: str, prompt: str, task_name: str,
             return handle.read()
     request_path = os.path.join(requests_dir, f"{request_id}.json")
     if not os.path.isfile(request_path):
-        sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
-        shutil.copyfile(image_path, sheet_copy)
-        extra_copies = []
-        for i, path in enumerate(extras):
-            suffix = os.path.splitext(path)[1] or ".png"
-            copy_path = os.path.join(requests_dir,
-                                     f"{request_id}_extra{i}{suffix}")
-            shutil.copyfile(path, copy_path)
-            extra_copies.append(copy_path)
         record = {"request_id": request_id, "task_name": task_name,
                   "task_id": current_task_id(),
-                  "prompt": prompt, "sheet": sheet_copy,
-                  "context": context or {}}
-        if extra_copies:
-            record["extra_sheets"] = extra_copies
+                  "prompt": prompt, "context": context or {}}
+        if image_path:
+            sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
+            shutil.copyfile(image_path, sheet_copy)
+            record["sheet"] = sheet_copy
+            extra_copies = []
+            for i, path in enumerate(extras):
+                suffix = os.path.splitext(path)[1] or ".png"
+                copy_path = os.path.join(requests_dir,
+                                         f"{request_id}_extra{i}{suffix}")
+                shutil.copyfile(path, copy_path)
+                extra_copies.append(copy_path)
+            if extra_copies:
+                record["extra_sheets"] = extra_copies
         if response_schema is not None:
             record["response_schema"] = response_schema
         if about:
@@ -277,6 +281,13 @@ def visual_call(image_path: str, prompt: str, task_name: str,
         _wait_ended()
     _meter_perception(task_name, False, started)
     raise PerceptionPromptNeeded(request_id, base)
+
+
+def text_call(prompt: str, task_name: str, context: dict | None = None,
+               response_schema=None, about: dict | None = None) -> str:
+    """One text question for the answering agent."""
+    return visual_call(None, prompt, task_name, lambda: "", context=context,
+                       response_schema=response_schema, about=about)
 
 
 def _meter_perception(task_name: str, answered: bool, started: float) -> None:

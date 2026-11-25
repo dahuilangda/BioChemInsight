@@ -1352,6 +1352,8 @@ def verify_assay_match_assignments(
     metadata=None,
     timeout_seconds=None,
 ):
+    if not perception_provider.resampling_enabled():
+        return assay_payload
     requested_assays = [str(item).strip() for item in (assay_context_names or []) if str(item).strip()]
     if str(assay_name or '').strip() and str(assay_name).strip() not in requested_assays:
         requested_assays = [str(assay_name).strip(), *requested_assays]
@@ -1456,6 +1458,8 @@ def verify_compound_id_assignments(
     metadata=None,
     timeout_seconds=None,
 ):
+    if not perception_provider.resampling_enabled():
+        return assay_payload
     allowlist = [str(item).strip() for item in (compound_id_list or []) if str(item).strip()]
     allowed = set(allowlist)
     if not isinstance(assay_payload, dict) or not assay_payload:
@@ -1908,6 +1912,8 @@ def verify_assay_value_assignments(
     metadata=None,
     timeout_seconds=None,
 ):
+    if not perception_provider.resampling_enabled():
+        return assay_payload
     requested_assays = [str(item).strip() for item in (assay_context_names or []) if str(item).strip()]
     if str(assay_name or '').strip() and str(assay_name).strip() not in requested_assays:
         requested_assays = [str(assay_name).strip(), *requested_assays]
@@ -2298,8 +2304,7 @@ def content_to_dict(
     """
     Converts Markdown text to a dictionary using the configured OpenAI-compatible model.
     """
-    if not LLM_TEXT_MODEL_KEY or not LLM_TEXT_MODEL_URL or not LLM_TEXT_MODEL_NAME:
-        raise ValueError("OpenAI-compatible text model is not configured.")
+    _require_text_model()
 
     logger.info("Converting content to dict using OpenAI-compatible model.")
     prompt_compound_id_list = compound_id_list
@@ -2498,8 +2503,7 @@ def content_to_multi_assay_dict(
     """
     Converts Markdown/OCR content into a nested dictionary for multiple requested assay names.
     """
-    if not LLM_TEXT_MODEL_KEY or not LLM_TEXT_MODEL_URL or not LLM_TEXT_MODEL_NAME:
-        raise ValueError("OpenAI-compatible text model is not configured.")
+    _require_text_model()
 
     logger.info("Converting content to multi-assay dict using OpenAI-compatible model.")
     prompt_compound_id_list = compound_id_list
@@ -2905,8 +2909,11 @@ def run_text_json_task(
     request_factory=None,
     repair_contract=False,
 ):
-    if not LLM_TEXT_MODEL_KEY or not LLM_TEXT_MODEL_URL or not LLM_TEXT_MODEL_NAME:
-        raise ValueError("OpenAI-compatible text model is not configured.")
+    if perception_provider.provider() == 'agent':
+        return _agent_text_json_task(
+            task_name=task_name, prompt=prompt, parser=parser,
+            response_schema=response_schema, request_factory=request_factory, about=metadata)
+    _require_text_model()
 
     retry_delays = get_retry_delays(TEXT_MODEL_RUNTIME, task_name, channel="text")
     json_system_prompt = get_system_prompt(
@@ -3085,6 +3092,15 @@ def run_text_json_task(
         _text_task_deadline.reset(deadline_token)
 
 
+def _require_text_model():
+    """The text model must be configured unless the answering agent takes
+    every text question."""
+    if perception_provider.provider() == 'agent':
+        return
+    if not LLM_TEXT_MODEL_KEY or not LLM_TEXT_MODEL_URL or not LLM_TEXT_MODEL_NAME:
+        raise ValueError("OpenAI-compatible text model is not configured.")
+
+
 def ask_agent(ask, reject, parse):
     """Get the answering agent's reply through the output contract. A reply
     that breaks the contract is rejected and asked again in place, up to
@@ -3099,6 +3115,19 @@ def ask_agent(ask, reject, parse):
             return reject(answer)
         except PerceptionPromptNeeded:
             continue
+
+
+def _agent_text_json_task(*, task_name, prompt, parser, response_schema, request_factory, about):
+    """One text question for the answering agent, in place of the text model."""
+    from utils.perception_provider import reasking_parser, text_call
+    question, schema = (prompt, response_schema) if request_factory is None else request_factory()
+    if not isinstance(question, str) or not question.strip():
+        raise ModelContractError('Model request requires a non-empty prompt')
+    ask = lambda: sanitize_model_response_text(
+        text_call(question, task_name, response_schema=schema, about=about))
+    reject = reasking_parser(parser, prompt=question, image_path=None,
+                             response_schema=schema, task_name=task_name)
+    return ask_agent(ask, reject, parser)
 
 
 def run_vision_json_task(

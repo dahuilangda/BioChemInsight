@@ -243,7 +243,7 @@ def select_recovery_actions(report, max_actions=8, audit_path=None):
     """A semantic planner ranks only host-eligible actions; it cannot fabricate inputs."""
     eligible = plan_recovery(report, max_actions=64)
     if not eligible: return []
-    from utils.llm_utils import LLM_TEXT_MODEL_KEY, LLM_TEXT_MODEL_NAME, LLM_TEXT_MODEL_URL, require_openai
+    from utils import perception_provider
     from utils.model_harness import run_json_task, extract_json_content
     from utils.skill_prompt_loader import render_skill_reference
     projection = {'goal': report['goal'], 'coverage': report['coverage'], 'eligible_actions': eligible,
@@ -265,6 +265,15 @@ def select_recovery_actions(report, max_actions=8, audit_path=None):
                 raise ValueError('Planner chose an ineligible or repeated operation')
             seen.add(key); selected.append({**by_key[key], 'planning_reason': str(item.get('reason') or '')})
         return reserve_result_action(selected, eligible, report, max_actions)
+    if perception_provider.provider() == 'agent':
+        from utils.llm_utils import ask_agent
+        from utils.perception_provider import reasking_parser, text_call
+        about = {'scope': 'document_sar_recovery', 'eligible_actions': len(eligible)}
+        return ask_agent(
+            lambda: text_call(prompt, 'plan_sar_recovery', about=about),
+            reasking_parser(parse, prompt=prompt, image_path=None, task_name='plan_sar_recovery'),
+            parse)
+    from utils.llm_utils import LLM_TEXT_MODEL_KEY, LLM_TEXT_MODEL_NAME, LLM_TEXT_MODEL_URL, require_openai
     client = require_openai()(api_key=LLM_TEXT_MODEL_KEY, base_url=LLM_TEXT_MODEL_URL, timeout=90, max_retries=0)
     def call():
         return client.chat.completions.create(model=LLM_TEXT_MODEL_NAME, messages=[{'role': 'user', 'content': prompt}], temperature=0).choices[0].message.content
