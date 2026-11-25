@@ -396,6 +396,13 @@ def _combine_at_site(scaffold_mol, scaffold_dummy: int, fragment_mol):
     return mol, "", combined_note
 
 
+def _is_default_attachment_number(fragment_label: str, site_labels) -> bool:
+    """Whether a fragment's label is only the number MolNexTR gives a
+    fragment drawn without a printed label: its first dummy. Such an "R1"
+    names nothing on a scaffold that has no R1 site."""
+    return fragment_label == "R1" and "R1" not in site_labels
+
+
 def _combine_labeled_substituents(scaffold_mol, assignments):
     """Assemble all explicitly labeled variables, including repeated sites."""
     if not assignments:
@@ -412,23 +419,27 @@ def _combine_labeled_substituents(scaffold_mol, assignments):
         return "", "", f"unassigned_scaffold_variable_sites:{','.join(extra)}", []
 
     fragment_by_label = {label: fragment for label, fragment in assignments}
+    decoded = {}
     for label, fragment in assignments:
         fragment_dummies = _dummy_atoms(fragment)
         if len(fragment_dummies) != 1:
             return "", "", f"fragment_{label}_must_contain_exactly_one_dummy", []
-        fragment_label = _dummy_variable_label(
+        decoded[label] = _dummy_variable_label(
             fragment.GetAtomWithIdx(fragment_dummies[0])
         )
-        if fragment_label and fragment_label != label:
-            return (
-                "",
-                "",
-                f"fragment_variable_label_mismatch:{label}!={fragment_label}",
-                [],
-            )
+    notes = []
+    for label, fragment_label in decoded.items():
+        if not fragment_label or fragment_label == label:
+            continue
+        if (_is_default_attachment_number(fragment_label, site_map)
+                and sum(bool(item) for item in decoded.values()) == 1):
+            # One fragment drawn among text defaults: it can be paired with
+            # no site but its own.
+            notes.append(f"{label}:fragment_label_waived:{fragment_label}")
+            continue
+        return "", "", f"fragment_variable_label_mismatch:{label}!={fragment_label}", notes
 
     mol = Chem.Mol(scaffold_mol)
-    notes = []
     for label in assignment_labels:
         # Re-scan after every edit because atom indices change when a dummy is removed.
         while True:
@@ -717,7 +728,10 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                         blocked_reasons.append(
                             f"scaffold_variable_label_mismatch:{scaffold_label}!={relationship_label}"
                         )
-                    if fragment_label and fragment_label != relationship_label:
+                    # The scaffold has one site: a fragment's own label
+                    # cannot pair it with any other.
+                    if (fragment_label and fragment_label != relationship_label
+                            and not _is_default_attachment_number(fragment_label, {scaffold_label})):
                         blocked_reasons.append(
                             f"fragment_variable_label_mismatch:{fragment_label}!={relationship_label}"
                         )
