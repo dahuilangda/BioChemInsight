@@ -965,22 +965,27 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
 
     from utils.measurement_evidence import review_structure_regions
 
-    def stages():
+    def evidence():
         # Page roles describe context, not authoritative local ID/value
         # ownership. Each stage reads what the one before wrote into the rows.
         _apply_page_scheme_reviews(id_jobs, audit_path=audit_path)
         review_structure_regions(id_jobs, audit_path=audit_path)
-        return _resolve_remaining_ids(id_jobs, batch_size, audit_path)
 
     if perception_provider.resampling_enabled():
-        return stages()
-    # One ask per stage for the whole batch of structures: the first pass
-    # only writes the stage's requests, the second applies the answers.
+        evidence()
+        return _resolve_remaining_ids(id_jobs, batch_size, audit_path)
+    # Roles and label evidence are settled first, one ask per stage for the
+    # whole batch of structures: a structure they name needs no question of
+    # its own. What they leave unnamed is asked afterwards.
+    count = 0
     with perception_provider.collect_requests() as batch:
-        for _ in range(_ID_STAGES * 2 + 1):
-            count = stages()
+        for _ in range(_ID_STAGES * 3):
+            evidence()
+            if batch.flush():
+                continue
+            count = _resolve_remaining_ids(id_jobs, batch_size, audit_path)
             if not batch.flush():
-                return count
+                break
     return count
 
 
