@@ -109,15 +109,16 @@ HTTP_PROXY = getattr(constants, 'HTTP_PROXY', '')
 HTTPS_PROXY = getattr(constants, 'HTTPS_PROXY', '')
 _visual_model_semaphore = threading.BoundedSemaphore(VISION_MODEL_CONCURRENCY)
 
-if LLM_TEXT_MODEL_NAME and LLM_TEXT_MODEL_URL and LLM_TEXT_MODEL_KEY:
-    pass
+# Model endpoints matter only when the configured models answer. Under the
+# agent provider the coding agent answers every request and none is needed.
+if perception_provider.provider() == 'agent':
+    logger.info("Perception requests are answered by the coding agent.")
+elif not (LLM_TEXT_MODEL_NAME and LLM_TEXT_MODEL_URL and LLM_TEXT_MODEL_KEY):
+    raise ValueError("No text model configured. Please set LLM_OPENAI_COMPATIBLE_MODEL_NAME, LLM_OPENAI_COMPATIBLE_MODEL_URL, and LLM_OPENAI_COMPATIBLE_MODEL_KEY in constants.py.")
+elif not (VISUAL_MODEL_KEY and VISUAL_MODEL_URL and VISUAL_MODEL_NAME):
+    raise ValueError("No visual model configured. Please set VISUAL_MODEL_NAME, VISUAL_MODEL_URL, and VISUAL_MODEL_KEY in constants.py.")
 else:
-    raise ValueError("No LLM model configured for get_compound_id_from_description. Please set LLM_OPENAI_COMPATIBLE_MODEL_NAME, LLM_OPENAI_COMPATIBLE_MODEL_URL, and LLM_OPENAI_COMPATIBLE_MODEL_KEY in constants.py.")
-
-if VISUAL_MODEL_KEY and VISUAL_MODEL_URL and VISUAL_MODEL_NAME:
     logger.info("Using OpenAI-compatible visual model: %s", VISUAL_MODEL_NAME)
-else:
-    raise ValueError("No visual model configured for structure_to_id. Please set VISUAL_MODEL_NAME, VISUAL_MODEL_URL, and VISUAL_MODEL_KEY in constants.py.")
 
 def require_openai():
     if OpenAI is None:
