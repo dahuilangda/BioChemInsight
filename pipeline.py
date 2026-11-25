@@ -438,6 +438,34 @@ def _parse_structure_page_detection_response(response_text, page_numbers):
     return sorted(detected_pages), decisions_by_page
 
 
+# Passes over the contact sheets of a stage: the first asks every sheet, the
+# second reads them, and a sheet asked again gets one more.
+_SHEET_ROUNDS = 4
+
+
+def _run_in_rounds(step, items):
+    """Run ``step(item)`` over the items. A model that answers at once takes
+    them one by one. The agent is asked for every item before any answer is
+    waited for; an item that waits is taken up again next round, when the
+    answers it has are cached."""
+    from utils import perception_provider
+
+    items = list(items)
+    if perception_provider.resampling_enabled():
+        for item in items:
+            step(item)
+        return
+    with perception_provider.collect_requests() as batch:
+        for _ in range(_SHEET_ROUNDS):
+            for item in items:
+                try:
+                    step(item)
+                except perception_provider._Deferred:
+                    continue
+            if not batch.flush():
+                break
+
+
 def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
     from utils.perception_provider import visual_call
     return visual_call(image_path, prompt, task_name, gemma_callable)
@@ -454,7 +482,8 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
         STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_detect_') as tmp_dir:
-        for batch_index, batch_pages in enumerate(_chunked(page_numbers, batch_size), start=1):
+        def detect_batch(batch):
+            batch_index, batch_pages = batch
             if check_cancel:
                 check_cancel()
             contact_sheet = os.path.join(tmp_dir, f'structure_pages_batch_{batch_index}.png')
@@ -495,6 +524,8 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
             except OSError:
                 pass
 
+        _run_in_rounds(detect_batch, enumerate(_chunked(page_numbers, batch_size), start=1))
+
     return sorted(detected_pages), decisions_by_page
 
 
@@ -513,7 +544,8 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
         STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS)
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_review_') as tmp_dir:
-        for batch_index, batch_pages in enumerate(_chunked(candidate_pages, batch_size), start=1):
+        def review_batch(batch):
+            batch_index, batch_pages = batch
             if check_cancel:
                 check_cancel()
             contact_sheet = os.path.join(tmp_dir, f'structure_pages_review_{batch_index}.png')
@@ -560,6 +592,8 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 os.remove(contact_sheet)
             except OSError:
                 pass
+
+        _run_in_rounds(review_batch, enumerate(_chunked(candidate_pages, batch_size), start=1))
 
     return sorted(reviewed_pages), decisions_by_page
 
