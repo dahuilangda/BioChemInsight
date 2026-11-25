@@ -182,8 +182,9 @@ def _get_document_auto_detect_cache_dir():
 
 def _vision_cache_settings():
     from utils import llm_utils as model
+    from utils import perception_provider
 
-    return {
+    settings = {
         'model': model.VISUAL_MODEL_NAME,
         'url': model.VISUAL_MODEL_URL,
         'max_tokens': model.VISION_MAX_TOKENS,
@@ -195,6 +196,11 @@ def _vision_cache_settings():
             for task in ('visual_id_extraction', 'visual_json_classification')
         },
     }
+    if perception_provider.provider() == 'agent':
+        # The answering agent's reading is not the model's: neither may be
+        # served from what the other answered.
+        settings['perception'] = 'agent'
+    return settings
 
 
 def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="plan"):
