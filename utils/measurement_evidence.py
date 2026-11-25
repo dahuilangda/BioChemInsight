@@ -151,6 +151,10 @@ def apply_local_evidence(record, evidence):
         record[f'{column}__source_kind'] = observation['source_kind']
 
 
+# Widest evidence crop first: the page strip sees the most, the bare box the least.
+_CROP_RANK = {2: 0, 1: 1, 0: 2}
+
+
 def review_structure_regions(jobs, *, audit_path=None):
     from PIL import Image, ImageDraw
     import tempfile
@@ -179,6 +183,7 @@ def review_structure_regions(jobs, *, audit_path=None):
                 raise ValueError('Empty evidence crop')
             attempts = []
             evidence = None
+            evidence_rank = None
             last_error = None
             with tempfile.TemporaryDirectory(prefix='bci-local-evidence-') as temporary:
                 # The agent reads a page strip first: a label usually sits at
@@ -187,8 +192,11 @@ def review_structure_regions(jobs, *, audit_path=None):
                     padding = 0 if attempt == 0 else max(36, int(max(core[2]-core[0], core[3]-core[1]) * .25))
                     region = (max(0, core[0]-padding), max(0, core[1]-padding), min(image.width, core[2]+padding), min(image.height, core[3]+padding))
                     if attempt == 2:
-                        vertical=max(16,int((core[3]-core[1])*.12))
-                        region=(0,max(0,core[1]-vertical),image.width,min(image.height,core[3]+vertical))
+                        # A page strip: the label often sits at the edge of the
+                        # cell and the name lines run on beneath the drawing.
+                        above=max(16,int((core[3]-core[1])*.12))
+                        below=max(24,int((core[3]-core[1])*.45))
+                        region=(0,max(0,core[1]-above),image.width,min(image.height,core[3]+below))
                     crop = image.crop(region)
                     if attempt:
                         ImageDraw.Draw(crop).rectangle((core[0]-region[0], core[1]-region[1], core[2]-region[0]-1, core[3]-region[1]-1), outline='#e64a3d', width=2)
@@ -207,11 +215,13 @@ def review_structure_regions(jobs, *, audit_path=None):
                             break
                         continue
                     attempts.append(reading)
-                    verified = reading['confidence'] == 'high' and not reading['gap'] and reading['compound_id']
-                    if verified or attempt != 0 or evidence is None:
+                    if reading['confidence'] == 'high' and not reading['gap'] and reading['compound_id']:
                         evidence = reading
-                    if verified:
                         break
+                    # Keep the reading from the widest crop: a narrower one
+                    # must not blank out an identifier or a name it did not show.
+                    if evidence_rank is None or _CROP_RANK[attempt] < evidence_rank:
+                        evidence, evidence_rank = reading, _CROP_RANK[attempt]
             if evidence is None:
                 raise last_error
             if last_error is not None:
