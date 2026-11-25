@@ -2408,8 +2408,9 @@ _MARKUSH_PLAN_MAX_TEXT_ASSIGNMENTS = 20
 _MARKUSH_ENUMERATION_COMPLETION_MAX = 24
 
 
-def _slim_markush_candidate(candidate):
-    """Keep only planner-relevant fields; drop molblocks/image payloads."""
+def _slim_markush_candidate(candidate, whole=False):
+    """Keep only planner-relevant fields; drop molblocks/image payloads.
+    ``whole`` keeps a long SMILES, reason or variable list intact."""
     if not isinstance(candidate, dict):
         return None
     ref = candidate.get('ref')
@@ -2422,17 +2423,17 @@ def _slim_markush_candidate(candidate):
     }
     smiles = str(candidate.get('smiles') or candidate.get('SMILES') or '')
     if smiles:
-        slim['smiles'] = smiles[:_MARKUSH_PLAN_SMI_CHARS]
+        slim['smiles'] = smiles if whole else smiles[:_MARKUSH_PLAN_SMI_CHARS]
     variables = _extract_markush_variable_positions(candidate)
     if variables:
-        slim['variable_positions'] = variables[:12]
+        slim['variable_positions'] = variables if whole else variables[:12]
     # the prompt diet dropped filter_reason entirely and the F
     # window's planner collapsed 12 relationships -> 1 — the reason string
     # is how the planner tells formula-variant scaffolds from substituent
     # rows. Restored at the diet's own short cap (token cost ~40 chars/row).
     reason = str(candidate.get('filter_reason') or '')
     if reason:
-        slim['filter_reason'] = reason[:_MARKUSH_PLAN_REASON_CHARS]
+        slim['filter_reason'] = reason if whole else reason[:_MARKUSH_PLAN_REASON_CHARS]
     compound_id = candidate.get('compound_id') or candidate.get('COMPOUND_ID')
     if compound_id:
         slim['compound_id'] = str(compound_id)
@@ -2444,8 +2445,12 @@ def compact_markush_planning_inputs(page_contexts, candidates,
     """Select candidate pages (+/-1 halo) and slim payloads for the planner.
 
     Returns (compact_contexts, compact_candidates); halo is ranked by
-    candidate count when it exceeds max_pages.
+    candidate count when it exceeds max_pages. The bounds keep a model's
+    prompt small; the agent is given the scope whole.
     """
+    from utils import perception_provider
+
+    whole = not perception_provider.resampling_enabled()
     contexts = [c for c in (page_contexts or []) if isinstance(c, dict)]
     cands = [c for c in (candidates or []) if isinstance(c, dict) and c.get('ref')]
 
@@ -2471,12 +2476,16 @@ def compact_markush_planning_inputs(page_contexts, candidates,
         page = _safe_int(context.get('page'))
         if page is None or page not in halo:
             continue
+        assignments = context.get('text_assignments') or []
+        text = context.get('ocr_or_markdown_context')
+        if not whole:
+            assignments = assignments[:_MARKUSH_PLAN_MAX_TEXT_ASSIGNMENTS]
+            text = _truncate_text(text, _MARKUSH_PLAN_OCR_CHARS)
         compact_contexts.append({
             'page': context.get('page'),
             'candidate_refs': (context.get('candidate_refs') or [])[:20],
-            'text_assignments': (context.get('text_assignments') or [])[:_MARKUSH_PLAN_MAX_TEXT_ASSIGNMENTS],
-            'ocr_or_markdown_context': _truncate_text(
-                context.get('ocr_or_markdown_context'), _MARKUSH_PLAN_OCR_CHARS),
+            'text_assignments': assignments,
+            'ocr_or_markdown_context': text,
         })
 
     compact_candidates = []
@@ -2484,7 +2493,7 @@ def compact_markush_planning_inputs(page_contexts, candidates,
         page = _safe_int(candidate.get('page'))
         if page is None or page not in halo:
             continue
-        slim = _slim_markush_candidate(candidate)
+        slim = _slim_markush_candidate(candidate, whole)
         if slim is not None:
             compact_candidates.append(slim)
     # dense windows packed hundreds of candidates into one planner
@@ -2494,7 +2503,7 @@ def compact_markush_planning_inputs(page_contexts, candidates,
     # deterministically (3/3 identical in the controlled probe), so cap the
     # total — scaffolds keep their slots, fragments fill the rest in page
     # order.
-    if len(compact_candidates) > _MARKUSH_PLAN_MAX_CANDIDATES:
+    if not whole and len(compact_candidates) > _MARKUSH_PLAN_MAX_CANDIDATES:
         scaffolds = [
             item for item in compact_candidates
             if str(item.get('structure_type') or '').strip() == 'markush'
