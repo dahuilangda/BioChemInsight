@@ -1776,8 +1776,10 @@ _DEFINITION_ROUNDS = 4
 
 def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                                               markush_candidates, audit_path=None,
-                                              enabled=True, max_pages=6):
-    """Read missing Markush definitions from page images."""
+                                              enabled=True, max_pages=None):
+    """Read missing Markush definitions from page images. ``max_pages``
+    bounds how many pages a model reads in a group; the agent reads a
+    group's pages in one round and takes them all."""
     if not enabled or not pdf_file or not page_contexts:
         return page_contexts
     candidates_by_page = {}
@@ -1788,12 +1790,14 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
     from utils import perception_provider
     from utils.llm_utils import build_read_markush_definitions_prompt
 
+    if max_pages is None:
+        max_pages = 6 if perception_provider.resampling_enabled() else len(page_contexts)
     document_key = None
     augmented = 0
     work = []
     processed = 0
     for context in page_contexts:
-        if not isinstance(context, dict) or processed >= max_pages:
+        if not isinstance(context, dict):
             continue
         page = _safe_int(context.get('page'))
         if page is None:
@@ -1810,7 +1814,6 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         missing_variables = [item for item in features['variables'] if item not in existing]
         if not missing_variables:
             continue
-        processed += 1
         definitions_cache_path = None
         if DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
             try:
@@ -1842,6 +1845,11 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                         continue
             except OSError:
                 pass
+        # Only a page that is read counts against the bound: one served
+        # from the cache must not keep a later page from being read.
+        if processed >= max_pages:
+            continue
+        processed += 1
         try:
             import cv2  # noqa: F401  (imwrite below)
             doc = fitz.open(pdf_file)
