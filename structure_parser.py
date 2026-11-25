@@ -82,6 +82,11 @@ DEFAULT_STRUCTURE_PAGE_WORKERS = int(getattr(project_constants, 'STRUCTURE_PAGE_
 DEFAULT_STRUCTURE_ID_BATCH_SIZE = int(getattr(project_constants, 'STRUCTURE_ID_BATCH_SIZE', 0) or 0)
 DEFAULT_STRUCTURE_ID_MAX_INFLIGHT = int(getattr(project_constants, 'STRUCTURE_ID_MAX_INFLIGHT', 0) or 0)
 DEFAULT_STRUCTURE_PAGE_MAX_INFLIGHT = int(getattr(project_constants, 'STRUCTURE_PAGE_MAX_INFLIGHT', 0) or 0)
+# Questions a structure can ask in turn: its type, a border review, the box
+# gate, a label, a ring probe. A page is asked in that many rounds at most.
+_PAGE_ROUNDS = 8
+# Stages of a structure's identification: page roles, label evidence, its ID.
+_ID_STAGES = 3
 STRUCTURE_ID_VERIFIER_ENABLED = bool(getattr(project_constants, 'STRUCTURE_ID_VERIFIER_ENABLED', True))
 STRUCTURE_ID_VERIFIER_CONDITIONAL = bool(getattr(project_constants, 'STRUCTURE_ID_VERIFIER_CONDITIONAL', True))
 STRUCTURE_ID_VERIFIER_SCHEME_SOURCES = set(getattr(
@@ -774,6 +779,8 @@ def resolve_structure_id_candidate(
         raw_result = id_extract_fn(image_file, audit_path=audit_path, metadata={'scope': 'structure_id_initial'})
     except TypeError:
         raw_result = id_extract_fn(image_file)
+    except perception_provider._Deferred:
+        raise
     if isinstance(raw_result, str):
         try:
             strict_payload = parse_visual_structure_id_payload(raw_result)
@@ -804,13 +811,14 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
         return []
     workers = min(batch_size, VISION_MODEL_CONCURRENCY, len(image_jobs))
     results = [None] * len(image_jobs)
+    resolve = perception_provider.propagate(resolve_structure_id_candidate)
     with ThreadPoolExecutor(max_workers=workers) as executor:
         max_inflight = DEFAULT_STRUCTURE_ID_MAX_INFLIGHT if DEFAULT_STRUCTURE_ID_MAX_INFLIGHT > 0 else workers * 2
         future_to_index = {}
         submit_idx = 0
 
         while submit_idx < len(image_jobs) and len(future_to_index) < max_inflight:
-            future = executor.submit(resolve_structure_id_candidate, audit_path=audit_path, **image_jobs[submit_idx])
+            future = executor.submit(resolve, audit_path=audit_path, **image_jobs[submit_idx])
             future_to_index[future] = submit_idx
             submit_idx += 1
 
@@ -824,15 +832,15 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
                 try:
                     cpd_id = future.result(timeout=MODEL_TIMEOUT)
                     results[index] = cpd_id
-                except TimeoutError:
-                    print(f"Timeout processing image job {image_jobs[index]}")
+                except (TimeoutError, perception_provider._Deferred):
+                    # A deferred job is asked again by the stage's next pass.
                     results[index] = None
                 except Exception as e:
                     print(f"Error processing image job {image_jobs[index]}: {e}")
                     results[index] = None
 
                 if submit_idx < len(image_jobs):
-                    next_future = executor.submit(resolve_structure_id_candidate, audit_path=audit_path, **image_jobs[submit_idx])
+                    next_future = executor.submit(resolve, audit_path=audit_path, **image_jobs[submit_idx])
                     future_to_index[next_future] = submit_idx
                     submit_idx += 1
     return results
@@ -940,6 +948,10 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                     row['ANNOTATION_TEXT'] = (
                         f"{existing}; {annotation_text}" if existing else annotation_text)
             print(f"Page {page_num} scheme review: boxes={sorted(boxes)}")
+        except perception_provider._Deferred:
+            # This page waits for an answer the stage will collect; the
+            # next page goes on asking.
+            continue
         except Exception as exc:
             print(f"Warning: page scheme review failed for page {page_num}: {exc}")
 
@@ -951,11 +963,28 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
     if not id_jobs:
         return 0
 
-    # Page roles describe context, not authoritative local ID/value ownership.
-    _apply_page_scheme_reviews(id_jobs, audit_path=audit_path)
     from utils.measurement_evidence import review_structure_regions
-    review_structure_regions(id_jobs, audit_path=audit_path)
 
+    def stages():
+        # Page roles describe context, not authoritative local ID/value
+        # ownership. Each stage reads what the one before wrote into the rows.
+        _apply_page_scheme_reviews(id_jobs, audit_path=audit_path)
+        review_structure_regions(id_jobs, audit_path=audit_path)
+        return _resolve_remaining_ids(id_jobs, batch_size, audit_path)
+
+    if perception_provider.resampling_enabled():
+        return stages()
+    # One ask per stage for the whole batch of structures: the first pass
+    # only writes the stage's requests, the second applies the answers.
+    with perception_provider.collect_requests() as batch:
+        for _ in range(_ID_STAGES * 2 + 1):
+            count = stages()
+            if not batch.flush():
+                return count
+    return count
+
+
+def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
     pending_jobs = []
     for job in id_jobs:
         row = job.get('row') or {}
@@ -1686,7 +1715,7 @@ def process_segment(
             row_data['MOLBLOCK'] = molblock
             row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
-    except (ModelCapacityError, PerceptionPromptNeeded):
+    except (ModelCapacityError, PerceptionPromptNeeded, perception_provider._Deferred):
         raise
     except Exception as e:
         print(f"Error processing segment {idx} on page {i}: {e}")
@@ -1740,10 +1769,6 @@ def process_page(
             masks = detected_structures.masks
             segment_sources = ['detector'] * len(segments)
 
-            page_data_list = []
-            filtered_page_data_list = []
-            image_files = []
-            segment_info = []
             segment_jobs = []
 
             for idx, segment in enumerate(segments):
@@ -1820,60 +1845,89 @@ def process_page(
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
-            for job in segment_jobs:
-                try:
-                    row_data = process_segment(
-                        recognizer,
-                        job['idx'],
-                        i,
-                        segmented_dir,
-                        job['output_name'],
-                        segment_name=job['segment_name'],
-                        id_image_name=job.get('id_image_name'),
-                        candidate_source=job.get('candidate_source') or 'detector',
-                        structure_filter_strictness=structure_filter_strictness,
-                        audit_path=audit_path,
-                        page_image=job.get('page_image'),
-                        segment_bbox=job.get('segment_bbox'),
-                    )
-                except PerceptionPromptNeeded:
-                    # The run stops here and is redone once the answers land;
-                    # this page is not a failure to record, only to leave be.
-                    raise
-                except ModelCapacityError as error:
-                    if not isinstance(timeout_page_log, dict):
+            def _run_one_segment(job):
+                return process_segment(
+                    recognizer,
+                    job['idx'],
+                    i,
+                    segmented_dir,
+                    job['output_name'],
+                    segment_name=job['segment_name'],
+                    id_image_name=job.get('id_image_name'),
+                    candidate_source=job.get('candidate_source') or 'detector',
+                    structure_filter_strictness=structure_filter_strictness,
+                    audit_path=audit_path,
+                    page_image=job.get('page_image'),
+                    segment_bbox=job.get('segment_bbox'),
+                )
+
+            def run_segment_jobs():
+                page_data_list = []
+                filtered_page_data_list = []
+                image_files = []
+                segment_info = []
+                for job in segment_jobs:
+                    try:
+                        row_data = _run_one_segment(job)
+                    except perception_provider._Deferred:
+                        # This structure waits for an answer the page will
+                        # collect; the next structure goes on asking.
+                        continue
+                    except PerceptionPromptNeeded:
+                        # The run stops here and is redone once the answers
+                        # land; this page is not a failure to record.
                         raise
-                    timeout_page_log[page_idx if page_idx is not None else i] = {
-                        'page': i, 'error_type': error.error_type, 'error': str(error), 'segment': job['idx'],
-                    }
-                    break
-                if row_data:
-                    row_data['BOX_COORDS_FILE'] = job['box_coords_path']
-                    row_data['PAGE_IMAGE_FILE'] = scanned_page_file_path
-                    row_data['CANDIDATE_SOURCE'] = job.get('candidate_source') or 'detector'
-                    if row_data.get('FILTERED_OUT'):
-                        if (
-                            row_data.get('STRUCTURE_TYPE') in {'markush', 'fragment'}
-                            and (
-                                row_data.get('SMILES')
-                                or row_data.get('STRUCTURE_TYPE') == 'markush'
-                            )
-                            and not _molnextr_has_fatal_quality_issue_from_dict(row_data)
-                        ):
-                            row_data['FILTERED_OUT'] = False
+                    except ModelCapacityError as error:
+                        if not isinstance(timeout_page_log, dict):
+                            raise
+                        timeout_page_log[page_idx if page_idx is not None else i] = {
+                            'page': i, 'error_type': error.error_type, 'error': str(error), 'segment': job['idx'],
+                        }
+                        break
+                    if row_data:
+                        row_data['BOX_COORDS_FILE'] = job['box_coords_path']
+                        row_data['PAGE_IMAGE_FILE'] = scanned_page_file_path
+                        row_data['CANDIDATE_SOURCE'] = job.get('candidate_source') or 'detector'
+                        if row_data.get('FILTERED_OUT'):
+                            if (
+                                row_data.get('STRUCTURE_TYPE') in {'markush', 'fragment'}
+                                and (
+                                    row_data.get('SMILES')
+                                    or row_data.get('STRUCTURE_TYPE') == 'markush'
+                                )
+                                and not _molnextr_has_fatal_quality_issue_from_dict(row_data)
+                            ):
+                                row_data['FILTERED_OUT'] = False
+                                page_data_list.append(row_data)
+                                id_image_file = job.get('id_image_name') or ''
+                                image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
+                                segment_info.append((len(page_data_list) - 1, i, job['idx']))
+                            else:
+                                filtered_page_data_list.append(row_data)
+                        else:
                             page_data_list.append(row_data)
                             id_image_file = job.get('id_image_name') or ''
                             image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
                             segment_info.append((len(page_data_list) - 1, i, job['idx']))
-                        else:
-                            filtered_page_data_list.append(row_data)
-                    else:
-                        page_data_list.append(row_data)
-                        id_image_file = job.get('id_image_name') or ''
-                        image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
-                        segment_info.append((len(page_data_list) - 1, i, job['idx']))
+                return page_data_list, filtered_page_data_list, image_files, segment_info
 
-            result_container[0] = (page_data_list, filtered_page_data_list, image_files, segment_info)
+            if perception_provider.resampling_enabled():
+                result_container[0] = run_segment_jobs()
+            else:
+                # One ask per round for the whole page: each round writes the
+                # next question of every structure, then waits for all of
+                # them. A structure with three questions costs three rounds
+                # together with the others, not three round trips of its own.
+                with perception_provider.collect_requests() as page_requests:
+                    for _ in range(_PAGE_ROUNDS):
+                        result_container[0] = run_segment_jobs()
+                        if not page_requests.flush():
+                            break
+
+        except PerceptionPromptNeeded as e:
+            # Hand the wait to the thread that owns the page, which re-raises it.
+            exception_container[0] = e
+            result_container[0] = ([], [], [], [])
         except Exception as e:
             print(f"Error processing page {i}: {e}")
             exception_container[0] = e

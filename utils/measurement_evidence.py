@@ -209,6 +209,8 @@ def review_structure_regions(jobs, *, audit_path=None):
                             metadata={'page': job.get('page_num'), 'box_file': str(box_path),
                                       'scope': 'local_ownership', 'attempt': attempt, 'context_padding': padding},
                         )
+                    except perception_provider._Deferred:
+                        raise
                     except Exception as exc:
                         last_error = exc
                         if isinstance(exc, (ModelCapacityError, ModelCircuitOpen)):
@@ -233,6 +235,10 @@ def review_structure_regions(jobs, *, audit_path=None):
             apply_local_evidence(row, evidence)
             row['LOCAL_EVIDENCE_ATTEMPTS'] = json.dumps(attempts, ensure_ascii=False)
             reviewed += 1
+        except perception_provider._Deferred:
+            # This structure waits for an answer the stage will collect; the
+            # next one goes on asking. Nothing was failed.
+            continue
         except Exception as exc:
             row['LOCAL_EVIDENCE_STATUS'] = 'failed'
             row['LOCAL_EVIDENCE_ERROR'] = f'{type(exc).__name__}: {str(exc)[:180]}'
