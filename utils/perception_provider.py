@@ -351,6 +351,10 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
         try:
             return parse(response_text)
         except Exception as exc:
+            from utils.model_harness import ModelEvidenceError
+            if isinstance(exc, ModelEvidenceError):
+                # A well-formed reply that finds no evidence is an answer.
+                raise
             if provider() != 'agent':
                 raise
             request_id = _digest(prompt, image_path, None, extra_image_paths,
