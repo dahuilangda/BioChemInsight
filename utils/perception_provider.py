@@ -291,15 +291,20 @@ def _meter_perception(task_name: str, answered: bool, started: float) -> None:
         pass
 
 
+# How many times the answering agent is asked again in place after its
+# reply broke the output contract.
+REASK_LIMIT = 3
+
+
 def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                     response_schema=None, task_name):
     """Wrap a response parser so a rejected agent answer gets another
     turn. The retry loop would only replay the same cached answer, so
     instead the rejected answer is deleted, the rejection reason is
     recorded on the request for the answering agent, and
-    PerceptionPromptNeeded is raised with the real request id — the run
-    pauses at awaiting_perception until a fresh answer lands. Non-agent
-    providers fail over unchanged: their retry re-queries the model."""
+    PerceptionPromptNeeded is raised with the real request id — the caller
+    asks again and waits in place for the fresh answer. Non-agent providers
+    fail over unchanged: their retry re-queries the model."""
     def wrapped(response_text):
         try:
             return parse(response_text)
