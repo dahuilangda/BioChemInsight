@@ -2115,7 +2115,9 @@ def extract_activity_data_multi(
                 structure_records=structure_records,
             )
             extraction_context_plan = {}
-            if planner_page_contexts:
+            # The agent reads each result table whole, headers included, so
+            # it has no use for a plan of inherited table context.
+            if planner_page_contexts and perception_provider.resampling_enabled():
                 extraction_context_plan = plan_assay_extraction_context(
                     planner_page_contexts,
                     assay_names,
