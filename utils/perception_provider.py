@@ -576,26 +576,64 @@ def pending_requests() -> list[dict]:
     return out
 
 
-def answer_request(request_id: str, answer: str) -> dict:
-    """Validate, persist and count one answer. Single writer for both
-    API surfaces. Returns {"ok": True} or {"error": ...}."""
+def _required_keys(task_name) -> set:
+    """Keys the output contract of a task asks for."""
+    try:
+        from utils.llm_utils import VISION_MODEL_OUTPUT_SCHEMAS
+        schema = VISION_MODEL_OUTPUT_SCHEMAS.get(task_name) or {}
+        return set(schema.get("required_keys") or ())
+    except Exception:
+        return set()
+
+
+def _answer_problem(task_name, submitted) -> str:
+    """What a reply lacks against the task's output contract."""
+    if not isinstance(submitted, dict):
+        return ""
+    missing = _required_keys(task_name) - set(submitted)
+    return f"answer for {task_name} missing required keys {sorted(missing)}" if missing else ""
+
+
+def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dict:
+    """Validate and write one answer. With ``contract`` the reply must be
+    the JSON the task's output contract asks for. Returns {"ok": True,
+    "answered", "request"} or {"error", "status"}."""
     base = request_dir()
     safe = "".join(c for c in request_id if c.isalnum())
     if not safe:
-        return {"error": "invalid request id"}
+        return {"error": "invalid request id", "status": 422}
     request_path = os.path.join(base, "requests", f"{safe}.json")
     if not os.path.isfile(request_path):
-        return {"error": "unknown request"}
+        return {"error": "unknown request", "status": 404}
     if not str(answer or "").strip():
-        return {"error": "answer is empty"}
+        return {"error": "answer is empty", "status": 422}
     with open(request_path, "r", encoding="utf-8") as handle:
         request = json.load(handle)
+    if contract:
+        try:
+            submitted = json.loads(answer)
+        except ValueError:
+            return {"error": "answer must be JSON", "status": 422}
+        problem = _answer_problem(request.get("task_name", ""), submitted)
+        if problem:
+            return {"error": problem, "status": 422}
     answers_dir = os.path.join(base, "answers")
     os.makedirs(answers_dir, exist_ok=True)
     tmp = os.path.join(answers_dir, f".{safe}.tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(answer)
     os.replace(tmp, os.path.join(answers_dir, f"{safe}.json"))
-    remaining = [r for r in pending_requests() if waits_for(r, str(request.get("task_id") or ""))]
-    return {"answered": safe, "task_id": request.get("task_id", ""),
+    return {"ok": True, "answered": safe, "request": request}
+
+
+def answer_request(request_id: str, answer: str) -> dict:
+    """Write one answer and count what the request's task still waits for.
+    Returns {"answered": id, "task_id", "pending"} or {"error": ...}."""
+    outcome = store_answer(request_id, answer)
+    if "error" in outcome:
+        return outcome
+    request = outcome["request"]
+    remaining = [r for r in pending_requests()
+                 if waits_for(r, str(request.get("task_id") or ""))]
+    return {"answered": outcome["answered"], "task_id": request.get("task_id", ""),
             "pending": len(remaining)}
