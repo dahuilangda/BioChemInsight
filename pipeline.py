@@ -3734,8 +3734,8 @@ def _build_confidence_review_composite(source_image_file, rendered_image,
                     coords_data = json.load(_fh)
                 box = coords_data.get('box')
                 if box and len(box) == 4:
-                    # box format: [y1, x1, y2, x2] (row, col order)
-                    y1, x1, y2, x2 = box
+                    # stored as [x1, y1, x2, y2], like every detector box file
+                    x1, y1, x2, y2 = box
                     h, w = source_img.shape[:2]
                     y1 = max(0, min(int(y1), h))
                     y2 = max(0, min(int(y2), h))
