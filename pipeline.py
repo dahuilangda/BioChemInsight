@@ -1908,13 +1908,17 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         for item in work:
             augmented += read(*item)
     else:
+        settled = set()
         with perception_provider.collect_requests() as batch:
             for _ in range(_DEFINITION_ROUNDS):
-                for item in work:
+                for index, item in enumerate(work):
+                    if index in settled:
+                        continue
                     try:
                         augmented += read(*item)
                     except perception_provider._Deferred:
                         continue
+                    settled.add(index)
                 if not batch.flush():
                     break
     if augmented:
