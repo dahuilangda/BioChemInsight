@@ -194,7 +194,7 @@ def review_structure_regions(jobs, *, audit_path=None):
                     if attempt == 2:
                         # A page strip: the label often sits at the edge of the
                         # cell and the name lines run on beneath the drawing.
-                        above=max(16,int((core[3]-core[1])*.12))
+                        above=max(16,int((core[3]-core[1])*.25))
                         below=max(24,int((core[3]-core[1])*.45))
                         region=(0,max(0,core[1]-above),image.width,min(image.height,core[3]+below))
                     crop = image.crop(region)
@@ -215,7 +215,9 @@ def review_structure_regions(jobs, *, audit_path=None):
                             break
                         continue
                     attempts.append(reading)
-                    if reading['confidence'] == 'high' and not reading['gap'] and reading['compound_id']:
+                    # A confident reading of the strip settles the label: the
+                    # narrower crops can only show less of the page.
+                    if reading['confidence'] == 'high' and not reading['gap']:
                         evidence = reading
                         break
                     # Keep the reading from the widest crop: a narrower one
