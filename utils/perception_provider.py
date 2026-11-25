@@ -251,6 +251,7 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
         with open(answer_path, "r", encoding="utf-8") as handle:
             return handle.read()
     request_path = os.path.join(requests_dir, f"{request_id}.json")
+    record = None
     if not os.path.isfile(request_path):
         record = {"request_id": request_id, "task_name": task_name,
                   "task_id": current_task_id(),
@@ -272,25 +273,22 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
             record["response_schema"] = response_schema
         if about:
             record["about"] = about
-        # Two threads can reach the same request at once (the same drawing
-        # on two crops, or two pages): the first record stands, the temp
-        # name is each thread's own.
-        tmp = f"{request_path}.{threading.get_ident()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
-        if not os.path.exists(request_path):
-            os.replace(tmp, request_path)
-            _records_changed()
-        else:
-            os.unlink(tmp)
-    else:
-        _note_waiter(request_path)
     if _WAIT_ABORTED.is_set():
+        # The run stops here, and is redone once every answer lands: the
+        # request has to be on record for the agent to answer it.
+        if record is not None:
+            _write_record(request_path, record)
         raise PerceptionPromptNeeded(request_id, base)
     if _collecting():
-        # The enclosing stage gathers its requests before waiting for any.
-        _COLLECTORS[threading.get_ident()]._note(request_id, base, task_name)
+        # The enclosing stage writes the request with those of its round,
+        # images of a kind together on one sheet, before waiting for any.
+        _COLLECTORS[threading.get_ident()]._note(request_id, base, task_name, record)
         raise _Deferred(request_id)
+    if record is None:
+        # Left by another run: this task waits for it too.
+        _note_waiter(request_path)
+    else:
+        _write_record(request_path, record)
     return wait_for_answer(request_id, base, task_name)
 
 
@@ -313,7 +311,7 @@ def wait_for_answers(requests) -> None:
     waiting = {}
     started = time.monotonic()
     for request_id, base, task_name in requests:
-        if os.path.isfile(os.path.join(base, "answers", f"{request_id}.json")):
+        if _answered(base, request_id):
             _meter_served(request_id, task_name, started)
         else:
             waiting[request_id] = (base, task_name)
@@ -328,7 +326,7 @@ def wait_for_answers(requests) -> None:
         while True:
             for request_id in list(waiting):
                 base, task_name = waiting[request_id]
-                if os.path.isfile(os.path.join(base, "answers", f"{request_id}.json")):
+                if _answered(base, request_id):
                     _meter_served(request_id, task_name, started)
                     del waiting[request_id]
             if not waiting or not (time.monotonic() < deadline
@@ -373,11 +371,12 @@ def propagate(fn):
 class collect_requests:
     """Gather the requests of a stage instead of waiting for each one.
 
-    Inside the block a call that needs an answer writes its request and
-    raises ``_Deferred``; the loop over candidates lets that exception skip
-    the candidate and goes on with the next, so one pass writes every
-    request of the stage. ``flush`` then waits for all of them together,
-    and the loop runs again with every answer in place.
+    Inside the block a call that needs an answer raises ``_Deferred``;
+    the loop over candidates lets that exception skip the candidate and
+    goes on with the next, so one pass gathers every request of the
+    stage. ``flush`` writes them all, images of a kind together on one
+    sheet, waits for them together, and the loop runs again with every
+    answer in place.
 
         with collect_requests() as batch:
             for _ in range(ROUNDS):
@@ -391,8 +390,8 @@ class collect_requests:
     def __init__(self):
         self._requests: list = []
 
-    def _note(self, request_id: str, base: str, task_name: str) -> None:
-        self._requests.append((request_id, base, task_name))
+    def _note(self, request_id: str, base: str, task_name: str, record) -> None:
+        self._requests.append((request_id, base, task_name, record))
 
     def __enter__(self):
         _COLLECTORS[threading.get_ident()] = self
@@ -403,11 +402,270 @@ class collect_requests:
         return False
 
     def flush(self) -> bool:
-        """Wait for the requests written so far. False when there were none,
-        which is the stage's sign that every answer is already in place."""
+        """Write and wait for the requests noted so far. False when there
+        were none, which is the stage's sign that every answer is already
+        in place."""
         requests, self._requests = self._requests, []
-        wait_for_answers(requests)
+        _ask(requests)
+        wait_for_answers([request[:3] for request in requests])
         return bool(requests)
+
+
+# Question types whose images are answered several to a sheet. The value
+# says what is cut out of a request's image before it is placed there.
+_MERGE_TYPES = {
+    'classify_structure_candidate': None,
+    'local_structure_evidence': None,
+    'review_structure_box_completeness': 'red_box',
+}
+
+# A sheet stays under these, or the answering agent's reader scales it
+# down and its small prints go first.
+_SHEET_WIDTH = 1400
+_SHEET_HEIGHT = 1500
+_SHEET_BAND = 44
+_SHEET_GAP = 24
+
+
+def _ask(requests) -> None:
+    """Write a round's requests: images of a kind that share a sheet go on
+    one, the others are asked one by one."""
+    records = {}
+    for request_id, base, task_name, record in requests:
+        if request_id in records:
+            continue
+        write = record is not None
+        if record is None:
+            # Left by another run: this task waits for it too.
+            record = _stored_record(base, request_id)
+            if record is None:
+                continue
+            write = _joins_waiters(record)
+        records[request_id] = [base, task_name, record, write]
+    kinds = {}
+    for request_id, (base, task_name, _, _) in records.items():
+        if task_name in _MERGE_TYPES and not _answered(base, request_id):
+            kinds.setdefault((base, task_name), []).append(request_id)
+    sheets, written = {}, []
+    for (base, task_name), member_ids in kinds.items():
+        try:
+            for record in _sheet_records(base, task_name, member_ids, records):
+                written.append((base, record))
+                for member in record["members"]:
+                    sheets[member["request_id"]] = record["request_id"]
+        except (OSError, ValueError):
+            # An image that cannot be read leaves its request as it is.
+            pass
+    # The sheets go first: an image is listed on its own only while no
+    # sheet holds it.
+    for base, record in written:
+        _write_record(_request_path(base, record["request_id"]), record)
+    for request_id, (base, _, record, write) in records.items():
+        earlier = record.get("merged_into")
+        if request_id in sheets:
+            record["merged_into"], write = sheets[request_id], True
+        if write:
+            _write_record(_request_path(base, request_id), record)
+        if earlier and earlier != sheets.get(request_id):
+            _drop_sheet(base, earlier)
+
+
+def _request_path(base: str, request_id: str) -> str:
+    return os.path.join(base, "requests", f"{request_id}.json")
+
+
+def _answered(base: str, request_id: str) -> bool:
+    return os.path.isfile(os.path.join(base, "answers", f"{request_id}.json"))
+
+
+def _stored_record(base: str, request_id: str):
+    try:
+        with open(_request_path(base, request_id), "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def _drop_sheet(base: str, merged_id: str) -> None:
+    """Remove a sheet of an earlier round that was never answered. Each of
+    its images is answered by now, on a sheet again, or asked on its own."""
+    if _answered(base, merged_id):
+        return
+    for stale in (f"{merged_id}.json", f"{merged_id}.png"):
+        try:
+            os.unlink(os.path.join(base, "requests", stale))
+        except OSError:
+            pass
+
+
+def _sheet_records(base, task_name, member_ids, records):
+    """One record per sheet in place of the given requests, their images
+    laid out on it side by side."""
+    from PIL import Image
+
+    members = []
+    for request_id in member_ids:
+        record = records[request_id][2]
+        if record.get("extra_sheets") or record.get("response_schema") or not record.get("sheet"):
+            continue
+        image = Image.open(record["sheet"]).convert("RGB")
+        if _MERGE_TYPES[task_name] == 'red_box':
+            image = _red_box_crop(image)
+            if image is None:
+                continue
+        members.append({"request_id": request_id, "image": image,
+                        "prompt": record.get("prompt", ""),
+                        "rejected": record.get("rejected_answers") or []})
+    out = []
+    for places in _place_on_sheets([(member["image"].width, member["image"].height)
+                                    for member in members]):
+        if len(places) == 1 and _MERGE_TYPES[task_name] != 'red_box':
+            # Alone on its sheet, an image is asked as it was.
+            continue
+        numbered = [(number, members[index], x, y)
+                    for number, (index, x, y) in enumerate(places, 1)]
+        merged_id = _merged_id(task_name, numbered)
+        sheet = os.path.join(base, "requests", f"{merged_id}.png")
+        _render_sheet(numbered, sheet)
+        out.append({
+            "request_id": merged_id, "task_name": task_name,
+            "task_id": current_task_id(), "prompt": _merged_prompt(numbered),
+            "sheet": sheet,
+            "members": [{"number": number, "request_id": member["request_id"],
+                         **({"rejected_answers": member["rejected"]} if member["rejected"] else {})}
+                        for number, member, _, _ in numbered],
+        })
+    return out
+
+
+def _merged_id(task_name, numbered) -> str:
+    """Identity of a sheet: its images, and how many replies of the agent's
+    were rejected for each, so that an image asked again gets a new sheet."""
+    members = [[member["request_id"], len(member["rejected"])] for _, member, _, _ in numbered]
+    return hashlib.sha256(json.dumps([task_name, members]).encode()).hexdigest()[:24]
+
+
+def _merged_prompt(numbered) -> str:
+    """One question for the sheet. What the images' questions share is
+    asked once; what one adds is listed under its number."""
+    prompts = [member["prompt"] for _, member, _, _ in numbered]
+    common = set(prompts[0].splitlines())
+    for prompt in prompts[1:]:
+        common &= set(prompt.splitlines())
+    text = [
+        f"This sheet holds {len(numbered)} images. Each is headed by a black band "
+        "with its number in white; the bands are not part of the document.",
+        "",
+        "Read every image on its own and answer them together in one JSON object "
+        "keyed by the number. Each value is the answer to the question below, "
+        "asked of that image alone:",
+        "{",
+        ",\n".join(f'  "{number}": {{ ... }}' for number, _, _, _ in numbered),
+        "}",
+        "",
+        "The question, asked of each image separately:",
+        *(line for line in prompts[0].splitlines() if line in common),
+    ]
+    for number, member, _, _ in numbered:
+        own = [line for line in member["prompt"].splitlines() if line not in common]
+        if own:
+            text += ["", f"Image {number} adds these lines to the question:", *own]
+    for number, member, _, _ in numbered:
+        for rejected in member["rejected"][-2:]:
+            text += ["", f'Image {number}: an earlier answer was rejected as '
+                     f'"{rejected.get("error", "")}". Answer it again.']
+    return "\n".join(text)
+
+
+def _red_box_crop(image):
+    """The part of a page around its red rectangle, with a margin for what
+    is drawn next to the box. None when the page holds no such rectangle."""
+    import numpy as np
+    pixels = np.asarray(image.convert("RGB"))
+    red = (pixels[..., 0] > 190) & (pixels[..., 1] < 90) & (pixels[..., 2] < 90)
+    rows, columns = np.nonzero(red)
+    if rows.size == 0:
+        return None
+    left, right = int(columns.min()), int(columns.max())
+    top, bottom = int(rows.min()), int(rows.max())
+    if right - left < 12 or bottom - top < 12:
+        return None
+    # A rectangle lines its bounding box: most of each edge is red.
+    edges = (red[top, left:right + 1], red[bottom, left:right + 1],
+             red[top:bottom + 1, left], red[top:bottom + 1, right])
+    if min(edge.mean() for edge in edges) < 0.5:
+        return None
+    margin = int(min(200, max(80, 0.6 * max(right - left, bottom - top))))
+    return image.crop((max(0, left - margin), max(0, top - margin),
+                       min(image.width, right + margin), min(image.height, bottom + margin)))
+
+
+def _place_on_sheets(sizes):
+    """Rows of images on sheets that stay within the sheet's size, the
+    tallest first so that a row holds images of one height. Returns each
+    sheet's images as (index, x, y), y being the top of the image's band."""
+    rows = []
+    for index in sorted(range(len(sizes)), key=lambda i: sizes[i][1], reverse=True):
+        width = sizes[index][0]
+        row = rows[-1] if rows else None
+        if row and row["right"] + _SHEET_GAP + width <= _SHEET_WIDTH:
+            x = row["right"] + _SHEET_GAP
+        else:
+            rows.append(row := {"places": [], "right": 0, "height": 0})
+            x = 0
+        row["places"].append((index, x))
+        row["right"] = x + width
+        row["height"] = max(row["height"], sizes[index][1])
+    sheets, placed, bottom = [], [], 0
+    for row in rows:
+        height, gap = _SHEET_BAND + row["height"], _SHEET_GAP if placed else 0
+        if placed and bottom + gap + height > _SHEET_HEIGHT:
+            sheets.append(placed)
+            placed, bottom, gap = [], 0, 0
+        placed.extend((index, x, bottom + gap) for index, x in row["places"])
+        bottom += gap + height
+    if placed:
+        sheets.append(placed)
+    return sheets
+
+
+_FONT = None
+
+
+def _font():
+    global _FONT
+    if _FONT is None:
+        from PIL import ImageFont
+        try:
+            _FONT = ImageFont.truetype(
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
+        except Exception:
+            _FONT = ImageFont.load_default()
+    return _FONT
+
+
+def _render_sheet(numbered, out_path) -> None:
+    from PIL import Image, ImageDraw
+    width = max(x + member["image"].width for _, member, x, _ in numbered)
+    height = max(y + _SHEET_BAND + member["image"].height for _, member, _, y in numbered)
+    sheet = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(sheet)
+    for number, member, x, y in numbered:
+        image = member["image"]
+        draw.rectangle([x, y, x + max(image.width, 96), y + _SHEET_BAND], fill=(17, 17, 17))
+        draw.text((x + 10, y + 7), f"#{number}", fill="white", font=_font())
+        sheet.paste(image, (x, y + _SHEET_BAND))
+    tmp = f"{out_path}.{threading.get_ident()}.tmp"
+    sheet.save(tmp, format="PNG")
+    os.replace(tmp, out_path)
+
+
+def _write_record(path, record) -> None:
+    tmp = f"{path}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
+    os.replace(tmp, path)
+    _records_changed()
 
 
 def text_call(prompt: str, task_name: str, context: dict | None = None,
@@ -428,22 +686,23 @@ def _note_waiter(request_path: str) -> None:
     """Put the waiting task on a request another task wrote first. Identity
     ignores the task, so a request left unanswered by a cancelled run is the
     one the next run waits on; it must be shown to the next run's agent."""
-    task_id = current_task_id()
-    if not task_id:
-        return
     try:
         with open(request_path, "r", encoding="utf-8") as handle:
             record = json.load(handle)
-        if waits_for(record, task_id):
-            return
-        record["waiting_task_ids"] = [*(record.get("waiting_task_ids") or []), task_id]
-        tmp = request_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
-        os.replace(tmp, request_path)
-        _records_changed()
+        if _joins_waiters(record):
+            _write_record(request_path, record)
     except (OSError, ValueError):
         pass
+
+
+def _joins_waiters(record: dict) -> bool:
+    """Add the current task to a request's waiters. False when it already
+    waits on the request or when there is no current task."""
+    task_id = current_task_id()
+    if not task_id or waits_for(record, task_id):
+        return False
+    record["waiting_task_ids"] = [*(record.get("waiting_task_ids") or []), task_id]
+    return True
 
 
 def _meter_perception(task_name: str, answered: bool, started: float) -> None:
@@ -560,16 +819,32 @@ def pending_requests() -> list[dict]:
     answered = {name.rsplit(".", 1)[0]
                 for name in os.listdir(answers_dir)
                 if name.endswith(".json")}
-    out = []
+    records = []
     for name in sorted(os.listdir(requests_dir)):
         if not name.endswith(".json") or name.rsplit(".", 1)[0] in answered:
             continue
         try:
             with open(os.path.join(requests_dir, name), "r",
                       encoding="utf-8") as handle:
-                out.append(json.load(handle))
+                records.append((name, json.load(handle)))
         except (OSError, ValueError):
             continue
+    on_sheets = {record["request_id"] for _, record in records if record.get("members")}
+    out = []
+    for name, record in records:
+        if record.get("members") and all(
+                member["request_id"] in answered for member in record["members"]):
+            # Answered image by image before the sheet could be: the sheet
+            # has nothing left to ask.
+            for stale in (name, name[:-5] + ".png"):
+                try:
+                    os.unlink(os.path.join(requests_dir, stale))
+                except OSError:
+                    pass
+            continue
+        if record.get("merged_into") in on_sheets:
+            continue
+        out.append(record)
     with _PENDING_CACHE_LOCK:
         _PENDING_CACHE["stamp"] = stamp
         _PENDING_CACHE["value"] = out
@@ -586,18 +861,46 @@ def _required_keys(task_name) -> set:
         return set()
 
 
-def _answer_problem(task_name, submitted) -> str:
+def _answer_problem(task_name, submitted, *, an_object=False) -> str:
     """What a reply lacks against the task's output contract."""
     if not isinstance(submitted, dict):
-        return ""
+        return f"answer for {task_name} must be a JSON object" if an_object else ""
     missing = _required_keys(task_name) - set(submitted)
     return f"answer for {task_name} missing required keys {sorted(missing)}" if missing else ""
 
 
+def _split_answer(record, answer, contract):
+    """The answers a sheet's reply holds for its images, as (id, text), and
+    what is wrong with the reply if it cannot be split."""
+    try:
+        submitted = json.loads(answer)
+    except ValueError:
+        submitted = None
+    members = record["members"]
+    if not isinstance(submitted, dict):
+        return [], "answer must be a JSON object keyed by the image number"
+    missing = [member["number"] for member in members
+               if str(member["number"]) not in submitted]
+    if missing:
+        return [], f"answer is missing the images {missing}"
+    task_name = record.get("task_name", "")
+    for member in members:
+        if contract:
+            problem = _answer_problem(task_name, submitted[str(member["number"])],
+                                       an_object=True)
+            if problem:
+                return [], f"image {member['number']}: {problem}"
+    return [(member["request_id"], json.dumps(submitted[str(member["number"])],
+                                             ensure_ascii=False, default=str))
+            for member in members], ""
+
+
 def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dict:
-    """Validate and write one answer. With ``contract`` the reply must be
-    the JSON the task's output contract asks for. Returns {"ok": True,
-    "answered", "request"} or {"error", "status"}."""
+    """Validate and write one answer. A sheet's answer names each of its
+    images and is written as one answer per image. With ``contract`` the
+    reply must be the JSON object the task's output contract asks for, of
+    each image for a sheet. Returns {"ok": True, "answered", "request"} or
+    {"error", "status"}."""
     base = request_dir()
     safe = "".join(c for c in request_id if c.isalnum())
     if not safe:
@@ -609,7 +912,13 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dic
         return {"error": "answer is empty", "status": 422}
     with open(request_path, "r", encoding="utf-8") as handle:
         request = json.load(handle)
-    if contract:
+    writes = [(safe, answer)]
+    if request.get("members"):
+        split, problem = _split_answer(request, answer, contract)
+        if problem:
+            return {"error": problem, "status": 422}
+        writes += split
+    elif contract:
         try:
             submitted = json.loads(answer)
         except ValueError:
@@ -619,10 +928,11 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dic
             return {"error": problem, "status": 422}
     answers_dir = os.path.join(base, "answers")
     os.makedirs(answers_dir, exist_ok=True)
-    tmp = os.path.join(answers_dir, f".{safe}.tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(answer)
-    os.replace(tmp, os.path.join(answers_dir, f"{safe}.json"))
+    for name, text in writes:
+        tmp = os.path.join(answers_dir, f".{name}.tmp")
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, os.path.join(answers_dir, f"{name}.json"))
     return {"ok": True, "answered": safe, "request": request}
 
 
