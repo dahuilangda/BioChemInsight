@@ -81,9 +81,9 @@ browse, edit and download the merged results in the frontend.
 
 ### Agent perception (biocheminsight-harness)
 
-Hand the seeing to your coding plan: no vision-model key, your own tokens do
-the perception — cheaper and stronger on dense patent pages — while progress
-and results still show in the same frontend.
+Hand every model call to your coding plan: no model to deploy or key in, your
+own tokens do the reading and the reasoning — cheaper and stronger on dense
+patent pages — while progress and results still show in the same frontend.
 
 ```bash
 git clone https://github.com/dahuilangda/biocheminsight-harness
@@ -93,8 +93,8 @@ cd biocheminsight-harness && pip install -e ".[dev]"
 Register the harness MCP server in your coding agent, then follow
 [WORKFLOW.md](https://github.com/dahuilangda/biocheminsight-harness/blob/main/WORKFLOW.md):
 start the pipeline, answer perception requests in bounded batches (the task
-pauses at `awaiting_perception` and resumes on its own), watch progress in the
-frontend.
+waits at `awaiting_perception` while you answer and goes on by itself), watch
+progress in the frontend.
 
 ### CLI
 
