@@ -1732,6 +1732,11 @@ def _aggregate_compound_relationships(plan, enabled=True):
     return plan
 
 
+# Passes over a group's pages: the first asks every page's definitions, the
+# second reads them, and a page asked again gets one more.
+_DEFINITION_ROUNDS = 4
+
+
 def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                                               markush_candidates, audit_path=None,
                                               enabled=True, max_pages=6):
@@ -1743,10 +1748,12 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         page = _safe_int(candidate.get('page')) if isinstance(candidate, dict) else None
         if page is not None:
             candidates_by_page.setdefault(page, []).append(candidate)
+    from utils import perception_provider
     from utils.llm_utils import build_read_markush_definitions_prompt
 
     document_key = None
     augmented = 0
+    work = []
     processed = 0
     for context in page_contexts:
         if not isinstance(context, dict) or processed >= max_pages:
@@ -1794,8 +1801,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                     if len(assignments) == len(cached['assignments']):
                         if assignments:
                             augmented += _augment_merge_definitions(
-                                context, list(context.get('text_assignments') or []), assignments,
-                            )
+                                context, list(context.get('text_assignments') or []), assignments)
                         continue
             except OSError:
                 pass
@@ -1813,6 +1819,11 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         except Exception as exc:
             print(f"Warning: page {page} render for R-definition reading failed: {exc}")
             continue
+        work.append((context, page, missing_variables, temp_path, definitions_cache_path))
+
+    def read(context, page, missing_variables, temp_path, definitions_cache_path):
+        """Read one page's definitions into its context; how many were added.
+        A page that waits for its answer keeps its image for the next pass."""
         try:
             from utils.llm_utils import read_markush_definitions_from_page
             assignments = _vote_markush_definitions(
@@ -1828,13 +1839,14 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             )
         except Exception as exc:
             print(f"Warning: R-definition vision read failed for page {page}: {exc}")
-            continue
-        finally:
-            try:
-                os.remove(temp_path)
-            except OSError:
-                pass
-        if definitions_cache_path:
+            assignments = []
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        # A reading that found nothing is not kept. It is also what a failed
+        # one looks like, and the page is read again next run.
+        if definitions_cache_path and assignments:
             try:
                 write_json_file(definitions_cache_path, {'assignments': [
                     [item['variable_position'], item['substituent_text'], item['compound_id']]
@@ -1843,9 +1855,23 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             except OSError:
                 pass
         if not assignments:
-            continue
-        added = _augment_merge_definitions(context, list(context.get('text_assignments') or []), assignments)
-        augmented += added
+            return 0
+        return _augment_merge_definitions(
+            context, list(context.get('text_assignments') or []), assignments)
+
+    if perception_provider.resampling_enabled():
+        for item in work:
+            augmented += read(*item)
+    else:
+        with perception_provider.collect_requests() as batch:
+            for _ in range(_DEFINITION_ROUNDS):
+                for item in work:
+                    try:
+                        augmented += read(*item)
+                    except perception_provider._Deferred:
+                        continue
+                if not batch.flush():
+                    break
     if augmented:
         print(f"Info: image-embedded R-definition reading added {augmented} text assignment(s)")
     return page_contexts
