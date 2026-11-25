@@ -30,6 +30,10 @@ _NMR_SPECTRAL_VALUE_RE = re.compile(
 )
 
 
+# A mass reading ("m/z = 399.2 [M+H]+") has the shape of M and Z assigned.
+_MASS_READING_RE = re.compile(r"(?<![A-Za-z])m\s*/\s*z(?![A-Za-z])", flags=re.IGNORECASE)
+
+
 def is_nmr_spectral_value(value: str) -> bool:
     """True when an assignment value is NMR characterization, not a substituent."""
     return bool(_NMR_SPECTRAL_VALUE_RE.search(str(value or "")))
@@ -95,7 +99,7 @@ def _split_parallel_values(value: str, count: int) -> list[str] | None:
 
 def parse_assignment_line(line: str) -> list[dict]:
     assignments = []
-    for match in ASSIGNMENT_RE.finditer(str(line or "")):
+    for match in ASSIGNMENT_RE.finditer(_MASS_READING_RE.sub("mass", str(line or ""))):
         variables = _split_variables(match.group("variables"))
         value = normalize_substituent_text(match.group("value"))
         if not value:
