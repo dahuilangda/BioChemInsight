@@ -257,6 +257,8 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
         os.replace(tmp, request_path)
+    else:
+        _note_waiter(request_path)
     if _WAIT_ABORTED.is_set():
         raise PerceptionPromptNeeded(request_id, base)
     if _BLOCK_HOOK is not None:
@@ -288,6 +290,35 @@ def text_call(prompt: str, task_name: str, context: dict | None = None,
     """One text question for the answering agent."""
     return visual_call(None, prompt, task_name, lambda: "", context=context,
                        response_schema=response_schema, about=about)
+
+
+def waits_for(record: dict, task_id: str) -> bool:
+    """Whether a request record is one the task is waiting to have answered."""
+    return bool(task_id) and (
+        record.get("task_id") == task_id
+        or task_id in (record.get("waiting_task_ids") or []))
+
+
+def _note_waiter(request_path: str) -> None:
+    """Put the waiting task on a request another task wrote first. Identity
+    ignores the task, so a request left unanswered by a cancelled run is the
+    one the next run waits on; it must be shown to the next run's agent."""
+    task_id = current_task_id()
+    if not task_id:
+        return
+    try:
+        with open(request_path, "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+        if waits_for(record, task_id):
+            return
+        record["waiting_task_ids"] = [*(record.get("waiting_task_ids") or []), task_id]
+        tmp = request_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
+        os.replace(tmp, request_path)
+        _records_changed()
+    except (OSError, ValueError):
+        pass
 
 
 def _meter_perception(task_name: str, answered: bool, started: float) -> None:
@@ -342,6 +373,7 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                     with open(tmp, "w", encoding="utf-8") as handle:
                         json.dump(record, handle, ensure_ascii=False, indent=1)
                     os.replace(tmp, record_path)
+                    _records_changed()
                 except (OSError, ValueError):
                     pass
             raise PerceptionPromptNeeded(request_id, request_dir()) from exc
@@ -350,6 +382,15 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
 
 _PENDING_CACHE: dict = {"stamp": None, "value": []}
 _PENDING_CACHE_LOCK = threading.Lock()
+_RECORD_EDITS = 0
+
+
+def _records_changed() -> None:
+    """Make the next listing re-read the request records: one of them was
+    rewritten in place, which a coarse directory clock would not show."""
+    global _RECORD_EDITS
+    with _PENDING_CACHE_LOCK:
+        _RECORD_EDITS += 1
 
 
 def pending_requests() -> list[dict]:
@@ -361,7 +402,8 @@ def pending_requests() -> list[dict]:
         return []
     try:
         stamp = (os.stat(requests_dir).st_mtime_ns,
-                 os.stat(answers_dir).st_mtime_ns if os.path.isdir(answers_dir) else 0)
+                 os.stat(answers_dir).st_mtime_ns if os.path.isdir(answers_dir) else 0,
+                 _RECORD_EDITS)
     except OSError:
         return []
     with _PENDING_CACHE_LOCK:
@@ -406,6 +448,6 @@ def answer_request(request_id: str, answer: str) -> dict:
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(answer)
     os.replace(tmp, os.path.join(answers_dir, f"{safe}.json"))
-    remaining = [r for r in pending_requests() if r.get("task_id") == request.get("task_id")]
+    remaining = [r for r in pending_requests() if waits_for(r, str(request.get("task_id") or ""))]
     return {"answered": safe, "task_id": request.get("task_id", ""),
             "pending": len(remaining)}

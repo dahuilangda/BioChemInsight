@@ -148,8 +148,8 @@ PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWE
 
 
 def _task_pending_requests(task_id: str) -> list[dict]:
-    from utils.perception_provider import pending_requests
-    return [r for r in pending_requests() if r.get("task_id") == task_id]
+    from utils.perception_provider import pending_requests, waits_for
+    return [r for r in pending_requests() if waits_for(r, task_id)]
 
 
 def _note_reader(task_id: str) -> None:
