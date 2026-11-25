@@ -547,8 +547,15 @@ def _merged_id(task_name, numbered) -> str:
 
 def _merged_prompt(numbered) -> str:
     """One question for the sheet. What the images' questions share is
-    asked once; what one adds is listed under its number."""
+    asked once; what one adds is listed under its number. An image alone
+    on its sheet is asked its own question as it is."""
     prompts = [member["prompt"] for _, member, _, _ in numbered]
+    if len(numbered) == 1:
+        text = [prompts[0]]
+        for rejected in numbered[0][1]["rejected"][-2:]:
+            text += ["", f'An earlier answer was rejected as "{rejected.get("error", "")}". '
+                     "Answer it again."]
+        return "\n".join(text)
     common = set(prompts[0].splitlines())
     for prompt in prompts[1:]:
         common &= set(prompt.splitlines())
@@ -879,6 +886,9 @@ def _split_answer(record, answer, contract):
     members = record["members"]
     if not isinstance(submitted, dict):
         return [], "answer must be a JSON object keyed by the image number"
+    if len(members) == 1 and "1" not in submitted:
+        # An image alone on its sheet is answered as any request is.
+        submitted = {"1": submitted}
     missing = [member["number"] for member in members
                if str(member["number"]) not in submitted]
     if missing:
