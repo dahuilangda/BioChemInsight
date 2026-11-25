@@ -2909,37 +2909,15 @@ def task_perception_answer(task_id: str, request_id: str,
     """Answer one perception request. When the last pending request for
     the task is answered the task returns to pending and re-enqueues —
     the run resumes from its checkpoints with every prior call replayed
-    from answer files."""
-    import os as _os
-    from utils.perception_provider import request_dir, pending_requests
-    answer = str(payload.get("answer") or "")
-    if not answer.strip():
-        return JSONResponse(status_code=422, content={"error": "answer is empty"})
-    safe = "".join(c for c in request_id if c.isalnum())
-    if not safe:
-        return JSONResponse(status_code=422, content={"error": "invalid request id"})
-    request_path = _os.path.join(request_dir(), "requests", f"{safe}.json")
-    if not _os.path.isfile(request_path):
-        return JSONResponse(status_code=404, content={"error": "unknown request"})
-    answers_dir = _os.path.join(request_dir(), "answers")
-    _os.makedirs(answers_dir, exist_ok=True)
-    with open(_os.path.join(request_dir(), "requests", f"{safe}.json"), "r", encoding="utf-8") as handle:
-        request = json.load(handle)
-    expected_task = request.get("task_name")
-    try:
-        submitted = json.loads(answer)
-    except ValueError:
-        return JSONResponse(status_code=422, content={"error": "answer must be JSON"})
-    from utils.llm_utils import VISION_MODEL_OUTPUT_SCHEMAS
-    schema = VISION_MODEL_OUTPUT_SCHEMAS.get(expected_task) or {}
-    expected_keys = set(schema.get("required_keys") or ())
-    if expected_keys and isinstance(submitted, dict) and not expected_keys <= set(submitted.keys()):
-        return JSONResponse(status_code=422, content={
-            "error": f"answer for {expected_task} missing required keys {sorted(expected_keys - set(submitted.keys()))}"})
-    tmp = _os.path.join(answers_dir, f".{safe}.tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(answer)
-    _os.replace(tmp, _os.path.join(answers_dir, f"{safe}.json"))
+    from answer files. A request that holds several images is answered
+    with one object keyed by image number."""
+    from utils.perception_provider import store_answer
+    outcome = store_answer(request_id, str(payload.get("answer") or ""),
+                           contract=True)
+    if "error" in outcome:
+        return JSONResponse(status_code=outcome.get("status", 422),
+                            content={"error": outcome["error"]})
+    safe = outcome["answered"]
 
     remaining = _task_pending_requests(task_id)
     if remaining:
