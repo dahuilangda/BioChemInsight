@@ -319,6 +319,11 @@ def structures_agree(mol_a, mol_b):
     return _connectivity_smiles(mol_a) == _connectivity_smiles(mol_b)
 
 
+def fills_every_variable(mol) -> bool:
+    """Whether an assembled member carries no placeholder atom."""
+    return not any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())
+
+
 def assemble_member_on_scaffold(scaffold_molblock, attachment_smiles, variable_position=''):
     """Attach a text-derived substituent fragment onto a scaffold dummy site.
 
@@ -715,6 +720,13 @@ def synthesize_series_members(
             if assembled is None:
                 if compound_id not in candidate_mols:
                     method_notes[compound_id] = note
+                continue
+            if not fills_every_variable(assembled):
+                # One substituent cannot stand for a member of a scaffold
+                # with several variable positions.
+                if compound_id not in candidate_mols:
+                    method_notes[compound_id] = (
+                        'member leaves a variable position of the scaffold without a substituent')
                 continue
             existing = candidate_mols.get(compound_id)
             if existing is not None:
