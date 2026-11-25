@@ -746,7 +746,7 @@ REASK_LIMIT = 3
 
 
 def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
-                    response_schema=None, task_name):
+                    response_schema=None, task_name, context=None):
     """Wrap a response parser so a rejected agent answer gets another
     turn. The retry loop would only replay the same cached answer, so
     instead the rejected answer is deleted, the rejection reason is
@@ -764,7 +764,7 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                 raise
             if provider() != 'agent':
                 raise
-            request_id = _digest(prompt, image_path, None, extra_image_paths,
+            request_id = _digest(prompt, image_path, context, extra_image_paths,
                                  response_schema, task_name)
             answers_dir = os.path.join(request_dir(), "answers")
             answer_path = os.path.join(answers_dir, f"{request_id}.json")
