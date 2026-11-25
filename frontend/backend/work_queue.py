@@ -18,9 +18,10 @@ from .task_manager import TASK_KEY_PREFIX
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 WORK_QUEUE_KEY_PREFIX = os.getenv("WORK_QUEUE_KEY_PREFIX", f"{TASK_KEY_PREFIX}:work_queue")
-# An execution lock is a lease: the worker that holds it renews it while its
-# child runs, so a worker that dies mid-task frees the task within minutes
-# instead of keeping it locked for the length of the longest task.
+# An execution lock is a short lease that the task's worker re-asserts while
+# its child runs, so a worker that dies mid-task frees the task within
+# minutes. It only reports liveness: the per-task run lock in the worker is
+# what keeps two children off the same task.
 TASK_EXECUTION_LOCK_SECONDS = int(os.getenv("QUEUE_TASK_EXECUTION_LOCK_SECONDS", "60") or "60")
 
 
@@ -278,10 +279,10 @@ def finish_execution(task_id: str, token: str) -> None:
 def acquire_execution_lock(task_id: str, ttl_seconds: Optional[int] = None, *, claim_id: str = "") -> Optional[str]:
     """Return a lock token when this worker may execute task_id.
 
-    Redis/Celery can redeliver an old message after a Docker restart while the
-    dispatcher also requeues the same BioChemInsight task id. The per-task lock
-    prevents those duplicate Celery deliveries from running the expensive
-    pipeline twice.
+    The claim must still be the task's current one, so a delivery overtaken
+    by a requeue or a restart does not run. The caller holds the task's run
+    lock, which makes it the only live runner: a lease left by a worker that
+    died is simply replaced.
     """
     token = uuid.uuid4().hex
     lease = max(60, int(TASK_EXECUTION_LOCK_SECONDS if ttl_seconds is None else ttl_seconds))
@@ -289,8 +290,8 @@ def acquire_execution_lock(task_id: str, ttl_seconds: Optional[int] = None, *, c
         """
         if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then return 0 end
         if (redis.call('HGET', KEYS[2], ARGV[1]) or '') ~= ARGV[2] then return 0 end
-        if redis.call('SET', KEYS[3], ARGV[3], 'NX', 'EX', ARGV[4]) then return 1 end
-        return 0
+        redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+        return 1
         """,
         3, inflight_key(), claims_key(), execution_lock_key(task_id),
         task_id, claim_id, token, lease,
@@ -302,18 +303,14 @@ def has_execution_lock(task_id: str) -> bool:
     return bool(get_redis().exists(execution_lock_key(task_id)))
 
 
-def renew_execution_lock(task_id: str, token: str, ttl_seconds: Optional[int] = None) -> bool:
-    """Extend the lease of a task whose worker is still alive. False when the
-    lock is gone or belongs to another worker."""
-    return bool(get_redis().eval(
-        """
-        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-        redis.call('EXPIRE', KEYS[1], ARGV[2])
-        return 1
-        """,
-        1, execution_lock_key(task_id), token,
-        max(60, int(TASK_EXECUTION_LOCK_SECONDS if ttl_seconds is None else ttl_seconds)),
-    ))
+def renew_execution_lock(task_id: str, token: str, ttl_seconds: Optional[int] = None) -> None:
+    """Re-assert the lease of a running task. The lease may have lapsed while
+    Redis was unreachable; the caller holds the task's run lock, so the
+    lease is its own to take back."""
+    get_redis().set(
+        execution_lock_key(task_id), token,
+        ex=max(60, int(TASK_EXECUTION_LOCK_SECONDS if ttl_seconds is None else ttl_seconds)),
+    )
 
 
 def release_execution_lock(task_id: str, token: Optional[str] = None) -> None:

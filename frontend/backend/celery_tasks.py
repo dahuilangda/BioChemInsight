@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -52,6 +54,28 @@ TASK_CHILD_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_CHILD_TIMEOUT_SECONDS
 
 class ChildProcessStopped(Exception):
     pass
+
+
+TASK_RUN_LOCK_ROOT = Path(__file__).resolve().parent / "data" / "tasks" / ".run_locks"
+
+
+@contextlib.contextmanager
+def _task_run_lock(task_id: str):
+    """Yield True to the one live runner of a task. The kernel drops the
+    lock when its holder dies, so a task whose worker vanished is free at
+    once and a task with a living worker is never run twice."""
+    path = TASK_RUN_LOCK_ROOT / f"{task_id}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _terminate_child(process: subprocess.Popen, grace_seconds: float) -> None:
@@ -117,8 +141,11 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
                     return
                 raise ChildProcessStopped(f"Task child process exited with code {return_code}")
 
-            if lock_token:
+            try:
                 renew_execution_lock(task_id, lock_token)
+            except Exception as exc:
+                # The run lock, not the lease, bars a second runner.
+                print(f"Could not renew the execution lease of {task_id}: {exc}")
             task = main.task_manager.get(task_id)
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
@@ -152,6 +179,14 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
 @celery_app.task(bind=True, name="frontend.backend.celery_tasks.run_queued_task")
 def run_queued_task(self, task_id: str) -> None:
     claim_id = (self.request.headers or {}).get("claim_id", "")
+    with _task_run_lock(task_id) as sole_runner:
+        if not sole_runner:
+            print(f"Task {task_id} is already running; delivery {claim_id} skipped")
+            return
+        _execute_claim(task_id, claim_id)
+
+
+def _execute_claim(task_id: str, claim_id: str) -> None:
     lock_token = acquire_execution_lock(task_id, claim_id=claim_id)
     if lock_token is None:
         return
