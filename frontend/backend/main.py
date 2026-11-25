@@ -2842,7 +2842,7 @@ def _publish_waiting(task_id: str) -> None:
     now, not when its wait budget runs out, so the next status poll returns
     the request."""
     task = task_manager.get(task_id) if task_id else None
-    if task is None or task.status != "running":
+    if task is None or task.status not in {"running", "pending"}:
         return
     task_manager.update(task_id, status="awaiting_perception",
                         message="Perception request(s) pending")
