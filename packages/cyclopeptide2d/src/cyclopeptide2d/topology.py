@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.optimize import minimize
 
+from .geometry import crossing_bonds
+
 if TYPE_CHECKING:
     from .solver import PoseProblem
 
@@ -21,23 +23,46 @@ class HalfPlanes:
 
 
 def crossing_pairs(bonds, xy):
-    first, second = np.triu_indices(len(bonds), 1)
-    distinct = np.all(bonds[first, :, None] != bonds[second, None, :], axis=(1, 2))
-    first, second = first[distinct], second[distinct]
-    a, b = xy[bonds[first, 0]], xy[bonds[first, 1]]
-    c, d = xy[bonds[second, 0]], xy[bonds[second, 1]]
+    first, second = crossing_bonds(np.asarray(bonds), np.asarray(xy))
+    return np.column_stack((first, second))
 
-    def cross(v, w):
-        return v[:, 0] * w[:, 1] - v[:, 1] * w[:, 0]
 
-    hit = ((cross(b - a, c - a) > 0) != (cross(b - a, d - a) > 0)) & (
-        (cross(d - c, a - c) > 0) != (cross(d - c, b - c) > 0)
+def half_plane_derivatives(xy, planes: HalfPlanes):
+    """Signed-height constraints of `planes` at Cartesian positions `xy`, with the
+    derivative of each with respect to its three atoms.
+
+    Returns (values, rows, atoms, gx, gy): entry e of row rows[e] differentiates
+    with respect to the position of atom atoms[e] by (gx[e], gy[e])."""
+    if not len(planes.atoms):
+        return np.zeros(0), np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0), np.zeros(0)
+    ia, ib, ip = planes.atoms.T
+    a, b, p = xy[ia], xy[ib], xy[ip]
+    v, w = b - a, p - a
+    length = np.maximum(np.linalg.norm(v, axis=1), 1e-12)
+    height = (v[:, 0] * w[:, 1] - v[:, 1] * w[:, 0]) / length
+    sides = planes.sides
+
+    def perpendicular(vector):
+        return np.column_stack((-vector[:, 1], vector[:, 0]))
+
+    ga = perpendicular(p - b) / length[:, None] + height[:, None] * v / length[:, None] ** 2
+    gb = -perpendicular(w) / length[:, None] - height[:, None] * v / length[:, None] ** 2
+    gp = perpendicular(v) / length[:, None]
+    count = len(ia)
+    gradients = np.concatenate((ga, gb, gp)) * np.tile(sides, 3)[:, None]
+    return (
+        sides * height - planes.margin,
+        np.tile(np.arange(count), 3),
+        np.concatenate((ia, ib, ip)),
+        gradients[:, 0],
+        gradients[:, 1],
     )
-    return np.column_stack((first[hit], second[hit]))
 
 
 def half_plane_constraints(problem: PoseProblem, x, planes: HalfPlanes, *, jacobian=False):
     xy, rotation = problem.coordinates(x)
+    if not len(planes.atoms):                 # no separating half planes in play
+        return np.zeros((0, 3 * problem.k)) if jacobian else np.zeros(0)
     ia, ib, ip = planes.atoms.T
     a, b, p = xy[ia], xy[ib], xy[ip]
     v, w = b - a, p - a

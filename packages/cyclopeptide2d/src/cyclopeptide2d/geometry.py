@@ -24,13 +24,49 @@ def _norm(vec: tuple[float, float]) -> tuple[float, float]:
     return (vec[0] / length, vec[1] / length) if length > 1e-9 else (1.0, 0.0)
 
 
-def _seg_cross(p, q, r, s) -> bool:
-    def orient(u, v, w):
-        return (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+def _crossing_pairs(
+    starts: np.ndarray, ends: np.ndarray, first: np.ndarray, second: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The bond pairs among (first, second) whose segments cross.
 
-    d1, d2 = orient(p, q, r), orient(p, q, s)
-    d3, d4 = orient(r, s, p), orient(r, s, q)
-    return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0))
+    Segments whose bounding boxes do not overlap cannot cross. An orientation
+    product within rounding of zero counts as zero, as it would in exact
+    arithmetic: bonds that lie on one line without touching are not a crossing,
+    whatever the last bits of their product happen to be."""
+    if not len(first):
+        return first, second
+    low, high = np.minimum(starts, ends), np.maximum(starts, ends)
+    overlap = (
+        (low[first, 0] <= high[second, 0])
+        & (low[second, 0] <= high[first, 0])
+        & (low[first, 1] <= high[second, 1])
+        & (low[second, 1] <= high[first, 1])
+    )
+    if not overlap.all():
+        first, second = first[overlap], second[overlap]
+    a, b, c, d = starts[first], ends[first], starts[second], ends[second]
+
+    def positive(origin, direction, point):
+        """whether `point` lies strictly on the left of the line origin + direction"""
+        w = point - origin
+        product = direction[:, 0] * w[:, 1] - direction[:, 1] * w[:, 0]
+        reach = np.sqrt(np.einsum("ij,ij->i", direction, direction) * np.einsum("ij,ij->i", w, w))
+        return product > 1e-12 * reach
+
+    left_c, left_d = positive(a, b - a, c), positive(a, b - a, d)
+    left_a, left_b = positive(c, d - c, a), positive(c, d - c, b)
+    hit = (left_c != left_d) & (left_a != left_b)
+    return first[hit], second[hit]
+
+
+def crossing_bonds(bonds: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Bond indices (first < second) of every pair of segments that cross."""
+    bonds = np.asarray(bonds)
+    first, second = np.triu_indices(len(bonds), 1)
+    distinct = np.all(bonds[first, :, None] != bonds[second, None, :], axis=(1, 2))
+    return _crossing_pairs(
+        xy[bonds[:, 0]], xy[bonds[:, 1]], first[distinct], second[distinct]
+    )
 
 
 def _angle_between(u: tuple[float, float], v: tuple[float, float]) -> float:
@@ -61,51 +97,94 @@ def _seg_interior_frac(p: tuple[float, float], q: tuple[float, float], poly: np.
     return float(inside.mean())
 
 
+def _segment_distance(point, p, q) -> float:
+    """Distance from a point to the segment p-q."""
+    v = q - p
+    w = point - p
+    t = min(1.0, max(0.0, float(w @ v) / max(float(v @ v), 1e-30)))
+    return float(np.hypot(*(w - t * v)))
+
+
+def _ring_static(rings: Sequence[Sequence[int]], bonded) -> list[tuple]:
+    """For every ring: its atoms and the bonds that join two of its atoms
+    without being one of its edges (their chords)."""
+    static = []
+    for ring in rings:
+        if len(ring) < 3:
+            continue
+        inside = set(ring)
+        edges = {tuple(sorted((ring[k], ring[(k + 1) % len(ring)]))) for k in range(len(ring))}
+        chords = sorted(
+            {
+                (min(a, b), max(a, b))
+                for a in ring
+                for b in bonded[a]
+                if b in inside and a != b
+            }
+            - edges
+        )
+        static.append((tuple(ring), chords))
+    return static
+
+
+def _ring_intrusions_xy(
+    xy: np.ndarray, static: Sequence[tuple], chord_frac: float = 0.05
+) -> list[dict]:
+    """Find atoms inside small rings and bonds crossing ring interiors.
+
+    A ring lies inside the circle through its farthest vertices, so atoms and
+    bonds that stay outside that circle are settled without a point-in-polygon
+    test."""
+    if not static:
+        return []
+    polygons = [xy[list(ring)] for ring, _ in static]
+    centres = np.array([poly.mean(axis=0) for poly in polygons])
+    radii = np.array(
+        [
+            np.sqrt(((poly - centre) ** 2).sum(axis=1).max())
+            for poly, centre in zip(polygons, centres, strict=True)
+        ]
+    )
+    distance = np.sqrt(((xy[None, :, :] - centres[:, None, :]) ** 2).sum(axis=2))
+    # only atoms that are not part of the ring can intrude into it
+    close = distance <= radii[:, None] + 1e-9
+    for index, (ring, _) in enumerate(static):
+        close[index, list(ring)] = False
+    out: list[dict] = []
+    for index, (ring, chords) in enumerate(static):
+        near = np.flatnonzero(close[index])
+        if len(near):
+            poly = polygons[index]
+            inside = np.nonzero(_points_in_polygon(xy[near], poly))[0]
+            for hit in inside:
+                out.append({"kind": "inside", "ring": list(ring), "atom": int(near[hit])})
+        centre, radius = centres[index], radii[index]
+        for a, b in chords:
+            if _segment_distance(centre, xy[a], xy[b]) > radius + 1e-9:
+                continue
+            frac = _seg_interior_frac(xy[a], xy[b], polygons[index])
+            if frac > chord_frac:
+                out.append(
+                    {"kind": "chord", "ring": list(ring), "bond": (a, b), "frac": round(frac, 3)}
+                )
+    return out
+
+
 def _ring_intrusions(
     pos: dict[int, tuple[float, float]],
-    bonded: dict[int, set[int]],
+    bonded,
     rings: Sequence[Sequence[int]],
     chord_frac: float = 0.05,
 ) -> list[dict]:
     """Find atoms inside small rings and bonds crossing ring interiors."""
-    out: list[dict] = []
-    for ring in rings:
-        rs = set(ring)
-        if len(ring) < 3 or any(a not in pos for a in ring):
-            continue
-        poly = np.array([pos[a] for a in ring], dtype=float)
-        adj_in_ring = [
-            tuple(sorted((ring[k], ring[(k + 1) % len(ring)]))) for k in range(len(ring))
-        ]
-
-        others = np.array([i for i in pos if i not in rs], dtype=int)
-        if len(others):
-            pts = np.array([pos[i] for i in others], dtype=float)
-            for idx in np.nonzero(_points_in_polygon(pts, poly))[0]:
-                out.append({"kind": "inside", "ring": list(ring), "atom": int(others[idx])})
-
-        seen: set[tuple[int, int]] = set()
-        for a in ring:
-            for b in bonded[a]:
-                if b not in rs or a == b:
-                    continue
-                key = (min(a, b), max(a, b))
-                if key in seen:
-                    continue
-                seen.add(key)
-                if key in adj_in_ring:
-                    continue
-                frac = _seg_interior_frac(pos[a], pos[b], poly)
-                if frac > chord_frac:
-                    out.append(
-                        {
-                            "kind": "chord",
-                            "ring": list(ring),
-                            "bond": (a, b),
-                            "frac": round(frac, 3),
-                        }
-                    )
-    return out
+    complete = [ring for ring in rings if len(ring) >= 3 and all(a in pos for a in ring)]
+    if not complete:
+        return []
+    count = max(pos) + 1
+    xy = np.zeros((count, 2), dtype=float)
+    for atom, point in pos.items():
+        xy[atom] = point
+    return _ring_intrusions_xy(xy, _ring_static(complete, bonded), chord_frac)
 
 
 def _layout_metrics(
@@ -147,15 +226,10 @@ def _layout_metrics(
 
     bond_lens = [math.hypot(pos[i][0] - pos[j][0], pos[i][1] - pos[j][1]) for i, j in all_bonds]
     min_bond_ratio = (min(bond_lens) / cfg.bond) if bond_lens else 1.0
-    crossings = 0
-    for k in range(len(all_bonds)):
-        i1, j1 = all_bonds[k]
-        for other in range(k + 1, len(all_bonds)):
-            i2, j2 = all_bonds[other]
-            if len({i1, j1, i2, j2}) < 4:
-                continue
-            if _seg_cross(pos[i1], pos[j1], pos[i2], pos[j2]):
-                crossings += 1
+    points = np.zeros((max(pos) + 1, 2), dtype=float)
+    for atom, (px, py) in pos.items():
+        points[atom] = (px, py)
+    crossings = len(crossing_bonds(np.asarray(all_bonds, dtype=int).reshape(-1, 2), points)[0])
     intrusions = _ring_intrusions(pos, bonded, small_rings)
 
     _drawn_set = set(ring_atoms)

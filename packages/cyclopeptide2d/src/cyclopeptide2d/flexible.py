@@ -103,17 +103,23 @@ class FlexibleGeometry:
         squared = np.sum((xy[a] - xy[b]) ** 2, axis=1)
         return float(np.max(np.abs(squared - self.rigid_distances), initial=0.0))
 
-    def cosines(self, x, *, jacobian=False):
-        xy = x.reshape(-1, 2)
-        a, b, c = self.angles.T
+    def _cosine_parts(self, xy, index):
+        """The angles in `index`: their atoms, cosines, and the derivative of
+        each cosine with respect to its two outer atoms."""
+        a, b, c = self.angles[index].T
         u, v = xy[a] - xy[b], xy[c] - xy[b]
         un = np.maximum(np.linalg.norm(u, axis=1), 1e-9)
         vn = np.maximum(np.linalg.norm(v, axis=1), 1e-9)
         cosine = np.sum(u * v, axis=1) / (un * vn)
-        if not jacobian:
-            return cosine
         du = v / (un * vn)[:, None] - cosine[:, None] * u / un[:, None] ** 2
         dv = u / (un * vn)[:, None] - cosine[:, None] * v / vn[:, None] ** 2
+        return a, b, c, cosine, du, dv
+
+    def cosines(self, x, *, jacobian=False):
+        xy = x.reshape(-1, 2)
+        a, b, c, cosine, du, dv = self._cosine_parts(xy, slice(None))
+        if not jacobian:
+            return cosine
         out = np.zeros((len(a), self.n, 2))
         rows = np.arange(len(a))
         out[rows, a], out[rows, b], out[rows, c] = du, -du - dv, dv
@@ -156,31 +162,51 @@ class FlexibleGeometry:
         xy = x.reshape(-1, 2)
         gradient = 0.002 * (xy - reference)
         energy = 0.001 * float(np.sum((xy - reference) ** 2))
-        error = self.cosines(x) - self.targets
+        # every term appends the atoms it pushes on and the Cartesian force on
+        # them; the gradient is summed per atom once at the end
+        pushed, push_x, push_y = [], [], []
+
+        def forces(ids, g):
+            pushed.append(ids)
+            push_x.append(g[:, 0])
+            push_y.append(g[:, 1])
+
+        a, b, c, cosine, du, dv = self._cosine_parts(xy, slice(None))
+        error = cosine - self.targets
         energy += 4 * float(error @ error)
-        gradient += ((8 * error) @ self.cosines(x, jacobian=True)).reshape(-1, 2)
+        # the angle term is (8 * error) contracted with the cosine Jacobian
+        weight = 8 * error[:, None]
+        gu, gv = weight * du, weight * dv
+        forces(a, gu)
+        forces(c, gv)
+        forces(b, -gu - gv)
         problem = self.problem
         aa, ab = problem.contact_candidates(xy)
-        a, b = problem.ai[aa], problem.aj[aa]
-        delta = xy[a] - xy[b]
-        distance = np.maximum(np.linalg.norm(delta, axis=1), 1e-9)
-        gap = np.maximum(problem.aa_rest[aa] - distance, 0)
-        energy += 100 * float(gap @ gap)
-        force = (-200 * gap / distance)[:, None] * delta
-        np.add.at(gradient, a, force)
-        np.add.at(gradient, b, -force)
-        a, b, c = problem.ab_a[ab], problem.ab_b[ab], problem.ab_c[ab]
-        ray = xy[c] - xy[b]
-        squared = np.maximum(np.sum(ray * ray, axis=1), 1e-10)
-        fraction = np.clip(np.sum((xy[a] - xy[b]) * ray, axis=1) / squared, 0, 1)
-        delta = xy[a] - xy[b] - fraction[:, None] * ray
-        distance = np.maximum(np.linalg.norm(delta, axis=1), 1e-9)
-        gap = np.maximum(problem.ab_rest[ab] - distance, 0)
-        energy += 100 * float(gap @ gap)
-        force = (-200 * gap / distance)[:, None] * delta
-        np.add.at(gradient, a, force)
-        np.add.at(gradient, b, -(1 - fraction)[:, None] * force)
-        np.add.at(gradient, c, -fraction[:, None] * force)
+        if len(aa):
+            a, b = problem.ai[aa], problem.aj[aa]
+            delta = xy[a] - xy[b]
+            distance = np.maximum(np.linalg.norm(delta, axis=1), 1e-9)
+            gap = np.maximum(problem.aa_rest[aa] - distance, 0)
+            energy += 100 * float(gap @ gap)
+            force = (-200 * gap / distance)[:, None] * delta
+            forces(a, force)
+            forces(b, -force)
+        if len(ab):
+            a, b, c = problem.ab_a[ab], problem.ab_b[ab], problem.ab_c[ab]
+            ray = xy[c] - xy[b]
+            squared = np.maximum(np.sum(ray * ray, axis=1), 1e-10)
+            fraction = np.clip(np.sum((xy[a] - xy[b]) * ray, axis=1) / squared, 0, 1)
+            delta = xy[a] - xy[b] - fraction[:, None] * ray
+            distance = np.maximum(np.linalg.norm(delta, axis=1), 1e-9)
+            gap = np.maximum(problem.ab_rest[ab] - distance, 0)
+            energy += 100 * float(gap @ gap)
+            force = (-200 * gap / distance)[:, None] * delta
+            forces(a, force)
+            forces(b, -(1 - fraction)[:, None] * force)
+            forces(c, -fraction[:, None] * force)
+        ids = np.concatenate(pushed)
+        gradient[:, 0] += np.bincount(ids, weights=np.concatenate(push_x), minlength=self.n)
+        gradient[:, 1] += np.bincount(ids, weights=np.concatenate(push_y), minlength=self.n)
         return energy, gradient.ravel()
 
     def embedding(self, method, seed):
@@ -331,7 +357,7 @@ class FlexibleGeometry:
     def solve(self, reference, *, fixed=(), maxiter=250, deadline=None, rigid=True):
         from .coordinates import RigidCoordinates
         from .projection import project_constraints
-        from .topology import crossing_pairs
+        from .topology import crossing_pairs, half_plane_derivatives
 
         start = time.monotonic()
         chart = RigidCoordinates(reference, self.ring_templates if rigid else (), fixed=fixed)
@@ -352,6 +378,7 @@ class FlexibleGeometry:
             ]
         )
         slack_rows = np.r_[angle_rows, angle_rows]
+        edge_index, angle_index = np.flatnonzero(eq_rows), np.flatnonzero(angle_rows)
         if (
             np.max(np.abs(self.equalities(reference.ravel())[~eq_rows]), initial=0.0) >= 1e-7
             or np.min(self.angle_slack(reference.ravel())[~slack_rows], initial=0.0) < -1e-6
@@ -365,13 +392,39 @@ class FlexibleGeometry:
             return self.equalities(unpack(values))[eq_rows]
 
         def equality_jacobian(values):
-            return chart.pullback(self.equalities(unpack(values), jacobian=True)[eq_rows], values)
+            # each kept edge length against its two atoms
+            xy = unpack(values).reshape(-1, 2)
+            a, b = self.edges[edge_index].T
+            delta = xy[a] - xy[b]
+            rows = np.arange(len(a))
+            return chart.scatter(
+                np.concatenate((rows, rows)),
+                np.concatenate((a, b)),
+                np.concatenate((2 * delta[:, 0], -2 * delta[:, 0])),
+                np.concatenate((2 * delta[:, 1], -2 * delta[:, 1])),
+                len(a),
+                values,
+            )
 
         def slack(values):
             return self.angle_slack(unpack(values))[slack_rows]
 
         def slack_jacobian(values):
-            return chart.pullback(self.angle_jacobian(unpack(values))[slack_rows], values)
+            # the cosine Jacobian of the kept angles, followed by its negative
+            xy = unpack(values).reshape(-1, 2)
+            a, b, c, _, du, dv = self._cosine_parts(xy, angle_index)
+            count = len(a)
+            gx = np.concatenate((du[:, 0], (-du - dv)[:, 0], dv[:, 0]))
+            gy = np.concatenate((du[:, 1], (-du - dv)[:, 1], dv[:, 1]))
+            block = np.tile(np.arange(count), 3)          # rows a, b, c of every kept angle
+            return chart.scatter(
+                np.concatenate((block, count + block)),    # the same rows again, negated
+                np.tile(np.concatenate((a, b, c)), 2),
+                np.concatenate((gx, -gx)),
+                np.concatenate((gy, -gy)),
+                2 * count,
+                values,
+            )
 
         def objective(values):
             if deadline is not None and time.monotonic() >= deadline:
@@ -379,13 +432,32 @@ class FlexibleGeometry:
             energy, gradient = self.objective(unpack(values), reference)
             return energy, chart.pullback(gradient, values).ravel()
 
+        # E/Z of a C=C crosslink: each reference atom on its side of the double-bond line
+        planes = self.problem.stereo_planes
+
+        def stereo(values):
+            if planes is None:
+                return np.zeros(0)
+            return half_plane_derivatives(unpack(values).reshape(-1, 2), planes)[0]
+
+        def stereo_jacobian(values):
+            _, rows, atoms, gx, gy = half_plane_derivatives(unpack(values).reshape(-1, 2), planes)
+            return chart.scatter(rows, atoms, gx, gy, len(planes.atoms), values)
+
+        def stereo_limits():
+            return [{"type": "ineq", "fun": stereo, "jac": stereo_jacobian}] if planes is not None else []
+
         def penalty(values):
             energy, gradient = objective(values)
-            eq, angular = equalities(values), np.minimum(slack(values), 0.0)
+            eq, angular, twisted = equalities(values), np.minimum(slack(values), 0.0), np.minimum(stereo(values), 0.0)
             return (
-                energy + 1000 * float(eq @ eq + angular @ angular),
+                energy + 1000 * float(eq @ eq + angular @ angular + twisted @ twisted),
                 gradient
-                + 2000 * (eq @ equality_jacobian(values) + angular @ slack_jacobian(values)),
+                + 2000 * (
+                    eq @ equality_jacobian(values)
+                    + angular @ slack_jacobian(values)
+                    + (twisted @ stereo_jacobian(values) if len(twisted) else 0.0)
+                ),
             )
 
         best = None
@@ -394,11 +466,12 @@ class FlexibleGeometry:
         def remember(values):
             nonlocal best, iterations
             iterations += 1
-            xy = unpack(values)
+            xy = unpack(values).reshape(-1, 2)
             if (
                 np.max(np.abs(self.equalities(xy)), initial=0.0) >= 1e-7
                 or np.min(self.angle_slack(xy), initial=0.0) < -1e-6
                 or self.rigid_error(xy.reshape(-1, 2)) >= 1e-7
+                or np.min(stereo(values), initial=0.0) < -1e-6
             ):
                 return
             aa, ab = self.problem.contact_candidates(xy.reshape(-1, 2))
@@ -440,6 +513,7 @@ class FlexibleGeometry:
             constraints = [
                 {"type": "eq", "fun": equalities, "jac": equality_jacobian},
                 {"type": "ineq", "fun": slack, "jac": slack_jacobian},
+                *stereo_limits(),
             ]
             fit = minimize(
                 objective,
@@ -506,8 +580,26 @@ class FlexibleGeometry:
                     return self.separation(unpack(values), aa, ab)
 
                 def contact_jacobian(values, aa=aa, ab=ab):
-                    return chart.pullback(
-                        self.separation(unpack(values), aa, ab, jacobian=True), values
+                    problem, xy = self.problem, unpack(values).reshape(-1, 2)
+                    a, b = problem.ai[aa], problem.aj[aa]
+                    delta = xy[a] - xy[b]
+                    unit = delta / np.maximum(np.linalg.norm(delta, axis=1), 1e-9)[:, None]
+                    p, q, r = problem.ab_a[ab], problem.ab_b[ab], problem.ab_c[ab]
+                    ray = xy[r] - xy[q]
+                    squared = np.maximum(np.sum(ray * ray, axis=1), 1e-10)
+                    fraction = np.clip(np.sum((xy[p] - xy[q]) * ray, axis=1) / squared, 0, 1)
+                    edge_delta = xy[p] - xy[q] - fraction[:, None] * ray
+                    normal = edge_delta / np.maximum(np.linalg.norm(edge_delta, axis=1), 1e-9)[:, None]
+                    near, far = -(1 - fraction)[:, None] * normal, -fraction[:, None] * normal
+                    count = len(a)
+                    rows_p = count + np.arange(len(p))
+                    return chart.scatter(
+                        np.concatenate((np.arange(count), np.arange(count), rows_p, rows_p, rows_p)),
+                        np.concatenate((a, b, p, q, r)),
+                        np.concatenate((unit[:, 0], -unit[:, 0], normal[:, 0], near[:, 0], far[:, 0])),
+                        np.concatenate((unit[:, 1], -unit[:, 1], normal[:, 1], near[:, 1], far[:, 1])),
+                        count + len(p),
+                        values,
                     )
 
                 fit = minimize(
@@ -654,7 +746,7 @@ def flexible_refine(problem, x, *, seed=0, deadline=None):
                 else:
                     problem.local[:] = local
             report["defect_rank"] = list(rank)
-            if rank[:3] == (0, 0, 0):
+            if rank[:3] == (0, 0, 0) and not rank[5]:
                 accepted = True
                 return candidate, {"accepted": True, "attempts": attempts}
             if rank < initial_rank and (best is None or rank < best[0]):
