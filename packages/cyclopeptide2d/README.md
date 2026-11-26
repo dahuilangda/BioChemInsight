@@ -90,13 +90,19 @@ Intersections that survive continuous optimization are repaired discretely: for 
 
 If contact repair stops improving the layout, the solver tests a limited number of complete-residue reflections. An unchanged result ends the repair loop.
 
-Exact spatial queries reduce the contact rows evaluated by the objective and candidate ranking. For atom–bond contacts, a bond of length L is queried within L/2 plus the maximum clearance from its midpoint. Actual bond lengths make this bound valid during initial relaxation. The spatial index is rebuilt for each evaluation.
+Exact spatial queries reduce the contact rows evaluated by the objective and candidate ranking. For atom–bond contacts, a bond of length L is queried within L/2 plus the maximum clearance from its midpoint. Actual bond lengths make this bound valid during initial relaxation. The index is queried with a margin and rebuilt once any atom has moved by a third of that margin; in between, the cached rows are filtered by exact distance, which returns the same rows as a fresh query at a fraction of the cost.
+
+Derivatives of bond lengths, angles, and contacts are assembled directly in the coordinates of the flexible stage. The former route built a dense Jacobian over all atoms and mapped it back for every evaluation, which dominated the time of that stage.
+
+An orientation product within rounding of zero counts as zero in every crossing test. Bonds that lie on one line without touching, as the sp² chain of an olefin crosslink does, are not a crossing.
 
 Final validation independently checks every bond length, connection angle, nonbonded contact, bond crossing, small-ring intersection, and stereochemical MOL round trip. Solver convergence alone does not establish acceptance.
 
 ## Supported structures
 
 Sequence-derived records support linear chains, head-to-tail cycles, disulfides, lactam closures, branches, and multiple closures through registered attachment atoms. Raw SMILES input recovers an amide backbone before segmentation; explicit records provide more reliable boundaries for modified residues and branches.
+
+A crosslink may contain a ring, such as a xylyl bis-thioether between two cysteines or the triazole of a click reaction. The ring belongs to one residue as a whole and the cut falls on a single bond outside it. The E/Z geometry of a C=C crosslink is enforced during the flexible refinement as well as in the rigid-residue stage; a refined layout with the wrong sides is not accepted.
 
 Coverage remains incomplete. Short constrained loops, crowded long chains, and some branch arrangements can fail. Multiple connections on the same attachment atom, single-atom connectors, and disconnected component packing require further work. Failed structures return their measurements and remain in evaluation totals.
 
@@ -105,6 +111,15 @@ The output is a chemical diagram, not a three-dimensional conformation. Side cha
 Geometry validation does not check text-label readability or establish that an input matches a patent structure. The reviewed input structures are listed in `examples/reviewed_references.json`.
 
 The fixed review matrix accepts 96 of 96 structures within a 60-second budget per input. It includes eight inputs in each of twelve groups: short, medium, long, and modified linear peptides; small, medium, large, and modified head-to-tail rings; disulfides; lactams/lariats; branches; and multiple closures.
+
+A second measurement covers 762 peptides of patent WO 2025/137159 (IL-17 antagonist cyclic peptides; 13–16 residues, thioether, disulfide, and olefin rings, xylyl bridges, and PEG-linked dimers), single-threaded on one AMD Ryzen 5 7500F core with a 60-second budget per input. The numbers compare the version of 2026-11-25 with the preceding one on identical inputs:
+
+| Set | Inputs | Accepted before → after | Mean time before → after | Median before → after | 90th percentile before → after |
+| --- | --- | --- | --- | --- | --- |
+| Monomers | 349 | 322 → 347 (92.3% → 99.4%) | 7.50 s → 4.70 s | 5.17 s → 3.07 s | 16.96 s → 9.74 s |
+| PEG-linked dimers | 413 | 398 → 408 (96.4% → 98.8%) | 7.39 s → 5.60 s | 4.05 s → 2.90 s | 16.61 s → 12.88 s |
+
+No input that was accepted before is rejected now. Of the 25 monomers gained, 22 carry a xylyl bridge, which the residue partition used to reject, and 3 carry a trans C=C crosslink that the flexible refinement drew on the wrong sides. On inputs accepted by both versions the median speed-up is 1.75× for monomers and 1.36× for dimers. Two monomers remain rejected: one whose input structure is itself wrong and one bicyclic peptide with a cis double bond that exceeds the budget.
 
 A second synthetic matrix, generated with a new seed after implementation, accepts 24 of 24 structures and has no exact structure overlap with the first. The earlier eight-case diagnostic with 14–28 residues now accepts all eight within a 100-second budget. The three reviewed patent references also pass. These are bounded evaluations, not a guarantee for arbitrary chemistry. The second matrix uses the same generator and is not an independent real-image benchmark.
 
@@ -138,7 +153,11 @@ A GPU implementation would require a batched solver with coordinates, derivative
 | `chemistry.py` | Graph traversal and stereochemistry checks |
 | `frames.py` | Residue coordinates and connection geometry |
 | `geometry.py` | Geometric measurements and intersection checks |
+| `coordinates.py` | Mixed chart of free atoms and rigid ring bodies for the flexible stage |
+| `flexible.py` | Joint atom refinement with fixed ring geometry, including E/Z half planes and contact clearance |
 | `kinematics.py` | Initial pose search |
+| `topology.py` | Crossing detection and separating half planes |
+| `graph_seed.py` | Starting poses for crosslinked and branched graphs |
 | `solver.py` | Continuous optimization and candidate refinement |
 
 Tests cover residue partitioning, rigid transformations, analytic derivatives, spatial queries against exhaustive evaluation, junction-angle limits, rendering, and failure reports. Tests and examples are included in the source distribution; generated reports and build artifacts are excluded.

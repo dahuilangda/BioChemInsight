@@ -193,6 +193,26 @@ def peptide_frames(
             if j not in owner_of:
                 owner_of[j] = owner_of[atom]
                 flood.append(j)
+    # A ring is rigid and belongs to one residue as a whole. Left to the flood, a ring
+    # inside a crosslink (the xylyl bridge between two cysteine side chains, a triazole
+    # from a click reaction) is split between its two ends, and the cut would have to
+    # fall on a ring bond. Ring systems off the backbone therefore take the residue
+    # of whichever of their atoms the flood reached first.
+    backbone_atoms = {atom for u in units for atom in u["atoms"]}
+    reached = {atom: index for index, atom in enumerate(flood)}
+    ring_systems: list[set[int]] = []
+    for cycle in mol.GetRingInfo().AtomRings():
+        atoms = set(cycle)
+        if atoms & backbone_atoms:
+            continue                      # part of a residue: Pro, Oic, the macrocycle itself
+        touching = [system for system in ring_systems if system & atoms]
+        ring_systems = [system for system in ring_systems if system not in touching]
+        ring_systems.append(set().union(atoms, *touching))
+    for system in ring_systems:
+        if len({owner_of[atom] for atom in system}) > 1:
+            nearest = min(system, key=reached.__getitem__)
+            for atom in system:
+                owner_of[atom] = owner_of[nearest]
     crosslinks = []
     cut_set = set(cuts)
     for bond in mol.GetBonds():

@@ -22,6 +22,16 @@ IndexArray = NDArray[np.int_]
 Report = dict[str, Any]
 
 
+def _sparse_entries(sparse: np.ndarray) -> tuple[IndexArray, IndexArray, FloatArray]:
+    """Row, column and distance of cKDTree.sparse_distance_matrix(..., output_type="ndarray").
+
+    SciPy 1.15 and later return a structured array with fields i, j, v; earlier
+    versions return three columns."""
+    if sparse.dtype.names is not None:
+        return sparse["i"], sparse["j"], sparse["v"]
+    return sparse[:, 0].astype(int), sparse[:, 1].astype(int), sparse[:, 2]
+
+
 class PoseProblem:
     """Optimize residue translations and rotations with analytic derivatives."""
 
@@ -137,6 +147,25 @@ class PoseProblem:
         self._aa_rows[self.ai, self.aj] = np.arange(len(self.ai))
         self._ab_rows = np.full((len(self.bonds), self.n), -1, dtype=int)
         self._ab_rows[self.ab_bond, self.ab_a] = np.arange(len(self.ab_a))
+        # Data behind the per-evaluation work that does not depend on the poses:
+        # the bond pairs a crossing test has to look at, the small rings, the
+        # rows of the pose gradient, and the neighbour cache.
+        bi, bj = np.triu_indices(len(self.bonds), 1)
+        shares_atom = (
+            (self.bonds[bi, 0] == self.bonds[bj, 0])
+            | (self.bonds[bi, 0] == self.bonds[bj, 1])
+            | (self.bonds[bi, 1] == self.bonds[bj, 0])
+            | (self.bonds[bi, 1] == self.bonds[bj, 1])
+        )
+        self._cross_i, self._cross_j = bi[~shares_atom], bj[~shares_atom]
+        self._adjacency = adjacency
+        self._small_rings = [list(r) for r in mol.GetRingInfo().AtomRings() if len(r) <= 8]
+        from .geometry import _ring_static
+
+        self._ring_static = _ring_static(self._small_rings, adjacency)
+        self._owner3 = 3 * self.owner
+        self._pose_index = np.concatenate((self._owner3, self._owner3 + 1, self._owner3 + 2))
+        self._contact_cache = None
         # A bond is owned by its frame only when both endpoints belong to it;
         # inter-frame peptide links have no fixed clearance.
         self.bond_frame = np.where(
@@ -163,6 +192,9 @@ class PoseProblem:
                     self.angle_targets.append(f.port_cosines[(end, adjacent)])
         self.angles = np.array(self.angles, dtype=int).reshape(-1, 3)
         self.angle_targets = np.array(self.angle_targets)
+        target = np.arccos(np.clip(self.angle_targets, -1, 1))
+        self._angle_low = np.cos(np.minimum(np.pi, target + np.radians(18)))
+        self._angle_high = np.cos(np.maximum(0.1, target - np.radians(12)))
         self.side_atoms = np.array([i for i in range(self.n) if i not in set(order)])
         self.rng = np.random.default_rng(seed)
         self.initial = (
@@ -227,11 +259,10 @@ class PoseProblem:
         return rot + pose[self.owner, :2], np.stack((-rot[:, 1], rot[:, 0]), axis=1)
 
     def pose_gradient(self, atom_gradient: FloatArray, rotation: FloatArray) -> FloatArray:
-        idx = np.concatenate((3 * self.owner, 3 * self.owner + 1, 3 * self.owner + 2))
         weights = np.concatenate(
             (atom_gradient[:, 0], atom_gradient[:, 1], np.sum(atom_gradient * rotation, axis=1))
         )
-        return np.bincount(idx, weights=weights, minlength=3 * self.k)
+        return np.bincount(self._pose_index, weights=weights, minlength=3 * self.k)
 
     def closure(self, x: FloatArray) -> FloatArray:
         xy, _ = self.coordinates(x)
@@ -240,17 +271,21 @@ class PoseProblem:
 
     def closure_jac(self, x: FloatArray) -> FloatArray:
         xy, rot = self.coordinates(x)
-        out = np.zeros((len(self.links), 3 * self.k))
-        for k, (a, b) in enumerate(self.links):
-            v = 2 * (xy[a] - xy[b])
-            for atom, sign in ((a, 1), (b, -1)):
-                body = self.owner[atom]
-                out[k, 3 * body : 3 * body + 2] += sign * v
-                out[k, 3 * body + 2] += sign * float(v @ rot[atom])
-        return out
+        a, b = self.links.T
+        v = 2 * (xy[a] - xy[b])
+        row = np.arange(len(a)) * (3 * self.k)
+        # per link: (x, y, rotation) columns of the owner of each end
+        first, second = row + self._owner3[a], row + self._owner3[b]
+        columns = np.concatenate((first, first + 1, first + 2, second, second + 1, second + 2))
+        values = np.concatenate(
+            (v[:, 0], v[:, 1], np.sum(v * rot[a], axis=1), -v[:, 0], -v[:, 1], -np.sum(v * rot[b], axis=1))
+        )
+        return np.bincount(columns, weights=values, minlength=len(a) * 3 * self.k).reshape(
+            len(a), 3 * self.k
+        )
 
-    def interface_cosines(self, x, jacobian=False):
-        xy, rot = self.coordinates(x)
+    def interface_cosines(self, x, jacobian=False, geometry=None):
+        xy, rot = self.coordinates(x) if geometry is None else geometry
         ia, ib, ic = self.angles.T
         u, v = xy[ia] - xy[ib], xy[ic] - xy[ib]
         un = np.maximum(np.linalg.norm(u, axis=1), 1e-9)
@@ -263,22 +298,18 @@ class PoseProblem:
         m = len(ia)
         atoms = np.concatenate((ia, ib, ic))
         gs = np.concatenate((du, -du - dv, dv), axis=0)
-        rows3 = np.tile(np.arange(m), 3)
-        base = rows3 * (3 * self.k) + 3 * self.owner[atoms]
-        flat = np.zeros(m * 3 * self.k)
-        np.add.at(
-            flat,
+        base = np.tile(np.arange(m) * (3 * self.k), 3) + self._owner3[atoms]
+        return cosine, np.bincount(
             np.concatenate((base, base + 1, base + 2)),
-            np.concatenate((gs[:, 0], gs[:, 1], np.sum(gs * rot[atoms], axis=1))),
-        )
-        return cosine, flat.reshape(m, 3 * self.k)
+            weights=np.concatenate(
+                (gs[:, 0], gs[:, 1], np.sum(gs * rot[atoms], axis=1))
+            ),
+            minlength=m * 3 * self.k,
+        ).reshape(m, 3 * self.k)
 
-    def angle_slack(self, x: FloatArray) -> FloatArray:
-        target = np.arccos(np.clip(self.angle_targets, -1, 1))
-        low = np.cos(np.minimum(np.pi, target + np.radians(18)))
-        high = np.cos(np.maximum(0.1, target - np.radians(12)))
-        cosine = self.interface_cosines(x)
-        return np.r_[cosine - low, high - cosine]
+    def angle_slack(self, x: FloatArray, geometry=None) -> FloatArray:
+        cosine = self.interface_cosines(x, geometry=geometry)
+        return np.r_[cosine - self._angle_low, self._angle_high - cosine]
 
     def angle_slack_jac(self, x: FloatArray) -> FloatArray:
         _, jac = self.interface_cosines(x, jacobian=True)
@@ -315,8 +346,8 @@ class PoseProblem:
             }
         ]
 
-    def separation_constraints(self, x, aa_ids, ab_ids, jacobian=False):
-        xy, rot = self.coordinates(x)
+    def separation_constraints(self, x, aa_ids, ab_ids, jacobian=False, geometry=None):
+        xy, rot = self.coordinates(x) if geometry is None else geometry
         a, b = self.ai[aa_ids], self.aj[aa_ids]
         d = xy[a] - xy[b]
         dist = np.maximum(np.linalg.norm(d, axis=1), 1e-9)
@@ -327,24 +358,25 @@ class PoseProblem:
         vv = np.maximum(np.sum(v * v, axis=1), 1e-10)
         t = np.clip(np.sum((xy[p] - xy[q]) * v, axis=1) / vv, 0, 1)
         delta = xy[p] - xy[q] - t[:, None] * v
-        length = np.maximum(np.linalg.norm(delta, axis=1), 1e-9)
+        length = np.maximum(np.linalg.norm(delta, axis=1), 1e-10)
         if not jacobian:
             return np.r_[dist - aa_rest, length - (self.ab_rest[ab_ids] - 0.06)]
-        out = np.zeros((len(a) + len(p), 3 * self.k))
-        rows = np.arange(len(a))
-        for ids, g in ((a, d / dist[:, None]), (b, -d / dist[:, None])):
-            body = self.owner[ids]
-            out[rows, 3 * body] += g[:, 0]
-            out[rows, 3 * body + 1] += g[:, 1]
-            out[rows, 3 * body + 2] += np.sum(g * rot[ids], axis=1)
-        rows = np.arange(len(p)) + len(a)
+        # one (x, y, rotation) entry per involved atom, summed into a dense matrix
         unit = delta / length[:, None]
-        for ids, g in ((p, unit), (q, -(1 - t)[:, None] * unit), (r, -t[:, None] * unit)):
-            body = self.owner[ids]
-            out[rows, 3 * body] += g[:, 0]
-            out[rows, 3 * body + 1] += g[:, 1]
-            out[rows, 3 * body + 2] += np.sum(g * rot[ids], axis=1)
-        return out
+        columns, values = [], []
+        for start, groups in (
+            (0, ((a, d / dist[:, None]), (b, -d / dist[:, None]))),
+            (len(a), ((p, unit), (q, -(1 - t)[:, None] * unit), (r, -t[:, None] * unit))),
+        ):
+            for ids, g in groups:
+                base = start + np.arange(len(ids))
+                base = base * (3 * self.k) + self._owner3[ids]
+                columns += [base, base + 1, base + 2]
+                values += [g[:, 0], g[:, 1], np.sum(g * rot[ids], axis=1)]
+        rows = len(a) + len(p)
+        return np.bincount(
+            np.concatenate(columns), weights=np.concatenate(values), minlength=rows * 3 * self.k
+        ).reshape(rows, 3 * self.k)
 
     def clearance_polish(self, start, rounds=4, deadline=None):
         """Add nearby contacts as constraints and check separation after each solve."""
@@ -513,35 +545,70 @@ class PoseProblem:
         )
         return flat[0::2], flat[1::2]
 
-    def contact_candidates(
-        self, xy: FloatArray, aa_margin: float = 0.0, ab_margin: float = 0.0
-    ) -> tuple[IndexArray, IndexArray]:
-        """Find contact rows with exact spatial queries.
+    def _contact_query(self, xy: FloatArray, aa_margin: float, ab_margin: float, extra: float):
+        """Contact rows within reach plus `extra`, by exact spatial queries.
 
         A point within r of a segment of length L lies within L/2 + r of its
         midpoint. Actual bond lengths keep this bound valid before ring closure.
         The index is rebuilt on every call because residue coordinates can change."""
         tree = cKDTree(xy)
-        pairs = tree.query_pairs(
-            np.nextafter(float(self.aa_rest.max()) + aa_margin, np.inf),
-            eps=0,
-            output_type="ndarray",
+        near = tree.sparse_distance_matrix(
+            tree, float(self.aa_rest.max()) + aa_margin + extra, output_type="ndarray"
         )
-        aa = self._aa_rows[pairs[:, 0], pairs[:, 1]]
-        aa = np.sort(aa[aa >= 0])
+        first, second, _ = _sparse_entries(near)
+        closer = first < second
+        rows = self._aa_rows[first[closer], second[closer]]
+        aa = np.sort(rows[rows >= 0])
         a, b = xy[self.bonds[:, 0]], xy[self.bonds[:, 1]]
-        midpoint = (a + b) * 0.5
-        reach = np.nextafter(
-            0.5 * np.linalg.norm(b - a, axis=1) + float(self.ab_rest.max()) + ab_margin, np.inf
+        v = b - a
+        reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + float(self.ab_rest.max()) + ab_margin + extra
+        near = cKDTree((a + b) * 0.5).sparse_distance_matrix(
+            tree, float(reach.max()), output_type="ndarray"
         )
-        neighbours = tree.query_ball_point(midpoint, reach, eps=0)
-        counts = np.fromiter(map(len, neighbours), dtype=int, count=len(neighbours))
-        atoms = np.fromiter(
-            (atom for group in neighbours for atom in group), dtype=int, count=int(counts.sum())
-        )
-        bonds = np.repeat(np.arange(len(self.bonds)), counts)
-        ab = self._ab_rows[bonds, atoms]
-        return aa, np.sort(ab[ab >= 0])
+        bond, atom, distance = _sparse_entries(near)
+        within = distance <= reach[bond]
+        rows = self._ab_rows[bond[within], atom[within]]
+        return aa, np.sort(rows[rows >= 0])
+
+    # Consecutive evaluations move atoms by a small fraction of a bond length, so
+    # the rows are queried with this margin and afterwards only filtered exactly.
+    # An atom that moved by at most d since the query was within reach + 3d then,
+    # so the cached rows stay a superset while no atom has moved further than
+    # margin / 3.
+    _CONTACT_MARGIN = 0.35
+
+    def contact_candidates(
+        self, xy: FloatArray, aa_margin: float = 0.0, ab_margin: float = 0.0
+    ) -> tuple[IndexArray, IndexArray]:
+        """Find contact rows with exact spatial queries."""
+        extra = self._CONTACT_MARGIN if not (aa_margin or ab_margin) else 0.0
+        cache = self._contact_cache
+        if (
+            cache is None
+            or cache[2] != extra
+            or 3.0 * float(np.max(np.abs(xy - cache[0]))) * 1.4142135623730951 > extra
+        ):
+            cache = (xy.copy(), self._contact_query(xy, aa_margin, ab_margin, extra), extra)
+            self._contact_cache = cache
+        rows_aa, rows_ab = cache[1]
+        aa = rows_aa
+        if len(rows_aa):
+            d = xy[self.ai[rows_aa]] - xy[self.aj[rows_aa]]
+            near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= np.nextafter(
+                float(self.aa_rest.max()) + aa_margin, np.inf
+            )
+            aa = rows_aa[near]
+        ab = rows_ab
+        if len(rows_ab):
+            a, b = xy[self.ab_b[rows_ab]], xy[self.ab_c[rows_ab]]
+            v = b - a
+            d = xy[self.ab_a[rows_ab]] - (a + b) * 0.5
+            reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + float(
+                self.ab_rest.max()
+            ) + ab_margin
+            near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= np.nextafter(reach, np.inf)
+            ab = rows_ab[near]
+        return aa, ab
 
     def segment_candidates(
         self, xy: FloatArray, centres: FloatArray
@@ -650,46 +717,43 @@ class PoseProblem:
         return energy
 
     def objective(
-        self, x: FloatArray, closure_weight: float = 0.0, angle_weight: float = 0.0
+        self, x: FloatArray, closure_weight: float = 0.0, angle_weight: float = 0.0, geometry=None
     ) -> tuple[float, FloatArray]:
-        xy, rot = self.coordinates(x)
-        grad = np.zeros_like(xy)
-        energy = 0.0
+        xy, rot = self.coordinates(x) if geometry is None else geometry
         pose = x.reshape(-1, 3)
+        energy = 0.0
+        # every term appends the atoms it pushes on and their Cartesian forces;
+        # the atom gradient is summed once at the end
+        pushed, push_x, push_y = [], [], []
 
-        def distances(a, b, rest, weight):
-            nonlocal energy
-            v = xy[a] - xy[b]
-            dist = np.maximum(np.linalg.norm(v, axis=1), 1e-10)
-            gap = np.maximum(rest - dist, 0)
-            energy += weight * float(gap @ gap)
-            force = (-2 * weight * gap / dist)[:, None] * v
-            for ids, g in ((a, force), (b, -force)):
-                gx, gy = self._scatter(ids, g)
-                grad[:, 0] += gx
-                grad[:, 1] += gy
+        def forces(ids, g):
+            pushed.append(ids)
+            push_x.append(g[:, 0])
+            push_y.append(g[:, 1])
 
         aa, keep = self.contact_candidates(xy)
-        distances(self.ai[aa], self.aj[aa], self.aa_rest[aa], 18.0)
-
-        p, a, b = xy[self.ab_a[keep]], xy[self.ab_b[keep]], xy[self.ab_c[keep]]
-        rest_ab = self.ab_rest[keep]
-        v = b - a
-        vv = np.maximum(np.sum(v * v, axis=1), 1e-10)
-        t = np.clip(np.sum((p - a) * v, axis=1) / vv, 0, 1)
-        delta = p - a - t[:, None] * v
-        dist = np.maximum(np.linalg.norm(delta, axis=1), 1e-10)
-        gap = np.maximum(rest_ab - dist, 0)
-        energy += 25.0 * float(gap @ gap)
-        force = (-50.0 * gap / dist)[:, None] * delta
-        for ids, g in (
-            (self.ab_a[keep], force),
-            (self.ab_b[keep], -(1 - t)[:, None] * force),
-            (self.ab_c[keep], -t[:, None] * force),
-        ):
-            gx, gy = self._scatter(ids, g)
-            grad[:, 0] += gx
-            grad[:, 1] += gy
+        if len(aa):
+            a, b = self.ai[aa], self.aj[aa]
+            v = xy[a] - xy[b]
+            dist = np.maximum(np.linalg.norm(v, axis=1), 1e-10)
+            gap = np.maximum(self.aa_rest[aa] - dist, 0)
+            energy += 18.0 * float(gap @ gap)
+            force = (-36.0 * gap / dist)[:, None] * v
+            forces(a, force)
+            forces(b, -force)
+        if len(keep):
+            a, b, c = self.ab_a[keep], self.ab_b[keep], self.ab_c[keep]
+            v = xy[c] - xy[b]                                   # the bond, from ab_b to ab_c
+            vv = np.maximum(np.sum(v * v, axis=1), 1e-10)
+            t = np.clip(np.sum((xy[a] - xy[b]) * v, axis=1) / vv, 0, 1)
+            delta = xy[a] - xy[b] - t[:, None] * v
+            dist = np.maximum(np.linalg.norm(delta, axis=1), 1e-10)
+            gap = np.maximum(self.ab_rest[keep] - dist, 0)
+            energy += 25.0 * float(gap @ gap)
+            force = (-50.0 * gap / dist)[:, None] * delta
+            forces(a, force)
+            forces(b, -(1 - t)[:, None] * force)
+            forces(c, -t[:, None] * force)
 
         # Two crossing segments keep every endpoint clear of the other
         # segment, so the point-edge term above is blind to an X crossing.
@@ -699,7 +763,11 @@ class PoseProblem:
         if self.segment_clearance > 0.0:
             si, sj = self.segment_candidates(xy, pose[:, :2])
             if len(si):
+                grad = np.zeros_like(xy)
                 energy += self.segment_separation(xy, grad, si, sj, margin=self.segment_clearance)
+                pushed.append(np.arange(self.n))      # the segment term fills an atom gradient
+                push_x.append(grad[:, 0])
+                push_y.append(grad[:, 1])
 
         ia, ib, ic = self.angles.T
         u, v = xy[ia] - xy[ib], xy[ic] - xy[ib]
@@ -710,17 +778,24 @@ class PoseProblem:
         energy += 4.0 * float(err @ err)
         gu = 8 * err[:, None] * (v / (un * vn)[:, None] - cosine[:, None] * u / un[:, None] ** 2)
         gv = 8 * err[:, None] * (u / (un * vn)[:, None] - cosine[:, None] * v / vn[:, None] ** 2)
-        np.add.at(grad, ia, gu)
-        np.add.at(grad, ic, gv)
-        np.add.at(grad, ib, -gu - gv)
+        forces(ia, gu)
+        forces(ic, gv)
+        forces(ib, -gu - gv)
         if closure_weight:
             a, b = self.links.T
             v = xy[a] - xy[b]
             err = np.sum(v * v, axis=1) - 1
             energy += closure_weight * float(err @ err)
             force = (4 * closure_weight * err)[:, None] * v
-            np.add.at(grad, a, force)
-            np.add.at(grad, b, -force)
+            forces(a, force)
+            forces(b, -force)
+        grad = np.empty_like(xy)
+        if pushed:
+            ids = np.concatenate(pushed)
+            grad[:, 0] = np.bincount(ids, weights=np.concatenate(push_x), minlength=self.n)
+            grad[:, 1] = np.bincount(ids, weights=np.concatenate(push_y), minlength=self.n)
+        else:
+            grad[:] = 0.0
         pg = self.pose_gradient(grad, rot).reshape(-1, 3)
 
         err = pose[:, :2] - self.centres_target
@@ -810,56 +885,35 @@ class PoseProblem:
         return rank, implicated
 
     def _defects(self, x, *, collect_influence=False):
-        from .geometry import _ring_intrusions
+        from .geometry import _crossing_pairs, _ring_intrusions_xy
 
-        xy, _ = self.coordinates(x)
+        xy, rot = self.coordinates(x)
+        geometry = (xy, rot)
 
         scaled_xy = xy * 30.0
         b = self.bonds
-        i, j = np.triu_indices(len(b), 1)
-        mask = (
-            (b[i, 0] != b[j, 0])
-            & (b[i, 0] != b[j, 1])
-            & (b[i, 1] != b[j, 0])
-            & (b[i, 1] != b[j, 1])
-        )
-        i, j = i[mask], j[mask]
-        p, q, r, t = scaled_xy[b[i, 0]], scaled_xy[b[i, 1]], scaled_xy[b[j, 0]], scaled_xy[b[j, 1]]
-
-        def cross(a, b):
-            return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
-
-        c1, c2 = cross(q - p, r - p), cross(q - p, t - p)
-        c3, c4 = cross(t - r, p - r), cross(t - r, q - r)
-        hits = ((c1 > 0) != (c2 > 0)) & ((c3 > 0) != (c4 > 0))
-        crossing_atoms = np.concatenate((b[i[hits]].ravel(), b[j[hits]].ravel()))
-        implicated = set(self.owner[crossing_atoms])
-        influence = set(crossing_atoms) if collect_influence else set()
-        adj = [set() for _ in xy]
-        for a, c in self.bonds:
-            adj[a].add(c)
-            adj[c].add(a)
-        rings = [list(r) for r in self.mol.GetRingInfo().AtomRings() if len(r) <= 8]
-        intrusions = _ring_intrusions(dict(enumerate(map(tuple, scaled_xy))), adj, rings)
+        starts, ends = scaled_xy[b[:, 0]], scaled_xy[b[:, 1]]
+        i, j = _crossing_pairs(starts, ends, self._cross_i, self._cross_j)
+        crossing_atoms = np.concatenate((b[i].ravel(), b[j].ravel()))
+        implicated = set(self.owner[crossing_atoms].tolist())
+        influence = set(crossing_atoms.tolist()) if collect_influence else set()
+        intrusions = _ring_intrusions_xy(scaled_xy, self._ring_static)
         for h in intrusions:
             if "atom" in h:
                 implicated.add(self.owner[h["atom"]])
-            implicated.update(self.owner[h["ring"]])
+            implicated.update(self.owner[h["ring"]].tolist())
             if collect_influence:
                 influence.update(h["ring"])
                 if "atom" in h:
                     influence.add(h["atom"])
 
         aa, ab = self.contact_candidates(xy)
-        sep = self.separation_constraints(x, aa, ab)
+        sep = self.separation_constraints(x, aa, ab, geometry=geometry)
         violations_sep = sep < -1e-6
         aa_bad = aa[violations_sep[: len(aa)]]
         ab_bad = ab[violations_sep[len(aa) :]]
-        implicated.update(self.owner[self.ai[aa_bad]])
-        implicated.update(self.owner[self.aj[aa_bad]])
-        implicated.update(self.owner[self.ab_a[ab_bad]])
-        implicated.update(self.owner[self.ab_b[ab_bad]])
-        implicated.update(self.owner[self.ab_c[ab_bad]])
+        for atoms in (self.ai[aa_bad], self.aj[aa_bad], self.ab_a[ab_bad], self.ab_b[ab_bad], self.ab_c[ab_bad]):
+            implicated.update(self.owner[atoms].tolist())
         if collect_influence:
             aa_soft = aa[sep[: len(aa)] < 0.08 + 1e-12]
             ab_soft = ab[sep[len(aa) :] < 0.06 + 1e-12]
@@ -873,7 +927,7 @@ class PoseProblem:
                 influence.update(atoms)
             influence.update(self.angles.ravel())
         deficit = np.minimum(sep, 0)
-        slack = self.angle_slack(x)
+        slack = self.angle_slack(x, geometry=geometry)
         violations = slack < -1e-5
         for a, b, c in self.angles[violations[: len(self.angles)] | violations[len(self.angles) :]]:
             implicated.update((self.owner[a], self.owner[b], self.owner[c]))
@@ -881,13 +935,13 @@ class PoseProblem:
         stereo_bad = stereo_slack < -1e-6
         if stereo_bad.any():
             for row in self.stereo_planes.atoms[np.flatnonzero(stereo_bad)]:
-                implicated.update(self.owner[row])
+                implicated.update(self.owner[row].tolist())
         rank = (
-            int(hits.sum()) + len(intrusions),
+            len(i) + len(intrusions),
             int(violations.sum()),
             int(violations_sep.sum()),
             float(deficit @ deficit),
-            float(self.objective(x)[0]),
+            float(self.objective(x, geometry=geometry)[0]),
             int(stereo_bad.sum()),
         )
         return rank, sorted(implicated), frozenset(influence)
@@ -1559,6 +1613,21 @@ def residue_pose_layout(
         )
         report["flexible_geometry"] = flexible
         if flexible["accepted"]:
+            # The flexible stage carries no E/Z half planes, so a double-bond crosslink
+            # can come out on the wrong sides. Decide the sides the way the general
+            # path does before the layout is checked.
+            stereo_slack = problem.stereo_slack(x)
+            if bool(stereo_slack.size) and stereo_slack.min() < -1e-6 and before(rung(0.84)):
+                from .topology import repair_crossings
+
+                x, stereo_rep = phase(
+                    "stereo_repair", repair_crossings, problem, x, deadline=rung(0.84)
+                )
+                report["stereo_repair"] = {
+                    "converged": stereo_rep.get("converged"),
+                    "accepted": stereo_rep.get("accepted"),
+                    "error": stereo_rep.get("error"),
+                }
             report["phase_seconds"] = phase_seconds
             return _finalize_layout(work, problem, x, report, seed, graph)
     if before(rung(0.40)):
