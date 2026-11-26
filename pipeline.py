@@ -2453,12 +2453,13 @@ def _slim_markush_candidate(candidate, whole=False):
 
 
 def compact_markush_planning_inputs(page_contexts, candidates,
-                                    max_pages=_MARKUSH_PLAN_MAX_PAGES):
+                                    max_pages=_MARKUSH_PLAN_MAX_PAGES, group_pages=None):
     """Select candidate pages (+/-1 halo) and slim payloads for the planner.
 
     Returns (compact_contexts, compact_candidates); halo is ranked by
-    candidate count when it exceeds max_pages. The bounds keep a model's
-    prompt small; the agent is given the scope whole.
+    candidate count when it exceeds max_pages, and always keeps the pages
+    of the group being planned. The bounds keep a model's prompt small;
+    the agent is given the scope whole.
     """
     from utils import perception_provider
 
@@ -2478,10 +2479,13 @@ def compact_markush_planning_inputs(page_contexts, candidates,
     halo = set()
     for page in pages_with_candidates:
         halo.update((page - 1, page, page + 1))
+    # Every page of the group is planned, with or without a Markush drawing.
+    group = {_safe_int(page) for page in group_pages or []}
+    halo.update(group)
     if len(halo) > max_pages:
         ranked = sorted(halo, key=lambda p: -len([
             c for c in cands if _safe_int(c.get('page')) == p]))
-        halo = set(ranked[:max_pages])
+        halo = set(ranked[:max_pages]) | group
 
     compact_contexts = []
     for context in contexts:
@@ -2847,6 +2851,24 @@ def _relationship_needs_markush_visual_review(relationship):
         and len(fragment_refs) == 1
         and len(variable_positions) == 1
     )
+
+
+def _drop_relationships_of_earlier_pages(plan, group_pages):
+    """Keep only the relationships that cite a page of this group. The pages
+    planned before it are handed to the planner as context, and it repeats
+    their relationships; those are the earlier group's to keep."""
+    pages = {_safe_int(page) for page in group_pages or []}
+    kept, dropped = [], 0
+    for relationship in plan.get('relationships') or []:
+        source = {_safe_int(page) for page in (relationship or {}).get('source_pages') or []}
+        if source and pages and not source & pages:
+            dropped += 1
+            continue
+        kept.append(relationship)
+    plan['relationships'] = kept
+    if dropped:
+        plan['relationships_of_earlier_pages'] = dropped
+    return plan
 
 
 def _downgrade_markush_relationship(relationship, status, pose, confidence, reason):
@@ -4543,7 +4565,7 @@ def plan_markush_relationships_for_group(
         print(f"Warning: image-embedded R-definition reading failed for pages {group_pages}: {exc}")
     page_contexts = attach_markush_table_memory(page_contexts, markush_candidates)
     plan_contexts, plan_candidates = compact_markush_planning_inputs(
-        page_contexts, markush_candidates)
+        page_contexts, markush_candidates, group_pages=group_pages)
     if progress_callback:
         progress_callback(progress_pages_completed, progress_total_pages,
                            f'Planning Markush relationships (pages {min(group_pages)}-{max(group_pages)})')
@@ -4611,6 +4633,7 @@ def plan_markush_relationships_for_group(
             'error': str(exc),
         }
     else:
+        plan = _drop_relationships_of_earlier_pages(plan, group_pages)
         try:
             plan = _ground_plan_variables(plan, markush_candidates)
         except Exception as exc:
