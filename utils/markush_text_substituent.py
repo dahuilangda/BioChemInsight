@@ -12,7 +12,8 @@ VARIABLE_TOKEN_RE = re.compile(
 )
 ASSIGNMENT_RE = re.compile(
     rf"(?P<variables>{VARIABLE_TOKEN_RE.pattern}(?:\s*(?:,|/|and|or|及|和)\s*{VARIABLE_TOKEN_RE.pattern})*)"
-    r"\s*(?:=|:|is|are|represents?|denotes?)\s*"
+    # The word is whole: "a isoindole" is an article, not "a is oindole".
+    r"\s*(?:=|:|(?:is|are|represents?|denotes?)(?![A-Za-z]))\s*"
     r"(?P<value>[^;\n。]+)",
     flags=re.IGNORECASE,
 )
