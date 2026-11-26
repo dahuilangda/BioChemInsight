@@ -1,5 +1,5 @@
 import os
-from pathlib import Path as _FsPath  # used by box-gate short-circuit
+from pathlib import Path as _FsPath
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'max_split_size_mb:64,garbage_collection_threshold:0.8')
 os.environ.setdefault('OMP_NUM_THREADS', '4')
 os.environ.setdefault('MKL_NUM_THREADS', '4')
@@ -49,7 +49,6 @@ from utils.llm_utils import (
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 import concurrent.futures
 
-# 全局 GPU 锁，避免 MolNexTR 并发冲突和显存碎片化
 predict_lock = threading.Lock()
 
 
@@ -68,8 +67,6 @@ def predict_lock_guard():
     finally:
         predict_lock.release()
 
-# 超时设置（秒），可通过 constants 配置：避免慢速 visual model server
-# 让每页都等待固定的硬超时。
 MODEL_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_MODEL_TIMEOUT_SECONDS', 180))
 PAGE_PROCESSING_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_PAGE_PROCESSING_TIMEOUT_SECONDS', 240))
 PREDICT_LOCK_WAIT_SECONDS = int(
@@ -82,10 +79,7 @@ DEFAULT_STRUCTURE_PAGE_WORKERS = int(getattr(project_constants, 'STRUCTURE_PAGE_
 DEFAULT_STRUCTURE_ID_BATCH_SIZE = int(getattr(project_constants, 'STRUCTURE_ID_BATCH_SIZE', 0) or 0)
 DEFAULT_STRUCTURE_ID_MAX_INFLIGHT = int(getattr(project_constants, 'STRUCTURE_ID_MAX_INFLIGHT', 0) or 0)
 DEFAULT_STRUCTURE_PAGE_MAX_INFLIGHT = int(getattr(project_constants, 'STRUCTURE_PAGE_MAX_INFLIGHT', 0) or 0)
-# Questions a structure can ask in turn: its type, a border review, the box
-# gate, a label, a ring probe. A page is asked in that many rounds at most.
 _PAGE_ROUNDS = 8
-# Stages of a structure's identification: page roles, label evidence, its ID.
 _ID_STAGES = 3
 STRUCTURE_ID_VERIFIER_ENABLED = bool(getattr(project_constants, 'STRUCTURE_ID_VERIFIER_ENABLED', True))
 STRUCTURE_ID_VERIFIER_CONDITIONAL = bool(getattr(project_constants, 'STRUCTURE_ID_VERIFIER_CONDITIONAL', True))
@@ -115,19 +109,9 @@ def _molnextr_issue_reason(prediction):
     return 'MolNexTR output failed structure quality checks: ' + '; '.join(issues)
 
 
-# Low-confidence attachment atoms ("*") are expected on markush/fragment
-# and resolved by assembly; fatal treatment would starve assembly of the scaffold.
-# 'superatom_label_kept:' marks a chemically-impossible bonded label (e.g. a
-# noble-gas misread of 'Me') kept as a labeled attachment point: the molecule
-# decodes, the label stays visible for review via MOLNEXTR_QUALITY_ISSUES and
-# the molblock alias, so clearing it would only re-create the data loss the
-# rescue exists to prevent.
 _NON_FATAL_QUALITY_ISSUE_PREFIXES = (
     'low_confidence_molnextr_attachment_atom:',
     'superatom_label_kept:',
-    # Decode vs attachment-set-head disagreement: informational for gates and
-    # risk scoring; destroying the decode would discard the 15-pt recoverable
-    # bucket the head already got right.
     'cardinality_head_mismatch:',
 )
 
@@ -135,7 +119,7 @@ _NON_FATAL_QUALITY_ISSUE_PREFIXES = (
 STRUCTURE_TTA_SECOND_PASS_ENABLED = bool(
     getattr(project_constants, 'STRUCTURE_TTA_SECOND_PASS_ENABLED', True))
 STRUCTURE_TTA_VIEWS = ('identity', 'scale110', 'scale90', 'blur', 'rot2', 'pad10')
-STRUCTURE_TTA_VOTE_MIN_WIN = 2  # canonical votes needed to accept a TTA winner
+STRUCTURE_TTA_VOTE_MIN_WIN = 2
 
 
 def _tta_augmented_views(image):
@@ -467,8 +451,6 @@ def parse_structure_id_response(raw_value):
     value = str(raw_value).strip() if not isinstance(raw_value, dict) else raw_value
     payload = value if isinstance(value, dict) else None
     if isinstance(value, str) and value:
-        # normalize sequence-labeled identities in the string branch
-        # too ('SEQ ID NO. 22' → 'SEQ22') — same contract as the dict branch.
         seq_match = re.match(
             r'^\s*SEQ\.?\s*(?:ID\.?\s*)?NO\.?\s*[:.]?\s*([0-9]{1,5})\s*$', value,
             flags=re.IGNORECASE)
@@ -500,12 +482,6 @@ def parse_structure_id_response(raw_value):
                 break
         metadata['visual_role'] = str(payload.get('VISUAL_ROLE') or payload.get('visual_role') or '').strip()
         metadata['id_source'] = str(payload.get('ID_SOURCE') or payload.get('id_source') or '').strip()
-        # capability boundary: cyclic-peptide patents label their target
-        # structures with SEQUENCE ids ("SEQ ID NO: 53"). These are legitimate
-        # compound identities in this document family — canonicalize every
-        # surface variant ('SEQ ID NO. 53', 'SEQ NO 53', 'SEQ53') to 'SEQ53'
-        # so cross-page rows unify, and register the sequence reference so the
-        # structure↔sequence link survives into the document context.
         cpd = metadata.get('compound_id')
         if isinstance(cpd, str):
             seq_ref = re.match(
@@ -586,7 +562,6 @@ def role_filter_should_drop(role, compound_id, strictness):
                 'unidentified structures and IDs explicitly labeled as intermediates, '
                 'preparations, or embodiments are excluded')
         return False, ''
-    # balanced (and any unknown mode): drop explicit reaction positions only
     if nonfinal:
         return True, (
             f'Visual model classified this structure role as {role}; only target, '
@@ -676,11 +651,6 @@ def verify_structure_id_with_visual_review(image_file, initial_result, audit_pat
     if not compound_id or compound_id.lower() == 'none':
         return initial_result
 
-    # ID-chain conditioning (harness roadmap): the verifier exists to catch
-    # local-label misattachment — a scheme-anchored read (heading/
-    # cross_page_heading/row_label) with high confidence has no local
-    # ambiguity to misattach, so a second sampled opinion is a confirmation
-    # of the obvious. Skip it and record why.
     id_source = str(initial_result.get('id_source') or '').strip().lower()
     confidence = str(initial_result.get('confidence') or '').strip().lower()
     if (STRUCTURE_ID_VERIFIER_CONDITIONAL
@@ -833,7 +803,6 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
                     cpd_id = future.result(timeout=MODEL_TIMEOUT)
                     results[index] = cpd_id
                 except (TimeoutError, perception_provider._Deferred):
-                    # A deferred job is asked again by the stage's next pass.
                     results[index] = None
                 except Exception as e:
                     print(f"Error processing image job {image_jobs[index]}: {e}")
@@ -848,8 +817,6 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
 
 
 
-# Reaction schemes hold a handful of structures per page; many more boxes
-# means tables/markush arrays where a numbered overlay is unreadable.
 PAGE_SCHEME_REVIEW_MAX_BOXES = 12
 
 SCHEME_BOX_COLORS = [
@@ -928,10 +895,6 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                     row['VISUAL_ROLE'] = role
                     row['ID_EVIDENCE'] = (
                         f"Page scheme review: {str(verdict.get('evidence') or '')[:120]}")
-                # Per-box verbatim transcription: an identifier printed with the
-                # structure belongs to the row regardless of any page-level
-                # record heading, and any other adjacent text is preserved as
-                # uninterpreted annotation evidence.
                 local_id = str(verdict.get('compound_id') or '').strip()
                 if local_id and local_id.lower() != 'none':
                     if not str(row.get('COMPOUND_ID') or '').strip():
@@ -949,8 +912,6 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                         f"{existing}; {annotation_text}" if existing else annotation_text)
             print(f"Page {page_num} scheme review: boxes={sorted(boxes)}")
         except perception_provider._Deferred:
-            # This page waits for an answer the stage will collect; the
-            # next page goes on asking.
             continue
         except Exception as exc:
             print(f"Warning: page scheme review failed for page {page_num}: {exc}")
@@ -966,17 +927,12 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
     from utils.measurement_evidence import review_structure_regions
 
     def evidence():
-        # Page roles describe context, not authoritative local ID/value
-        # ownership. Each stage reads what the one before wrote into the rows.
         _apply_page_scheme_reviews(id_jobs, audit_path=audit_path)
         review_structure_regions(id_jobs, audit_path=audit_path)
 
     if perception_provider.resampling_enabled():
         evidence()
         return _resolve_remaining_ids(id_jobs, batch_size, audit_path)
-    # Roles and label evidence are settled first, one ask per stage for the
-    # whole batch of structures: a structure they name needs no question of
-    # its own. What they leave unnamed is asked afterwards.
     count = 0
     with perception_provider.collect_requests() as batch:
         for _ in range(_ID_STAGES * 3):
@@ -1109,14 +1065,10 @@ def _box_gate_short_circuit(segment_file, page_num, idx, structure_type='', audi
 
     if not bool(getattr(_constants, 'STRUCTURE_BOX_GATE_CONFIDENCE_SHORT_CIRCUIT', False)):
         return False, None
-    # grayscale rollout: complete-compound domain only (constants.py)
     domains = getattr(_constants, 'STRUCTURE_BOX_GATE_SHORT_CIRCUIT_DOMAINS',
                       ("complete_compound", "complete"))
     if structure_type not in domains:
         return False, None
-    # measured coverage of true structure masks on real patent pages is
-    # 0.15-0.30 (m2s corpus); 0.12 keeps only well-covered boxes through
-    # while border-ink check excludes clipped ones
     threshold = float(getattr(_constants, 'STRUCTURE_BOX_GATE_TRUST_SCORE', 0.12) or 0.12)
     margin = int(getattr(_constants, 'STRUCTURE_BOX_GATE_BORDER_MARGIN_PX', 4) or 4)
     try:
@@ -1125,19 +1077,13 @@ def _box_gate_short_circuit(segment_file, page_num, idx, structure_type='', audi
         if image is None:
             return False, None
         height, width = image.shape[:2]
-        # border contact check: non-white ink within the margin band means the
-        # structure may be clipped by the crop -> keep the VLM gate
         gray = _cv2.cvtColor(image, _cv2.COLOR_BGR2GRAY)
         band = max(1, margin)
         band_pixels = max(1, 2 * band * (gray.shape[0] + gray.shape[1]))
         dark = int((gray[:band, :] < 235).sum() + (gray[-band:, :] < 235).sum()
                    + (gray[:, :band] < 235).sum() + (gray[:, -band:] < 235).sum())
-        # crops are mask-bbox + 2px margin, so a few anti-aliased border
-        # pixels are normal; >3% dark band pixels means real clipping
         if dark / band_pixels > 0.03:
             return False, None
-        # detector proxy record: the existing highlight bbox json carries
-        # detector_score (mask coverage) when the segment came from the detector
         box_path = _FsPath(segment_file).with_name(
             _FsPath(segment_file).stem.replace('segment_', 'highlight_', 1) + '.json')
         if not box_path.exists():
@@ -1256,9 +1202,6 @@ def process_segment(
         border_contact_sides = ','.join(border_contact.get('sides', [])) if isinstance(border_contact, dict) else ''
         if not markush_assembly_enabled() and (not is_complete_compound or structure_type in {'markush', 'fragment', 'text_substituent'}):
             print(f'Skipping non-complete segment {idx} on page {i}: {structure_type}')
-            # Every dropped segment must leave a row: noise/uncertain/'' used to
-            # vanish here without a trace (not even the filtered CSV), which made
-            # pages look empty instead of filtered.
             return {
                 'PAGE_NUM': i,
                 'SMILES': '',
@@ -1335,13 +1278,6 @@ def process_segment(
                     except Exception as e:
                         print(f"Warning: fragment recognition failed for segment {idx} on page {i}: {e}")
                         prediction = None
-                    # Wavy-bond substituent crops truncate easily: a few
-                    # pixels of detector variance leaves MolNexTR nothing
-                    # to decode, and the assembly pool loses the fragment
-                    # A rejected fragment cannot be re-decoded, so the
-                    # padded re-crop from the page per empty decode; fully
-                    # isolated so a retry problem can never break the
-                    # primary recognition result.
                     if (prediction is not None
                             and structure_type in ('fragment', 'markush')
                             and not str(prediction.smiles or '').strip()):
@@ -1349,10 +1285,6 @@ def process_segment(
                             padded_path = padded_segment_retry_crop(
                                 page_image, segment_bbox, i, idx, segmented_dir)
                             if padded_path:
-                                # Runs inside the predict_lock scope already
-                                # held above — the lock is a non-reentrant
-                                # threading.Lock, re-acquiring would deadlock
-                                # the worker and page out on the 240s timeout.
                                 retry_prediction = recognizer.predict_segment_files(
                                     [padded_path],
                                     batch_size=1,
@@ -1378,7 +1310,6 @@ def process_segment(
                                 and str(prediction.smiles or '').strip()):
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
-                            # routing harness: image-level markush vs
                             _route_decision = None
                             if os.environ.get('STRUCTURE_ROUTE_HARNESS', '1') != '0':
                                 try:
@@ -1421,8 +1352,6 @@ def process_segment(
                               and page_image is not None
                               and segment_bbox is not None
                               and structure_type in ('fragment', 'markush')):
-                            # conditional TTA second pass (measured
-                            # +7 exact / 0 losses on 835 failing rows).
                             try:
                                 tta_smiles = _tta_second_pass_smiles(
                                     recognizer, page_image, segment_bbox,
@@ -1442,11 +1371,6 @@ def process_segment(
                               and 'missing_expected_fragment_attachment_evidence'
                               in str(quality_reason)
                               and prediction.smiles):
-                            # This issue means the decode is chemically valid but carries no
-                            # dummy atom. Keep the molblock; the attachment
-                            # gates downstream (_enforce_molnextr_attachment_
-                            # atom_evidence, fragment_attachment_atom_missing)
-                            # remain fail-closed on the missing dummy.
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
                         print(
@@ -1499,9 +1423,6 @@ def process_segment(
         gate_status = str(box_review.get('box_status') or '')
         if (not box_allowed and gate_status == 'uncertain'
                 and structure_filter_strictness in ('balanced', 'permissive')):
-            # "Cannot judge" is not "not a structure": grossly wrong boxes are
-            # already caught as non_structure. In non-strict modes let the
-            # recognition run; role and quality filters still apply downstream.
             box_allowed = True
             structure_filter_reason = (
                 f"{structure_filter_reason}; box gate uncertain - allowed in "
@@ -1511,9 +1432,6 @@ def process_segment(
         if (not box_allowed
                 and gate_status == 'partial_or_truncated'
                 and page_image is not None and segment_bbox is not None):
-            # The detector box itself may sit a few pixels too tight; the gate
-            # sees the clipped bond that a padded re-crop would reveal. Retry
-            # recognition once from the padded crop before dropping the row.
             try:
                 padded_path = padded_segment_retry_crop(
                     page_image, segment_bbox, i, idx, segmented_dir)
@@ -1584,7 +1502,6 @@ def process_segment(
                         if structure_filter_reason else quality_reason
                     )
                 if _molnextr_has_fatal_quality_issue(prediction):
-                    # conditional TTA second pass on fatal decodes.
                     tta_smiles = ''
                     if (STRUCTURE_TTA_SECOND_PASS_ENABLED
                             and page_image is not None and segment_bbox is not None):
@@ -1621,13 +1538,6 @@ def process_segment(
                 smiles = ''
                 molblock = ''
 
-        # routing harness — MolSight escalation on the complete branch.
-        # The router judges the keeper decode: empty decode (pure recovery
-        # where today the row would be dropped) or an amide-heavy ring-broken
-        # decode (broken macrocycle signature: gramicidin S / cyclosporine)
-        # escalate to MolSight. A swap onto a healthy decode additionally
-        # requires the arbitration guard (valid + big ring + composition
-        # sanity). Everything is fail-open to the keeper row.
         if os.environ.get('STRUCTURE_ROUTE_HARNESS', '1') != '0':
             _route_decision = None
             try:
@@ -1649,15 +1559,8 @@ def process_segment(
                     _ms = _molsight_service().predict(segment_name)
                     _ms_smiles = str(_ms.get('smiles') or '').strip() if _ms.get('ok') else ''
                     if _ms_smiles:
-                        # model-native arbitration: the candidate is
-                        # accepted only on a judge 'yes' verdict — whether the
-                        # keeper decode was empty or ring-broken.
                         _take = _arbitrate(smiles, _ms_smiles, segment_name)
                         if _take:
-                            # SMILES correctness is the contract; no 2D
-                            # re-depiction is generated for the swap.
-                            # A graph correction must not discard a usable
-                            # image-derived pose when an exact/common-core map exists.
                             from rdkit import Chem
                             from utils.pose_refinement import transfer_source_pose
                             from utils.pose_preserving_render import mol_from_molblock_tolerant
@@ -1795,7 +1698,6 @@ def process_page(
                         cv2.rectangle(page_copy, (x1, y1), (x2, y2), (0, 0, 255), 3, cv2.LINE_AA)
                         cv2.imwrite(output_name, page_copy)
 
-                    # built-in ints: numpy types are not JSON-serializable
                     with open(box_coords_path, 'w') as f_json:
                         import json
                         bbox_coords = np.asarray(bboxes[idx]).astype(int).tolist()
@@ -1804,9 +1706,6 @@ def process_page(
                             "page_width": int(page.shape[1]),
                             "page_height": int(page.shape[0]),
                         }
-                        # Detector confidence for the box-gate short circuit:
-                        # the real detector score when the fusion (YOLO) path
-                        # carried it; mask coverage as the legacy proxy.
                         detected_items = getattr(detected_structures, 'structures', None)
                         if detected_items is not None and idx < len(detected_items):
                             real_score = float(getattr(
@@ -1875,12 +1774,8 @@ def process_page(
                     try:
                         row_data = _run_one_segment(job)
                     except perception_provider._Deferred:
-                        # This structure waits for an answer the page will
-                        # collect; the next structure goes on asking.
                         continue
                     except PerceptionPromptNeeded:
-                        # The run stops here and is redone once the answers
-                        # land; this page is not a failure to record.
                         raise
                     except ModelCapacityError as error:
                         if not isinstance(timeout_page_log, dict):
@@ -1919,10 +1814,6 @@ def process_page(
             if perception_provider.resampling_enabled():
                 result_container[0] = run_segment_jobs()
             else:
-                # One ask per round for the whole page: each round writes the
-                # next question of every structure, then waits for all of
-                # them. A structure with three questions costs three rounds
-                # together with the others, not three round trips of its own.
                 with perception_provider.collect_requests() as page_requests:
                     for _ in range(_PAGE_ROUNDS):
                         result_container[0] = run_segment_jobs()
@@ -1930,7 +1821,6 @@ def process_page(
                             break
 
         except PerceptionPromptNeeded as e:
-            # Hand the wait to the thread that owns the page, which re-raises it.
             exception_container[0] = e
             result_container[0] = ([], [], [], [])
         except Exception as e:
@@ -1949,8 +1839,6 @@ def process_page(
     process_thread = threading.Thread(target=run_process_page)
     process_thread.daemon = True
     process_thread.start()
-    # The budget bounds the page's own work. Time spent waiting for an
-    # answering agent is not the page's, so it is left out before judging.
     started = time.monotonic()
     while process_thread.is_alive():
         waited = perception_provider.waited_seconds(process_thread.ident)
@@ -1966,7 +1854,6 @@ def process_page(
             timeout_page_log[page_idx if page_idx is not None else i] = {
                 'page': i, 'error_type': 'page_processing_timeout',
             }
-        # Force-raise so the stuck thread unwinds instead of holding predict_lock forever.
         try:
             ctypes.pythonapi.PyThreadState_SetAsyncExc(
                 ctypes.c_ulong(process_thread.ident),
@@ -2024,8 +1911,6 @@ def extract_structures_from_pdf(
     segmented_dir = os.path.join(output, 'segment')
     checkpoint_path = os.path.join(output, 'structure_pages_checkpoint.jsonl')
 
-    # Page-level resume: each flushed page appends to the checkpoint; a rerun
-    # replays them (also preserving segment images) after a crash.
     resumed_rows = {}
     resumed_filtered = {}
     if os.path.exists(checkpoint_path):
@@ -2084,8 +1969,6 @@ def extract_structures_from_pdf(
                 jobs_to_process = pending_id_jobs[:flush_job_threshold]
                 pending_id_jobs = pending_id_jobs[flush_job_threshold:]
             resolved = resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
-            # id_highlight images are transient inputs to the ID vision calls;
-            # drop the copy to bound disk usage (the highlight stays on disk).
             for job in jobs_to_process:
                 id_image = job.get('image_file')
                 if id_image and os.path.basename(id_image).startswith('id_highlight_'):
@@ -2122,7 +2005,6 @@ def extract_structures_from_pdf(
             flush_pending_id_jobs(flush_all=False)
             checkpoint_page = next((p for _, p, _ in adjusted_segment_info), None)
             if checkpoint_page is None:
-                # empty page (no segments): still checkpoint so a resume skips it
                 checkpoint_page = getattr(merge_page_result, '_last_page_hint', None)
             if checkpoint_page is None or any(entry['page'] == checkpoint_page for entry in failed_pages.values()):
                 return current_offset + len(page_data)
@@ -2272,8 +2154,6 @@ def extract_structures_from_pdf(
             final_data_list.append(row)
             continue
         if not str(row.get('SMILES') or '').strip():
-            # A recognized-but-undecodable structure is not a usable result:
-            # keep the evidence in the filtered CSV instead of the main table.
             filtered_row = dict(row)
             filtered_row['FILTERED_OUT'] = True
             filtered_row['IS_COMPLETE_COMPOUND'] = False

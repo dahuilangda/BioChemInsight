@@ -17,9 +17,6 @@ from __future__ import annotations
 
 from typing import Any
 
-# Signal weights sum to 1.0; confidence carries the most evidence because it
-# is the calibrated E[Tanimoto] head, routing second (expert-fit mismatch is
-# a strong error predictor), detector score third (localization only).
 SIGNAL_WEIGHTS = {
     "confidence": 0.45,
     "routing": 0.25,
@@ -27,7 +24,7 @@ SIGNAL_WEIGHTS = {
     "issues": 0.15,
 }
 
-RISK_BUCKET_EDGES = {"low": 0.34, "medium": 0.67}  # risk <= edge -> bucket
+RISK_BUCKET_EDGES = {"low": 0.34, "medium": 0.67}
 
 
 def _clip01(value: Any) -> float | None:
@@ -35,7 +32,7 @@ def _clip01(value: Any) -> float | None:
         value = float(value)
     except (TypeError, ValueError):
         return None
-    if value != value:  # NaN
+    if value != value:
         return None
     return max(0.0, min(1.0, value))
 
@@ -73,18 +70,12 @@ def compute_structure_risk(record: dict) -> dict:
     for name, weight in SIGNAL_WEIGHTS.items():
         value = signal_values[name]
         if value is None:
-            # Missing evidence is neutral 0.5 but its weight still counts, so
-            # a record with many missing signals trends to mediocre goodness
-            # rather than inheriting full confidence from the one present one.
             weighted += 0.5 * weight
         else:
             weighted += value * weight
         total_weight += weight
     goodness = weighted / total_weight
     risk = 1.0 - goodness
-    # Escalation rules matching existing gate semantics: two or more distinct
-    # quality issues, or confidence+routing both far below the cascade floors,
-    # mean the decode is not trustworthy regardless of the blended score.
     distinct_issues = len([p for p in str(record.get('MOLNEXTR_QUALITY_ISSUES') or '').split(';') if p.strip()])
     if distinct_issues >= 2 or (
             confidence is not None and confidence < 0.60

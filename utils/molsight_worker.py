@@ -50,9 +50,6 @@ def main():
     mc = ckpt.get("model", ckpt)
     mc = {(k[7:] if k.startswith('module.') else k): v for k, v in mc.items()}
 
-    # decoder depth lives in the checkpoint (blocks 0..N-1) — never trust a
-    # hardcoded config here, a shallow cfg silently drops the deeper blocks
-    # under strict=False
     depth = 1 + max(
         (int(m.group(1)) for k in mc
          for m in [re.match(r'decoder\.blocks\.(\d+)\.', k)] if m),
@@ -65,10 +62,6 @@ def main():
     model.to(args.device)
 
     if args.adapter:
-        # The adapter is a residual delta against the base checkpoint named
-        # in its config. Refuse to start on any other checkpoint — applying
-        # it elsewhere serves base + delta + (checkpoint - base), a model
-        # nobody trained.
         from safetensors.torch import load_file
         with open(os.path.join(args.adapter, 'adapter_config.json')) as fh:
             adapter_cfg = json.load(fh)
@@ -124,7 +117,6 @@ def main():
         except Exception as exc:
             print(json.dumps({"ok": False,
                                "error": f"{type(exc).__name__}: {str(exc)[:200]}"}), flush=True)
-    # CUDA teardown can hang after EOF; exit hard once stdin closes.
     sys.stdout.flush()
     os._exit(0)
 

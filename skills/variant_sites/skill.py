@@ -28,7 +28,6 @@ def _parse_one(text: str) -> dict:
     try:
         v = _parser().parse_hgvs_variant(text)
     except hgvs.exceptions.HGVSParseError:
-        # 'p.Ala100Gly' without an accession: parse under a placeholder
         if not text.startswith(("NP_", "ENSP", "p.")):
             raise
         v = _parser().parse_hgvs_variant(

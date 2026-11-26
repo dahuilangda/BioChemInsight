@@ -162,8 +162,6 @@ class FlexibleGeometry:
         xy = x.reshape(-1, 2)
         gradient = 0.002 * (xy - reference)
         energy = 0.001 * float(np.sum((xy - reference) ** 2))
-        # every term appends the atoms it pushes on and the Cartesian force on
-        # them; the gradient is summed per atom once at the end
         pushed, push_x, push_y = [], [], []
 
         def forces(ids, g):
@@ -174,7 +172,6 @@ class FlexibleGeometry:
         a, b, c, cosine, du, dv = self._cosine_parts(xy, slice(None))
         error = cosine - self.targets
         energy += 4 * float(error @ error)
-        # the angle term is (8 * error) contracted with the cosine Jacobian
         weight = 8 * error[:, None]
         gu, gv = weight * du, weight * dv
         forces(a, gu)
@@ -392,7 +389,6 @@ class FlexibleGeometry:
             return self.equalities(unpack(values))[eq_rows]
 
         def equality_jacobian(values):
-            # each kept edge length against its two atoms
             xy = unpack(values).reshape(-1, 2)
             a, b = self.edges[edge_index].T
             delta = xy[a] - xy[b]
@@ -410,15 +406,14 @@ class FlexibleGeometry:
             return self.angle_slack(unpack(values))[slack_rows]
 
         def slack_jacobian(values):
-            # the cosine Jacobian of the kept angles, followed by its negative
             xy = unpack(values).reshape(-1, 2)
             a, b, c, _, du, dv = self._cosine_parts(xy, angle_index)
             count = len(a)
             gx = np.concatenate((du[:, 0], (-du - dv)[:, 0], dv[:, 0]))
             gy = np.concatenate((du[:, 1], (-du - dv)[:, 1], dv[:, 1]))
-            block = np.tile(np.arange(count), 3)          # rows a, b, c of every kept angle
+            block = np.tile(np.arange(count), 3)
             return chart.scatter(
-                np.concatenate((block, count + block)),    # the same rows again, negated
+                np.concatenate((block, count + block)),
                 np.tile(np.concatenate((a, b, c)), 2),
                 np.concatenate((gx, -gx)),
                 np.concatenate((gy, -gy)),
@@ -432,7 +427,6 @@ class FlexibleGeometry:
             energy, gradient = self.objective(unpack(values), reference)
             return energy, chart.pullback(gradient, values).ravel()
 
-        # E/Z of a C=C crosslink: each reference atom on its side of the double-bond line
         planes = self.problem.stereo_planes
 
         def stereo(values):

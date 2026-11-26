@@ -18,10 +18,6 @@ from .task_manager import TASK_KEY_PREFIX
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 WORK_QUEUE_KEY_PREFIX = os.getenv("WORK_QUEUE_KEY_PREFIX", f"{TASK_KEY_PREFIX}:work_queue")
-# An execution lock is a short lease that the task's worker re-asserts while
-# its child runs, so a worker that dies mid-task frees the task within
-# minutes. It only reports liveness: the per-task run lock in the worker is
-# what keeps two children off the same task.
 TASK_EXECUTION_LOCK_SECONDS = int(os.getenv("QUEUE_TASK_EXECUTION_LOCK_SECONDS", "60") or "60")
 
 

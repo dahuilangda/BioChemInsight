@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 
 from skills.registry import register
 
-_MIN_SCORE = 20.0   # anarcii sequence log-likelihood scale
+_MIN_SCORE = 20.0
 
 IMGT_CDR = {1: (27, 38), 2: (56, 65), 3: (105, 117)}
 
@@ -68,7 +68,6 @@ async def number_chain(payload: dict) -> dict:
                          "'imgt'"}
     model = _model()
     raw = model.number(seqs if len(seqs) > 1 else seqs[0])
-    # anarcii keys results by sequence label ("Sequence" by default)
     if isinstance(raw, dict):
         results = list(raw.values())
     else:

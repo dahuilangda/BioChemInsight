@@ -177,7 +177,6 @@ def _circuit_record(task_name: str, error_type: str, *, is_probe: bool = False) 
     ):
         return
     if error_type == "perception_wait":
-        # awaiting an external perception answer is not a provider failure
         return
     if error_type == 'capacity_error':
         if is_probe:
@@ -193,7 +192,6 @@ def _circuit_record(task_name: str, error_type: str, *, is_probe: bool = False) 
             state["outcomes"] = []
             state["opened_at"] = time.monotonic() if failure else None
             return
-        # Calls admitted before another call opened the circuit cannot close it.
         if state.get("opened_at") is not None:
             return
         outcomes = state.setdefault("outcomes", [])
@@ -241,7 +239,6 @@ def is_retryable_exception(exc: BaseException | None) -> bool:
         return False
     if isinstance(exc, ModelContractError):
         return True
-    # SDK errors expose HTTP status independently of their wording.
     status = getattr(exc, "status_code", None)
     if (
         isinstance(status, int)
@@ -759,7 +756,6 @@ def run_json_task(
             _thread_local_timing.value = {}
             try:
                 response_text = operation()
-                # Capture usage before nested verifier calls.
                 operation_usage = dict(_captured_usage(channel))
                 operation_timing = _thread_local_timing.value.copy()
                 parsed = parser(response_text)

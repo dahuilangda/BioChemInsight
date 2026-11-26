@@ -62,7 +62,6 @@ def graft_missing_dummy(decoded: dict, priors: list[dict],
     }]
     edges = decoded.get("edges")
     if edges is not None:
-        # attach the dummy to the nearest existing atom
         import numpy as _np
 
         coords = [

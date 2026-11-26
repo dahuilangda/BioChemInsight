@@ -112,7 +112,7 @@ class SheetTableReader:
                 return call_visual_model(png, prompt)
             except Exception as exc:
                 last = f"{type(exc).__name__}: {str(exc)[:100]}"
-                time.sleep(20 * (attempt + 1))     # polite backoff, serial
+                time.sleep(20 * (attempt + 1))
         raise RuntimeError(last or "vision call failed")
 
     def read_sheet(self, png: str, sheet_id: str) -> tuple[list[dict],

@@ -163,21 +163,12 @@ def peptide_frames(
             units[(k + 1) % len(units)] if ring else (units[k + 1] if k + 1 < len(units) else None)
         )
         if neighbour_units is None:
-            continue  # the last residue of a linear chain has no outgoing cut
+            continue
         a, b = u["atoms"][-1], neighbour_units["atoms"][0]
         bond = mol.GetBondBetweenAtoms(a, b)
         if bond is None or bond.GetBondType() != Chem.BondType.SINGLE:
             raise ValueError("invalid_peptide_interface")
         cuts.append(bond.GetIdx())
-    # A single bond joining two different residues (disulfide, thioether,
-    # lactam bridge) cannot survive fragmentation, and it is not part of a
-    # rigid frame: it becomes its own closure equality in the solver.
-    # A C=C bond joining two side chains (ring-closing-metathesis olefin)
-    # is supported the same way; its E/Z geometry is enforced by the
-    # solver's stereo half-planes from the bond's RDKit stereo descriptors.
-    #  Sidechain atoms belong to no unit, so ownership is a multi-source
-    # flood from every unit's backbone atoms; the nearest unit claims each
-    # sidechain atom, and a bond across two owners is a crosslink.
     owner_of = {}
     flood = []
     for k, u in enumerate(units):
@@ -193,18 +184,13 @@ def peptide_frames(
             if j not in owner_of:
                 owner_of[j] = owner_of[atom]
                 flood.append(j)
-    # A ring is rigid and belongs to one residue as a whole. Left to the flood, a ring
-    # inside a crosslink (the xylyl bridge between two cysteine side chains, a triazole
-    # from a click reaction) is split between its two ends, and the cut would have to
-    # fall on a ring bond. Ring systems off the backbone therefore take the residue
-    # of whichever of their atoms the flood reached first.
     backbone_atoms = {atom for u in units for atom in u["atoms"]}
     reached = {atom: index for index, atom in enumerate(flood)}
     ring_systems: list[set[int]] = []
     for cycle in mol.GetRingInfo().AtomRings():
         atoms = set(cycle)
         if atoms & backbone_atoms:
-            continue                      # part of a residue: Pro, Oic, the macrocycle itself
+            continue
         touching = [system for system in ring_systems if system & atoms]
         ring_systems = [system for system in ring_systems if system not in touching]
         ring_systems.append(set().union(atoms, *touching))
@@ -341,10 +327,6 @@ def _make_frames(mol, units, order, cuts, *, ring, use_cycle):
                     cut_by_atom[end] = bond_idx
         for atom in sorted(cut_by_atom):
             ei = mapping.index(atom)
-            # Every cut endpoint carries exactly one dummy in its fragment
-            # (an atom with two inter-frame cuts is a rejected topology), so
-            # connectivity identifies the port without relying on RDKit's
-            # dummy isotope labelling, which varies by side and version
             dummy = [
                 nb.GetIdx()
                 for nb in fragment.GetAtomWithIdx(ei).GetNeighbors()

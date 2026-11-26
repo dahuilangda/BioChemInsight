@@ -217,8 +217,6 @@ class AssayReconciliationRequest:
         if not isinstance(reason, str):
             error("$.reason", "must be a string")
         if status == "insufficient_evidence":
-            # the escape path outranks shape errors: an evidence shortfall
-            # must reach the caller even when other fields are malformed
             if raw != [] or not isinstance(reason, str) or not reason.strip():
                 raise ModelContractError(
                     f"{TASK} insufficient_evidence requires empty decisions and a non-empty reason"

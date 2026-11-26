@@ -123,7 +123,7 @@ def _read_chembl(path: str):
 
 def _read_ccd(path: str):
     import gemmi
-    doc = gemmi.cif.read(path)      # gemmi reads .gz transparently
+    doc = gemmi.cif.read(path)
     for block in doc:
         comp_type = block.find_value("_chem_comp.type") or ""
         if "peptide" not in comp_type.lower():

@@ -26,7 +26,6 @@ def verify_one(item):
     try:
         import base64
         res = api_call("/v1/harness/resolve-figure", {})
-        # resolve-figure needs multipart upload; use base64 decode path instead
     except Exception:
         pass
     return out
@@ -43,8 +42,6 @@ def main():
         key = os.path.basename(crop)
         if key in state:
             continue
-        # verification gate: paired SMILES -> tanimoto; else declared mass
-        # full decode goes through the harness API with the crop bytes
         state[key] = {"verified": None, "page": item.get("page")}
         if i % 20 == 0:
             json.dump(state, open(STATE, "w"))

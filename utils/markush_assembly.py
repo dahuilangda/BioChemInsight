@@ -433,15 +433,12 @@ def _combine_labeled_substituents(scaffold_mol, assignments):
             continue
         if (_is_default_attachment_number(fragment_label, site_map)
                 and sum(bool(item) for item in decoded.values()) == 1):
-            # One fragment drawn among text defaults: it can be paired with
-            # no site but its own.
             notes.append(f"{label}:fragment_label_waived:{fragment_label}")
             continue
         return "", "", f"fragment_variable_label_mismatch:{label}!={fragment_label}", notes
 
     mol = Chem.Mol(scaffold_mol)
     for label in assignment_labels:
-        # Re-scan after every edit because atom indices change when a dummy is removed.
         while True:
             current_sites, unlabeled = _dummy_sites_by_variable(mol)
             if unlabeled:
@@ -548,9 +545,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
             blocked_reasons.append("variable_fragment_count_mismatch")
         if len(variable_positions) == 1 and relation_keys.get((compound_id, variable_positions[0]), 0) > 1:
             blocked_reasons.append("ambiguous_compound_variable_mapping")
-        # A candidate referenced as both scaffold and substituent assembles
-        # the structure with itself — observed in the corpus replay (11
-        # identical outputs for 11 distinct compound ids). Hard block.
         if scaffold_ref and any(ref == scaffold_ref for ref in fragment_refs):
             blocked_reasons.append("scaffold_fragment_identical")
         variable_fragment_pairs = list(zip(variable_positions, fragment_refs))
@@ -558,12 +552,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
             blocked_reasons.append("duplicate_variable_assignment")
         if relationship.get("assembly_status") != "ready":
             blocked_reasons.append(f"relationship_not_ready:{relationship.get('assembly_status')}")
-        # Pose 'unknown' is not evidence of inconsistency — review downgrades
-        # clobber pose to 'unknown' while the fragment review's attachment
-        # booleans all passed. Enumeration candidates (id-less 1:1 claims,
-        # all attachment evidence True) and advisory-reviewed claims (pose
-        # verdict recorded as advisory, A2 is the final gate) may proceed on
-        # 'unknown'; a judged 'inconsistent' always blocks.
         pose_value = _text(relationship.get("pose_consistency"))
         if pose_value != "consistent" and (
                 pose_value == "inconsistent"
@@ -581,12 +569,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
             blocked_reasons.append("fragment_candidate_not_found")
         if scaffold and _text(scaffold.get("structure_type")) != "markush":
             blocked_reasons.append("scaffold_candidate_not_markush")
-        # Assembly-audit substituent crops are systematically labeled
-        # markush by the classifier (any R/wavy/star => markush), which killed
-        # 83% of pose-approved ready relationships at this line. A candidate
-        # REFERENCED as a fragment may play that role when it is
-        # fragment-shaped: exactly one dummy (or none — the attachment gates
-        # fail-closed on that), and not itself referenced as a scaffold.
         _scaffold_refs = {
             _text(r.get("scaffold_ref"))
             for r in relationships
@@ -600,14 +582,10 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
             if referenced_as_scaffold and len(frag_dummies) > 1:
                 blocked_reasons.append("fragment_ref_points_to_markush_scaffold")
                 break
-            # single-dummy or unreferenced substituent-shaped markush: allow,
-            # annotate so A2/paper stats can track this relaxation separately
             relaxation_notes.append(f"markush_typed_fragment_allowed:{_text(ref)}")
         if any(fragment and _text(fragment.get("structure_type")) == "text_substituent" for fragment in fragments):
             blocked_reasons.append("text_substituent_requires_molnextr_structure_evidence")
 
-        # The confidence gate skips markush scaffolds: the confidence head is
-        # fragment-trained and unreliable for R-group scaffolds with dummies.
         scaffold_confidence = _candidate_confidence(scaffold) if scaffold and _text(scaffold.get("structure_type")) != "markush" else None
         if (
             scaffold_confidence is not None
@@ -679,10 +657,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                         f"{variable_position}:{normalization_note}"
                     )
                 parsed_fragments.append((variable_position, fragment_mol))
-            # Text-default R-groups (): unassigned labeled sites filled
-            # from scope-consistent patent text, converted to attachment-
-            # marked SMILES upstream. Validated again here — one dummy, no
-            # collision with fragment-assigned variables.
             fragment_assigned_variables = {item[0] for item in parsed_fragments}
             for text_default in relationship.get("text_default_assignments") or []:
                 if not isinstance(text_default, dict):
@@ -704,8 +678,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                     blocked_reasons.append(
                         f"text_default_invalid_smiles:{default_variable}")
                     continue
-                # Laid out like a decoded fragment: one from SMILES has no
-                # coordinates and would be drawn wherever the origin is.
                 try:
                     Chem.rdDepictor.Compute2DCoords(default_mol)
                 except Exception:
@@ -738,16 +710,12 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                         blocked_reasons.append(
                             f"scaffold_variable_label_mismatch:{scaffold_label}!={relationship_label}"
                         )
-                    # The scaffold has one site: a fragment's own label
-                    # cannot pair it with any other.
                     if (fragment_label and fragment_label != relationship_label
                             and not _is_default_attachment_number(fragment_label, {scaffold_label})):
                         blocked_reasons.append(
                             f"fragment_variable_label_mismatch:{fragment_label}!={relationship_label}"
                         )
                 if single_substituent:
-                    # Skip when already blocked: the multi path would add noisy
-                    # missing-site reasons on top of the real mismatch.
                     if not blocked_reasons:
                         assembled_smiles, assembled_molblock, error, layout_note = _combine_single_substituent(
                             scaffold_mol, parsed_fragments[0][1]
@@ -798,8 +766,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                 "scaffold_pose_preserved",
             ],
             "method": "rdkit_label_mapped_dummy_attachment",
-            # Shown to the assembled-structure review: these sites are filled
-            # from the patent's text and are not drawn in either panel.
             **({"text_default_assignments": filled_defaults} if filled_defaults else {}),
         })
     return assembly_candidates

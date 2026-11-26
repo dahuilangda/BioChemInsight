@@ -50,7 +50,6 @@ def measurement_column(observation):
     header_unit = re.search(r'\(([^()]*)\)$', endpoint)
     if unit and header_unit and normalize_unit(header_unit[1]) == unit:
         endpoint = endpoint[:header_unit.start()].rstrip()
-    # Uncertainty describes the reported value, not a different assay endpoint.
     endpoint = re.sub(r'\s*(?:±|\+/-)\s*(?:SD|SEM|SE|standard deviation|standard error)\s*$', '', endpoint, flags=re.IGNORECASE).strip()
     target = str(observation.get('target') or '').strip()
     target_in_endpoint = bool(target and re.search(r'(?<!\w)' + re.escape(target) + r'(?!\w)', endpoint, re.IGNORECASE))
@@ -151,7 +150,6 @@ def apply_local_evidence(record, evidence):
         record[f'{column}__source_kind'] = observation['source_kind']
 
 
-# Widest evidence crop first: the page strip sees the most, the bare box the least.
 _CROP_RANK = {2: 0, 1: 1, 0: 2}
 
 
@@ -186,14 +184,10 @@ def review_structure_regions(jobs, *, audit_path=None):
             evidence_rank = None
             last_error = None
             with tempfile.TemporaryDirectory(prefix='bci-local-evidence-') as temporary:
-                # The agent reads a page strip first: a label usually sits at
-                # the edge of the cell, outside a tightly padded crop.
                 for attempt in ((2, 1) if not perception_provider.resampling_enabled() else (1, 2, 0)):
                     padding = 0 if attempt == 0 else max(36, int(max(core[2]-core[0], core[3]-core[1]) * .25))
                     region = (max(0, core[0]-padding), max(0, core[1]-padding), min(image.width, core[2]+padding), min(image.height, core[3]+padding))
                     if attempt == 2:
-                        # A page strip: the label often sits at the edge of the
-                        # cell and the name lines run on beneath the drawing.
                         above=max(16,int((core[3]-core[1])*.25))
                         below=max(24,int((core[3]-core[1])*.45))
                         region=(0,max(0,core[1]-above),image.width,min(image.height,core[3]+below))
@@ -217,13 +211,9 @@ def review_structure_regions(jobs, *, audit_path=None):
                             break
                         continue
                     attempts.append(reading)
-                    # A confident reading of the strip settles the label: the
-                    # narrower crops can only show less of the page.
                     if reading['confidence'] == 'high' and not reading['gap']:
                         evidence = reading
                         break
-                    # Keep the reading from the widest crop: a narrower one
-                    # must not blank out an identifier or a name it did not show.
                     if evidence_rank is None or _CROP_RANK[attempt] < evidence_rank:
                         evidence, evidence_rank = reading, _CROP_RANK[attempt]
             if evidence is None:
@@ -236,8 +226,6 @@ def review_structure_regions(jobs, *, audit_path=None):
             row['LOCAL_EVIDENCE_ATTEMPTS'] = json.dumps(attempts, ensure_ascii=False)
             reviewed += 1
         except perception_provider._Deferred:
-            # This structure waits for an answer the stage will collect; the
-            # next one goes on asking. Nothing was failed.
             continue
         except Exception as exc:
             row['LOCAL_EVIDENCE_STATUS'] = 'failed'
@@ -246,8 +234,6 @@ def review_structure_regions(jobs, *, audit_path=None):
     return reviewed
 
 
-# Passes over a document's pages: the first asks every page, the second
-# reads them, and a page asked again gets one more.
 _DISCOVERY_ROUNDS = 4
 
 
@@ -484,8 +470,6 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     parser=parse_measurement_table, audit_path=audit_path,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
-                    # The columns are assigned to these names: another list
-                    # is another question.
                     context={'assay_names': detected_names},
                 )
             except Exception as exc:

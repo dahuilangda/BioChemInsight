@@ -132,9 +132,6 @@ def linear_backbone_order(mol: Chem.Mol) -> list[int] | None:
             residues[nitrogen.GetIdx()] = routes[0]
         elif routes:
             return None
-        # N-methylated backbone nitrogens (sarcosine) reach this branch only
-        # when their alpha route exists above; a nitrogen without any route
-        # is a cap or sidechain amide and simply does not start a residue.
     if len(residues) < 2:
         return None
     following = {}

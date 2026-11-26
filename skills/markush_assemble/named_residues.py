@@ -3,7 +3,6 @@ from __future__ import annotations
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
 
-# :2 identifies the backbone carboxyl carbon (side-chain acids stay unmarked).
 BLOCKS = {
     'bhcLeu': ('N[C@H]1CC[C@@H]([C:2](=O)O)C1', ['S','R']),
     'Nle': ('N[C@@H](CCCC)[C:2](=O)O', ['S']),
@@ -122,8 +121,6 @@ def assemble_codes(codes, closure='head_to_tail', terminal=None,
         frag = Chem.MolFromSmiles(smiles)
         c = next(a.GetIdx() for a in frag.GetAtoms() if a.GetAtomMapNum() == 2)
         frag.GetAtomWithIdx(c).SetBoolProp('_backbone_carboxyl', True)
-        # Atom maps are bookkeeping and must not participate in RDKit's
-        # legacy CIP ranking (mapped carboxyl carbon can outrank CH2-S).
         for atom in frag.GetAtoms():
             atom.SetAtomMapNum(0)
         Chem.AssignStereochemistry(frag, cleanIt=True, force=True)
@@ -135,7 +132,7 @@ def assemble_codes(codes, closure='head_to_tail', terminal=None,
                          frag.GetBondBetweenAtoms(c, n.GetIdx()).GetBondType() == Chem.BondType.SINGLE)
         edit = Chem.RWMol(frag)
         if closure == 'clac_thioether' and k == len(codes)-1:
-            edit.ReplaceAtom(hydroxyl, Chem.Atom('N'))  # terminal Cys-CONH2
+            edit.ReplaceAtom(hydroxyl, Chem.Atom('N'))
         else:
             edit.RemoveAtom(hydroxyl)
         piece = edit.GetMol()

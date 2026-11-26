@@ -58,8 +58,6 @@ app = FastAPI(
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://localhost:8010")
 _OCR_TIMEOUT_SECONDS = 180.0
 
-# The MolSight worker subprocess inherits CUDA_VISIBLE_DEVICES from this
-# process; MOLSIGHT_GPU selects it inside the service wrapper.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", os.environ.get("MOLSIGHT_GPU", "0"))
 
 _DETECT_LOCK = threading.Lock()
@@ -73,9 +71,6 @@ def _detect_boxes(page_bgr: np.ndarray, conf: float) -> list:
     with _DETECT_LOCK:
         boxes = detect_structures_on_page(page_bgr, conf=conf)
         _DETECTOR_READY = True
-    # Merge boxes with heavy overlap (same structure detected twice); keep
-    # boxes that merely touch — giant multi-part figures must not be merged
-    # away, only true duplicates collapsed.
     boxes.sort(key=lambda b: b[4], reverse=True)
     kept: list[list[float]] = []
     for box in boxes:
@@ -134,9 +129,6 @@ def healthz() -> dict:
         "status": "ok",
         "detector": "page_detector",
         "recognizer": "molsight",
-        # No legacy fallback: the retired markush_v13 checkpoint path must not
-        # resurrect through a missing-env default. The compose env always sets
-        # MOLSIGHT_CHECKPOINT; absence is a deployment error and stays visible.
         "checkpoint": os.environ.get("MOLSIGHT_CHECKPOINT", "UNSET"),
     }
 
@@ -216,10 +208,7 @@ def parse_page(
     return {"count": len(structures), "structures": structures}
 
 
-# --- compound-ID identification -------------------------------------------
 
-# Label forms seen under patent figures: "SEQ ID NO: 53", "SEQ ID NO.53,",
-# "Compound 14", "Compound I-23", "Example 5", "Formula (I)".
 _ID_PATTERNS = [
     (re.compile(r"SEQ\s*ID(?:\s*NO)?\.?\s*[:.]?\s*(\d{1,5})", re.IGNORECASE), "seq_id"),
     (re.compile(r"COMPOUND(?:\s*(?:NO|NUMBER))?\.?\s*[:.]?\s*"
@@ -266,7 +255,6 @@ def _label_bands(page: np.ndarray, bbox: list[int]) -> list[dict]:
             band["image"] = None
             continue
         crop = page[by0:by1, bx0:bx1]
-        # White frame so glyphs at the crop edge still OCR cleanly.
         framed = cv2.copyMakeBorder(crop, 16, 16, 16, 16,
                                     cv2.BORDER_CONSTANT, value=(255, 255, 255))
         band["image"] = framed
@@ -345,7 +333,6 @@ def identify_compound_id(
     return {"count": len(results), "structures": results}
 
 
-# --- routing ----------------------------------------------------------------
 
 @app.post("/v1/structures/route")
 async def route_structure(
@@ -379,9 +366,7 @@ async def route_structure(
             os.unlink(tmp_path)
 
 
-# --- OCR proxy ---------------------------------------------------------------
 
-# --- deterministic peptide chemistry (harness tools) -----------------
 
 _harness_lock = threading.Lock()
 _harness_sessions: dict[str, Any] = {}
@@ -739,7 +724,6 @@ def ocr_page(file: UploadFile = File(...)):
     return {"text": text}
 
 
-# --- peptide sequences --------------------------------------------------------
 
 @app.post("/v1/sequences/extract")
 async def extract_sequences(
@@ -799,7 +783,6 @@ async def build_cyclopeptide(
             "smiles": smiles, "ok": bool(smiles)}
 
 
-# --- bidirectional sequence-SMILES validation ---------------------------------
 
 @app.post("/v1/peptides/smiles-to-sequence")
 async def smiles_to_sequence_endpoint(
@@ -843,7 +826,6 @@ async def cross_validate_bidirectional(
 
 
 
-# --- skill registry: atomic operations, level-by-level exposure --------------
 
 
 @app.get("/v1/skills")
@@ -886,7 +868,7 @@ def skill_invoke(name: str, payload: dict = Body(default={})):
 
 
 _LEDGERS: dict = {}
-_LEDGERS_MAX = 256   # bound per-process ledger memory; oldest entry dropped
+_LEDGERS_MAX = 256
 
 
 def _ledger_for_payload(payload: dict) -> DocumentLedger:
@@ -962,7 +944,6 @@ def parse_sequence(payload: dict = Body(default={})):
 
 
 
-# --- model-native activity join ----------------------------------------------
 
 _ACTIVITY_JOIN_PROMPT = """You are joining a patent bioactivity table to the \
 compound structures found on the same patent page.
@@ -1080,7 +1061,6 @@ def link_activity(
             "table_text": table_text}
 
 
-# --- page-level harness orchestration ---------------------------------------
 
 _PAGE_LABELS_PROMPT = """IMAGE 1 is one page of a patent. It contains chemical \
 structure figures, each with a printed label nearby (below or beside it): a \
@@ -1133,10 +1113,8 @@ def harness_parse_page(
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
 
-    # 1. detection
     boxes = [b[:4] for b in _detect_boxes(page, conf)][:max_structures]
 
-    # 2. page OCR text (one call for labels + sequences + activity tables)
     try:
         page_text = _ocr_image(page)
     except Exception as exc:
@@ -1145,7 +1123,6 @@ def harness_parse_page(
     else:
         ocr_error = None
 
-    # 3. MolSight recognition per figure (with crop kept for the caller)
     figures = []
     tmp_paths = []
     try:
@@ -1175,7 +1152,6 @@ def harness_parse_page(
         for path in tmp_paths:
             os.unlink(path)
 
-    # 4. one VLM call: spatial label assignment for every box at once
     labels_payload = _llm_json(_PAGE_LABELS_PROMPT
                                .replace("{boxes_json}", json.dumps(boxes))
                                .replace("{page_text}", page_text[:14000]))
@@ -1191,7 +1167,6 @@ def harness_parse_page(
         item["seq_id"] = fig.get("seq_id")
         item["label_text"] = fig.get("label_text")
 
-    # 5. sequences from the page text (cross-capability structure source)
     sequences = []
     if page_text:
         from utils.sequence_parser import extract_sequences_from_text, sequence_to_smiles
@@ -1200,7 +1175,6 @@ def harness_parse_page(
             entry["smiles"] = sequence_to_smiles(record.sequence, cyclic=record.cyclic)
             sequences.append(entry)
 
-    # 6. activity join when the page carries a table
     activity_links = []
     activity_error = None
     if page_text and any(marker in page_text.lower() for marker in
@@ -1234,7 +1208,6 @@ def _rdkit_ok(smiles: str) -> bool:
     return Chem.MolFromSmiles(smiles) is not None
 
 
-# --- multi-signal structure verification ------------------------------------
 
 def _ink_ring_signature(crop_path: str) -> dict:
     """Deterministic macrocycle indicator from the crop's ink geometry.
@@ -1257,7 +1230,6 @@ def _ink_ring_signature(crop_path: str) -> dict:
     if hull_area <= 0:
         return {"macrocycle_like": None}
     interior = cv2.pointPolygonTest(hull, (float(xs.mean()), float(ys.mean())), True)
-    # white share inside the convex hull = hollow-centre evidence
     mask = np.zeros(gray.shape, dtype=np.uint8)
     cv2.fillConvexPoly(mask, hull, 1)
     hull_pixels = int(mask.sum())
@@ -1361,9 +1333,6 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
         except Exception as exc:
             signals["arbiter"] = {"verdict": "unavailable", "error": str(exc)[:150]}
 
-    # a signal only counts when it reached an actual answer; inconclusive
-    # witnesses (grammar could not build, arbiter unavailable, no ink
-    # decision) must not make a decode look verified
     answered = (
         (signals.get("formula", {}).get("match") is not None)
         + (signals.get("mw", {}).get("match") is not None)
@@ -1409,7 +1378,6 @@ async def verify_structure(
             os.unlink(crop_path)
 
 
-# --- goal-directed figure resolution ----------------------------------------
 
 def _figure_fsm_goal(crop_path: str, sequence_text: str | None,
                      formula: str | None, mw: float | None):
@@ -1489,8 +1457,6 @@ async def resolve_figure(
             return JSONResponse(status_code=422, content={"error": str(exc)})
         _file_figure_in_ledger(ledger, goal, crop_path)
 
-        # response mapping: candidate rows of the FSM attempt trail
-        # (probe rows carry no smiles/verify and stay in the goal's audit)
         attempts = [{"method": a.skill, "smiles": a.smiles, "verify": a.verify}
                     for a in goal.attempts if a.smiles is not None]
         selected = None

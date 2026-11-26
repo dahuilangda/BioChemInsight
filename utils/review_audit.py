@@ -155,7 +155,6 @@ def restore_records(
         rows[index][field] = target[saved_index][field]
     else:
         rows[index].pop(field, None)
-    # Restore the correction overlay as well as its displayed measurement.
     edits = rows[index].get("USER_MEASUREMENT_EDITS")
     observation_columns = set()
     for row in (rows[index], target[saved_index]):

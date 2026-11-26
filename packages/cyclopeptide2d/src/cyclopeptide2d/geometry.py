@@ -146,7 +146,6 @@ def _ring_intrusions_xy(
         ]
     )
     distance = np.sqrt(((xy[None, :, :] - centres[:, None, :]) ** 2).sum(axis=2))
-    # only atoms that are not part of the ring can intrude into it
     close = distance <= radii[:, None] + 1e-9
     for index, (ring, _) in enumerate(static):
         close[index, list(ring)] = False

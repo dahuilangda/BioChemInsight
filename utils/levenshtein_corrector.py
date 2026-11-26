@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import re
 
-# Hand-tuned substitution costs (lower = more likely confusion).
-# Source: MolGrapher abbreviation_detector.py L595-721 pattern, adapted
-# for chemical R-label context.
 _SUBSTITUTION_COSTS = {
     ("0", "O"): 0.1, ("O", "0"): 0.1,
     ("1", "l"): 0.1, ("l", "1"): 0.1,
@@ -24,9 +21,6 @@ _SUBSTITUTION_COSTS = {
     ("4", "A"): 0.5, ("A", "4"): 0.5,
 }
 
-# Population frequency prior over the extraction corpus.
-# Labels are sorted by descending frequency; the corrector prefers common
-# labels when Levenshtein distances tie.
 _POPULATION_PRIOR = {
     1: 35047, 2: 34490, 3: 24094, 4: 16119, 5: 11631,
     6: 8476, 7: 6556, 8: 5348, 9: 4102, 10: 3202,
@@ -52,9 +46,9 @@ def _levenshtein_weighted(a: str, b: str) -> float:
                 dp[i][j] = dp[i - 1][j - 1]
             else:
                 dp[i][j] = min(
-                    dp[i - 1][j] + 1,                      # delete
-                    dp[i][j - 1] + 1,                      # insert
-                    dp[i - 1][j - 1] + _subst_cost(a[i - 1], b[j - 1]),  # substitute
+                    dp[i - 1][j] + 1,
+                    dp[i][j - 1] + 1,
+                    dp[i - 1][j - 1] + _subst_cost(a[i - 1], b[j - 1]),
                 )
     return dp[m][n]
 
@@ -72,23 +66,19 @@ def correct_r_label(raw: str, known_labels: list[int] | None = None,
     Returns:
         Corrected label number, or None if no known label is within range.
     """
-    # Extract digits from raw text first — if already clean, pass through.
     digits = re.findall(r"\d+", str(raw or ""))
     if digits:
         number = int(digits[0])
         if known_labels is None or number in known_labels:
             return number
-    # Normalize: strip non-alphanumeric, uppercase for comparison.
     clean = re.sub(r"[^A-Za-z0-9]", "", str(raw or "")).upper()
     if not clean:
         return None
-    # Build candidate set from known labels or population prior.
     candidates = set(known_labels) if known_labels is not None else set(_POPULATION_PRIOR)
     best_label, best_score = None, float("inf")
     for number in candidates:
         candidate = f"R{number}"
         distance = _levenshtein_weighted(clean, candidate)
-        # Population-frequency tiebreak: prefer common labels.
         frequency_bonus = _POPULATION_PRIOR.get(number, 0) / max(1, max(_POPULATION_PRIOR.values()))
         score = distance - frequency_bonus * 0.3
         if score < best_score:

@@ -29,7 +29,7 @@ def _load_crop(path: str) -> np.ndarray:
         raise ValueError(f"unreadable crop {path}")
     if image.ndim == 2:
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    return image[..., ::-1]  # BGR -> RGB
+    return image[..., ::-1]
 
 
 @dataclass
@@ -74,7 +74,6 @@ class SyntheticMultiStructureDataset(Dataset):
         self.pool = pool
         if not self.pool:
             raise ValueError("empty crop pool")
-        # deterministic per-page RNG streams (worker-safe, replayable)
         self._cache: dict[int, dict[str, Any]] = {}
 
     def __len__(self) -> int:
@@ -132,11 +131,11 @@ class SyntheticMultiStructureDataset(Dataset):
                 smiles_list.append(smiles)
                 placed += 1
 
-        if rng.random() < cfg.ruling_line_prob:  # horizontal separator
+        if rng.random() < cfg.ruling_line_prob:
             y = rng.randint(cfg.margin, cfg.canvas - cfg.margin)
             cv2.line(canvas, (cfg.margin, y), (cfg.canvas - cfg.margin, y),
                      (120, 120, 120), thickness=2)
-        if rng.random() < cfg.text_noise_prob:  # fake caption strip
+        if rng.random() < cfg.text_noise_prob:
             y = rng.randint(cfg.margin, cfg.canvas - 60)
             n_words = rng.randint(3, 9)
             x = cfg.margin

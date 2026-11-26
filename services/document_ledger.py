@@ -59,9 +59,9 @@ class GapReason(str, Enum):
 @dataclass
 class EvidenceRecord:
     skill: str
-    input_ref: str          # crop path / text span / page number
-    output_digest: str      # hash or prefix of the output
-    confidence: float       # 0.0-1.0
+    input_ref: str
+    output_digest: str
+    confidence: float
     detail: str = ""
     ts: float = 0.0
 
@@ -77,13 +77,13 @@ class EvidenceRecord:
 
 @dataclass
 class Contradiction:
-    kind: str               # e.g. "smiles-mismatch", "id-conflict", "seq-mismatch"
+    kind: str
     entity_id: str
-    source_a: str           # skill or evidence record id
+    source_a: str
     source_b: str
     detail_a: str
     detail_b: str
-    resolution: Optional[str] = None  # set when resolved (e.g. "grammar path wins")
+    resolution: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {"kind": self.kind, "entity_id": self.entity_id,
@@ -95,10 +95,10 @@ class Contradiction:
 @dataclass
 class Gap:
     entity_id: str
-    field: str              # e.g. "smiles", "compound_id", "activity"
-    reason_code: str        # GapReason
-    attempted: List[str] = field(default_factory=list)  # skills tried
-    filled_by: Optional[str] = None  # set when a later skill fills it
+    field: str
+    reason_code: str
+    attempted: List[str] = field(default_factory=list)
+    filled_by: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {"entity_id": self.entity_id, "field": self.field,
@@ -117,7 +117,7 @@ class FigureEntity:
     compound_name: Optional[str] = None
     seq_id: Optional[str] = None
     seq_residues: Optional[List[str]] = None
-    route_kind: Optional[str] = None      # markush | complete
+    route_kind: Optional[str] = None
     verification: Optional[Dict] = None
     activity_links: List[Dict] = field(default_factory=list)
     resolution: Resolution = Resolution.PENDING
@@ -240,12 +240,10 @@ class DocumentLedger:
             skill="gap_fill", input_ref=filled_by,
             output_digest=str(value)[:80], confidence=0.7))
 
-    # cross-capability gap-filling -----------------------------------------
 
     def gap_fill(self):
         """Cross-capability inference — only runs when the ledger makes
         both sides visible. Never guesses; always records the source."""
-        # rule 1: figure without SMILES but with seq_id → sequence lookup
         for fig in self.figures.values():
             if fig.smiles or not fig.seq_id:
                 continue
@@ -256,8 +254,6 @@ class DocumentLedger:
                     self.fill_gap(fig.entity_id, "smiles", built,
                                   filled_by=f"sequence:{match.entity_id}")
 
-        # rule 2: figure without compound_id but activity table has a match;
-        # ambiguous when the same link would serve several figures
         wanted: dict[str, list[str]] = {}
         for fig in self.figures.values():
             if fig.compound_id or not fig.activity_links:
@@ -271,7 +267,6 @@ class DocumentLedger:
                 self.fill_gap(figs[0], "compound_id", cid,
                               filled_by="activity:table")
 
-        # rule 3: contradiction between two ID sources → keep both, flag
         for fig in self.figures.values():
             id_sources = [e for e in fig.evidence
                           if "identify" in e.skill or "label" in e.skill]
@@ -306,7 +301,6 @@ class DocumentLedger:
                 return seq
         return None
 
-    # reporting ------------------------------------------------------------
 
     def report(self) -> dict:
         figures = [f.to_dict() for f in self.figures.values()]

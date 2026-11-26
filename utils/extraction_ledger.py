@@ -37,7 +37,6 @@ class ExtractionLedger:
         self.corrections = []
         self.started_at = time.strftime('%Y-%m-%dT%H:%M:%S')
 
-    # -- unit lifecycle -------------------------------------------------
     def open_unit(self, page_num, segment_idx, bbox, segment_file=None):
         unit_id = f'p{page_num}s{segment_idx}'
         if unit_id in self.units:
@@ -110,8 +109,6 @@ class ExtractionLedger:
             key = (unit.get('page'), os.path.basename(unit.get('segment_file') or ''))
             index[key] = unit_id
         for state, rows in (('accepted', accepted_rows), ('filtered', filtered_rows)):
-            # terminal states are batched: transition() would persist per call,
-            # which is O(N) full-file writes inside this loop.
             for row in rows:
                 if not isinstance(row, dict):
                     continue
@@ -141,7 +138,6 @@ class ExtractionLedger:
 
         self.save()
 
-    # -- coverage -------------------------------------------------------
     def coverage(self):
         counts = {}
         for unit in self.units.values():
@@ -165,7 +161,6 @@ class ExtractionLedger:
             'corrections_total': len(self.corrections),
         }
 
-    # -- persistence ------------------------------------------------------
     def save(self):
         payload = {
             'started_at': self.started_at,

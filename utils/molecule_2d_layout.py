@@ -47,7 +47,6 @@ def heavy_atom_composition(mol) -> dict:
     return dict(counts)
 
 
-# Matches a V2000/V3000 counts line (" 39 44 ... 999 V2000").
 _COUNTS_LINE_RE = re.compile(r"^\s*\d+\s+\d+\s")
 
 
@@ -563,8 +562,6 @@ def _regenerate_with_coordgen(mol) -> bool:
     if not _HAS_COORDGEN or not has_conformer(mol):
         return False
     try:
-        # Snapshot stereo: wedge bond directions survive CoordGen, but capture
-        # them defensively so we can restore on any silent loss.
         wedge_dirs = []
         for bond in mol.GetBonds():
             d = bond.GetBondDir()
@@ -574,14 +571,12 @@ def _regenerate_with_coordgen(mol) -> bool:
         params = rdCoordGen.CoordGenParams()
         rdCoordGen.AddCoords(mol, params)
 
-        # Restore any wedge directions that did not survive.
         if wedge_dirs:
             for bidx, d in wedge_dirs:
                 bond = mol.GetBondWithIdx(bidx)
                 if bond.GetBondDir() != d:
                     bond.SetBondDir(d)
 
-        # Match the rest of the pipeline's scale (median bond length ~ 1.5 A).
         normalize_bond_lengths(mol)
         return has_conformer(mol)
     except Exception:

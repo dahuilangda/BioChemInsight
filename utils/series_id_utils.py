@@ -4,8 +4,6 @@ import re
 
 from utils.compound_id_utils import parse_compound_id_parts
 
-# Letter-suffix ranges: 6a-r, IIIa-j, A1a-d. Base: optional letter, digits,
-# or roman numeral; the variable is one lowercase letter spanning start..end.
 _LETTER_SUFFIX_RANGE_RE = re.compile(
     r'^(?P<base>[A-Za-z]?\d+|[IVXLCM]+)(?P<start>[a-z])\s*[-–—~]\s*(?P<end>[a-z])$'
 )

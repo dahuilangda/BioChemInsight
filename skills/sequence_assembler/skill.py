@@ -30,7 +30,7 @@ def _sequence_lines(text: str) -> list[str]:
     out = []
     for raw in text.splitlines():
         line = re.sub(r"[^A-Za-z]", "", raw)
-        if line.lower() == "continued":   # page-continuation banner
+        if line.lower() == "continued":
             continue
         letters = [c for c in line.upper() if c in _AA or c in _DNA]
         if len(letters) >= _MIN_RUN and len(letters) >= 0.8 * len(line):
@@ -81,9 +81,7 @@ async def assemble(payload: dict) -> dict:
     for page in sorted(pages, key=lambda p: p["page"]):
         text = page["text"]
         page_no = page["page"]
-        # segment this page by SEQ ID headers
         parts = _SEQ_ID.split(text)
-        # parts: [pre, id1, body1, id2, body2, ...]
         if not current:
             current = {"seq_id": None, "fragments": [], "pages": [],
                        "declared": None}

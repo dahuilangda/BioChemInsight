@@ -91,9 +91,6 @@ class SpaRequestHandler(SimpleHTTPRequestHandler):
         return super().send_head()
 
     def _proxy_api(self, method):
-        # Keep only a chunk of the upload/download in memory. In particular,
-        # send PDF headers immediately so PDF.js can cancel a full GET and
-        # request the page's byte ranges without downloading the entire file.
         length = int(self.headers.get('Content-Length') or 0)
         headers = {key: value for key, value in self.headers.items()
                    if key.lower() not in _HOP_HEADERS | {'host', 'content-length'}}
@@ -130,7 +127,6 @@ class SpaRequestHandler(SimpleHTTPRequestHandler):
                         break
                     self.wfile.write(block)
         except (BrokenPipeError, ConnectionResetError):
-            # A canceled PDF range or abandoned download is not a server error.
             self.close_connection = True
         except (OSError, http.client.HTTPException):
             self.close_connection = True

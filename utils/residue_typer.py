@@ -33,8 +33,6 @@ from utils.sequence_parser import (
 
 RDLogger.DisableLog("rdApp.*")
 
-# codes enumerated in the same order as _unit_fragment's vocabulary walk;
-# built lazily on first use
 _SIGNATURES: dict[str, str] | None = None
 
 
@@ -59,9 +57,6 @@ def reference_signatures() -> dict[str, str]:
             ref_mol = Chem.MolFromSmiles(frag)
             if ref_mol is None or ref_mol.GetNumAtoms() < 2:
                 continue
-            # terminal carbonyl C (last atom of every linear fragment):
-            # aldehyde H in the standalone vs N-bonded in the macrocycle —
-            # strip it so both sides match
             carb = ref_mol.GetAtomWithIdx(ref_mol.GetNumAtoms() - 2)
             if carb.GetSymbol() == "C":
                 carb.SetNoImplicit(True)
@@ -158,12 +153,10 @@ def smiles_to_sequence(smiles: str) -> tuple[list[str], bool, str]:
     if len(path) < 9:
         return [], False, f"no large macrocycle ring (largest ring {len(path)} atoms)"
     path_set = set(path)
-    ring_order = path + path  # doubled for circular walking
+    ring_order = path + path
     cuts = _amide_n_indices(mol, path_set)
     if not cuts:
         return [], False, "no backbone amide junctions found on the macrocycle"
-    # unit atoms: path span + side chains (BFS ancestry: every non-ring
-    # atom inherits the ring-path position of its nearest ring ancestor)
     neighbors = {i: [] for i in range(mol.GetNumAtoms())}
     for b in mol.GetBonds():
         a, c = b.GetBeginAtomIdx(), b.GetEndAtomIdx()

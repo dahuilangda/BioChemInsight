@@ -29,11 +29,7 @@ class ChemicalOCRService:
         import torch
         from transformers import AutoModelForVision2Seq, AutoProcessor
         self.device = device
-        # 1820 validated on dense real page crops; synthetic structure renders
-        # (~400-700px) run ~4x faster (same read quality) at 768.
         self.longest_edge = int(longest_edge)
-        # Structure crops emit <20 label cells; 1024 (docling default) lets
-        # degenerate repetition loops burn 15x the decode time.
         self.max_new_tokens = int(max_new_tokens)
         self.processor = AutoProcessor.from_pretrained(model_path)
         self.model = AutoModelForVision2Seq.from_pretrained(

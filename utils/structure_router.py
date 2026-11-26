@@ -15,19 +15,15 @@ ROUTE_KEEPER = "keeper"
 ROUTE_GLYPH = "glyph"
 ROUTE_MOLSIGHT = "molsight"
 
-# The broken-ring question concerns rings at least this large; smaller rings
-# are ordinary chemistry and never trigger the probe.
 MACRO_RING_ATOMS = 10
 
-# Model-decision cache (verdicts are pure functions of crop+decode; one VLM
-# call per unique pair per process).
 _VERDICT_CACHE: dict[tuple, dict] = {}
 
 
 @dataclass(frozen=True)
 class RouteDecision:
-    kind: str                      # 'markush' | 'complete'
-    backend: str                   # ROUTE_KEEPER | ROUTE_GLYPH | ROUTE_MOLSIGHT
+    kind: str
+    backend: str
     reason: str
     signals: dict = field(default_factory=dict)
 
@@ -99,8 +95,6 @@ def judge(structure_type: str, keeper_smiles: str, image_path,
         return RouteDecision("markush", backend, reason, signals)
 
     if not keeper_ok:
-        # Empty keeper decode: consult the second decoder; its decode is
-        # accepted only if arbitrate() approves it.
         return RouteDecision("complete", ROUTE_MOLSIGHT,
                              "keeper_empty_escalation", signals)
 
@@ -115,7 +109,6 @@ def judge(structure_type: str, keeper_smiles: str, image_path,
         and (drawn_largest_ring < MACRO_RING_ATOMS or decoded_ring >= drawn_largest_ring)
     )
 
-    # Ring-broken macrocycle: the model decides by reading the image.
     verdict = {"verdict": "unavailable"}
     if image_path and os.path.exists(str(image_path)) and not ring_intact:
         from utils.model_arbiter import model_arbiter
@@ -130,12 +123,8 @@ def judge(structure_type: str, keeper_smiles: str, image_path,
                 print(f"structure router: arbiter unavailable "
                       f"({type(arbiter_exc).__name__}: {arbiter_exc})")
                 verdict = {"verdict": "unavailable"}
-            # an unavailable verdict is a failed probe, not an answer: keep
-            # it out of the cache so the next call retries the model
             if verdict.get("verdict") != "unavailable":
                 _VERDICT_CACHE[cache_key] = verdict
-    # The checklist probe returns ring facts, same_molecule returns a pairwise
-    # verdict — surface whichever fields the model actually produced.
     for key in ("candidate_broke_ring", "same_molecule", "verdict"):
         if key in verdict:
             signals["model_verdict"] = f"{key}={verdict[key]}"
@@ -166,6 +155,6 @@ def arbitrate(keeper_smiles: str, candidate_smiles: str, image_path) -> bool:
         except Exception as exc:
             print(f"structure router: arbitrate unavailable "
                   f"({type(exc).__name__}: {exc})")
-            return False               # failed probe: not cached, retried next call
+            return False
         _VERDICT_CACHE[cache_key] = verdict
     return verdict.get("same_molecule") == "yes"

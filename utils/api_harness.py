@@ -50,7 +50,6 @@ class APIHarness:
             raise RuntimeError(f'HTTP {response.status_code}: {response.text[:500]}') from None
         if not response.ok:
             raise RuntimeError(f'HTTP {response.status_code}: {json.dumps(result, ensure_ascii=False)[:1000]}')
-        # Several capabilities report domain failures with HTTP 200.
         is_task_status = isinstance(result, dict) and result.get('task_id') and result.get('status') in {'pending', 'running', 'completed', 'failed', 'canceled'}
         if isinstance(result, dict) and not is_task_status and (result.get('error') or result.get('ok') is False):
             raise RuntimeError(json.dumps(result, ensure_ascii=False)[:1000])
@@ -85,7 +84,6 @@ def run_workflow(client, *, pdf, task_id, report_path, wait_seconds, poll_second
             if temporary and temporary.exists():
                 temporary.unlink()
 
-    # Probe writability before submission without destroying a prior report.
     with tempfile.TemporaryFile(dir=report_path.parent):
         pass
     if task_id:
@@ -141,7 +139,6 @@ def run_workflow(client, *, pdf, task_id, report_path, wait_seconds, poll_second
         response = client.session.get(client.base_url + f'/tasks/{quote(task_id, safe="")}/download',
                                       timeout=client.timeout)
         response.raise_for_status()
-        # The workbench exports a ZIP, not CSV. Validate before writing it.
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             if archive.testzip() is not None:
                 raise RuntimeError('Download failed ZIP integrity validation')

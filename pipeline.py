@@ -36,7 +36,6 @@ except ImportError:  # pragma: no cover - dependency is expected in Docker image
     ImageDraw = None
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-# stderr is discarded here, so argparse usage errors are invisible at runtime.
 sys.stderr = open(os.devnull, 'w')
 import warnings
 warnings.filterwarnings("ignore")
@@ -56,15 +55,6 @@ STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE = int(os.environ.get('STRUCTURE_A
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS', 2)) if _constants else 2
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE = float(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE', 1.0)) if _constants else 1.0
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH', 700)) if _constants else 700
-# Markush fragment/pose review self-consistency: majority vote over N sampled
-# rounds for the flip-prone boolean/enum fields (one crop's variable
-# reading flipped R1/Ra between identical runs, zeroing assembly output).
-# measured the relationship-level reviews byte-identical within a run
-# (36/36 rounds) — multi-round voting there is a pure 3x token cost, so the
-# fragment/pose chain runs MARKUSH_RELATIONSHIP_REVIEW_ROUNDS=1 and gets
-# cross-run stability from the byte-stabilized prompt instead. The page-image
-# R-definition reads keep MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS=3: the
-# augment's readings DID vary across identical requests, so voting is real.
 MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS = int(getattr(_constants, 'MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS', 3)) if _constants else 3
 MARKUSH_RELATIONSHIP_REVIEW_ROUNDS = int(getattr(_constants, 'MARKUSH_RELATIONSHIP_REVIEW_ROUNDS', 1)) if _constants else 1
 ASSAY_AUTO_DETECT_LLM_BATCH_SIZE = int(getattr(_constants, 'ASSAY_AUTO_DETECT_LLM_BATCH_SIZE', 6)) if _constants else 6
@@ -197,8 +187,6 @@ def _vision_cache_settings():
         },
     }
     if perception_provider.provider() == 'agent':
-        # The answering agent's reading is not the model's: neither may be
-        # served from what the other answered.
         settings['perception'] = 'agent'
     return settings
 
@@ -438,8 +426,6 @@ def _parse_structure_page_detection_response(response_text, page_numbers):
     return sorted(detected_pages), decisions_by_page
 
 
-# Passes over the contact sheets of a stage: the first asks every sheet, the
-# second reads them, and a sheet asked again gets one more.
 _SHEET_ROUNDS = 4
 
 
@@ -1399,8 +1385,6 @@ def review_markush_fragment_candidates(markush_candidates, page_contexts, audit_
     return markush_candidates
 
 
-# Characters of a page's text in a page context: the first part of a page
-# for a model, a whole page of text for the agent (tables can run far longer).
 _PAGE_CONTEXT_CHARS = {"model": 1800, "agent": 12000}
 
 
@@ -1446,8 +1430,6 @@ def _extract_markush_variable_positions(candidate):
         text = str(candidate.get(field) or '')
         for number in re.findall(r'\[(\d+)\*\]', text):
             values.append(f'R{number}')
-        # A molblock writes a dummy atom as "R" in its symbol column, with
-        # the number columns after it: "R   0" is not R0.
         numbered = r'\bR\d+\b' if field.startswith('molblock') else r'\bR\s*(\d+)\b'
         for match in re.findall(numbered, text):
             values.append(match if match.startswith('R') else f'R{match}')
@@ -1546,10 +1528,6 @@ def _ground_plan_variables(plan, candidates, enabled=True):
             relationship['variable_positions'] = variables
         if scaffold_ref and variables:
             grounded = scaffold_variables(scaffold_ref)
-            # An unlabeled scaffold (bare R dummy, no [n*] identity) grounds
-            # nothing: replacing planner variables with the degenerate ['R']
-            # once turned a count-mismatch block into a 1:1 self-assembly
-            # channel. Skip grounding there — the count gates stay honest.
             if grounded and grounded != ['R']:
                 stats['scaffolds_grounded'] += 1
                 grounded_set = set(grounded)
@@ -1640,11 +1618,6 @@ def _complete_referenced_relationships(plan, candidates, enabled=True):
         pair_key = (scaffold_ref, *variables)
         scaffold = by_ref[scaffold_ref]
         if compound_id == 'None' and pair_counts.get(pair_key, 0) > 1:
-            # Id-less colliding claims are enumeration semantics on patent
-            # definition lists: each 1:1 claim pairs one enumerated fragment
-            # with one variable, and the assembler's ambiguity key ignores
-            # empty compound ids — so a single-variable claim is admitted
-            # (bounded) while multi-variable claims stay ambiguous.
             if len(variables) != 1 or enumeration_completions >= _MARKUSH_ENUMERATION_COMPLETION_MAX:
                 continue
             enumeration_completions += 1
@@ -1654,7 +1627,7 @@ def _complete_referenced_relationships(plan, candidates, enabled=True):
         if not _preserve_molblock(scaffold.get('molblock_full') or scaffold.get('molblock')):
             continue
         if scaffold_ref in fragment_refs:
-            continue  # planner self-pairing; assembler discards it anyway
+            continue
         if not all(
             ref in by_ref and _preserve_molblock(
                 by_ref[ref].get('molblock_full') or by_ref[ref].get('molblock'))
@@ -1667,12 +1640,6 @@ def _complete_referenced_relationships(plan, candidates, enabled=True):
                 'all referenced (planner deferred on inherited context)')
         relationship['reason'] = f'{existing}; {note}' if existing else note
         relationship['completion_note'] = 'deterministic_completion'
-        # Refresh a stale downgrade artifact: the review loop writes
-        # {model_call_ok: False, evidence: ...} without an assembly_status,
-        # and the assembler's visual-review gate refuses anything present
-        # but not 'ready'. When the (majority-voted) fragment evidence on the
-        # candidate passed every attachment boolean, the pairing has real
-        # visual support — record it honestly and let A2 judge the render.
         stale_vr = relationship.get('visual_review')
         if (isinstance(stale_vr, dict)
                 and stale_vr.get('model_call_ok') is False
@@ -1781,8 +1748,6 @@ def _aggregate_compound_relationships(plan, enabled=True):
     return plan
 
 
-# Passes over a group's pages: the first asks every page's definitions, the
-# second reads them, and a page asked again gets one more.
 _DEFINITION_ROUNDS = 4
 
 
@@ -1857,8 +1822,6 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                         continue
             except OSError:
                 pass
-        # Only a page that is read counts against the bound: one served
-        # from the cache must not keep a later page from being read.
         if processed >= max_pages:
             continue
         processed += 1
@@ -1901,8 +1864,6 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             os.remove(temp_path)
         except OSError:
             pass
-        # A reading that found nothing is not kept. It is also what a failed
-        # one looks like, and the page is read again next run.
         if definitions_cache_path and assignments:
             try:
                 write_json_file(definitions_cache_path, {'assignments': [
@@ -2044,10 +2005,6 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
                 compound_text_by_var.setdefault((compound_id, variable), []).append(text)
             else:
                 text_by_var.setdefault(variable, []).append(text)
-    # Scope-consistent defaults only: a variable whose text varies across the
-    # scope belongs to per-example table rows, not to defaults. Compound-
-    # linked rows (vision-read with a row label) are matched per relationship
-    # below and are exempt from scope-consistency — the compound id scopes them.
     defaults = {
         variable: texts[0]
         for variable, texts in text_by_var.items()
@@ -2084,8 +2041,6 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
         for item in scaffold_vars:
             if item in assigned or item in already_filled:
                 continue
-            # Compound-linked row text first (vision-read example rows);
-            # must itself be consistent for that (compound, variable) pair.
             compound_texts = (
                 compound_text_by_var.get((relationship_compound_id, item)) or []
                 if relationship_compound_id != 'None' else []
@@ -2113,9 +2068,6 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
         dummies = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0] if mol is not None else []
         return smiles if (mol is not None and len(dummies) == 1) else None
 
-    # One variable may carry several compound-specific texts; the converter
-    # contract requires unique variables per call, so bin (variable, text)
-    # pairs into batches with at most one text per variable each.
     batches = []
     for (variable, text) in sorted(needed.keys()):
         placed = False
@@ -2278,13 +2230,6 @@ def attach_markush_table_memory(page_contexts, candidates):
         starts_new_scope = False
         reset_reason = ''
         if scaffold and active_scope_id is not None and features['has_markush_evidence']:
-            # Assembly-audit every page with any markush-typed candidate
-            # used to reopen the scope, but substituent rows are systematically
-            # mislabeled markush () — so fragment pages kept anchoring
-            # their own scope and cross-page inheritance died (1,854 downgrades
-            # measured). A page CONTINUES the active scope when it shows
-            # table evidence and shares at least one variable with it; only a
-            # genuinely new table (header variables disjoint) reopens.
             overlap_vars = set(features['variables']).intersection(set(active_variable_positions))
             if features['has_table_header'] and active_variable_positions and not overlap_vars:
                 starts_new_scope = True
@@ -2330,14 +2275,6 @@ def attach_markush_table_memory(page_contexts, candidates):
                 active_compound_id_header_page = None
 
         if scaffold:
-            # anchor rule: a continuation page keeps the scope's
-            # original scaffold anchor. Its markush-typed candidate is
-            # (assembly-audit ) most likely a mislabeled substituent
-            # row; re-anchoring on it made the review-side scope check
-            # mismatch every cross-page relationship (E-run: 28/28
-            # downgrades). Only a scope reopen or an anchorless scope
-            # re-anchors. Variables still merge — continuation tables extend
-            # the variable set.
             if starts_new_scope or not active_scaffold_ref:
                 active_scaffold_ref = str(scaffold.get('ref') or '').strip()
                 active_scaffold_page = page
@@ -2399,24 +2336,9 @@ def attach_markush_table_memory(page_contexts, candidates):
 _MARKUSH_PLAN_MAX_PAGES = 24
 _MARKUSH_PLAN_MAX_CANDIDATES = 40
 _MARKUSH_PLAN_SMI_CHARS = 48
-# 40 chars cut "scaffold via a wavy bond" out of the fragment
-# reasons — the exact phrase the planner uses to tell substituent rows from
-# formula variants (F window collapsed to 1 relationship until restored).
 _MARKUSH_PLAN_REASON_CHARS = 80
-# prompt diet: the planner decoded deterministically on small inputs
-# (3/3 identical) but swung 1.6k-11k completion tokens at ~15.8k prompt
-# tokens. Targets (offline-measured on the PC window): OCR 1200->600,
-# text_assignments 40->20, smiles/reason halves — together pulling the
-# prompt under ~8k tokens, the measured stable-decoding regime.
-# the OCR halving itself collapsed the F window (12 relationships
-# -> 1): page 149's OCR chars 600-1200 carry the definition-table context
-# the planner links relationships from. Restored to 1200; the PC window's
-# post-diet prompt stays ~2k tokens under the unstable regime even so.
 _MARKUSH_PLAN_OCR_CHARS = 1200
 _MARKUSH_PLAN_MAX_TEXT_ASSIGNMENTS = 20
-# Bounded id-less enumeration completions per plan: definition-list patents
-# emit dozens of colliding 1:1 claims; this caps CSV exposure while the A2
-# review gates each assembled candidate.
 _MARKUSH_ENUMERATION_COMPLETION_MAX = 24
 
 
@@ -2439,10 +2361,6 @@ def _slim_markush_candidate(candidate, whole=False):
     variables = _extract_markush_variable_positions(candidate)
     if variables:
         slim['variable_positions'] = variables if whole else variables[:12]
-    # the prompt diet dropped filter_reason entirely and the F
-    # window's planner collapsed 12 relationships -> 1 — the reason string
-    # is how the planner tells formula-variant scaffolds from substituent
-    # rows. Restored at the diet's own short cap (token cost ~40 chars/row).
     reason = str(candidate.get('filter_reason') or '')
     if reason:
         slim['filter_reason'] = reason if whole else reason[:_MARKUSH_PLAN_REASON_CHARS]
@@ -2475,11 +2393,9 @@ def compact_markush_planning_inputs(page_contexts, candidates,
     if not pages_with_candidates:
         return [], []
 
-    # one-page continuation halo around every candidate page (cross-page tables)
     halo = set()
     for page in pages_with_candidates:
         halo.update((page - 1, page, page + 1))
-    # Every page of the group is planned, with or without a Markush drawing.
     group = {_safe_int(page) for page in group_pages or []}
     halo.update(group)
     if len(halo) > max_pages:
@@ -2512,13 +2428,6 @@ def compact_markush_planning_inputs(page_contexts, candidates,
         slim = _slim_markush_candidate(candidate, whole)
         if slim is not None:
             compact_candidates.append(slim)
-    # dense windows packed hundreds of candidates into one planner
-    # prompt (15.8k tokens measured); at that length the backend's long-
-    # context decoding jitter dominates output shape (same prompt ±34 tokens
-    # produced 1.6k vs 9.8k completion tokens). Small prompts decode
-    # deterministically (3/3 identical in the controlled probe), so cap the
-    # total — scaffolds keep their slots, fragments fill the rest in page
-    # order.
     if not whole and len(compact_candidates) > _MARKUSH_PLAN_MAX_CANDIDATES:
         scaffolds = [
             item for item in compact_candidates
@@ -2535,9 +2444,9 @@ def compact_markush_planning_inputs(page_contexts, candidates,
 
 
 _ACTIVE_SEARCH_MAX_SCAFFOLDS = 4
-_ACTIVE_SEARCH_WINDOW_BEFORE = 2   # pages before the scaffold page
-_ACTIVE_SEARCH_WINDOW_AFTER = 35   # fragment tables continue well past the scaffold page
-_ACTIVE_SEARCH_MAX_FRAGMENTS = 8  # max fragments in one composite panel
+_ACTIVE_SEARCH_WINDOW_BEFORE = 2
+_ACTIVE_SEARCH_WINDOW_AFTER = 35
+_ACTIVE_SEARCH_MAX_FRAGMENTS = 8
 
 
 def _build_pairing_composite(scaffold_candidate, fragment_candidates):
@@ -2589,7 +2498,6 @@ def _build_pairing_composite(scaffold_candidate, fragment_candidates):
     if len(panels) < 2:
         return None
 
-    # arrange fragments in a grid (2 rows if > 4); normalize widths per row
     def _hstack_norm(panels_row):
         h = max(p.shape[0] for p in panels_row)
         normed = []
@@ -2642,13 +2550,10 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
         for candidate in (candidates or []):
             if isinstance(candidate, dict) and candidate.get('ref') == ref:
                 return _safe_int(candidate.get('page'))
-        # refs look like page_<n>:segment_...; fall back to parsing
         match = re.match(r'page[_-](\d+)', str(ref or ''))
         return int(match.group(1)) if match else None
 
     scaffold_pages = []
-    # Anchor on discovered scaffold pages, searching forward through the
-    # fragment-table continuation span.
     all_scaffold_refs = {
         c.get('ref') for c in (candidates or [])
         if isinstance(c, dict) and str(c.get('structure_type') or
@@ -2666,7 +2571,7 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
     scaffold_pages = scaffold_pages[:_ACTIVE_SEARCH_MAX_SCAFFOLDS]
 
     merged = list(relationships)
-    paired_fragment_refs = set()  # dedupe across overlapping windows
+    paired_fragment_refs = set()
     for scaffold_page in scaffold_pages:
         window_pages = [
             p for p in range(scaffold_page - _ACTIVE_SEARCH_WINDOW_BEFORE,
@@ -2679,8 +2584,6 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
             c for c in (candidates or [])
             if isinstance(c, dict) and _safe_int(c.get('page')) in window_pages
         ]
-        # Composite panel goes to the VLM to decide fragment attachment;
-        # skip fragments already paired by an earlier overlapping window.
         window_fragments = [
             c for c in window_candidates
             if isinstance(c, dict) and str(c.get('structure_type') or
@@ -2694,7 +2597,6 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
             }
         ]
         if not window_fragments or not scaffold_candidates_in_window:
-            # For orphan-fragment cases, pick any markush scaffold in the window
             scaffold_candidates_in_window = [
                 c for c in window_candidates
                 if isinstance(c, dict) and str(c.get('structure_type') or
@@ -2726,7 +2628,6 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
                 pass
         if not pairing.get('pairs') or not pairing.get('model_call_ok', True):
             continue
-        # Map labels F1..Fn back to candidate refs
         label_to_ref = {}
         for idx, frag in enumerate(window_fragments[:_ACTIVE_SEARCH_MAX_FRAGMENTS], 1):
             label_to_ref[f'F{idx}'] = frag.get('ref')
@@ -2743,8 +2644,6 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
             continue
         paired_fragment_refs.update(matched_refs)
         scaffold_ref_used = scaffold_candidates_in_window[0].get('ref')
-        # Merge into (not replace) an existing relationship for this scaffold,
-        # preserving pairs from earlier overlapping windows.
         target = None
         for relationship in unresolved:
             if relationship.get('scaffold_ref') == scaffold_ref_used:
@@ -2802,8 +2701,6 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
                 f"{pairing.get('evidence', '')}"
             )
             if len(set(existing_vars)) != len(existing_vars):
-                # Two fragments claim the same variable position across
-                # overlapping windows; leave for assembly review.
                 target['assembly_status'] = 'needs_context'
             prev_pairs = (target.get('active_pairing') or {}).get('pairs', [])
             prev_unpaired = (target.get('active_pairing') or {}).get('unpaired', [])
@@ -2836,8 +2733,6 @@ def _relationship_needs_markush_visual_review(relationship):
         return True
     if assembly_status == 'not_applicable':
         return False
-    # Also process needs_context / uncertain relationships with basic fields;
-    # the visual review may promote them to ready.
     scaffold_ref = str(relationship.get('scaffold_ref') or '').strip()
     fragment_refs = [str(ref or '').strip() for ref in relationship.get('fragment_refs') or [] if str(ref or '').strip()]
     variable_positions = [
@@ -2898,8 +2793,6 @@ def _promote_relationship_if_complete_graph_evidence(relationship, candidates_by
         return relationship
     if not scaffold_ref or len(fragment_refs) != 1 or len(variable_positions) != 1:
         return relationship
-    # Promotion requires pose consistency. Pose 'unknown' is accepted here;
-    # the complete-graph + attachment-evidence checks below gate promotion.
     pose_state = str(relationship.get('pose_consistency') or '').strip().lower()
     if pose_state not in {'consistent', 'unknown'}:
         return relationship
@@ -2932,8 +2825,6 @@ def _promote_relationship_if_complete_graph_evidence(relationship, candidates_by
     return relationship
 
 
-# Questions a relationship asks in turn: its fragment review, the fragment's
-# SMILES, its pose review. Every relationship is asked its next one per round.
 _MARKUSH_REVIEW_ROUNDS = 8
 
 
@@ -2981,12 +2872,6 @@ def review_markush_relationships_with_visual_evidence(
         if isinstance(context, dict) and _safe_int(context.get('page')) is not None
     }
 
-    # review-side sampling-variance governance: one fragment crop is
-    # claimed by many relationships (variant tables: 11 in the F window) and
-    # each claim used to be an independent sampled VLM review — verdicts
-    # flipped between identical runs. Reviews are cached per
-    # (fragment_ref, compound_id, variables) and majority-voted over
-    # MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS sampled rounds.
     fragment_review_cache = {}
     pose_review_cache = {}
     reserved_reviews = set()
@@ -3009,9 +2894,6 @@ def review_markush_relationships_with_visual_evidence(
             merged['self_consistency_rounds'] = 1
             return merged
         merged = dict(rounds[-1])
-        # Vote only fields the parser actually emits: voting a contract-
-        # absent field fabricated values (e.g. a 'consistent': False on
-        # records that never carry one — audit-hostile).
         for field in boolean_fields:
             if any(field in item for item in rounds):
                 merged[field] = _vote_bool([item.get(field) for item in rounds])
@@ -3143,11 +3025,6 @@ def review_markush_relationships_with_visual_evidence(
             )
         )
         if inherited_scaffold_ref and scaffold_ref and inherited_scaffold_ref != scaffold_ref:
-            # The anchor is the scope's FIRST markush candidate — a variant
-            # table legitimately holds several (WO_2024_173453 p149: 11
-            # formula variants, one relationship each). Only a scaffold
-            # outside the fragment's scope pages is true cross-scope
-            # contamination; same-scope variants must reach the pose review.
             scope_pages = {
                 _safe_int(item)
                 for item in inherited_context.get('scope_source_pages') or []
@@ -3156,13 +3033,6 @@ def review_markush_relationships_with_visual_evidence(
                 (candidates_by_ref.get(scaffold_ref) or {}).get('page')
             )
             same_scope = scaffold_candidate_page is not None and scaffold_candidate_page in scope_pages
-            # Definition-list sections span pages with legitimately different
-            # per-page variable sets (scopes reopen; PC window: scaffold p3,
-            # fragments p4-8). When every relationship variable is defined in
-            # the fragment page's own scope, the pairing is variable-scoped
-            # evidence of the same definition section — the variable-level
-            # check below then still enforces coverage. Scaffold-anchor
-            # identity alone must not kill it.
             variables_in_scope = bool(
                 relationship_variables
                 and inherited_variables
@@ -3228,8 +3098,6 @@ def review_markush_relationships_with_visual_evidence(
 
         source_pages = relationship.get('source_pages') or []
         page_context = fragment_page_context or contexts_by_page.get(_safe_int(source_pages[0] if source_pages else None), {})
-        # Highlight image (red-box, may include previous page) lets the vision
-        # model read the compound ID from surrounding table context.
         _highlight = _resolve_app_path(fragment_candidate.get('image_file') or image_file)
         _candidate_image = _highlight if _highlight and os.path.exists(_highlight) else image_file
         _review_cache_key = (
@@ -3241,11 +3109,8 @@ def review_markush_relationships_with_visual_evidence(
             fragment_review = dict(fragment_review_cache[_review_cache_key])
         else:
             if _review_cache_key not in reserved_reviews:
-                # Counted when asked: the answer may land rounds later.
                 reserved_reviews.add(_review_cache_key)
                 reviewed += 1
-            # within-run rounds are byte-identical here too — one
-            # round; cross-run stability comes from the stable prompt below.
             _review_rounds = []
             for _round_index in range(max(1, MARKUSH_RELATIONSHIP_REVIEW_ROUNDS)):
                 try:
@@ -3279,12 +3144,6 @@ def review_markush_relationships_with_visual_evidence(
         if fragment_review_id.lower() == 'none':
             fragment_review_id = ''
         fragment_review_variable = normalize_variable_position(fragment_review.get('variable_position') or '')
-        # Single-variable scaffold: the site is unique, so the fragment
-        # drawing's variable label is redundant — and sampled VLM readings of
-        # it flip between tokens (F7 read R1, RF1 read Ra on the same crop,
-        # zeroing an otherwise-identical run). The scaffold's own [n*] dummy
-        # identity (mechanism-4 grounding) is the deterministic truth; waive
-        # the label match only when no mispairing is possible.
         scaffold_candidate_for_gate = candidates_by_ref.get(scaffold_ref) or {}
         scaffold_single_variable = (
             scaffold_ref
@@ -3316,8 +3175,6 @@ def review_markush_relationships_with_visual_evidence(
                 'fragment_visual_review': fragment_review,
             }
             return
-        # Set the relationship compound_id from the visual review so assembled
-        # records carry the real compound_id, not the placeholder "None".
         if fragment_review_id and not relationship_id:
             relationship['compound_id'] = fragment_review_id
             relationship_id = fragment_review_id
@@ -3335,8 +3192,6 @@ def review_markush_relationships_with_visual_evidence(
                 'evidence': 'scaffold red-box image not found',
             }
             return
-        # Side-by-side composite [fragment crop | rendered SMILES] so the
-        # vision model can compare atom-level detail.
         _fragment_smiles = str(fragment_candidate.get('smiles') or '').strip()
         _fragment_molblock = str(fragment_candidate.get('molblock_full') or fragment_candidate.get('molblock') or '')
         _fragment_rendered = _render_structure_for_confidence_review(_fragment_molblock)
@@ -3349,15 +3204,11 @@ def review_markush_relationships_with_visual_evidence(
             scratch.append(_fragment_composite)
         _pose_image_file = _fragment_composite if _fragment_composite is not None else image_file
 
-        # VLM-assisted correction: read the fragment SMILES from a
-        # high-resolution crop; correct simple decoding errors when close.
         _vlm_correction = None
         if _fragment_composite is not None:
             try:
                 from utils.llm_utils import read_fragment_smiles
                 from utils.fragment_smiles_correction import correct_fragment_smiles
-                # Standalone 4x crop is more reliable than the composite,
-                # where the fragment panel is scaled down.
                 _vlm_crop = _build_cropped_structure_image(
                     fragment_candidate.get('page_image_file') or image_file,
                     fragment_candidate.get('box_coords_file'),
@@ -3388,7 +3239,6 @@ def review_markush_relationships_with_visual_evidence(
                 if _vlm_correction.get('status') == 'accepted':
                     _corrected = _vlm_correction['corrected_smiles']
                     fragment_candidate['smiles'] = _corrected
-                    # Rebuild molblock so downstream assembly uses corrected SMILES.
                     try:
                         from rdkit import Chem as _Chem
                         from rdkit.Chem import AllChem as _AllChem
@@ -3398,9 +3248,6 @@ def review_markush_relationships_with_visual_evidence(
                             fragment_candidate['molblock_full'] = _Chem.MolToMolBlock(_new_mol)
                             fragment_candidate['molblock'] = _Chem.MolToMolBlock(_new_mol)
                     except Exception as _mb_exc:
-                        # SMILES and molblock now diverge; assembly builds from
-                        # the molblock, so surface the divergence instead of
-                        # silently keeping the pre-correction graph.
                         fragment_candidate['vlm_molblock_rebuild_error'] = str(_mb_exc)
                         print(
                             f"Warning: molblock rebuild failed for {fragment_candidate.get('ref')}; "
@@ -3417,17 +3264,6 @@ def review_markush_relationships_with_visual_evidence(
         if _pose_cache_key in pose_review_cache:
             review = dict(pose_review_cache[_pose_cache_key])
         else:
-            # measured: within-run rounds of these vision reviews are
-            # byte-identical (36/36), so multi-round voting here only pays
-            # 3x tokens without changing a verdict. One round; the prompt is
-            # byte-stabilized below, which is what actually removes the
-            # cross-run verdict flips.
-            # Byte-stabilize the prompt: 'reason' accumulates run-sampled
-            # review text and 'visual_review'/'fragment_visual_review' carry
-            # sampled readings — embedding them asked a slightly different
-            # question every run and flipped verdicts on decision-boundary
-            # claims. The deterministic claim identity (refs, compound,
-            # grounded variables) is what the pose reviewer needs.
             _pose_relationship_view = {
                 k: v for k, v in relationship.items()
                 if k not in ('reason', 'visual_review', 'completion_note',
@@ -3490,18 +3326,8 @@ def review_markush_relationships_with_visual_evidence(
             'bbox': scaffold_candidate.get('bbox'),
         }
         if review.get('assembly_status') != 'ready':
-            # pose-advisory: a sampled not-ready verdict on a claim
-            # whose deterministic gates all passed (fragment review gate
-            # above enforced compound/variable/attachment booleans) flipped
-            # across runs purely on prompt-embedded sampled text — and every
-            # such assembly that reached A2 passed it (9/9). Hard review
-            # failures still downgrade; a live not-ready verdict on an
-            # already-ready claim is recorded as advisory and the assembled
-            # render goes to A2, the fail-closed final authority.
             if (review.get('model_call_ok') is not False
                     and str(relationship.get('assembly_status') or '').lower() == 'ready'):
-                # 'unknown' = not judged: an 'inconsistent' copy here would
-                # re-block at the assembler's pose gate and defeat the waiver.
                 relationship['pose_consistency'] = 'unknown'
                 relationship['pose_review_advisory'] = {
                     'verdict': review.get('assembly_status') or 'uncertain',
@@ -3509,11 +3335,6 @@ def review_markush_relationships_with_visual_evidence(
                     'evidence': str(review.get('evidence') or '')[:200],
                     'policy': 'advisory_only_a2_final',
                 }
-                # Replace the not-ready review payload with an honest ready
-                # summary: the assembler refuses any present visual_review
-                # whose assembly_status isn't 'ready', and the advisory
-                # policy has A2 — not this sampled verdict — as the final
-                # visual authority.
                 relationship['visual_review'] = {
                     'model_call_ok': True,
                     'assembly_status': 'ready',
@@ -3545,9 +3366,6 @@ def review_markush_relationships_with_visual_evidence(
             _promote_relationship_if_complete_graph_evidence(relationship, candidates_by_ref)
             _review(relationship)
         return plan
-    # One ask per round for every relationship: one that waits for an answer
-    # is left there and taken up again next round, when the answers it has
-    # are cached.
     entered, settled = set(), set()
     with perception_provider.collect_requests() as batch:
         for _ in range(_MARKUSH_REVIEW_ROUNDS):
@@ -3556,9 +3374,6 @@ def review_markush_relationships_with_visual_evidence(
                     continue
                 try:
                     if index not in entered:
-                        # A relationship enters once. Taken up again in the
-                        # middle of its review, the fragment would carry that
-                        # review and pass for a finished one.
                         entered.add(index)
                         _promote_relationship_if_complete_graph_evidence(
                             relationship, candidates_by_ref)
@@ -3568,7 +3383,6 @@ def review_markush_relationships_with_visual_evidence(
                 else:
                     settled.add(index)
                 finally:
-                    # Images built for the review go with its pass.
                     for path in scratch:
                         try:
                             os.remove(path)
@@ -3581,8 +3395,6 @@ def review_markush_relationships_with_visual_evidence(
     return plan
 
 
-# Passes over the assembled structures: the first asks every review, the
-# second applies them, and a review asked again gets one more.
 _ASSEMBLY_REVIEW_ROUNDS = 4
 
 
@@ -3636,15 +3448,11 @@ def review_assembled_structures(
             from rdkit import Chem
             scaffold_smiles = str(scaffold.get('smiles') or '').strip()
             if not scaffold_smiles:
-                return True  # nothing to check; other gates carry precision
+                return True
             query_smiles = re.sub(r"\[\d+\*\]", "[*]", scaffold_smiles)
             query = Chem.MolFromSmiles(query_smiles)
             if query is None:
                 return True
-            # Drop the loose '*' anchor: the assembled cage N carries the
-            # fragment (quaternized) and an anchored query is rejected on
-            # valence/neighbor semantics (diagnosis). The cage-only
-            # subgraph still discriminates variants (Ring B differs).
             editable = Chem.RWMol(query)
             for atom_index in reversed(range(query.GetNumAtoms())):
                 if query.GetAtomWithIdx(atom_index).GetAtomicNum() == 0:
@@ -3708,9 +3516,6 @@ def review_assembled_structures(
             }
             _block_assembly(assembly, 'missing_scaffold_or_fragment_candidate')
             return
-        # variant-aware graph check: assembled scaffold backbone must
-        # match the scaffold candidate's own decode, else the pairing is a
-        # formula-variant mispair the VLM review cannot see.
         if not _scaffold_backbone_present(assembly, scaffold):
             _block_assembly(assembly, 'scaffold_backbone_graph_mismatch')
             assembly['graph_check'] = {
@@ -3775,8 +3580,6 @@ def review_assembled_structures(
         for assembly in assemblies:
             _review(assembly)
         return plan_payload
-    # One ask per round for every assembled structure, each on the image
-    # built for its own review.
     settled = set()
     with perception_provider.collect_requests() as batch:
         for _ in range(_ASSEMBLY_REVIEW_ROUNDS):
@@ -3826,9 +3629,6 @@ def _build_assembled_review_composite(assembly, scaffold_candidate, fragment_can
             Chem.SanitizeMol(mol)
         except Exception:
             pass
-        # The assembled molblock carries its own grafted 2D coordinates; a
-        # full relayout here would show the reviewer a geometry unrelated to
-        # the scaffold/fragment crops it is comparing against.
         if mol.GetNumConformers() == 0:
             AllChem.Compute2DCoords(mol)
         drawer = rdMolDraw2D.MolDraw2DCairo(560, 360)
@@ -3944,7 +3744,6 @@ def _build_confidence_review_composite(source_image_file, rendered_image,
                     coords_data = json.load(_fh)
                 box = coords_data.get('box')
                 if box and len(box) == 4:
-                    # stored as [x1, y1, x2, y2], like every detector box file
                     x1, y1, x2, y2 = box
                     h, w = source_img.shape[:2]
                     y1 = max(0, min(int(y1), h))
@@ -3979,8 +3778,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
     if not getattr(_constants, 'STRUCTURE_CONFIDENCE_REVIEW_ENABLED', True):
         return structures
     if not structures:
-        # page-level routing: zero-structure pages bypass the whole
-        # vision review pass.
         return structures
 
     review_cap = max_reviews if max_reviews is not None else int(getattr(
@@ -3993,19 +3790,10 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
     total = total_count or len(structures)
 
     reviewed = 0
-    # batch buffer: same-page records needing VLM review accumulate
-    # here and are flushed in ONE vision call (labels A..N). The buffer also
-    # enforces the page-level grouping — records from different pages never
-    # share a batch.
     pending_batch = []
     for record in structures:
         if not isinstance(record, dict):
             continue
-        # Unified risk score (harness roadmap): stamp every record so the
-        # final CSV carries one calibrated risk column instead of each
-        # consumer re-deriving thresholds from raw signals. Escalation
-        # semantics: a high-risk bucket forces the visual review even when
-        # the cascade conditions would have short-circuited it.
         try:
             from utils.markush_risk import compute_structure_risk
             risk = compute_structure_risk(record)
@@ -4024,9 +3812,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
             record['STRUCTURE_CONFIDENCE_REVIEW'] = 'review_limit_reached'
             continue
 
-        # Confidence cascade: when every local signal agrees
-        # the parse is safe, the VLM review is a ~4.4s confirmation of the
-        # obvious; skip it, audit the skip, keep the fail-visible contract.
         if bool(getattr(_constants, 'STRUCTURE_CONFIDENCE_REVIEW_CASCADE', False)):
             try:
                 conf = float(record.get('MOLNEXTR_CONFIDENCE') or 0.0)
@@ -4034,8 +3819,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
                 issues = str(record.get('MOLNEXTR_QUALITY_ISSUES') or '').strip()
                 detector_score = float(record.get('DETECTOR_SCORE') or 0.0)
                 if detector_score <= 0.0:
-                    # Records never carry DETECTOR_SCORE natively; the box
-                    # json written next to each segment is its home.
                     detector_score = float(_read_box_payload(record).get('detector_score') or 0.0)
                     if detector_score > 0.0:
                         record['DETECTOR_SCORE'] = detector_score
@@ -4049,9 +3832,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
             if (conf >= min_conf and routing >= min_route
                     and not issues and detector_score >= 0.10
                     and (risk is None or risk['bucket'] != 'high')):
-                # Risk safety net: a high bucket (escalation rules catch
-                # signal combinations the four cascade conditions miss) is
-                # never short-circuited — it takes the visual review.
                 record['STRUCTURE_CONFIDENCE_REVIEW'] = 'short_circuited_confidence'
                 try:
                     import json as _json
@@ -4088,15 +3868,11 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
         molblock = str(record.get('MOLBLOCK') or '')
         image_file = _resolve_app_path(record.get('SEGMENT_FILE') or record.get('IMAGE_FILE'))
 
-        # Complete compounds keep the image pose; SMILES-only records lack a
-        # conformer, so MOLBLOCK must not be overwritten (see optimize_2d_layout).
         regen_attempted = False
         try:
             parsed_molblock = normalize_molblock_header(molblock) if molblock else ''
             mol_obj = Chem.MolFromMolBlock(parsed_molblock, sanitize=False, removeHs=False) if parsed_molblock else None
             if mol_obj is not None and mol_obj.GetNumConformers() > 0:
-                # If molblock and canonical SMILES skeletons disagree (e.g. CF3
-                # collapsed to an R placeholder), regenerate from the SMILES.
                 if smiles and not smiles_molblock_consistent(smiles, molblock):
                     from utils.pose_refinement import transfer_source_pose
                     fresh = transfer_source_pose(smiles, mol_obj) or mol_from_smiles_coordgen(smiles)
@@ -4128,8 +3904,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
         except Exception:
             pass
 
-        # A regenerated molblock carries a CoordGen layout, not the image
-        # pose; the confidence head gates these records.
         if regen_attempted:
             record['STRUCTURE_CONFIDENCE_REVIEW'] = 'deferred_confidence_only'
             continue
@@ -4141,8 +3915,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
             record['STRUCTURE_CONFIDENCE_REVIEW'] = 'deferred_confidence_only'
             continue
 
-        # buffer for the page-grouped batch call. A single-item batch
-        # degrades to the exact per-record path.
         pending_batch.append({
             'record': record,
             'composite': composite,
@@ -4248,7 +4020,6 @@ def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=Non
                 try:
                     review = (results or {}).get(item['label'])
                     if review is None:
-                        # missing/failed label → exact per-record fallback
                         review = _review_single(item)
                     _apply(item['record'], review, item['image_file'])
                 except SystemExit as _se:
@@ -4413,15 +4184,12 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
             None,
         ) or scaffold_candidate or {}
         if not compound_id or compound_id.lower() == 'none':
-            # Preserve the fragment candidate's visually reviewed compound_id;
-            # keeps the linkage to the patent row ID and assay data.
             frag_review = source_candidate.get('fragment_visual_review') or {}
             review_cid = str(frag_review.get('compound_id') or '').strip()
             if review_cid and review_cid.lower() != 'none':
                 compound_id = review_cid
                 assembly['compound_id'] = compound_id
             else:
-                # Last resort: use the segment ref basename (without ASM- prefix)
                 assembly['assembly_status'] = 'blocked'
                 assembly['blocked_reasons'] = [*(assembly.get('blocked_reasons') or []), 'missing_source_owned_member_identifier']
                 continue
@@ -4510,8 +4278,6 @@ def plan_markush_relationships_for_group(
     from utils.llm_utils import plan_markush_structure_context
 
     candidate_records = list(filtered_structures or [])
-    # Surviving (FILTERED_OUT=False) scaffolds and fragments live in
-    # `structures`, not filtered_structures; pull them into the candidate pool.
     for row in structures or []:
         if isinstance(row, dict) and str(row.get('STRUCTURE_TYPE') or '').strip() in {
             'markush', 'fragment', 'text_substituent',
@@ -4577,12 +4343,6 @@ def plan_markush_relationships_for_group(
             audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),
             metadata={'source': 'extract_structures', 'group_pages': list(group_pages)},
         )
-        # Failure-aware re-sample (): planner output varies wildly on
-        # identical evidence (E-run: 28 relationships citing fragments;
-        # E2-run: 8 not_applicable citing none). When no relationship cites
-        # any fragment while the pool holds both a scaffold and
-        # molblock-bearing substituent candidates, one re-draw is cheaper
-        # than losing the group's assembly surface entirely.
         def _plan_cites_fragment(candidate_plan):
             return any(
                 (item.get('fragment_refs') or [])
@@ -4679,12 +4439,6 @@ def plan_markush_relationships_for_group(
         except Exception as exc:
             print(f"Warning: Markush visual relationship review failed for pages {group_pages}: {exc}")
             plan['visual_review_error'] = str(exc)
-        # second completion pass: the review runs AFTER the first
-        # completion, and its sampled verdicts downgrade relationships whose
-        # deterministic fields are complete (PC17: 41 downgraded, 18 fully
-        # recoverable — fragment molblocks present, counts match, scaffold
-        # resolvable). Re-complete post-review so the assembly gates and the
-        # A2 review — not a single sampled verdict — make the final call.
         try:
             plan = _complete_referenced_relationships(plan, markush_candidates)
         except Exception as exc:
@@ -4704,8 +4458,6 @@ def plan_markush_relationships_for_group(
         text_assemblies, text_fragments, text_gaps = build_text_fragment_assemblies(
             page_contexts, markush_candidates, output_dir, audit_path=audit_path)
         markush_candidates.extend(text_fragments)
-        # A row-owned text assembly replaces only a blocked claim for that
-        # same compound and scaffold. Other failures remain visible in audit.
         text_keys = {(item['compound_id'], item['scaffold_ref']) for item in text_assemblies}
         plan['assembly_candidates'] = [item for item in plan.get('assembly_candidates', [])
             if not ((item.get('compound_id'), item.get('scaffold_ref')) in text_keys and item.get('assembly_status') != 'assembled')]
@@ -4913,8 +4665,6 @@ def extract_structures(
             if markush_records:
                 print(f"Adding {len(markush_records)} assembled Markush structure(s) to review results")
                 all_structures.extend(markush_records)
-            # Preserve unresolved scaffolds/fragments as evidence. They must not
-            # disappear merely because a planner ran or returned no assembly.
             for structure in structures or []:
                 if str(structure.get('STRUCTURE_TYPE') or '') in {'markush', 'fragment'}:
                     structure.setdefault('ASSEMBLY_STATUS', 'pending')
@@ -4929,8 +4679,6 @@ def extract_structures(
         if progress_callback:
             progress_callback(total_pages_in_task, total_pages_in_task,
                                'Verifying structures with visual model')
-            # The verification stage reports structure units; clamp it to the
-            # page-unit progress already sent so the overall bar never regresses.
             def _monotonic_progress(current, total, message):
                 progress_callback(total_pages_in_task, total_pages_in_task, message)
         else:
@@ -4945,8 +4693,6 @@ def extract_structures(
         unique_structures = []
         for structure in all_structures:
             if isinstance(structure, dict):
-                # Post-review rejections (_reject_structure) must not surface in
-                # the main table: route them to the filtered output instead.
                 if (str(structure.get('FILTERED_OUT') or '').lower() == 'true'
                         and not str(structure.get('SMILES') or '').strip()):
                     all_filtered_structures.append(structure)
@@ -5297,7 +5043,6 @@ def merge_data(structures_df, assay_data_dicts, output_dir, *, resolve_with_mode
         overwrite_compound_id=False,
     )
     structures_df = pd.DataFrame(structure_records) if structure_records else structures_df.copy()
-    # COMPOUND_ID 转为字符串，防止匹配错误
     structures_df['COMPOUND_ID'] = structures_df['COMPOUND_ID'].astype(str)
     official_ids = [normalize_compound_id_text(value) for value in structures_df['COMPOUND_ID'].tolist()]
     alias_map, ambiguous_aliases = build_compound_id_alias_map(official_ids)
@@ -5345,8 +5090,6 @@ def merge_data(structures_df, assay_data_dicts, output_dir, *, resolve_with_mode
             assay_ids,
             preserve_unresolved=True,
         )
-        # Member-specific measurements must not be collapsed into a series row,
-        # nor disappear when the concrete member structure has not been resolved.
         for key in member_keys:
             resolved[str(key)] = assay_dict[key]
         for subject, measurements in flatten_assay_records(assay_name, resolved).items():
@@ -5422,7 +5165,7 @@ def parse_pages_argument(pages_str):
             except ValueError:
                 raise ValueError(f"Invalid page number: {part}")
     
-    return sorted(list(set(pages)))  # 去重并排序
+    return sorted(list(set(pages)))
 
 
 def main():
@@ -5532,7 +5275,6 @@ def main():
     if assay_names:
         print(f"Assay names to extract: {assay_names}")
         
-        # 尝试读取当前目录下的 structures.csv 以获取化合物ID
         if structures_df is None:
             structures_df = load_structures(args.output)
 

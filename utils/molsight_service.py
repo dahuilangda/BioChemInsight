@@ -94,8 +94,6 @@ class MolsightService:
                 try:
                     self._ensure_started()
                     outstanding = [i for i, r in enumerate(results) if r is None]
-                    # Interleaved write/read — write-all-then-read-all deadlocks
-                    # once the OS pipe buffer fills.
                     for i in outstanding:
                         self._process.stdin.write(
                             json.dumps({"image_path": image_paths[i]}) + "\n")

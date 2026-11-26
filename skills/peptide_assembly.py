@@ -11,7 +11,7 @@ from collections import Counter
 from contextvars import ContextVar
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if __name__ == "__main__" and __package__ is None:   # executable entry
+if __name__ == "__main__" and __package__ is None:
     sys.path.insert(0, ROOT)
 
 from rdkit import Chem, RDLogger                      # noqa: E402
@@ -30,21 +30,6 @@ RESULT_PATH = "/tmp/peptide_assembly_result.json"
 
 MASS_TOLERANCE = 0.8
 
-# ---------------------------------------------------------------------------
-# Notation styles (generalization over patent families)
-# ---------------------------------------------------------------------------
-# US baseline : cyclo(...) sequences, head-to-tail assembly, SITE-note
-#               listings; unchanged defaults.
-# kras        : same cyclo(...) wrapper, but several series close the ring
-#               through a chloroacetyl cap thioethered to a Cys/Cysteamine
-#               sulfur instead of a head-to-tail peptide bond; no SITE notes
-#               (code-first lexicon reading + mass arbitration).
-# gpc3        : linear hyphen notation WITHOUT cyclo(); position 1 carries
-#               the chloroacetyl (ClAc) cap and the LAST residue (Cys) closes
-#               the ring by S-alkylation; 'Me' prefix marks N-methylated
-#               residues and a lowercase 'd' prefix marks D-forms; the
-#               single letter 'l' prints for isoleucine (OCR-stable I/l swap
-#               resolved by the patent's building-block tables).
 STYLE_OPTIONS = {
     "us": {"linear_notation": False, "thioether": False,
            "strict_named_chemistry": True,
@@ -54,9 +39,6 @@ STYLE_OPTIONS = {
     "kras": {"linear_notation": False, "thioether": True,
              "n_methyl_prefix": True, "d_prefix": True,
              "lowercase_l_is_isoleucine": False,
-             # compound-table OCR prints Cys as C1/Cl (the dC forms hit the
-             # d-prefix first) and 1-vs-l slips into naphthylalanine /
-             # cyclobutane keys
              "token_aliases": {
                  "c": "C", "c1": "C", "c2": "C", "cl": "C",
                  "1nai": "1Nal", "c3amcb1c": "c3amCblc",
@@ -65,13 +47,10 @@ STYLE_OPTIONS = {
                  "nmesbmef": "NMeRbMeF", "mec1": "MeC1", "nvafl": "NvaF",
              },
              "token_alias_d_form": set(),
-             # the h* codes collide across families: the US lexicon stores
-             # a different skeleton for them than this patent's monomer
-             # table defines; overridden in run() before alignment
              "lexicon_overrides": {
-                 "hL": "N[C@H](C=O)CCC(C)C",   # homo-leucine
-                 "hK": "N[C@H](C=O)CCCCCN",    # homo-lysine
-                 "hS": "N[C@H](C=O)CCO",       # homo-serine
+                 "hL": "N[C@H](C=O)CCC(C)C",
+                 "hK": "N[C@H](C=O)CCCCCN",
+                 "hS": "N[C@H](C=O)CCO",
                  "hL3F": "N[C@H](C=O)CCC(C)CF",
              }},
     "gpc3": {"linear_notation": True, "thioether": True,
@@ -94,7 +73,6 @@ def _style_opts(style: str | None, overrides: dict | None) -> dict:
             opts[key] = value
     return opts
 
-# anchor vocabulary: standard letter -> standard residue name fragment
 STD_ANCHOR = {
     "W": "tryptophan", "Y": "tyrosine", "F": "phenylalanine",
     "S": "serine", "N": "asparagine", "G": "glycine", "C": "cysteine",
@@ -106,15 +84,14 @@ STD_ANCHOR = {
 STD_SET = set(STD_ANCHOR)
 _ANCHOR_RE = {ch: re.compile(r"(?<![a-z])" + name) for ch, name in STD_ANCHOR.items()}
 
-# DP scoring weights (deterministic, unit-less)
-W_ANCHOR = 6.0          # standard letter <-> its standard name
-W_AGREE = 6.0           # name and code resolve to the same fragment
-W_NAME = 2.0            # the SITE name resolves in the lexicon
-W_CODE = 0.5            # only the code resolves
-W_BAD = -2.0            # neither side resolves
-W_STD_MISMATCH = -8.0   # standard letter forced onto a foreign SITE name
-W_SKIP_NOTE = -4.0      # an unexplained chemical name
-W_SKIP_CODE = -0.4      # a residue without SITE name (the normal case)
+W_ANCHOR = 6.0
+W_AGREE = 6.0
+W_NAME = 2.0
+W_CODE = 0.5
+W_BAD = -2.0
+W_STD_MISMATCH = -8.0
+W_SKIP_NOTE = -4.0
+W_SKIP_CODE = -0.4
 
 
 def _load_lexicon() -> dict:
@@ -146,8 +123,6 @@ def _residue_entry(key, default=None):
     entry = LEXICON.get(key)
     if entry is not None:
         return entry
-    # The import-time snapshot misses anything a run pinned after import;
-    # a stamp-checked disk read keeps same-process runs current.
     return _disk_lexicon_entry(key, default)
 
 
@@ -164,13 +139,9 @@ def _disk_lexicon_entry(key, default=None):
         return _DISK_LEXICON_CACHE.get(key, default)
 
 
-# vocabulary for merged-token splitting: multi-char lexicon keys plus the
-# uppercase standard letters (case-sensitive; lowercase letters such as
-# the 'e' in 'NMe' are not codes)
 MULTI_KEYS = {k for k in LEXICON if len(k) >= 2}
 
 
-# fixed-chemistry fallback for a fresh checkout; lexicon entries override
 STD_BASELINE = {
     'A': 'N[C@@H](C)C=O',
     'C': 'N[C@H](C=O)CS',
@@ -203,92 +174,39 @@ def _std_fragments() -> dict:
         entry = LEXICON.get(ch.casefold())
         if entry:
             frags[ch] = entry["fragment_smiles"]
-    # asparagine override (lexicon 'N' entry is N-methylglycine)
     frags["N"] = "N[C@H](C=O)CC(N)=O"
     return frags
 
 
 STD_FRAGMENTS = _std_fragments()
 
-# OCR aliases established by the corpus itself (every aligned occurrence):
-# * 'SasMeW7OMe' fuses two codes with the 'rb' of 'Sar-SbMeW7OMe' lost;
-#   its SITE notes always carry BOTH the Sarcosine and the
-#   7-methoxy-beta-Me-Trp names.
-# * 'TyrOcm' has no lexicon key, but every SITE note that aligns to it is
-#   the carboxymethoxy-phenylalanine entry below.
-# * 'dCClAc' fuses the D-Cys linker with the chloroacetyl cap (KRAS).
 SPLIT_ALIASES = {
     "sasmebw7ome": ["Sar", "SbMeW7OMe"],
-    # second OCR spelling of the same fusion ('r' of 'Sar' lost only);
-    # every listing note that pairs with this token carries BOTH the
-    # Sarcosine and the 7-methoxy-beta-Me-Trp names
     "sasmew7ome": ["Sar", "SbMeW7OMe"],
-    # fusion of NhE + G: once 'hE' entered the lexicon the greedy cover
-    # would split this token; keep it whole so the SITE note
-    # ('4-(Carboxymethylamino)butanoic acid') can resolve it
     "nheg": ["NhEG"],
     "dcclac": ["dC", "ClAc"],
 }
 CODE_ALIASES = {
     "tyrocm": "(S)-2-Amino-3-(4-(carboxymethoxy)phenyl)propanoic acid",
-    # codes whose lexicon keys are malformed skeletons; the correct
-    # fragments are already in the lexicon under the SITE names that the
-    # listings pair with these codes (verified by the mass arbitration)
     "trpch2cooh": "(S)-2-Amino-3-[1-(carboxymethyl)indol-3-yl]propanoic acid",
     "trp7azch2cooh": "(S)-2-Amino-3-[1-(carboxymethyl)pyrrolo[2,3-b]pyridin-3-yl]propanoic acid",
     "dprot4nme2": "(2R,4S)-4-(Dimethylamino)pyrrolidine-2-carboxylic acid",
     "morpip6dime": "(S)-6,6-dimethylmorpholine-3-carboxylic acid",
-    # OCR digit/letter swap, resolved to the figure-verified 7-chloro key
     "trp7c1": "Trp7Cl",
-    # 'SbMe' family = beta-methyl amino acids (SbMeW7OMe / SbMeW2Me notes
-    # confirm the reading); 'dProt4Me3' = the dimethylamino-proline entry
     "sbmew4pal": "(2S,3S)-2-Amino-3-pyridin-4-ylbutanoic acid",
     "dprot4me3": "(2R,4S)-4-(Dimethylamino)pyrrolidine-2-carboxylic acid",
 }
-# Aliases whose target is absent from the lexicon (fresh checkout) simply
-# resolve to nothing downstream; the token surfaces as an unknown gap.
 CODE_ALIASES = {k: v for k, v in CODE_ALIASES.items()
                 if v.casefold() in LEXICON}
 
-# ---------------------------------------------------------------------------
-# Mass-refuted lexicon families
-# ---------------------------------------------------------------------------
-# Several recurring lexicon code families store skeletons that the patent's
-# own declared exact masses refute (each gap below was verified against
-# dozens of rows before the family was admitted):
-#   * bhcLeu / dbhcLeu  -> stored as a beta-hydroxy-leucine chain; rows whose
-#     SITE name resolves to ACPC pass the check with the aminocyclopentane
-#     skeleton, so that is the family variant.
-#   * bhcLeut4OH / bhcLeut45diOH -> stored as the same chain skeleton; the
-#     failing rows sit exactly +2.016 Da (one degree of unsaturation) off,
-#     i.e. a (di)hydroxy-ACPC ring. Isomer-level caveat: the OH placement
-#     follows the ring skeleton, not figure evidence.
-#   * Pip5OH / PipT5OH / Pipt5OH -> stored as 5-hydroxyPIPERIDINE (6-ring);
-#     some rows sit exactly one CH2 (14.016 Da) heavy, i.e. a 5-ring
-#     hydroxyproline skeleton, others confirm the 6-ring entry, so both
-#     ring sizes are offered and the arbitration picks.
-#   * ClAc -> behaves as a glycine-mass unit where rows pass, exactly one
-#     CH2 heavier (N-methylglycine, the ClAc~NMeG confusion) or as a plain
-#     acetyl cap (43.018 Da) elsewhere.
-#   * 'N' -> asparagine per the standard-letter convention; the N-methyl-
-#     asparagine skeleton (+14.016 Da, same composition as glutamine) is
-#     offered as the fallback for rows that reject asparagine.
-#   * Phe4COOH / Phe4CONH2 -> acid/amide side-chain suffix confusion
-#     (0.984 Da); the sibling fragment is the fallback.
-# All variants are tried only AFTER the lexicon-first reading of a
-# candidate fails, and a row is accepted solely when the assembled exact
-# mass matches the declared value within MASS_TOLERANCE.
 _VARIANT_ACPC = LEXICON.get("acpc", {}).get("fragment_smiles") \
     or "N[C@H]1CC[C@@H](C=O)C1"
-_VARIANT_OH_PRO = "N1C[C@H](O)C[C@@H]1C=O"          # 115.0633 (5-ring)
-_VARIANT_OH_ACPC = "N[C@H]1CC[C@@H](O)C1C=O"        # 129.0790 (hydroxy-ACPC)
-_VARIANT_DIOH_ACPC = "N[C@H]1CC(O)C(O)C1C=O"        # 145.0739 (diOH-ACPC)
-_VARIANT_NME_G = "N(C)CC=O"                         # 73.0528
-_VARIANT_NME_ASN = "N[C@H](C=O)CC(N(C)C)=O"         # 144.0899
+_VARIANT_OH_PRO = "N1C[C@H](O)C[C@@H]1C=O"
+_VARIANT_OH_ACPC = "N[C@H]1CC[C@@H](O)C1C=O"
+_VARIANT_DIOH_ACPC = "N[C@H]1CC(O)C(O)C1C=O"
+_VARIANT_NME_G = "N(C)CC=O"
+_VARIANT_NME_ASN = "N[C@H](C=O)CC(N(C)C)=O"
 
-# per-family fallback options (lexicon reading = None comes first); the
-# Pip5OH family offers both ring sizes because the table's 6-ring entry
-# is mass-refuted in some rows and mass-confirmed in others
 _FAMILY_OPTIONS = {
     "clac": [None, _VARIANT_NME_G, "cap:CC=O"],
     "n": [None, _VARIANT_NME_ASN],
@@ -300,9 +218,6 @@ _FAMILY_OPTIONS = {
     "dbhcleu": [None, _VARIANT_ACPC],
     "bhcleut4oh": [None, _VARIANT_OH_ACPC],
     "bhcleut45dioh": [None, _VARIANT_DIOH_ACPC],
-    # acid vs amide side chain: 'COOH'/'CONH2' differ by one suffix in the
-    # table abbreviations and by 0.984 Da in composition; the sibling
-    # fragment is offered as a fallback for rows sitting one NH/O apart
     "phe4cooh": [None, LEXICON.get("phe4conh2", {}).get("fragment_smiles")],
     "phe4conh2": [None, LEXICON.get("phe4cooh", {}).get("fragment_smiles")],
     "phe3cooh": [None, LEXICON.get("phe3conh2", {}).get("fragment_smiles")],
@@ -320,18 +235,12 @@ def split_notation(sequence: str,
     -NH2 tail is stripped)."""
     seq = sequence.strip()
     if linear_notation:
-        # drop the printed C-terminal amide marker; it describes the last
-        # residue's cap, not an extra ring member
         seq = re.sub(r"-\s*N\s*H\s*2\s*$", "", seq, flags=re.I)
-        inner = seq              # whole linear string is the ring body
+        inner = seq
         tail_text = ""
     else:
         m = re.match(r"^cyclo\(", seq)
         if not m:
-            # KRAS sequence-table rows print the ring body without the
-            # cyclo() wrapper; treat a bare hyphenated token string as the
-            # ring (documented notation variant, not a silent reinterpret
-            # of a wrapped row)
             inner = seq
             tail_text = ""
             depth = 0
@@ -408,7 +317,7 @@ def split_merged(token: str) -> list[str]:
             for j in range(min(n, i + 25), i, -1):
                 seg = tok[i:j]
                 if j - i == 1:
-                    if seg in STD_SET:          # uppercase standard letter
+                    if seg in STD_SET:
                         parts.append(seg)
                         i = j
                         break
@@ -422,7 +331,7 @@ def split_merged(token: str) -> list[str]:
 
     whole = cover(token)
     if whole is None:
-        return [token]                          # unresolved: keep as-is
+        return [token]
     if len(whole) >= 2:
         return whole
     best: list[str] | None = None
@@ -435,13 +344,10 @@ def split_merged(token: str) -> list[str]:
     return best if best else whole
 
 
-# ---------------------------------------------------------------------------
-# new-family token normalization (Me / d prefixes, single-letter canon)
-# ---------------------------------------------------------------------------
 
 _NME_RE = re.compile(r"^Me(?=[A-Z])")
 _DFORM_RE = re.compile(r"^d(?=[A-Z0-9])")
-_DAME_RE = re.compile(r"^da(?=[A-Z])")   # 'daMeCl' = D-alpha-methyl-Cys
+_DAME_RE = re.compile(r"^da(?=[A-Z])")
 
 
 def normalize_token(token: str, opts: dict) -> tuple[str, dict]:
@@ -456,7 +362,7 @@ def normalize_token(token: str, opts: dict) -> tuple[str, dict]:
     if opts.get("d_prefix"):
         m = _DAME_RE.match(code)
         if m:
-            code = code[1:]          # strip the D marker only: daMeCl->aMeCl
+            code = code[1:]
             flags["d_form"] = True
             flags["daMe_rewrite"] = True
     if opts.get("d_prefix"):
@@ -511,12 +417,10 @@ def resolve_token(code: str, flags: dict) -> tuple[str | None, str | None]:
     fold = code.casefold()
     entry = _residue_entry(fold)
     if entry is None and flags.get("n_methyl") and len(code) > 1:
-        # Retry with the methyl prefix restored.
         entry = _residue_entry("me" + fold)
         if entry:
             return entry["fragment_smiles"], "me" + fold
     if entry:
-        # Preserve methylation already represented in the residue.
         if flags.get("n_methyl") and not entry.get("n_methyl"):
             return _n_methyl_fragment(entry["fragment_smiles"]), fold + "+NMe"
         return entry["fragment_smiles"], fold
@@ -531,11 +435,6 @@ def resolve_token(code: str, flags: dict) -> tuple[str | None, str | None]:
     return None, None
 
 
-# ---------------------------------------------------------------------------
-# chloroacetyl-cap thioether assembly (KRAS Cysteamine/ClAc rows and the
-# whole GPC3 family: ring closes S-alkylation of the cap onto a terminal
-# thiol instead of a head-to-tail peptide bond)
-# ---------------------------------------------------------------------------
 
 def _assemble_thioether(units: list[dict], cap_fragment: str,
                         ) -> tuple[str | None, str, list[str]]:
@@ -561,7 +460,6 @@ def _assemble_thioether(units: list[dict], cap_fragment: str,
             amine_idx.append(offset + amine if amine is not None else None)
             carboxyl_idx.append(offset + carboxyl if carboxyl is not None
                                 else None)
-            # free side-chain thiol: S with exactly one heavy neighbor
             for a in mol.GetAtoms():
                 if a.GetSymbol() == "S" and a.GetDegree() == 1:
                     thiol_idx = offset + a.GetIdx()
@@ -604,9 +502,6 @@ def _assemble_thioether(units: list[dict], cap_fragment: str,
             em.AddBond(carboxyl_idx[i], amine_idx[i + 1], Chem.BondType.SINGLE)
         if thiol_idx is None:
             return None, "no free side-chain thiol for the thioether closure", notes
-        # the last chain unit keeps its C-terminus as a free acid in this
-        # family (ring closure goes through the cap thioether, not a
-        # peptide bond): promote an aldehyde terminus to COOH
         last_c = carboxyl_idx[-1] if carboxyl_idx else None
         if last_c is not None:
             carb = em.GetAtomWithIdx(last_c)
@@ -619,10 +514,7 @@ def _assemble_thioether(units: list[dict], cap_fragment: str,
             if has_o and no_other:
                 o = em.AddAtom(Chem.Atom("O"))
                 em.AddBond(last_c, o, Chem.BondType.SINGLE)
-        # S-alkylation onto the cap's CH2 carbon (the Cl atom itself only
-        # marks the leaving group and is removed below)
         em.AddBond(thiol_idx, cap_ch2_em, Chem.BondType.SINGLE)
-        # the chloride leaves: remove Cl, clear the sulfur's implicit H
         em.RemoveAtom(cap_cl_em)
         mol = em.GetMol()
         sulfur = [a for a in mol.GetAtoms()
@@ -636,8 +528,7 @@ def _assemble_thioether(units: list[dict], cap_fragment: str,
         return None, f"{type(exc).__name__}: {str(exc)[:160]}", notes
 
 
-CLAC_CAP_FRAGMENT = "ClCC=O"   # chloroacetyl; aldehyde-H vanishes on
-                               # acylation (RDKit implicit-H adjustment)
+CLAC_CAP_FRAGMENT = "ClCC=O"
 
 def _thioether_reading(codes: list[str],
                        opts: dict) -> tuple[list[str], str] | None:
@@ -648,8 +539,6 @@ def _thioether_reading(codes: list[str],
     cap = None
     chain = list(codes)
     if opts.get("linear_notation"):
-        # GPC3: the cap is implicit (position 1 carries ClAc, last residue
-        # is the thiol) — every row of this family takes the reading
         cap = CLAC_CAP_FRAGMENT
     elif fold[-1:] == ["clac"]:
         cap = CLAC_CAP_FRAGMENT
@@ -739,11 +628,11 @@ def dp_align(codes: list[str], notes: list[str],
         return 0.0, []
     NEG = float("-inf")
     dp = [[NEG] * (m + 1) for _ in range(n + 1)]
-    take = [[0] * (m + 1) for _ in range(n + 1)]   # 2=pair 1=skip note 0=skip code
+    take = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(n + 1):
-        dp[i][m] = W_SKIP_CODE * 0                  # no notes left: free
+        dp[i][m] = W_SKIP_CODE * 0
     for j in range(m):
-        dp[n][j] = W_SKIP_NOTE * (m - j)            # leftover notes penalized
+        dp[n][j] = W_SKIP_NOTE * (m - j)
     for i in range(n - 1, -1, -1):
         for j in range(m - 1, -1, -1):
             best = NEG
@@ -857,7 +746,7 @@ def build_units(codes: list[str], notes: list[str],
                 continue
             if spec.startswith("pip:"):
                 frag = _residue_entry("pipt5oh", {}).get("fragment_smiles") \
-                    or "N1CCC[C@@H](O)[C@@H]1C=O"   # 6-ring 5-OH-piperidine
+                    or "N1CCC[C@@H](O)[C@@H]1C=O"
                 key = "variant:pipt5oh"
                 source = "variant"
                 units.append({"code": code, "name": name,
@@ -1024,8 +913,6 @@ def align_row(row: dict, entry: dict | None, opts: dict | None = None) -> dict:
         record["failure"] = "row has no declared exact_mass"
         return record
 
-    # new-family readings first: they carry the flags the US machinery
-    # cannot represent; the mass arbitration reviews every reading
     best_fail: dict | None = None
     if opts.get("thioether"):
         trial = _align_tokens_thioether(tokens, float(declared), opts)
@@ -1042,8 +929,6 @@ def align_row(row: dict, entry: dict | None, opts: dict | None = None) -> dict:
         if best_fail is None:
             best_fail = trial
 
-    # keep any named failure from the new-family readings; the US DP path
-    # below only fills best_fail when still unset
     vsets = _variant_sets(codes)
     for cand in candidate_alignments(codes, notes):
         pairs = cand["pairs"]
@@ -1063,10 +948,6 @@ def align_row(row: dict, entry: dict | None, opts: dict | None = None) -> dict:
                     + ", ".join(f"{u['code']!r}({(u['name'] or '-')[:40]})"
                                 for u in unknown[:6]))
             else:
-                # cheap sum-mass prefilter before any RDKit work: an
-                # assembled ring weighs sum(frag) - 2H per unit; a cap
-                # adds its acyl (frag - H) and additionally acylates the
-                # head amine one H below its ring reading (- H)
                 expected = sum(exact_mass(u["entry"]["fragment_smiles"])
                                or 0.0 for u in units) \
                     - 2.01565 * len(units) \
@@ -1097,15 +978,8 @@ def align_row(row: dict, entry: dict | None, opts: dict | None = None) -> dict:
                     trial["failure"] = (
                         f"mass prefilter: expected {expected:.4f} vs declared "
                         f"{float(declared):.4f}")
-            # keep the highest-scoring failed candidate for the report
             if best_fail is None:
                 best_fail = trial
-    # Fallback: a corrupted listing (e.g. dozens of duplicated OCR notes)
-    # can pair garbage SITE names over correct code entries, because the
-    # DP prefers pairing a resolvable name to skipping it.  When every
-    # name-first reading failed, retry the pure code-first reading (SITE
-    # names ignored, lexicon code entries + family variants only).  The
-    # mass arbitration still decides: only a +/-0.8 Da match is accepted.
     for label, vmap in vsets:
         units, caps, unknown = build_units(codes, [], [], vmap)
         trial = {
@@ -1196,8 +1070,6 @@ def run(limit: int = 0, table_path: str | None = None,
                   and not str(result[sid].get("failure", "")).startswith("assembly")]
     fail_mass = [sid for sid in order
                  if not result[sid]["ok"] and result[sid]["delta"] is not None]
-    # alignment rate over rows that carry SITE notes: fraction of notes
-    # that the chosen reading actually paired to a code
     total_notes = sum(len(result[sid]["names"]) for sid in order)
     notes_seen = 0
     for sid in order:

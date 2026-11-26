@@ -57,11 +57,7 @@ except ImportError:
 PADDLEOCR_SERVER_URL: Optional[str] = getattr(constants, 'PADDLEOCR_SERVER_URL', None)
 DEFAULT_OCR_LANG = str(getattr(constants, 'PADDLEOCR_LANG', 'auto') or 'auto')
 ASSAY_PAGE_TEXT_CACHE_ENABLED = bool(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_ENABLED', True))
-# Upper bound on signal-bearing pages per assay planner call; the remainder
-# is sampled deterministically (first/last/evenly spaced) to bound the prompt.
 ASSAY_PLANNER_MAX_PAGES = max(0, int(getattr(constants, 'ASSAY_PLANNER_MAX_PAGES', 48)))
-# Single-page OCR retries: the shared service stalls transiently; remaining
-# failures abort the assay stage loudly instead of recording blank text.
 ASSAY_OCR_SINGLE_PAGE_RETRIES = max(0, int(getattr(constants, 'ASSAY_OCR_SINGLE_PAGE_RETRIES', 3)))
 ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS = max(1, int(getattr(constants, 'ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS', 20)))
 ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES = max(1, int(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES', 4) or 4))
@@ -908,8 +904,6 @@ def _build_assay_planner_page_contexts(content_list, page_numbers, structure_rec
             'nearby_text': prose_context[:max_chars_per_page].rstrip(),
         })
     if max_pages > 0 and len(contexts) > max_pages:
-        # deterministic spread (first/last/evenly spaced) so continuation
-        # boundaries stay visible to the planner
         if max_pages == 1:
             keep = [0]
         else:
@@ -1879,10 +1873,6 @@ def load_assay_page_contents(
                     "message": "undecodable chart crops: " + ", ".join(undecodable),
                 })
             if len(page_numbers) == 1 and not str(content_list[0] or '').strip():
-                # A re-fetch with identical parameters dedups to the same
-                # completed server job and would return the same blank page,
-                # so return it as-is; the caller fails loud on all-blank
-                # documents rather than retrying a cache hit.
                 return content_list
             return content_list
         except (requests.RequestException, ValueError, OcrJobError, _PaddleOCRBatchError) as exc:  # pragma: no cover - network dependant
@@ -1913,9 +1903,6 @@ def load_assay_page_contents(
             return [""]
 
     single_page_attempts = {}
-    # submit in fixed-size chunks: a paddle job must finish inside the
-    # client timeout, and an abandoned oversized job clogs the serial
-    # paddle worker for hours
     content_list = []
     chunk_size = 3
     batch = []
@@ -1977,8 +1964,6 @@ def merge_assay_results(target, incoming):
     for subject, value in incoming.items():
         previous = target.get(subject)
         if _from_another_table(previous, value):
-            # Two tables measure the same endpoint of one subject differently:
-            # the first stays in its column and each later one is kept beside it.
             name = (previous.get('assay_match') or {}).get('best_requested_assay') or ''
             earlier = list(previous.get('condition_observations') or [_table_observation(name, previous)])
             caption = (value.get('assay_match') or {}).get('visual_table_caption') or ''
@@ -2115,8 +2100,6 @@ def extract_activity_data_multi(
                 structure_records=structure_records,
             )
             extraction_context_plan = {}
-            # The agent reads each result table whole, headers included, so
-            # it has no use for a plan of inherited table context.
             if planner_page_contexts and perception_provider.resampling_enabled():
                 extraction_context_plan = plan_assay_extraction_context(
                     planner_page_contexts,
@@ -2343,8 +2326,6 @@ def extract_activity_data_multi(
             chunks = list(enumerate(chunks_for_page, 1))
             report_progress(page_offset, total_pages, f"Extracting assays from page {page_number}")
             if not perception_provider.resampling_enabled():
-                # The agent reads the page's tables directly; the text draft
-                # exists only for pages that show no result table.
                 table_results = _read_page_tables(
                     pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
                 if table_results is not None:

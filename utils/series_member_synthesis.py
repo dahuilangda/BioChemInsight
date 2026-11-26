@@ -490,7 +490,6 @@ def discover_text_declared_series(page_contexts, min_named_members=3, max_member
                 series_members[series_id] = existing if existing is not None and len(existing) > len(named) else named
     if not series_members:
         return []
-    # A subset declaration is a prose mention of a partial range, not a new series.
     series_ids = list(series_members.keys())
     for series_id in series_ids:
         members = set(series_members[series_id])
@@ -677,11 +676,6 @@ def synthesize_series_members(
                 method_notes[member['compound_id']] = reason or 'name did not resolve to a molecule'
                 continue
             if text_conflict:
-                # The systematic name resolves to a verified molecule; the
-                # table-cell substituent paraphrase (locant order, synonyms)
-                # is the noisier channel, so record the conflict instead of
-                # dropping the member. Real structural contradictions are
-                # still caught by the cross-path structure comparison below.
                 member['evidence_summary'] = (
                     str(member.get('evidence_summary') or '')
                     + '; substituent text conflicts with the stated name'
@@ -722,8 +716,6 @@ def synthesize_series_members(
                     method_notes[compound_id] = note
                 continue
             if not fills_every_variable(assembled):
-                # One substituent cannot stand for a member of a scaffold
-                # with several variable positions.
                 if compound_id not in candidate_mols:
                     method_notes[compound_id] = (
                         'member leaves a variable position of the scaffold without a substituent')

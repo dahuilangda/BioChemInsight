@@ -244,9 +244,6 @@ class PageEntityExtractor:
             prompt = _PAGE_SCHEMA_INSTRUCTION
             if ledger_digest:
                 prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
-            # ledger_digest changes every pass; it rides in metadata so the
-            # perception request digest stays stable for the page and the
-            # agent's answer file is reused instead of re-asked.
             payload = run_vision_json_task(
                 task_name="extract_page_entities",
                 image_file=image,

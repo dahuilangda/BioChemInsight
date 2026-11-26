@@ -53,15 +53,8 @@ MAX_RUNNING = _int_setting("DISPATCHER_MAX_CONCURRENT_TASKS", _int_setting("MAX_
 STRUCTURE_MAX_RUNNING = max(1, _int_setting("STRUCTURE_TASK_CONCURRENCY", MAX_RUNNING))
 POLL_SECONDS = _float_setting("QUEUE_DISPATCHER_POLL_SECONDS", 1.0)
 RECOVERY_INTERVAL_SECONDS = max(POLL_SECONDS, _float_setting("QUEUE_DISPATCHER_RECOVERY_INTERVAL_SECONDS", 15.0))
-# If Docker is force-recreated while jobs are running, Redis can preserve
-# inflight ids even when Celery no longer has the corresponding task active.
-# After this grace period, dispatcher verifies Celery active/reserved state and
-# requeues orphaned running tasks. Set 0 to disable.
 STALE_RUNNING_SECONDS = _float_setting("QUEUE_DISPATCHER_STALE_RUNNING_SECONDS", 300.0)
 PENDING_STALE_SECONDS = _float_setting("QUEUE_DISPATCHER_PENDING_STALE_SECONDS", 600.0)
-# A worker re-asserts its task's execution lease every few seconds, and the
-# lease lapses whenever Redis is unreachable. A task inflight without a
-# lease for this long, in a row, has lost its worker.
 WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
 _lease_missing_since: dict[str, float] = {}
 TERMINAL_STATUSES = {"completed", "failed", "canceled"}
@@ -105,7 +98,6 @@ def _active_celery_task_ids() -> set[str] | None:
             if isinstance(args, (list, tuple)) and args:
                 active_ids.add(str(args[0]))
             elif isinstance(args, str):
-                # Celery may render args as a string in some transports.
                 for token in args.replace("'", " ").replace('"', " ").replace("[", " ").replace("]", " ").split():
                     if len(token) == 32:
                         active_ids.add(token)
@@ -135,8 +127,6 @@ def prune_stale_inflight() -> int:
     for task_id in inflight_task_ids():
         task = task_manager.get(task_id)
         if task is not None and task.status == "awaiting_perception":
-            # Waiting for answers needs no worker: the resume sweep starts a
-            # new run. A worker that died here must not hold an inflight slot.
             if lease_absent_for(task_id, time.monotonic()) >= WORKER_LOST_SECONDS:
                 clear_inflight(task_id)
                 _lease_missing_since.pop(task_id, None)
@@ -171,9 +161,6 @@ def prune_stale_inflight() -> int:
             pruned += 1
             continue
         if STALE_RUNNING_SECONDS > 0 and task.status in {"running", "pending"}:
-            # Pending tasks normally leave this state within seconds (child
-            # boot); a pending task still inflight after the stale window is
-            # stranded (worker died before writing "running").
             stale_window = STALE_RUNNING_SECONDS if task.status == "running" else max(
                 STALE_RUNNING_SECONDS, PENDING_STALE_SECONDS
             )

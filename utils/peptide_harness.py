@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-if __package__ in (None, ""):      # CLI entry: run from any cwd
+if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from rdkit import Chem, RDLogger
@@ -45,22 +45,12 @@ RUNTIME_DIR = Path(__file__).resolve().parent.parent / "data" / "runtime"
 BUILTIN_DICTIONARY_PATH = RUNTIME_DIR.parent / "monomer_dictionary.json"
 CCD_CACHE_PATH = RUNTIME_DIR / "rcsb_chemcomp_candidates.json"
 CCD_DATA_URL = "https://data.rcsb.org/rest/v1/core/chemcomp"
-# Polite pacing for the RCSB Data API: the service publishes no hard
-# per-client rate limit today (batch endpoints cap at 1000 IDs) but asks
-# for fair use; a small fixed interval stays well inside it.
 CCD_MIN_INTERVAL = 0.15
 CCD_CACHE_TTL = 30 * 86400
-# A catalog returning more than this many distinct readings for one code is
-# noise; the curated descriptors come first anyway.
 MAX_CANDIDATES_PER_TOKEN = 4
 
 _LEXICON_PIN_LOCK = threading.Lock()
 
-# Evidence routing: cost-ordered rungs per evidence need. The router
-# escalates only when a rung yields nothing usable; every escalation and
-# its outcome lands in the row audit. Cost is relative (log-scale intent:
-# free local lookups, local CPU tools, network calls, GPU inference,
-# model loops).
 RUNG_COST = {"lexicon": 0, "memory": 0, "builtin": 1, "grammar": 1,
              "opsin": 2, "ccd": 3, "pubchem": 4, "ocsr": 5, "vision": 6,
              "llm": 8}
@@ -119,13 +109,9 @@ class EvidencePolicy:
     def offline(cls) -> "EvidencePolicy":
         return cls(ccd=False, pubchem=False, llm=False)
 
-# C-terminal markers printed by the notation grammar itself (amide/hydroxyl
-# end groups, the same role cyclo() plays at the N side). Not a code
-# vocabulary: these are suffix markers, like the ring wrapper.
 _TERMINAL_MARKERS = {"NH2": "NH2", "AM": "NH2", "NHEt": None, "OH": "OH",
                      "OL": "OH"}
 _C_TERMINAL_RE = re.compile(r"-\s*(NH2|am|OH|ol)\s*$", re.IGNORECASE)
-# the printed sequence annotation is grammar, not chemistry
 _SEQ_ID_SUFFIX_RE = re.compile(r"\s*\(\s*SEQ ID NO:\s*\d+\s*\)\s*$",
                                re.IGNORECASE)
 _SEQ_RE = re.compile(
@@ -136,9 +122,6 @@ _BARE_MASS_RE = re.compile(r"\b([0-9]{3,6}\.[0-9]{2,4})\b")
 STD_LETTERS = "ACDEFGHIKLMNPQRSTVWY"
 
 
-# ---------------------------------------------------------------------------
-# candidate readings
-# ---------------------------------------------------------------------------
 
 @dataclass
 class Candidate:
@@ -147,9 +130,9 @@ class Candidate:
     document never sanctioned (a catalog lookup) can still be rejected by
     the declared mass without any side effect."""
     fragment_smiles: str
-    source: str                  # 'lexicon'|'document'|'ccd'|'pubchem'|'opsin'
+    source: str
     provenance: dict = field(default_factory=dict)
-    role: str = "residue"        # 'residue' | 'cap'
+    role: str = "residue"
 
 
 def _memory_candidates(code: str, memory: dict) -> list[Candidate]:
@@ -232,8 +215,6 @@ def _fetch_ccd_smiles(code: str) -> list[str]:
                           "User-Agent": "BioChemInsight peptide harness "
                                         "(RCSB chem_comp candidate lookup)"})
         try:
-            # a bounded timeout keeps an unreachable catalog from stalling
-            # the ladder; failures cache as empty and are named in the audit
             with urllib.request.urlopen(request, timeout=8) as response:
                 payload = json.loads(response.read(2_000_000).decode("utf-8"))
         except (urllib.error.URLError, OSError, json.JSONDecodeError):
@@ -351,9 +332,6 @@ def _single_name_candidates(name: str) -> list[Candidate]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# row routing (structure only — no acceptance decisions here)
-# ---------------------------------------------------------------------------
 
 @dataclass
 class NotationRow:
@@ -361,13 +339,13 @@ class NotationRow:
     cyclization/dimerization annotations."""
     notation: str
     seq_id: str = ""
-    form: str = ""               # 'M' | 'D' | '' as printed
+    form: str = ""
     declared_mass: float | None = None
-    ion_mz: float | None = None      # observed ESI m/z, e.g. 890.7
-    ion_charge: int | None = None    # charge state, e.g. 2 for [M+2H]2+
+    ion_mz: float | None = None
+    ion_charge: int | None = None
     cyclization: dict = field(default_factory=dict)
     page: Any = None
-    smiles_reading: str = ""     # candidate reading; arbitration decides
+    smiles_reading: str = ""
     source: str = ""
 
 
@@ -385,8 +363,6 @@ def parse_notation(notation: str) -> dict:
     if match:
         terminal = _TERMINAL_MARKERS.get(match.group(1).upper()) or ""
         if not terminal:
-            # a printed marker outside the amide/hydroxyl pair is data, not
-            # noise: keep the row intact and name it
             return {"tokens": _split_tokens(body, linear), "terminal": "",
                     "linear": linear, "unparsed_marker": match.group(1)}
         body = body[:match.start()]
@@ -461,7 +437,7 @@ def mine_rows_from_tables(page_tables) -> dict:
                 slot = compounds.setdefault(key, {})
                 frag = re.sub(r"\s+", "", joined)
                 acc = slot.get("smiles_reading", "")
-                if frag and frag not in acc:   # page-break duplicate guard
+                if frag and frag not in acc:
                     slot["smiles_reading"] = acc + frag
             elif joined:
                 unroutable.append({"page": page_no, "cells": row[:6]})
@@ -489,15 +465,12 @@ def _route_row(row: list[str], joined: str) -> str:
         return "seq"
     flat = re.sub(r"\s+", "", joined)
     if len(flat) >= 15 and Chem.MolFromSmiles(flat) is not None:
-        return "smiles"          # RDKit decides, not a character filter
+        return "smiles"
     if _MW_RE.search(joined) or _BARE_MASS_RE.search(joined):
         return "attr"
     return "unclassified"
 
 
-# ---------------------------------------------------------------------------
-# arbitration
-# ---------------------------------------------------------------------------
 
 def _contract_fragment(candidate: Candidate) -> str | None:
     """The candidate's fragment rewritten into the form the assembler
@@ -536,9 +509,6 @@ def _declared_mass_matches(smiles: str, declared: float | None,
         neutral = ion_mz * ion_charge - ion_charge * PROTON_MASS
         if abs(exact - neutral) <= MASS_TOLERANCE:
             return True, round(exact - neutral, 4), "ion-mono"
-        # Low-resolution tables print ion masses rounded to 1 decimal in
-        # the average convention; a Cl/S-bearing peptide shifts avg-mono
-        # by ~1 Da — both conventions are legitimate readings.
         if abs(avg - neutral) <= MASS_TOLERANCE:
             return True, round(avg - neutral, 4), "ion-avg"
         misses.append(
@@ -568,8 +538,6 @@ def _verify_assembly(tokens: list[tuple[str, dict]], caps: list[str],
         trial["failure"] = f"assembly rejected: {error}"
         return trial
     if declared_mass is None and ion_mz is None:
-        # provisionally accept; the caller arbitrates via the row's own
-        # printed SMILES reading (canonical match), else names the failure
         trial["ok"] = True
         trial["smiles"] = smiles
         trial["mass_convention"] = "reading-match"
@@ -598,9 +566,6 @@ def _verify_assembly(tokens: list[tuple[str, dict]], caps: list[str],
     return trial
 
 
-# ---------------------------------------------------------------------------
-# the harness
-# ---------------------------------------------------------------------------
 
 class PeptideResolutionHarness:
     """Per-document resolution state.
@@ -621,12 +586,7 @@ class PeptideResolutionHarness:
                  policy: EvidencePolicy | None = None,
                  pin_lexicon: bool = True):
         self.doc_key = doc_key
-        # Monomer codes are document-local conventions: verified readings
-        # stay in this document unless the caller opts into the shared
-        # lexicon (standalone deployments that own their codebook do).
         self.pin_lexicon = pin_lexicon
-        # caller opts merge over the linear-notation defaults; an explicit
-        # empty dict is meaningful and must not fall back to defaults
         self.opts = {"d_prefix": True, **(style_opts or {})}
         if policy is not None:
             self.policy = policy
@@ -636,20 +596,13 @@ class PeptideResolutionHarness:
                                          opsin=use_name_lookups)
         self.use_ccd = use_ccd
         self.use_name_lookups = use_name_lookups
-        # L2: the built-in merged vocabulary, offline by construction.
-        # Entries are candidates; the same code means different molecules
-        # in different catalogs, so arbitration decides.
         self.monomer_dictionary: dict[str, list[dict]] = \
             monomer_dictionary if monomer_dictionary is not None \
             else load_builtin_dictionary()
-        # document memory: printed code -> verified fragment entry, plus
-        # 'names:<code>' / 'struct:<code>' slots holding this document's own
-        # table readings for the later rungs
         self.memory: dict[str, dict] = {}
         self.quarantine: list[dict] = []
         self.audit: list[dict] = []
 
-    # -- one row ----------------------------------------------------------
 
     def resolve_row(self, row: NotationRow) -> dict:
         record: dict[str, Any] = {
@@ -675,9 +628,6 @@ class PeptideResolutionHarness:
             self.quarantine.append(record)
             self.audit.append(record)
             return record
-        # document-SMILES direct verification: the row's own printed SMILES
-        # surviving RDKit + matching the declared mass verifies the row by
-        # the document itself — notation resolution not required
         if reading_mol is not None and (row.declared_mass is not None
                                         or row.ion_mz is not None):
             from rdkit.Chem import Descriptors
@@ -698,9 +648,6 @@ class PeptideResolutionHarness:
                                    f"'{parsed['unparsed_marker']}'"})
         raw_tokens = parsed["tokens"]
         terminal = parsed["terminal"]
-        # topology: a bare hyphen-joined notation is an open chain (the
-        # cyclo() wrapper marks head-to-tail macrocycles); linear chains
-        # carry the terminal group instead of closing
         linear_chain = bool(parsed.get("linear"))
         record["linear_chain"] = linear_chain
         record["tokens"] = list(raw_tokens)
@@ -712,15 +659,11 @@ class PeptideResolutionHarness:
 
         flags_list = []
         for tok in raw_tokens:
-            # OCR prints the D-form marker with unstable case ('dR'/'dr');
-            # normalize 'd'+lowercase-letter before flagging
             if self.opts.get("d_prefix"):
                 tok = re.sub(r"^d([a-z])$", lambda m: "d" + m.group(1).upper(),
                              tok)
             flags_list.append(normalize_token(tok, self.opts))
 
-        # per-token candidate pools: L0/L1 first, evidence rungs only for
-        # what they could not resolve
         pools: dict[str, list[Candidate]] = {}
         unknown: list[str] = []
         for code, flags in flags_list:
@@ -733,26 +676,15 @@ class PeptideResolutionHarness:
             pools[code] = cands
         record["unknown"] = unknown
 
-        # evidence rungs run BEFORE head-cap classification: the head
-        # token is judged on its FULL pool — this document's own struct
-        # and name readings change what the head is (a residue vs a cap).
-        # Classifying on an L0/L1-only pool demoted dictionary-fed heads.
         if unknown:
             record["gaps"].append({"reason": "tokens without an L0/L1 "
                                    "reading", "tokens": unknown})
         self._run_evidence_rungs(record, flags_list, pools, row)
         unknown = [code for code, _ in flags_list if not pools.get(code)]
         record["unknown"] = unknown
-        # cap reclassification rewrites flags_list and pools; the stereo
-        # merge compares against the pre-cap tokenization
         pre_cap_flags = list(flags_list)
         pre_cap_pools = dict(pools)
 
-        # head-cap classification is chemistry, not spelling: the head
-        # token is an N-cap when none of its readings satisfies the
-        # residue contract (a pinned acyl entry from a previously verified
-        # row must re-classify as a cap, so "pool is empty" is the wrong
-        # test)
         cap_codes: list[str] = []
         if flags_list:
             head = flags_list[0][0]
@@ -779,9 +711,6 @@ class PeptideResolutionHarness:
                     record["gaps"].append({
                         "reason": f"head token '{head}' classified as N-cap"})
 
-        # 非 head token 的 cap 重分类：池内全部 residue 读法失败但 cap
-        # 读法通过的 token 归类为 cap（链中修饰，如 Ac cross-linker）
-        # 这类 token 从链单元中移除（它们是修饰而非残基）
         if flags_list:
             non_cap = []
             for code, flags in flags_list:
@@ -796,7 +725,6 @@ class PeptideResolutionHarness:
                     non_cap.append((code, flags))
             flags_list = non_cap
 
-        # 通用：全 token cap 重分类（head 之外）
         for i, (code, flags) in enumerate(flags_list):
             pool = pools.get(code) or []
             if not pool:
@@ -810,7 +738,6 @@ class PeptideResolutionHarness:
                     cap_codes.append(code)
                     pools[code] = cap_r
 
-        # cap token 从链单元中移除（cap 是修饰而非残基）
         cap_set = set(cap_codes)
         flags_list = [(c, f) for c, f in flags_list if c not in cap_set]
 
@@ -845,10 +772,6 @@ class PeptideResolutionHarness:
                                                  terminal, linear_chain,
                                                  ion_mz=row.ion_mz,
                                                  ion_charge=row.ion_charge)
-        # 头部 cap 重试：残基读法质量仲裁失败 → 同一头部 token 以 cap
-        # 语义复审（真读法可能是 N-cap 修饰而非残基——ClAc 行的 acetyl
-        # 语义 7 行质量仲裁实证 SEQ59/162/183/206/218/227/237）。只在
-        # 首裁决失败且头部确有残基读法时触发；重试不过线则保留原裁决。
         if (not verdict.get("ok") and flags_list
                 and (row.declared_mass is not None or row.ion_mz is not None)):
             head = flags_list[0][0]
@@ -870,10 +793,6 @@ class PeptideResolutionHarness:
                         "reason": f"head token '{head}' reclassified as "
                                   "N-cap after its residue reading failed "
                                   "arbitration"})
-        # 立体描述符合并重试：'D-X'/'L-X' 的 dash 是构型前缀而非残基分隔
-        # （D-丙氨酸 vs Asp-X 的两种切法质量不同，仲裁裁决）。主切法失败且
-        # 文档词典带有合并码读数时，以合并 token 重试；无读数则如实保留
-        # 主切法结果。
         if not verdict.get("ok"):
             merged = self._stereo_merge_tokenization(record, pre_cap_flags,
                                                      pre_cap_pools)
@@ -898,14 +817,8 @@ class PeptideResolutionHarness:
         record.update({k: verdict.get(k) for k in
                        ("ok", "smiles", "delta", "mass_convention",
                         "diagnostics", "failure_detail")})
-        # per-token provenance travels with the record so callers (skills,
-        # pre-pass CLI) can audit exactly which reading verified
         record["used_candidates"] = verdict.get("used_candidates", {})
         record["used_caps"] = verdict.get("used_caps", [])
-        # strongest possible cross-check: the document's own printed
-        # SMILES vs the assembled connectivity. A match upgrades a
-        # reading-arbitrated row to verified; a mismatch on a mass-
-        # verified row is recorded as evidence, not silently dropped.
         if record["ok"] and reading_mol is not None and record["smiles"]:
             built = Chem.MolFromSmiles(record["smiles"])
             match = built is not None and \
@@ -1009,8 +922,6 @@ class PeptideResolutionHarness:
             for rung in ["document"] + self.policy.token_rungs():
                 before = len(cands)
                 if rung == "document":
-                    # crop-level OCSR decode leads, page-level VLM
-                    # transcription follows (production semantics)
                     for reading in self.memory.get("struct:" + fold, {}).get(
                             "readings", []):
                         cands.append(Candidate(reading["smiles"],
@@ -1031,8 +942,6 @@ class PeptideResolutionHarness:
                 elif rung == "ccd":
                     cands.extend(_ccd_candidates(code))
                 elif rung in ("opsin", "pubchem"):
-                    # name resolution is memoized per code: a code printed
-                    # 50 times costs one OPSIN/PubChem pass, not fifty
                     slot = self.memory.setdefault("cand:" + fold, {})
                     cached = slot.get("name_candidates")
                     if cached is None:
@@ -1123,18 +1032,12 @@ class PeptideResolutionHarness:
                 if _contract_fragment(cand):
                     pool.append(cand)
             if pool:
-                # explicit composite reading from the document codebook
                 dedup = {}
                 for cand in pool:
                     dedup.setdefault(cand.fragment_smiles, cand)
                 merged_pools = dict(pools)
                 merged_pools[merged] = list(dedup.values())
             else:
-                # no composite in the codebook: the D form shares the
-                # successor's constitution (stereo does not change mass or
-                # connectivity), so its readings serve as the merged
-                # residue's candidates; the Asp reading stays in the
-                # primary tokenization and arbitration decides
                 successor_pool = [c for c in pools.get(next_code, [])
                                   if c.role != "cap"
                                   and _contract_fragment(c)]
@@ -1185,14 +1088,9 @@ class PeptideResolutionHarness:
             cap_entries.append(entries[0])
 
         trail: list[str] = []
-        # Greedy first, then single-token alternation: verify the strongest
-        # reading of every token, and on failure walk ONE token's
-        # alternatives at a time. O(sum(pool sizes)) trials — the cartesian
-        # product explodes for long notations with several multi-reading
-        # tokens (4^17-style), which is a hang, not a search.
         tried = 0
         max_trials = 64
-        current = [pool[0] for pool in pools_list]   # (frag, cand) pairs
+        current = [pool[0] for pool in pools_list]
 
         def _verify_with(combo):
             fragment_of = {code: f
@@ -1227,8 +1125,6 @@ class PeptideResolutionHarness:
                     break
             if not advanced:
                 break
-            # still failing after this token's alternatives: keep the best
-            # switch and try the next token's alternatives
             if not verdict.get("ok"):
                 continue
         if verdict.get("ok"):
@@ -1294,7 +1190,6 @@ class PeptideResolutionHarness:
                 record.setdefault("lexicon_pins", []).append(
                     {"code": code, "note": note})
 
-    # -- pre-pass ---------------------------------------------------------
 
     def bootstrap(self, rows: list[NotationRow]) -> dict:
         """Amortized document pre-pass: resolve every row in order. Later
@@ -1337,7 +1232,6 @@ class PeptideResolutionHarness:
                     g["reason"].split(':')[0].split(';')[0][:60]
                     for r in self.audit for g in r.get("gaps", []))}
 
-    # -- document table pass (L3) -----------------------------------------
 
     def ingest_abbreviation_names(self, pairs: list[tuple[str, str]]) -> int:
         """Load (code, chemical name) readings from the document's own
@@ -1380,9 +1274,6 @@ def _combo_iter(pools_list):
     yield from rec(0, [])
 
 
-# ---------------------------------------------------------------------------
-# IO helpers
-# ---------------------------------------------------------------------------
 
 def rows_from_json(path: str) -> list[NotationRow]:
     """Rebuild NotationRow objects from a mined rows JSON (list of dicts

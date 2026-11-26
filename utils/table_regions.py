@@ -58,6 +58,4 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64):
                     'source_region':f'grid:{table_index}:columns:{first}-{last}:rows:{start}-{end}',
                     'bbox':[left/image.width,rows[start]/image.height,right/image.width,rows[end]/image.height],
                     'context':context})
-    # Small pages need no extra requests. A grid of a few cells can also be a
-    # figure frame; keep the full-page path unless tiling actually reduces it.
     return windows if len(windows)>1 else []

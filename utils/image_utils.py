@@ -1,10 +1,8 @@
-# image_utils.py
 
 import numpy as np
 import random
 import colorsys
 import matplotlib
-# Use a non-interactive backend to avoid GUI issues
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib import patches
@@ -70,7 +68,6 @@ def display_instances(
     try:
         N = boxes.shape[0]
         if not N:
-                # Create a blank image
             height, width = image.shape[:2]
             blank_image = np.zeros((height, width, 3), dtype=np.uint8)
             cv2.imwrite(output_file, blank_image)
@@ -78,12 +75,10 @@ def display_instances(
 
         assert boxes.shape[0] == masks.shape[-1] == class_ids.shape[0]
         
-        # Create figure with proper dimensions
         height, width = image.shape[:2]
         fig, ax = plt.subplots(1, figsize=(16, 16))
         
-        # Use red color for all boxes
-        colors = [(1, 0, 0)] * N  # Red color in RGB (1, 0, 0)
+        colors = [(1, 0, 0)] * N
 
         ax.set_ylim(height + 10, -10)
         ax.set_xlim(-10, width + 10)
@@ -96,7 +91,6 @@ def display_instances(
             if not np.any(boxes[i]):
                 continue
             y1, x1, y2, x2 = boxes[i]
-            # Ensure coordinates are within bounds
             x1 = max(0, min(x1, width - 1))
             x2 = max(0, min(x2, width - 1))
             y1 = max(0, min(y1, height - 1))
@@ -109,7 +103,7 @@ def display_instances(
                     y2 - y1,
                     linewidth=2,
                     alpha=0.7,
-                    linestyle="dashed",  # Use dashed lines
+                    linestyle="dashed",
                     edgecolor=color,
                     facecolor="none",
                 )
@@ -145,18 +139,14 @@ def save_box_image(bboxes, masks, idx, page, output="image_boxed.png"):
             
         bbox = bboxes[idx]
         
-        # Validate bounding box coordinates
         height, width = page.shape[:2]
         x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bbox)
         if not (0 <= x1 < width and 0 <= x2 < width and 0 <= y1 < height and 0 <= y2 < height):
-            # Clamp coordinates to valid range
             x1 = max(0, min(x1, width - 1))
             x2 = max(0, min(x2, width - 1))
             y1 = max(0, min(y1, height - 1))
             y2 = max(0, min(y2, height - 1))
         
-        # Memory-friendly path: the downstream ID model only needs a clear red box
-        # around the target structure, not a heavyweight matplotlib render.
         page_copy = page.copy()
         cv2.rectangle(page_copy, (x1, y1), (x2, y2), (0, 0, 255), 3, cv2.LINE_AA)
         cv2.imwrite(output, page_copy)

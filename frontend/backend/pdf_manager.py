@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import fitz  # PyMuPDF
+import fitz
 
 
 @dataclass
@@ -80,8 +80,6 @@ class PDFManager:
 
     def register(self, src_path: Path, filename: Optional[str] = None) -> PDFDocument:
         pdf_id = uuid.uuid4().hex
-        # Storage name is server-generated; the client filename is kept only
-        # as display metadata after stripping any path components.
         safe_name = Path(filename or src_path.name).name or "upload.pdf"
         if not safe_name.lower().endswith(".pdf"):
             safe_name = f"{safe_name}.pdf"
@@ -108,10 +106,6 @@ class PDFManager:
         if pdf is not None:
             return pdf
 
-        # Web uploads register PDFs in the web process, while Celery workers are
-        # long-lived and may have loaded their in-memory PDF index before the
-        # upload happened. Lazily restore the requested PDF from the shared
-        # volume so queued jobs can start without restarting the worker.
         pdf_dir = self.storage_root / pdf_id
         if not pdf_dir.is_dir():
             return None

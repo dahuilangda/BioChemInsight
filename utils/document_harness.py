@@ -30,7 +30,6 @@ class DocumentHarness:
         doc_id = os.path.splitext(os.path.basename(pdf_file or ''))[0] or 'document'
         self._ledger = DocumentLedger(doc_id)
 
-    # ------------------------------------------------------- capability ---
     def ensure_sequences(self) -> list:
         """Sequences come from the VLM page read (ensure_page_entities)."""
         self.ensure_page_entities()
@@ -127,7 +126,6 @@ class DocumentHarness:
             ref = ref or (match.group(1) if match else '')
             if not ref:
                 continue
-            # Find matching sequence_entries from page reads
             for entity in self.page_entities:
                 for entry in entity.get('sequence_entries', []):
                     entry_id = str(entry.get('seq_id') or '').strip()
@@ -165,7 +163,6 @@ class DocumentHarness:
                     index.setdefault(key, compound)
         return index
 
-    # ------------------------------------------------------------ ledger ---
     def _file_row_figure(self, row: dict, index: int, page) -> object | None:
         """File the decoded structure row as a ledger FigureEntity. The
         entity is registered up front; the reconciliation branches below
@@ -175,8 +172,6 @@ class DocumentHarness:
         from services.document_ledger import EvidenceRecord, FigureEntity
         compound_id = str(row.get('COMPOUND_ID') or '').strip()
         smiles = str(row.get('SMILES') or '').strip()
-        # row index keeps the id unique: the pipeline dedup can keep two
-        # rows with the same compound_id but different decodes
         entity_id = f"fig_p{page}_{compound_id or 'row'}_{index}"
         figure = FigureEntity(
             entity_id=entity_id, page=int(page) if page else 0, bbox=[],
@@ -190,7 +185,6 @@ class DocumentHarness:
         self._ledger.add_figure(figure)
         return figure
 
-    # --------------------------------------------------------  corrections ---
     def reconcile_structures(self, rows: list[dict]) -> list[dict]:
         """Cross-capability error correction over structure rows.
 
@@ -208,8 +202,6 @@ class DocumentHarness:
         labels = self._label_index()
         rows = self._link_sequence_entries(rows)
         for row_index, row in enumerate(rows):
-            # Page-entity consolidation runs first; names fill independently
-            # of the sequence-record branch.
             if not str(row.get('COMPOUND_NAME') or '').strip():
                 page = row.get('PAGE_NUM')
                 for probe in (str(row.get('COMPOUND_ID') or '').strip(),
@@ -277,9 +269,6 @@ class DocumentHarness:
             smiles = str(row.get('SMILES') or '').strip()
             derived = sequence_to_smiles(record.sequence, cyclic=record.cyclic)
             if not smiles:
-                # A bare sequence cannot establish noncanonical residues,
-                # stereochemistry, terminal modifications or ring-closure sites.
-                # Keep its reconstruction as a candidate, never image truth.
                 if derived:
                     row['SEQUENCE_DERIVED_CANDIDATE'] = derived
                     row['SEQUENCE_RECONSTRUCTION_STATUS'] = 'needs_typed_modification_and_closure_evidence'
@@ -291,7 +280,6 @@ class DocumentHarness:
                         reason_code='typed_peptide_evidence_required', attempted=['structure_decode', 'base_sequence_candidate']))
                     figure.resolution = Resolution.REVIEW_QUEUED
                 continue
-            # Both present: cross-validate without overwriting the decode.
             pm, gm = Chem.MolFromSmiles(smiles), Chem.MolFromSmiles(derived) if derived else None
             if figure is not None:
                 figure.smiles_valid = pm is not None
@@ -327,7 +315,6 @@ class DocumentHarness:
                         figure.resolution = Resolution.RESOLVED
         return rows
 
-    # ------------------------------------------------------------ goals ---
     def coverage_report(self, rows: list[dict]) -> dict:
         from rdkit import Chem
 
@@ -380,7 +367,6 @@ class DocumentHarness:
             'corrections': self._corrections,
         }
 
-    # ------------------------------------------------------- environment ---
     def service_report(self) -> dict:
         """Environment registry: which backends this document can reach."""
         report = {}
@@ -397,8 +383,6 @@ class DocumentHarness:
         except Exception as exc:
             report['llm_endpoint'] = {'ok': False,
                                       'error': f"{type(exc).__name__}: {str(exc)[:80]}"}
-        # The MarkushGlyph probe lives in experiments/markush_glyph until the
-        # next-generation markush line wires it back into the pipeline.
         if importlib.util.find_spec('utils.markush_glyph_service') is not None:
             try:
                 from utils.markush_glyph_service import markush_glyph_service
@@ -414,7 +398,6 @@ class DocumentHarness:
             report['molsight'] = {'enabled': False, 'error': str(exc)[:80]}
         return report
 
-    # ------------------------------------------------------------ output ---
     def write_outputs(self, rows: list[dict]) -> dict:
         """Persist sequence records + coverage report next to the CSVs."""
         if not self.output_dir:

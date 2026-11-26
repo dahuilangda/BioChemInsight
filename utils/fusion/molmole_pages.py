@@ -29,7 +29,6 @@ class MolMolePageDataset(Dataset):
                  split: str = "train", seed: int = 13) -> None:
         payload = json.loads(Path(annotation_path).read_text(encoding="utf-8"))
         images = payload["images"]
-        # deterministic split by hashed filename (stable across runs)
         import random
 
         rng = random.Random(seed)

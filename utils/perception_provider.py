@@ -74,9 +74,6 @@ def set_task_id(task_id: str) -> None:
     _WAIT_ABORTED.clear()
 
 
-# Called when a call starts waiting for an answer and again when its answer
-# lands, so the owner can publish the task as waiting and resume it. The
-# third hook answers whether the agent is still asking about the task.
 _BLOCK_HOOK = None
 _UNBLOCK_HOOK = None
 _READER_HOOK = None
@@ -143,8 +140,6 @@ def request_dir() -> str:
         os.sep, "tmp", "biocheminsight_perception_requests")
 
 
-# Per-thread record of time spent blocked on an answer, so a caller with a
-# processing budget can leave the answering agent's time out of it.
 _WAIT_TOTAL: dict[int, float] = {}
 _WAIT_SINCE: dict[int, float] = {}
 _WAIT_LOCK = threading.Lock()
@@ -201,7 +196,6 @@ def _digest(prompt: str, image_path: str, context: dict | None = None,
     if image_path:
         payload["image_sha256"] = _file_sha256(image_path)
     else:
-        # A text question is its prompt: nothing else tells two apart.
         payload["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
     if extra_image_paths:
         payload["extra_image_sha256"] = [
@@ -274,18 +268,13 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
         if about:
             record["about"] = about
     if _WAIT_ABORTED.is_set():
-        # The run stops here, and is redone once every answer lands: the
-        # request has to be on record for the agent to answer it.
         if record is not None:
             _write_record(request_path, record)
         raise PerceptionPromptNeeded(request_id, base)
     if _collecting():
-        # The enclosing stage writes the request with those of its round,
-        # images of a kind together on one sheet, before waiting for any.
         _COLLECTORS[threading.get_ident()]._note(request_id, base, task_name, record)
         raise _Deferred(request_id)
     if record is None:
-        # Left by another run: this task waits for it too.
         _note_waiter(request_path)
     else:
         _write_record(request_path, record)
@@ -411,16 +400,12 @@ class collect_requests:
         return bool(requests)
 
 
-# Question types whose images are answered several to a sheet. The value
-# says what is cut out of a request's image before it is placed there.
 _MERGE_TYPES = {
     'classify_structure_candidate': None,
     'local_structure_evidence': None,
     'review_structure_box_completeness': 'red_box',
 }
 
-# A sheet stays under these, or the answering agent's reader scales it
-# down and its small prints go first.
 _SHEET_WIDTH = 1400
 _SHEET_HEIGHT = 1500
 _SHEET_BAND = 44
@@ -436,7 +421,6 @@ def _ask(requests) -> None:
             continue
         write = record is not None
         if record is None:
-            # Left by another run: this task waits for it too.
             record = _stored_record(base, request_id)
             if record is None:
                 continue
@@ -454,10 +438,7 @@ def _ask(requests) -> None:
                 for member in record["members"]:
                     sheets[member["request_id"]] = record["request_id"]
         except (OSError, ValueError):
-            # An image that cannot be read leaves its request as it is.
             pass
-    # The sheets go first: an image is listed on its own only while no
-    # sheet holds it.
     for base, record in written:
         _write_record(_request_path(base, record["request_id"]), record)
     for request_id, (base, _, record, write) in records.items():
@@ -520,7 +501,6 @@ def _sheet_records(base, task_name, member_ids, records):
     for places in _place_on_sheets([(member["image"].width, member["image"].height)
                                     for member in members]):
         if len(places) == 1 and _MERGE_TYPES[task_name] != 'red_box':
-            # Alone on its sheet, an image is asked as it was.
             continue
         numbered = [(number, members[index], x, y)
                     for number, (index, x, y) in enumerate(places, 1)]
@@ -597,7 +577,6 @@ def _red_box_crop(image):
     top, bottom = int(rows.min()), int(rows.max())
     if right - left < 12 or bottom - top < 12:
         return None
-    # A rectangle lines its bounding box: most of each edge is red.
     edges = (red[top, left:right + 1], red[bottom, left:right + 1],
              red[top:bottom + 1, left], red[top:bottom + 1, right])
     if min(edge.mean() for edge in edges) < 0.5:
@@ -724,7 +703,6 @@ def _meter_perception(task_name: str, answered: bool, started: float) -> None:
         pass
 
 
-# Requests whose answer this run has used already.
 _SERVED: set = set()
 _SERVED_LOCK = threading.Lock()
 
@@ -740,8 +718,6 @@ def _meter_served(request_id: str, task_name: str, started: float) -> None:
         _meter_perception(task_name, True, started)
 
 
-# How many times the answering agent is asked again in place after its
-# reply broke the output contract.
 REASK_LIMIT = 3
 
 
@@ -760,7 +736,6 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
         except Exception as exc:
             from utils.model_harness import ModelEvidenceError
             if isinstance(exc, ModelEvidenceError):
-                # A well-formed reply that finds no evidence is an answer.
                 raise
             if provider() != 'agent':
                 raise
@@ -770,7 +745,6 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
             answer_path = os.path.join(answers_dir, f"{request_id}.json")
             if os.path.isfile(answer_path):
                 os.remove(answer_path)
-                # The next answer is a new one of the agent's, to be counted.
                 with _SERVED_LOCK:
                     _SERVED.discard(request_id)
             record_path = os.path.join(request_dir(), "requests",
@@ -841,8 +815,6 @@ def pending_requests() -> list[dict]:
     for name, record in records:
         if record.get("members") and all(
                 member["request_id"] in answered for member in record["members"]):
-            # Answered image by image before the sheet could be: the sheet
-            # has nothing left to ask.
             for stale in (name, name[:-5] + ".png"):
                 try:
                     os.unlink(os.path.join(requests_dir, stale))
@@ -887,7 +859,6 @@ def _split_answer(record, answer, contract):
     if not isinstance(submitted, dict):
         return [], "answer must be a JSON object keyed by the image number"
     if len(members) == 1 and "1" not in submitted:
-        # An image alone on its sheet is answered as any request is.
         submitted = {"1": submitted}
     missing = [member["number"] for member in members
                if str(member["number"]) not in submitted]

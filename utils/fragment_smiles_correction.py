@@ -196,7 +196,6 @@ def correct_fragment_smiles(
             'reason': 'vlm_smiles_unparseable',
         }
 
-    # Compare dummy-stripped structures
     mx_stripped = _strip_dummy(mx) if mx is not None else None
     vlm_stripped = _strip_dummy(vlm)
 
@@ -217,11 +216,8 @@ def correct_fragment_smiles(
     vlm_valid = _validate_fragment_smiles(vlm_smiles)
     has_quality_issues = bool(molnextr_quality_issues and molnextr_quality_issues.strip())
     mx_truncated = _looks_truncated(molnextr_smiles)
-    # Same ring system (same ring sizes) in both readings is a strong signal
-    # that the only difference is on a side chain / linker — a simple error.
     ring_match = _ring_signature(mx_stripped) == _ring_signature(vlm_stripped)
 
-    # Same molecule (even if written differently) -> no correction needed
     if isomorphic:
         return {
             'status': 'no_change',
@@ -232,9 +228,6 @@ def correct_fragment_smiles(
             'reason': 'isomorphic',
         }
 
-    # MolNexTR collapsed to a trivial fragment -> the decode failed; the VLM
-    # reading is the only evidence.  Accept it whenever it is a valid fragment
-    # and is not absurdly large (<= 12 non-dummy atoms is a sane fragment cap).
     if mx_truncated:
         if vlm_valid and atom_diff <= 12:
             return {
@@ -254,8 +247,6 @@ def correct_fragment_smiles(
             'reason': 'molnextr_truncated_vlm_invalid',
         }
 
-    # MolNexTR reported quality issues -> accept VLM when structurally close
-    # and the atom count difference is small.
     if has_quality_issues:
         if mcs_coverage >= 0.7 and abs(atom_diff) <= 2 and vlm_valid:
             return {
@@ -275,7 +266,6 @@ def correct_fragment_smiles(
             'reason': 'quality_issue_uncertain',
         }
 
-    # Highly divergent -> reject (do not assemble with either)
     if mcs_coverage < 0.5:
         return {
             'status': 'rejected',
@@ -286,10 +276,6 @@ def correct_fragment_smiles(
             'reason': 'vlm_and_molnextr_diverge',
         }
 
-    # Healthy MolNexTR decode: accept a correction only when the structures
-    # are nearly identical (mcs >= 0.95) and differ by at most one atom, OR
-    # when they share the same ring system and differ by at most one atom
-    # (a simple side-chain / linker length error).
     if mcs_coverage >= 0.95 and abs(atom_diff) <= 1:
         if vlm_valid:
             return {
@@ -309,9 +295,6 @@ def correct_fragment_smiles(
             'reason': 'vlm_smiles_invalid_fragment',
         }
 
-    # Same ring system and a single-atom difference on the linker: this is
-    # the classic "one extra / one missing atom" case, safe to correct.
-    # Only meaningful when both molecules actually have rings.
     both_ringed = (
         _ring_signature(mx_stripped) is not None
         and _ring_signature(vlm_stripped) is not None
@@ -326,7 +309,6 @@ def correct_fragment_smiles(
             'reason': 'ring_match_single_atom_correction',
         }
 
-    # Medium divergence: keep MolNexTR
     return {
         'status': 'keep_molnextr',
         'corrected_smiles': molnextr_smiles,

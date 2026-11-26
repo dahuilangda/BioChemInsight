@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 from typing import Optional
 
-# Thread limits must be set before importing numpy/TF/torch
 for _ek, _ev in [
     ("OMP_NUM_THREADS", "4"), ("MKL_NUM_THREADS", "4"),
     ("OPENBLAS_NUM_THREADS", "4"), ("NUMEXPR_NUM_THREADS", "4"),
@@ -144,7 +143,6 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
             try:
                 renew_execution_lock(task_id, lock_token)
             except Exception as exc:
-                # The run lock, not the lease, bars a second runner.
                 print(f"Could not renew the execution lease of {task_id}: {exc}")
             task = main.task_manager.get(task_id)
             if task is None:
@@ -218,9 +216,6 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
                 error=str(exc),
             )
     except Exception as exc:
-        # Any other child-launch failure (job file I/O, import errors, ...)
-        # must still give the task a terminal state, or it stays "running"
-        # in the UI forever.
         from . import main
 
         try:

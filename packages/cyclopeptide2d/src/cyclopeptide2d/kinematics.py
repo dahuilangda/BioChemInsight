@@ -82,9 +82,6 @@ def _segment_penalties(new_segments, placed_segments, margin=0.02, weight=500.0)
     b = new_segments[:, 1]
     c = placed_segments[:, 0]
     d = placed_segments[:, 1]
-    # bounding-box prefilter: only box-overlapping pairs reach the
-    # distance machinery, which keeps the per-extension cost near the
-    # atom-overlap term it accompanies
     new_lo = np.minimum(a, b).min(axis=0) - margin
     new_hi = np.maximum(a, b).max(axis=0) + margin
     placed_lo = np.minimum(c, d)
@@ -108,7 +105,6 @@ def _segment_penalties(new_segments, placed_segments, margin=0.02, weight=500.0)
     c4 = cross(cd, b - c)
     crossing = ((c1 > 0) != (c2 > 0)) & ((c3 > 0) != (c4 > 0))
 
-    # vertex-to-segment distances from both ends of every new bond
     def point_segment(p, u, v):
         vv = np.sum(v * v, axis=-1)
         t = np.clip(np.sum((p - u) * v, axis=-1) / np.maximum(vv, 1e-12), 0, 1)
@@ -163,15 +159,11 @@ def port_seeds(
             dtype=int,
         ).reshape(-1, 2)
 
-    # Crossing penalties only consider the geometrically dominant fold-back
-    # partners: recent frames and the closure region (the first frames).
-    # A full sweep over all placed bonds costs more than the whole beam
-    # budget on large rings.
     frame_bond_counts = [len(local_bond_rows(f.atoms)) for f in frames]
-    row_offsets = []  # row index where frame j's bonds start in a state
+    row_offsets = []
     running = 0
     for j in range(problem.k):
-        row_offsets.append(running + j)  # j inter-frame seams precede them
+        row_offsets.append(running + j)
         running += frame_bond_counts[j]
 
     beam = []
@@ -269,17 +261,11 @@ def port_seeds(
     target = problem.initial.reshape(-1, 3)
     for score, _contacts, poses, signs, _placed, _ids, _bond_rows in beam[: max(count * 4, 16)]:
         poses_arr = np.array(poses)
-        # a deadline break leaves the beam covering only the placed frames;
-        # the remainder starts from the template ring so the poses stay
-        # full-length for the solver
         if poses_arr.shape[0] < problem.k:
             poses_arr = np.vstack([poses_arr, target[poses_arr.shape[0] :]])
             signs = tuple(signs) + (1,) * (problem.k - len(signs))
         ranked.append(PortSeed(float(score), poses_arr, tuple(signs)))
     if problem.crosslinks:
-        # The beam only chains the macroring; candidates whose seed leaves a
-        # crosslink far from its partner pay, so the constrained solves work
-        # in basins where the second loop is closable.
         for seed in ranked:
             pose = seed.poses
             for a, b in problem.crosslinks:

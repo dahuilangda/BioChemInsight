@@ -57,7 +57,7 @@ def detect_rotation(gray_or_img, threshold: float = 1.6) -> int:
         if hasattr(gray_or_img, "convert") else np.asarray(gray_or_img)
     horiz, vert = _rule_energy(gray)
     if horiz >= vert or vert / max(horiz, 1e-6) < threshold:
-        return 0                                   # already upright
+        return 0
     cw = np.rot90(gray, k=-1)
     ccw = np.rot90(gray, k=1)
     cw_h, _ = _rule_energy(cw)

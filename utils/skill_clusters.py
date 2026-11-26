@@ -35,9 +35,6 @@ from pathlib import Path as _Path
 _LEXICON_PATH = str(_Path(__file__).resolve().parent.parent / "data" / "residue_lexicon.json")
 
 
-# ---------------------------------------------------------------------------
-# amide-bond cutting
-# ---------------------------------------------------------------------------
 
 def _is_carbonyl_carbon(atom) -> bool:
     for b in atom.GetBonds():
@@ -73,9 +70,6 @@ def _cut_amide_bonds(mol) -> list[Chem.Mol]:
     return list(out)
 
 
-# ---------------------------------------------------------------------------
-# reverse lookup: canonical fragment -> code
-# ---------------------------------------------------------------------------
 
 def _backbone_canonical(component: Chem.Mol) -> str:
     """Component -> backbone-form canonical SMILES: the free acid's alpha
@@ -90,9 +84,6 @@ def _strip_terminal_group(component: Chem.Mol) -> Chem.Mol:
     the canonical string; reverse lookup handles both spellings)."""
     em = Chem.RWMol(component)
     for atom in em.GetAtoms():
-        # a free hydroxyl: single-bonded O on a carboxyl carbon. The
-        # carbonyl =O is degree-1 too but its bond is double — stripping it
-        # would destroy already-backbone-form entries.
         if atom.GetSymbol() == "O" and atom.GetDegree() == 1:
             bonds = atom.GetBonds()
             if len(bonds) == 1 and bonds[0].GetBondTypeAsDouble() != 2:
@@ -142,9 +133,6 @@ def build_reverse_index(lexicon_path: str = _LEXICON_PATH) -> dict[str, list[str
             for canon, codes in reverse.items()}
 
 
-# ---------------------------------------------------------------------------
-# cluster
-# ---------------------------------------------------------------------------
 
 class PeptideStructureSequenceCluster:
     """structure <-> sequence <-> 2D depiction with a built-in round-trip
@@ -153,14 +141,12 @@ class PeptideStructureSequenceCluster:
     def __init__(self, lexicon_path: str = _LEXICON_PATH):
         self.reverse_index = build_reverse_index(lexicon_path)
 
-    # -- structure -> sequence ----------------------------------------------
 
     def structure_to_sequence(self, smiles: str) -> dict:
         mol = Chem.MolFromSmiles(smiles)
         if mol is None:
             return {"codes": [], "unknown": [],
                     "note": "SMILES does not parse"}
-        # cyclic peptides: the existing macrocycle walker
         codes, cyclic, note = smiles_to_sequence(smiles)
         if codes:
             return {"codes": codes, "cyclic": cyclic, "note": note,
@@ -180,7 +166,6 @@ class PeptideStructureSequenceCluster:
                 "caps": [c for c in codes if len(c) > 1][:1],
                 "note": ""}
 
-    # -- sequence -> structure ----------------------------------------------
 
     def sequence_to_structure(self, codes: list[str], cyclic: bool = True):
         """One-letter codes -> SMILES via the standard grammar. Multi-char
@@ -190,7 +175,6 @@ class PeptideStructureSequenceCluster:
             return None
         return sequence_to_smiles("".join(codes), cyclic=cyclic)
 
-    # -- 2D depiction ---------------------------------------------------------
 
     def depict_2d(self, smiles: str, out_path: str, width: int = 800) -> str:
         from rdkit.Chem import Draw
@@ -200,7 +184,6 @@ class PeptideStructureSequenceCluster:
         Draw.MolToFile(mol, out_path, size=(width, width))
         return out_path
 
-    # -- round-trip stability invariant ---------------------------------------
 
     def roundtrip_verify(self, smiles: str) -> dict:
         """structure -> sequence -> structure: the cluster's stability

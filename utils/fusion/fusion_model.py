@@ -29,9 +29,9 @@ from utils.fusion.roi_collector import RoICollector, hidden_to_bchw, nms_boxes
 
 @dataclass
 class FusionConfig:
-    mid_level: int = 1        # 48×48/256
-    fine_level: int = 2       # 24×24/512
-    coarse_level: int = 3     # 12×12/1024
+    mid_level: int = 1
+    fine_level: int = 2
+    coarse_level: int = 3
     mid_channels: int = 256
     fine_channels: int = 512
     coarse_channels: int = 1024
@@ -40,16 +40,11 @@ class FusionConfig:
     num_convs: int = 2
     hid: int = 256
     aet_gt_ratio: float = 0.5
-    # tuned on P2 multi-structure holdout: F1 0.296 -> 0.557 over the
-    # default (0.5, NMS 0.5); see design doc sweep
     score_threshold: float = 0.90
     nms_iou: float = 0.30
     max_boxes: int = 32
-    stage: str = "a"          # 'a' = detection only, 'ab' = joint
-    residual_collector: bool = False  # B2: zero-init residual token path
-    # detection feature level: 2 = fine 24x24/512ch (synthetic-domain default),
-    # 1 = mid 48x48/256ch (real-page small structures need the denser grid;
-    # 24x24 gives Patent300 structures 1.5x0.6 anchor points)
+    stage: str = "a"
+    residual_collector: bool = False
     detection_level: int = 2
 
 
@@ -117,23 +112,20 @@ def detection_losses(pred_boxes: torch.Tensor, pred_scores: torch.Tensor,
     if gt_boxes.numel() == 0 or pred_boxes.numel() == 0:
         return {"loss_det": zero}
     if points is None or points.shape[0] != pred_boxes.shape[0]:
-        # legacy fallback: best-IoU matching
         ious = _iou_matrix(gt_boxes, pred_boxes)
         matched = ious.max(dim=0).values > 0.3
         best_gt = ious.argmax(dim=0)
     else:
-        px = points[:, 0:1]   # (P, 1)
-        py = points[:, 1:2]   # (P, 1)
+        px = points[:, 0:1]
+        py = points[:, 1:2]
         inside = ((px > gt_boxes[None, :, 0]) &
                   (px < gt_boxes[None, :, 2]) &
                   (py > gt_boxes[None, :, 1]) &
-                  (py < gt_boxes[None, :, 3]))                    # (P, G)
-        # each positive cell targets the SMALLEST containing box (handles
-        # nested boxes the way FPN level assignment would)
+                  (py < gt_boxes[None, :, 3]))
         areas = ((gt_boxes[:, 2] - gt_boxes[:, 0]) *
-                 (gt_boxes[:, 3] - gt_boxes[:, 1]))               # (G,)
+                 (gt_boxes[:, 3] - gt_boxes[:, 1]))
         big = torch.where(inside, areas[None, :], torch.full_like(areas[None, :], float("inf")))
-        best_gt = big.argmin(dim=1)                               # (P,)
+        best_gt = big.argmin(dim=1)
         matched = inside.any(dim=1)
     if matched.any():
         box_loss = F.l1_loss(pred_boxes[matched], gt_boxes[best_gt][matched])
@@ -155,7 +147,6 @@ class FusedStructureRecognizer(nn.Module):
         self.cfg = cfg or FusionConfig()
         self.encoder = encoder
         self.decoder = decoder
-        # eager build: optimizer/DDP must see these at construction time
         head_channels = {1: self.cfg.mid_channels, 2: self.cfg.fine_channels}[
             self.cfg.detection_level]
         self._head = LightDetectionHead(head_channels, self.cfg)
@@ -163,7 +154,6 @@ class FusedStructureRecognizer(nn.Module):
                                        self.cfg.coarse_channels, self.cfg.encoder_dim,
                                        residual=self.cfg.residual_collector)
 
-    # -- helpers --------------------------------------------------------------
     def _levels(self, hiddens: list[torch.Tensor]) -> dict[str, torch.Tensor]:
         return {
             "mid": hidden_to_bchw(hiddens[self.cfg.mid_level])[0],
@@ -178,7 +168,7 @@ class FusedStructureRecognizer(nn.Module):
         ltrb, centerness = self._head(feats)
         batch, _, height, width = ltrb.shape
         points = _feature_points(height, width, ltrb.device)
-        boxes = _decode_ltrb(ltrb.view(batch, 4, -1).permute(0, 2, 1), points)  # (B, HW, 4)
+        boxes = _decode_ltrb(ltrb.view(batch, 4, -1).permute(0, 2, 1), points)
         scores = centerness.view(batch, -1)
         out_boxes, out_scores = [], []
         for i in range(batch):
@@ -217,7 +207,7 @@ class FusedStructureRecognizer(nn.Module):
             if gt_page.numel() == 0:
                 aligned.append([0] * len(chosen_page))
                 continue
-            ious = _iou_matrix(chosen_page, gt_page)  # (K_pred, K_gt)
+            ious = _iou_matrix(chosen_page, gt_page)
             best = ious.argmax(dim=1)
             page_ids = []
             for k in range(chosen_page.shape[0]):
@@ -226,7 +216,6 @@ class FusedStructureRecognizer(nn.Module):
             aligned.append(page_ids)
         return aligned
 
-    # -- training ---------------------------------------------------------------
     def forward(
         self,
         images: torch.Tensor,
@@ -250,11 +239,9 @@ class FusedStructureRecognizer(nn.Module):
             losses["loss_det"] = torch.stack([p["loss_det"] for p in page_losses]).mean()
 
         if self.cfg.stage == "a":
-            # detection-only stage: skip the (expensive) recognition decoder
             return {"detection": {"boxes": pred_boxes}, "losses": losses,
                     "features": features, "hiddens": hiddens}
 
-        # AET (ABCNet): mix predicted boxes into recognition training.
         if gt_boxes is None:
             chosen = pred_boxes
         elif self.training:
@@ -310,7 +297,6 @@ class FusedStructureRecognizer(nn.Module):
                 "losses": losses, "features": tokens, "hiddens": flat,
                 "per_box_refs": expanded}
 
-    # -- inference -----------------------------------------------------------------
     @torch.inference_mode()
     def recognize_page(self, images: torch.Tensor, expected_structure_types=None) -> list[dict[str, Any]]:
         features, hiddens = self.encoder(images)
@@ -425,7 +411,6 @@ class CascadeStructureRecognizer(nn.Module):
             window = new_window
             y1, x1 = y1 + ny1, x1 + nx1
             y2, x2 = y1 + window.shape[0], x1 + window.shape[1]
-        # re-add margin, clamp
         y1 = max(0, y1 - margin); x1 = max(0, x1 - margin)
         y2 = min(height, y2 + margin); x2 = min(width, x2 + margin)
         return torch.tensor([x1 / width, y1 / height,
@@ -456,8 +441,8 @@ class CascadeStructureRecognizer(nn.Module):
     @torch.inference_mode()
     def recognize_page(
         self,
-        page_image_full: torch.Tensor,      # (1, 3, H, W) normalized like training
-        page_tensor_384: torch.Tensor,      # (1, 3, 384, 384) same normalization
+        page_image_full: torch.Tensor,
+        page_tensor_384: torch.Tensor,
         expected_structure_types=None,
         tighten_with_ink: bool = False,
         markush_repair_recognizer=None,
@@ -465,8 +450,8 @@ class CascadeStructureRecognizer(nn.Module):
         """Detect on the 384 view; re-crop each box from the full-res page."""
         boxes = self.detect(page_tensor_384)
         if tighten_with_ink:
-            gray = page_image_full[0].mean(dim=0)  # (H, W), already normalized
-            gray = (gray * 0.226) + 0.447          # back to [0,1] luminance-ish
+            gray = page_image_full[0].mean(dim=0)
+            gray = (gray * 0.226) + 0.447
             boxes = [torch.stack([self.tighten_box_with_ink(b, gray) for b in page_boxes])
                      if page_boxes.numel() else page_boxes
                      for page_boxes in boxes]
@@ -479,14 +464,9 @@ class CascadeStructureRecognizer(nn.Module):
             height = page_image_full.shape[2]
             width = page_image_full.shape[3]
             crops_uint8 = []
-            # Route every crop through the PRODUCTION preprocessing (CropWhite
-            # -> Resize 384 -> ToGray -> Normalize): margin-bearing crops
-            # without CropWhite collapsing exact match to zero. Bilinear
-            # re-scaling of the normalized full-page tensor is replaced by
-            # cutting from the raw-resolution page through this transform.
             import numpy as _np
 
-            page_np = page_image_full  # keep tensor API for box math above
+            page_np = page_image_full
             tensors = []
             for box in page_boxes:
                 h, w = page_image_full.shape[2], page_image_full.shape[3]
@@ -495,21 +475,15 @@ class CascadeStructureRecognizer(nn.Module):
                 y2b = int(min(1.0, float(box[3])) * h)
                 x2b = int(min(1.0, float(box[2])) * w)
                 crop = page_image_full[0, :, y1b:y2b, x1b:x2b].cpu().numpy()
-                # (3, h, w) -> denorm -> uint8 gray -> (h, w, 3) for albumentations
                 crop = ((crop * 0.226) + 0.447)
                 crop = _np.clip(crop * 255.0, 0, 255).astype(_np.uint8)
-                if crop.ndim == 3:            # (C, h, w)
-                    crop = crop[0]            # all 3 channels identical (gray)
-                crop = _np.repeat(crop[:, :, None], 3, axis=2)   # (h, w, 3)
+                if crop.ndim == 3:
+                    crop = crop[0]
+                crop = _np.repeat(crop[:, :, None], 3, axis=2)
                 crops_uint8.append(crop)
                 tensors.append(self.production_crop_transform(crop))
             crop_batch = torch.stack(tensors).to(page_image_full.device)
             features, hiddens = self.encoder(crop_batch)
-            # The multiscale attachment head hard-requires 3 square-grid levels
-            # with (256, 512, 1024) channels — arbitrary-size crops violate
-            # that. Pad each level's L up to the next perfect square so the
-            # square-map contract holds; padded tail tokens are zeros and the
-            # head's pointer/heatmap layers tolerate them (confidence-weighted).
             import math as _math
 
             flat_hiddens = []
@@ -567,7 +541,7 @@ class DomainRoutedDetector(nn.Module):
         self.fine_level = fine_level
         self.thresholds = thresholds or {"single": 0.90, "multi": 0.50}
         self.nms_ious = nms_ious or {"single": 0.30, "multi": 0.50}
-        self.domain = None  # set by route() or manually
+        self.domain = None
 
     @staticmethod
     def ink_component_count(bgr: "np.ndarray") -> int:
@@ -579,7 +553,7 @@ class DomainRoutedDetector(nn.Module):
         binary = _cv2.morphologyEx(binary, _cv2.MORPH_CLOSE, kernel)
         binary = _cv2.morphologyEx(binary, _cv2.MORPH_OPEN, kernel)
         n, _ = _cv2.connectedComponents(binary)
-        return max(0, n - 1)  # minus background
+        return max(0, n - 1)
 
     def route(self, bgr: "np.ndarray") -> str:
         components = self.ink_component_count(bgr)

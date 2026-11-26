@@ -155,8 +155,6 @@ def attach_source_name_candidates(records, pdf_file):
             exact = bool(decoded and Chem.MolToSmiles(decoded, isomericSmiles=True) == proposal)
             row['INDEPENDENT_NAME_REVIEW'] = json.dumps({'status': 'exact_match' if exact else 'conflict', 'source_name': name}, ensure_ascii=False)
             if exact: continue
-            # Preserve the native decoded graph; a source conflict cannot be
-            # published as a resolved molecule or silently replaced by a name.
             row['MODEL_STRUCTURE_CANDIDATE'] = current
             row['SMILES'] = ''
             row['MOLBLOCK'] = ''

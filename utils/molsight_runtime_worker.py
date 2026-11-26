@@ -23,8 +23,6 @@ def configuration_for(checkpoint, state, vocabulary, *, input_size, max_len):
     if checkpoint.get('vocabulary') != vocabulary:
         raise ValueError('Checkpoint and runtime token identifiers differ')
     plan = checkpoint['plan']
-    # The trainer records the vocabulary file hash, which depends on JSON
-    # whitespace; exact identifier equality above is the semantic check.
     configuration = dict(plan['configuration'])
     for key, value in model_configuration(state).items():
         recorded = configuration.get(key)
