@@ -49,9 +49,6 @@ class PoseProblem:
     ) -> None:
         self.mol, self.frames, self.order = mol, frames, order
         self.crosslinks = [tuple(pair) for pair in (crosslinks or [])]
-        # C=C crosslinks carry E/Z geometry: each becomes two signed-height
-        # half planes (the stereo reference atoms above/below the double
-        # bond line) consumed as SLSQP inequalities alongside the contacts.
         self.stereo_links: list[tuple[int, int, int, int, bool]] = []
         stereo_rows: list[tuple[int, int, int]] = []
         stereo_sides: list[float] = []
@@ -67,12 +64,8 @@ class PoseProblem:
             ):
                 continue
             r1, r2 = int(refs[0]), int(refs[1])
-            # StereoAtoms is [begin-side reference, end-side reference];
-            # normalise the endpoints so (a, b) matches (begin, end).
             if bond.GetBeginAtomIdx() != a:
                 a, b = b, a
-            # E/trans reference atoms sit on opposite sides of the bond
-            # line; Z/cis reference atoms share one side.
             same_side = stereo in (
                 Chem.BondStereo.STEREOZ,
                 Chem.BondStereo.STEREOCIS,
@@ -147,9 +140,6 @@ class PoseProblem:
         self._aa_rows[self.ai, self.aj] = np.arange(len(self.ai))
         self._ab_rows = np.full((len(self.bonds), self.n), -1, dtype=int)
         self._ab_rows[self.ab_bond, self.ab_a] = np.arange(len(self.ab_a))
-        # Data behind the per-evaluation work that does not depend on the poses:
-        # the bond pairs a crossing test has to look at, the small rings, the
-        # rows of the pose gradient, and the neighbour cache.
         bi, bj = np.triu_indices(len(self.bonds), 1)
         shares_atom = (
             (self.bonds[bi, 0] == self.bonds[bj, 0])
@@ -166,8 +156,6 @@ class PoseProblem:
         self._owner3 = 3 * self.owner
         self._pose_index = np.concatenate((self._owner3, self._owner3 + 1, self._owner3 + 2))
         self._contact_cache = None
-        # A bond is owned by its frame only when both endpoints belong to it;
-        # inter-frame peptide links have no fixed clearance.
         self.bond_frame = np.where(
             self.owner[self.bonds[:, 0]] == self.owner[self.bonds[:, 1]],
             self.owner[self.bonds[:, 0]],
@@ -274,7 +262,6 @@ class PoseProblem:
         a, b = self.links.T
         v = 2 * (xy[a] - xy[b])
         row = np.arange(len(a)) * (3 * self.k)
-        # per link: (x, y, rotation) columns of the owner of each end
         first, second = row + self._owner3[a], row + self._owner3[b]
         columns = np.concatenate((first, first + 1, first + 2, second, second + 1, second + 2))
         values = np.concatenate(
@@ -361,7 +348,6 @@ class PoseProblem:
         length = np.maximum(np.linalg.norm(delta, axis=1), 1e-10)
         if not jacobian:
             return np.r_[dist - aa_rest, length - (self.ab_rest[ab_ids] - 0.06)]
-        # one (x, y, rotation) entry per involved atom, summed into a dense matrix
         unit = delta / length[:, None]
         columns, values = [], []
         for start, groups in (
@@ -570,11 +556,6 @@ class PoseProblem:
         rows = self._ab_rows[bond[within], atom[within]]
         return aa, np.sort(rows[rows >= 0])
 
-    # Consecutive evaluations move atoms by a small fraction of a bond length, so
-    # the rows are queried with this margin and afterwards only filtered exactly.
-    # An atom that moved by at most d since the query was within reach + 3d then,
-    # so the cached rows stay a superset while no atom has moved further than
-    # margin / 3.
     _CONTACT_MARGIN = 0.35
 
     def contact_candidates(
@@ -673,10 +654,6 @@ class PoseProblem:
         bb_ = np.sum(d1 * d2, axis=1)
         cc = np.sum(d1 * r0, axis=1)
         f = np.sum(d2 * r0, axis=1)
-        # Exact closest-point cascade (Ericson, RTCD 5.1.9): the clamp order
-        # and the boundary refinement matter — a partial sweep lands off the
-        # constrained optimum, and the envelope-theorem gradient below is
-        # only valid at an optimal (s, t).
         denom = aa_ * ee - bb_ * bb_
         s = np.where(
             (aa_ > 1e-15) & (ee > 1e-15) & (np.abs(denom) > 1e-15),
@@ -722,8 +699,6 @@ class PoseProblem:
         xy, rot = self.coordinates(x) if geometry is None else geometry
         pose = x.reshape(-1, 3)
         energy = 0.0
-        # every term appends the atoms it pushes on and their Cartesian forces;
-        # the atom gradient is summed once at the end
         pushed, push_x, push_y = [], [], []
 
         def forces(ids, g):
@@ -743,7 +718,7 @@ class PoseProblem:
             forces(b, -force)
         if len(keep):
             a, b, c = self.ab_a[keep], self.ab_b[keep], self.ab_c[keep]
-            v = xy[c] - xy[b]                                   # the bond, from ab_b to ab_c
+            v = xy[c] - xy[b]
             vv = np.maximum(np.sum(v * v, axis=1), 1e-10)
             t = np.clip(np.sum((xy[a] - xy[b]) * v, axis=1) / vv, 0, 1)
             delta = xy[a] - xy[b] - t[:, None] * v
@@ -755,17 +730,12 @@ class PoseProblem:
             forces(b, -(1 - t)[:, None] * force)
             forces(c, -t[:, None] * force)
 
-        # Two crossing segments keep every endpoint clear of the other
-        # segment, so the point-edge term above is blind to an X crossing.
-        # Optional clearance term: across several margins it consistently
-        # distorted legal dense packing on the diagnostic set, so it stays
-        # off by default; formed crossings are repaired discretely instead.
         if self.segment_clearance > 0.0:
             si, sj = self.segment_candidates(xy, pose[:, :2])
             if len(si):
                 grad = np.zeros_like(xy)
                 energy += self.segment_separation(xy, grad, si, sj, margin=self.segment_clearance)
-                pushed.append(np.arange(self.n))      # the segment term fills an atom gradient
+                pushed.append(np.arange(self.n))
                 push_x.append(grad[:, 0])
                 push_y.append(grad[:, 1])
 
@@ -1613,9 +1583,6 @@ def residue_pose_layout(
         )
         report["flexible_geometry"] = flexible
         if flexible["accepted"]:
-            # The flexible stage carries no E/Z half planes, so a double-bond crosslink
-            # can come out on the wrong sides. Decide the sides the way the general
-            # path does before the layout is checked.
             stereo_slack = problem.stereo_slack(x)
             if bool(stereo_slack.size) and stereo_slack.min() < -1e-6 and before(rung(0.84)):
                 from .topology import repair_crossings
@@ -1649,9 +1616,6 @@ def residue_pose_layout(
         stereo_slack = problem.stereo_slack(x)
         stereo_defect = bool(stereo_slack.size) and stereo_slack.min() < -1e-6
         if (problem.defect_rank(x)[0][0] > 0 or stereo_defect) and before(rung(0.76)):
-            # Bonds can survive every atom-level term while crossed; the
-            # half-plane stage decides sides explicitly and enforces them
-            # as constrained inequalities.
             from .topology import repair_crossings
 
             x, crossing_rep = phase(
@@ -1681,8 +1645,6 @@ def residue_pose_layout(
         report.update({"reflection_trials": 0, "whole_residue_reflections": []})
     stereo_slack = problem.stereo_slack(x)
     if bool(stereo_slack.size) and stereo_slack.min() < -1e-6 and before(rung(0.84)):
-        # An E/Z mismatch on a C=C crosslink is a side-assignment defect:
-        # the same constrained half-plane machinery decides the sides.
         from .topology import repair_crossings
 
         x, stereo_rep = phase(

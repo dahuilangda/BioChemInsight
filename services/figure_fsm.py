@@ -39,7 +39,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from rdkit import Chem, RDLogger
 RDLogger.DisableLog("rdApp.*")
 
-# budget of distinct decode candidates carried into verification
 MAX_ATTEMPTS = 4
 
 _VERIFY_RANK = {"verified": 3, "unverified": 2, "contradiction": 1,
@@ -73,8 +72,6 @@ class Attempt:
     output_digest: str
     success: bool
     detail: str = ""
-    # candidate rows only (decode ensemble and anchor rebuild): the
-    # SMILES and its verification; probe rows leave both None
     smiles: Optional[str] = None
     verify: Optional[Dict[str, Any]] = None
 
@@ -88,7 +85,6 @@ class FigureGoal:
     sequence_text: Optional[str] = None
     formula: Optional[str] = None
     mw: Optional[float] = None
-    # accumulated results
     smiles: Optional[str] = None
     smiles_valid: bool = False
     compound_id: Optional[str] = None
@@ -96,13 +92,10 @@ class FigureGoal:
     seq_id: Optional[str] = None
     route_kind: Optional[str] = None
     typed_residues: Optional[List[str]] = None
-    # verification of `smiles`, and the skill that produced it
     verification: Optional[Dict[str, Any]] = None
     source: Optional[str] = None
-    # audit trail
     attempts: List[Attempt] = field(default_factory=list)
     contradictions: List[Dict] = field(default_factory=list)
-    # terminal
     state: str = "DETECTED"
     reason_code: Optional[str] = None
 
@@ -125,7 +118,6 @@ class FigureFSM:
         self._phase_repair()
         self._select()
 
-        # terminal classification: every path ends in exactly one state
         verdict = (g.verification or {}).get("verdict")
         if verdict == "verified":
             g.state = TerminalState.RESOLVED.value
@@ -140,7 +132,6 @@ class FigureFSM:
             g.reason_code = ReasonCode.NO_BOX_DETECTED
         return g
 
-    # phases ---------------------------------------------------------------
 
     def _phase_decode(self):
         """Ensemble decode over image preparations. Distinct candidates are
@@ -169,8 +160,6 @@ class FigureFSM:
                     skill=f"recognize[{prep_name}]", input_ref=prep_path,
                     output_digest="", success=False, detail=str(exc)[:200]))
             finally:
-                # this module owns the preparation temporaries, not the
-                # caller's input crop
                 if prep_path != g.crop_path and os.path.exists(prep_path):
                     try:
                         os.unlink(prep_path)
@@ -253,7 +242,6 @@ class FigureFSM:
             return ReasonCode.VERIFICATION_CONTRADICTION
         return ReasonCode.DECODE_FAILED_ALL_STRATEGIES
 
-    # helpers --------------------------------------------------------------
 
     def _canonical_twin(self, smiles: str) -> Optional[Attempt]:
         """Verified decode candidate with the same canonical SMILES."""
@@ -278,7 +266,7 @@ class FigureFSM:
             if mol is not None:
                 return Chem.MolToSmiles(mol), True
         except Exception:
-            pass  # safe: the invalid branch is this function's named outcome
+            pass
         return f"invalid:{hashlib.sha1(smiles.encode()).hexdigest()[:12]}", False
 
     def _decode_variants(self, crop_path: str) -> list[tuple[str, str]]:

@@ -126,14 +126,10 @@ def _canonical_fragment(mol) -> str | None:
     deprotonate/ionize-free the alpha carboxyl, root the SMILES at the
     backbone amine. Returns None when the skeleton is not an amino acid."""
     mol = Chem.Mol(mol)
-    # neutralize [O-] to OH so the carboxyl scan sees it
     for a in mol.GetAtoms():
         if a.GetFormalCharge() == -1 and a.GetSymbol() == "O":
             a.SetFormalCharge(0)
             a.SetNumExplicitHs(1)
-    # nearest alpha carboxyl within 3 bonds of the amine (2 for normal
-    # acids, 3 for ring-amine acids like ACPC where the amine sits in the
-    # ring one carbon away from the carboxyl-bearing carbon)
     alpha_n = alpha_carbonyl = None
     amine = next((a for a in mol.GetAtoms() if a.GetSymbol() == "N"), None)
     if amine is None:
@@ -143,9 +139,6 @@ def _canonical_fragment(mol) -> str | None:
     order = deque([(amine, 0)])
     while order and alpha_carbonyl is None:
         node, depth = order.popleft()
-        # depth cap: long side chains (lysine's butylamine tail) put the
-        # alpha carboxyl 4-6 bonds from the amine — the cap must cover
-        # them or the residue reads as unparseable
         if depth > 8:
             continue
         for nb in node.GetNeighbors():
@@ -169,7 +162,6 @@ def _canonical_fragment(mol) -> str | None:
                      b.GetOtherAtomIdx(alpha_carbonyl.GetIdx())).GetSymbol() == "O")
     em = Chem.RWMol(mol)
     em.GetAtomWithIdx(alpha_n.GetIdx()).SetProp("_backbone_amine", "1")
-    # drop exactly the alpha carboxyl's hydroxyl (side-chain acids survive)
     oh = None
     for nb in alpha_carbonyl.GetNeighbors():
         if (nb.GetSymbol() == "O" and nb.GetIdx() != dbl_o
@@ -226,7 +218,7 @@ def define(spec: str, context: str = "", use_cache: bool = True) -> dict | None:
     with _LOCK:
         lexicon = _load() if use_cache else {}
         if spec in lexicon:
-            return lexicon[spec]   # stored canonical form, never re-gated
+            return lexicon[spec]
     defn = _validate(_ask(spec, context))
     if defn is None:
         hint = ("Previous attempt was rejected. The fragment must contain a "

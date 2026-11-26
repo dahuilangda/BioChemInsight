@@ -25,7 +25,6 @@ def candidate_cores(full, fragments, budget=128):
         query_mol.GetAtomWithIdx(dummy).SetAtomMapNum(0)
         query=Chem.MolFromSmarts(Chem.MolToSmiles(query_mol,isomericSmiles=True))
         if query is None:return {}
-        # SMILES canonicalization reorders atoms: find the wildcard in query.
         anchors=[a.GetIdx() for a in query.GetAtoms() if a.GetAtomicNum()==0]
         if len(anchors)!=1:return {}
         anchor=anchors[0]
@@ -43,7 +42,6 @@ def candidate_cores(full, fragments, budget=128):
         if not valid or any(boundary in removed for _,boundary,_,_ in assignment):continue
         remaining=[a.GetIdx() for a in full.GetAtoms() if a.GetIdx() not in removed]
         if not remaining:continue
-        # Each fragment must connect to the retained core at its declared site only.
         cuts={(bond.GetBeginAtomIdx(),bond.GetEndAtomIdx()) for bond in full.GetBonds() if (bond.GetBeginAtomIdx() in removed)!=(bond.GetEndAtomIdx() in removed)}
         declared={frozenset((boundary,neighbor)) for _,boundary,neighbor,_ in assignment}
         if {frozenset(edge) for edge in cuts}!=declared:continue
@@ -83,7 +81,6 @@ def repair_scaffolds_from_names(assemblies,candidates):
             if cores:groups[assembly.get('scaffold_ref')].append((assembly,full,fragments,cores))
     repaired=[]
     for original_ref,members in groups.items():
-        # More than one independently named member must constrain the same core.
         if len({Chem.MolToSmiles(full) for _,full,_,_ in members})<2:continue
         shared=set.intersection(*(set(cores) for _,_,_,cores in members))
         if len(shared)!=1:continue

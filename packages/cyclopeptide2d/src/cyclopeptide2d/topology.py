@@ -61,7 +61,7 @@ def half_plane_derivatives(xy, planes: HalfPlanes):
 
 def half_plane_constraints(problem: PoseProblem, x, planes: HalfPlanes, *, jacobian=False):
     xy, rotation = problem.coordinates(x)
-    if not len(planes.atoms):                 # no separating half planes in play
+    if not len(planes.atoms):
         return np.zeros((0, 3 * problem.k)) if jacobian else np.zeros(0)
     ia, ib, ip = planes.atoms.T
     a, b, p = xy[ia], xy[ib], xy[ip]
@@ -185,8 +185,6 @@ def repair_crossings(problem: PoseProblem, x, *, rounds=4, maxiter=200, deadline
                 float(plane_slack_values.min()) if plane_slack_values.size else 0.0
             )
             stereo_slack = stereo_min(fit.x)
-            # the half-plane margin keeps 0.08 clearance at the looser
-            # tolerance, well above the zero distance a crossing needs
             feasible = link_error < 1e-7 and min(angle_slack, plane_slack, stereo_slack) >= -0.02
             candidate_rank = problem.defect_rank(fit.x)[0]
             report["trials"].append(

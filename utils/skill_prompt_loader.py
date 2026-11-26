@@ -48,8 +48,6 @@ def render_skill_reference(
     relative_path: str,
     variables: Mapping[str, object] | None = None,
 ) -> str:
-    # Ensure the skill exists and follows the SKILL.md convention, even if the
-    # runtime prompt is loaded from a smaller reference file.
     load_skill_body(skill_name)
     content = load_skill_reference(skill_name, relative_path)
     known = {f"{{{{{key}}}}}" for key in (variables or {})}
@@ -61,8 +59,6 @@ def render_skill_reference(
         )
     for key, value in (variables or {}).items():
         content = content.replace(f"{{{{{key}}}}}", "" if value is None else str(value))
-    # Substituted values are user content (e.g. OCR text that happens to look
-    # like "{{2}}") and must not trip the template check above.
     return content.strip()
 
 

@@ -114,7 +114,7 @@ def normalize_linknodes(molblock: str) -> tuple[str, list[str]]:
         head = tokens[0].upper() if tokens else ""
         if head == "BEGIN" and len(tokens) > 1:
             section = tokens[1].upper()
-            if section != "LINKNODE":      # wrapper line itself is dropped
+            if section != "LINKNODE":
                 kept.append(_PREFIX + text)
             continue
         if head == "END" and len(tokens) > 1:
@@ -127,12 +127,12 @@ def normalize_linknodes(molblock: str) -> tuple[str, list[str]]:
             if ending == "BOND":
                 end_bond_at = len(kept) - 1
             continue
-        if section == "LINKNODE":          # bare args inside the block form
+        if section == "LINKNODE":
             line = _linknode_line(tokens, notes)
             if line:
                 links.append(line)
             continue
-        if head == "LINKNODE":             # already inline somewhere
+        if head == "LINKNODE":
             line = _linknode_line(tokens[1:], notes)
             if line:
                 links.append(line)
@@ -173,16 +173,10 @@ def enumerate_molblock(molblock: str) -> tuple[list[Chem.Mol], list[str]]:
     try:
         bundle = rdMolEnumerator.Enumerate(base)
     except (ValueError, RuntimeError) as exc:
-        # RDKit signals malformed specs and unsupported shapes (nbonds=1,
-        # multi-fragment templates) through these two exception families
         notes.append(f"rdMolEnumerator failed: {type(exc).__name__}: "
                      f"{str(exc)[:120]}")
         return [base], notes
     variants = [bundle.GetMol(i) for i in range(bundle.Size())]
-    # the parse is tolerant (sanitize=False), so perceived aromaticity and
-    # implicit Hs are missing until each variant is sanitized; variants that
-    # cannot sanitize stay unsanitized for fragment completion, where the
-    # skill's gate reports the concrete fault
     for i, mol in enumerate(variants):
         try:
             Chem.SanitizeMol(mol)
@@ -190,8 +184,6 @@ def enumerate_molblock(molblock: str) -> tuple[list[Chem.Mol], list[str]]:
             notes.append(f"variant {i + 1} kept unsanitized "
                          f"({type(exc).__name__}: {str(exc)[:80]})")
     if not variants:
-        # nothing enumerable (e.g. only ATTACH=ALL bonds, a multi-centre
-        # representation rather than a variation): keep the template itself
         notes.append("rdMolEnumerator produced no variants (ATTACH=ALL bonds "
                      "are a multi-centre representation, not an enumeration); "
                      "template used as-is")

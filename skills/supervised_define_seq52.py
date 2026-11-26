@@ -61,7 +61,6 @@ LISTING_PATH = "/tmp/listing_entries.json"
 NEW_KEY = "Acetyl Norleucine"
 MASS_TOL = 0.8
 
-# supervised candidates, literal reading first (the gate arbitrates)
 CANDIDATES = [
     {
         "label": "literal N-acetyl-norleucine",
@@ -87,7 +86,7 @@ def chem_check(name: str, smiles: str) -> tuple[bool, str, str]:
         return False, "", "fragment does not parse"
     try:
         canon = _canonical_fragment(mol)
-    except Exception as exc:            # NotBackboneForm or sanitization
+    except Exception as exc:
         return False, "", f"backbone contract rejected: {str(exc)[:120]}"
     if canon is None:
         return False, "", "not an amino-acid skeleton"
@@ -172,8 +171,6 @@ def main() -> int:
         return 1
     cand, entry = committed
 
-    # the candidate fragment must equal the stored Nle unit so the pairing
-    # scores W_AGREE and the assembly stays byte-identical
     nle = json.load(open(LEXICON_PATH, encoding="utf-8"))["Nle"]
     print(f"fragment==Nle entry: "
           f"{entry['fragment_smiles'] == nle['fragment_smiles']}")
@@ -190,10 +187,6 @@ def main() -> int:
         _save(lex)
     print(f"committed -> {LEXICON_PATH}")
 
-    # no-regression check over every listing row that mentions the new key:
-    # a previously-passing row must keep passing (already-failing rows may
-    # keep failing — their reading is untouched by this definition when the
-    # failure mode is unchanged)
     backup = dict(ga.LEXICON)
     ga.LEXICON[NEW_KEY.casefold()] = lex[NEW_KEY]
     affected = [sid for sid, e in listing.items()

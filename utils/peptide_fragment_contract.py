@@ -128,8 +128,6 @@ def backbone_fragment(smiles: str) -> str | None:
                 return frag
         return None
     for amine_idx in _chainable_amine_indices(mol):
-        # renumber so this amine is the first atom: the proven canonical
-        # walk (_canonical_fragment) then reads the backbone from here
         order = [amine_idx] + [i for i in range(mol.GetNumAtoms())
                                if i != amine_idx]
         reordered = Chem.RenumberAtoms(mol, order)
@@ -183,8 +181,6 @@ def resolve_dummy_atoms(smiles: str) -> list[str]:
     for to_oxygen in (True, False):
         em = Chem.RWMol(mol)
         oxygens = []
-        # replace carbonyl-adjacent dummies with O when requested; removal
-        # order descends so earlier removals do not shift later indices
         for idx in sorted(dummies, reverse=True):
             atom = em.GetAtomWithIdx(idx)
             on_carbonyl = any(
@@ -236,7 +232,7 @@ def cap_fragment(smiles: str) -> str | None:
         return None
     pairs = _carboxyl_oh_pairs(mol)
     if pairs:
-        carboxyl_c, oh = pairs[-1]       # SMILES-order last free acid
+        carboxyl_c, oh = pairs[-1]
         em = Chem.RWMol(mol)
         em.RemoveAtom(oh)
         try:
@@ -254,12 +250,6 @@ def cap_fragment(smiles: str) -> str | None:
                     and not _has_backbone_amine(mol2):
                 return variant
         return None
-    # already-acyl readings (document memory / lexicon store the contracted
-    # form) pass through unchanged: the contract must be idempotent or
-    # verified learning poisons the next resolution. A molecule carrying
-    # BOTH a free amine and an acyl (e.g. trimethyllysine) legitimately
-    # satisfies both contracts — the caller's role order (residue first,
-    # cap second) plus the mass arbitration decide.
     if _has_acyl_carbon(mol):
         return smiles
     return None

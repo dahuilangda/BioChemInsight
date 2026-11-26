@@ -59,10 +59,6 @@ class Task:
         payload = asdict(self)
         status = str(payload.get("status") or "")
         if status in {"completed", "canceled"}:
-            # Older persisted task records may have a terminal status with the
-            # last in-flight progress/message (for example "Processing page …"
-            # at 50%). Normalize the API representation so Jobs is consistent
-            # without mutating historical Redis records.
             payload["progress"] = 1.0
         if status == "completed":
             message = str(payload.get("message") or "").strip()
@@ -317,8 +313,6 @@ class RedisTaskManager:
                         return task
                     if requested_status == "canceled" and task.status in {"completed", "failed"}:
                         return task
-                    # a terminal state is final: stray background threads
-                    # must not resurrect the task with progress updates
                     if task.status in {"completed", "failed"} and requested_status not in (None, "completed", "failed"):
                         return task
                     for key, value in fields.items():

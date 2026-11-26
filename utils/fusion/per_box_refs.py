@@ -32,8 +32,6 @@ SEQ_KEYS = {"atomtok", "inchi", "nodes", "atomtok_coords", "chartok_coords", "at
 PADDED_KEYS = {
     "coords", "attachment_points", "attachment_point_mask",
     "attachment_bonded", "attachment_bond_type", "attachment_dummy_indices",
-    # production bms_collate/entry keys (round-2 audit): same per-sample
-    # padded layout, expand identically
     "attachment_anchor_points", "attachment_anchor_mask",
     "attachment_anchor_indices", "attachment_atom_coords",
     "attachment_set_complete", "attachment_count", "edges",
@@ -64,7 +62,6 @@ def _flat_index(per_page_counts: list[int], box_structure_ids: list[list[int]] |
                 raise ValueError(
                     f"{key}: page {page} assignment {structure} out of range [0, {limit})"
                 )
-            # without structure_counts the refs axis IS the page axis
             flat.append(page if structure_counts is None else
                         _page_offset(structure_counts, page) + structure)
     return torch.tensor(flat, dtype=torch.long)
@@ -137,7 +134,7 @@ def expand_refs_for_boxes(
             expanded[key] = value.index_select(0, gather)
             unknown.append(key)
         else:
-            expanded[key] = value  # non-batched metadata passes through untouched
+            expanded[key] = value
     labels = None
     if structure_labels is not None:
         _check_batch("structure_labels", structure_labels.shape[0], total_structures)

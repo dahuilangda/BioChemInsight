@@ -22,7 +22,6 @@ def validate_reference(record, crop=None, seq_id=None):
     if seq_id is not None and str(record.get('seq_id')) != str(seq_id):
         return False, 'review_sequence_mismatch'
     if crop is not None:
-        # Match patent + full crop identity, not a numeric seq label alone.
         actual = PurePosixPath(str(crop).replace('\\', '/'))
         expected = PurePosixPath(str(review.get('crop', '')))
         if len(expected.parts) < 2 or tuple(actual.parts[-len(expected.parts):]) != expected.parts:

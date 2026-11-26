@@ -30,12 +30,9 @@ THREE_TO_ONE = {
     'Xle': 'J', 'Xaa': 'X',
 }
 
-# L-amino-acid side chains (as SMILES substituent starting at Cα attachment).
 _SIDECHAIN = {
     'A': 'C', 'R': 'CCCNC(=N)N', 'N': 'CC(=O)N', 'D': 'CC(=O)O',
     'C': 'CS', 'E': 'CCC(=O)O', 'Q': 'CCC(=O)N', 'G': '', 'H': 'Cc1cnc[nH]1',
-    # I/T carry their beta-centre stereo, same form as EXOTIC_RESIDUE_FRAGMENTS
-    # — the one-letter and codes paths must build identical molecules
     'I': '[C@H](C)CC', 'L': 'CC(C)C', 'K': 'CCCCN', 'M': 'CCSC', 'F': 'Cc1ccccc1',
     'P': None, 'S': 'CO', 'T': '[C@H](O)C', 'W': 'Cc1c[nH]c2ccccc12',
     'Y': 'Cc1ccc(O)cc1', 'V': 'C(C)C', 'U': '[SeH]', 'O': 'CCCN',
@@ -44,8 +41,6 @@ _SIDECHAIN = {
 _SEQ_ID_RE = re.compile(r"SEQ\s+ID\s*NO[:.]?\s*([0-9]{1,4})", re.IGNORECASE)
 _CYCLIC_RE = re.compile(
     r"\bcycl(?:o|ic)\b|\bhead[- ]to[- ]tail\b|\bmacrocycl\w*|\bcyclo\b", re.IGNORECASE)
-# Compressed English headers that OCR flattens into letter-runs of valid AA
-# codes ("SEQ ID NO" -> SEQIDNO). Rejected before any length/label logic.
 _AA_STOPWORDS = {
     'SEQIDNO', 'SEQIDNOS', 'SEQUENCE', 'SEQUENCES', 'LISTING', 'AMINOACID',
     'AMINOACIDS', 'POLYPEPTIDE', 'POLYPEPTIDES', 'POLYNUCLEOTIDE', 'PEPTIDE',
@@ -59,7 +54,7 @@ _NUC_RUN_RE = re.compile(r"(?<![A-Za-z])([ATGCU][ATGCU\s\-]{15,})")
 @dataclass
 class SequenceRecord:
     sequence: str
-    kind: str = 'aa'                 # 'aa' | 'nuc'
+    kind: str = 'aa'
     seq_id: str = ''
     page_num: int = 0
     cyclic: bool = False
@@ -117,8 +112,6 @@ def extract_sequences_from_text(text: str, page_num: int = 0) -> list[SequenceRe
         if len(seq) < MIN_AA_LEN or seq in _AA_STOPWORDS:
             continue
         seq_id = seq_id_before(match.start())
-        # Orphan runs (no SEQ ID label nearby) carry the prose-false-positive
-        # risk; hold them to a higher bar than label-anchored runs.
         if not seq_id and len(seq) < 6:
             continue
         key = (seq, seq_id)
@@ -198,13 +191,12 @@ def sequence_to_smiles(seq: str, cyclic: bool = True) -> str | None:
 
         def residue(ch: str) -> str:
             if ch == 'P':
-                return "N1CCC[C@@H]1C(=O)"   # Cα is a pyrrolidine ring carbon
+                return "N1CCC[C@@H]1C(=O)"
             side = _SIDECHAIN[ch]
             return f"N[C@@H]({side})C(=O)" if side else "NCC(=O)"
 
         if cyclic:
             if seq[0] == 'P':
-                # head proline: pyrrolidine keeps digit 1, closure takes 9
                 smiles = "N91CCC[C@@H]1C(=O)" + \
                     ''.join(residue(ch) for ch in seq[1:]) + '9'
             else:
@@ -219,61 +211,45 @@ def sequence_to_smiles(seq: str, cyclic: bool = True) -> str | None:
         return None
 
 
-# Modified-residue grammar for patent cyclopeptides (the residues that
-# one-letter sequence_to_smiles cannot express). Fragment values attach at
-# the backbone Cα, same convention as _SIDECHAIN.
-# multi-alpha backbone units observed in real patent figures (each spans
-# one list position and chains like a residue: starts with the amine N,
-# ends with C(=O)); used verbatim before the single-side-chain path
 EXOTIC_RESIDUE_UNITS = {
-    # sarcosine: backbone N-methyl, no Calpha chirality (code NMeG; 'Sar'
-    # is its three-letter alias in EXOTIC_RESIDUE_ALIASES)
     'NMeG': 'N(C)CC(=O)',
-    # lanthionine-type thioether bridge, alpha-carboxamide + ethyl (SEQ60)
     'Sbridge_AsnEt': 'N[C@@H](C(N)=O)CS[C@@H](CC)C(=O)',
-    # 6-membered N,O-acetal pseudoproline, gem-dimethyl, N-methyl (SEQ60)
     'Pseudoproline': 'N(C)CC(C)(C)OC[C@@H]C(=O)',
-    # N-alpha-methyl-glutamic acid (SEQ60)
     'NMeGlu': 'N(C)[C@@H](CCC(O)=O)C(=O)',
-    # SEQ77-specific residues (WO2024163691 SEQ77 reference enumeration)
-    '7azaTrp': 'N[C@@H](Cc2cnc3[nH]ccc3c2)C(=O)',   # 7-azaindolylalanine
-    'HypOCM': 'N1CC[C@@H](OCC(O)=O)C1C(=O)',       # O-carboxymethyl-Hyp
-    'MeAPeC': 'N[C@@H]1CC[C@H](C)C1C(=O)',         # methyl-ACPC (5-ring, C-Me)
-    # SEQ52-specific units (WO2024163691 SEQ52 reference enumeration)
-    'Slinked_Asn': 'N[C@@H](C(N)=O)CS',      # backbone carboxyl replaced by CH2-S
-    'Thioglycolyl': 'CC(=O)',                # mercaptoacetyl: CH2-C(=O) after S
-    'Pipz2COOH': 'N1CCNCC1C(=O)',          # piperazine-2-carboxylic acid (carboxyl-last)
+    '7azaTrp': 'N[C@@H](Cc2cnc3[nH]ccc3c2)C(=O)',
+    'HypOCM': 'N1CC[C@@H](OCC(O)=O)C1C(=O)',
+    'MeAPeC': 'N[C@@H]1CC[C@H](C)C1C(=O)',
+    'Slinked_Asn': 'N[C@@H](C(N)=O)CS',
+    'Thioglycolyl': 'CC(=O)',
+    'Pipz2COOH': 'N1CCNCC1C(=O)',
     'TrpN1CH2COOH': 'N[C@@H](Cc2cn(CC(O)=O)c3ccccc23)C(=O)',
     'aMeTrp7OMe': 'N[C@](C)(c2c[nH]c3cc(OC)ccc23)C(=O)',
 }
 
-# three-letter aliases for the standard residues (agent enumerations use them)
 EXOTIC_RESIDUE_ALIASES = {
     'Ala': 'A', 'Arg': 'R', 'Asn': 'N', 'Asp': 'D', 'Cys': 'C', 'Gln': 'Q',
     'Glu': 'E', 'Gly': 'G', 'His': 'H', 'Ile': 'I', 'Leu': 'L', 'Lys': 'K',
     'Met': 'M', 'Phe': 'F', 'Pro': 'P', 'Ser': 'S', 'Thr': 'T', 'Trp': 'W',
     'Tyr': 'Y', 'Val': 'V',
-    'Sar': 'NMeG',               # sarcosine
+    'Sar': 'NMeG',
 }
 
 EXOTIC_RESIDUE_FRAGMENTS = {
-    # standard
     'A': 'C', 'R': 'CCCNC(=N)N', 'N': 'CC(N)=O', 'D': 'CC(O)=O',
     'E': 'CCC(O)=O', 'Q': 'CCC(N)=O', 'G': '', 'H': 'Cc1cnc[nH]1',
     'I': '[C@H](C)CC', 'L': 'CC(C)C', 'K': 'CCCCN', 'M': 'CCSC',
     'F': 'Cc1ccccc1', 'S': 'CO', 'C': 'CS', 'T': '[C@H](O)C',
     'W': 'Cc1c[nH]c2ccccc12', 'Y': 'Cc1ccc(O)cc1', 'V': 'C(C)C',
-    # modified / non-standard (patent cyclopeptide canon)
-    'Nle': 'CCCC',               # norleucine
-    '4Pal': 'Cc1ccncc1',         # 4-pyridylalanine
+    'Nle': 'CCCC',
+    '4Pal': 'Cc1ccncc1',
     'Phe4CONH2': 'Cc1ccc(C(N)=O)cc1',
     'Phe4COOH': 'Cc1ccc(C(O)=O)cc1',
     'Trp7Cl': 'Cc1c[nH]c2c(Cl)cccc12',
     'Trp7OMe': 'Cc1c[nH]c2c(OC)cccc12',
     'bMeTrp7Cl': '[C@H](C)c1c[nH]c2c(Cl)cccc12',
     'bMeTrp7OMe': '[C@H](C)c1c[nH]c2c(OC)cccc12',
-    'aMeS': ('C', 'CO'),         # alpha-methylserine: two Calpha substituents
-    'Hyp': None,                 # ring-N residue: handled as its own ring
+    'aMeS': ('C', 'CO'),
+    'Hyp': None,
     'PipOH': None,
     'ACPC': None,
     '5CNW': 'Cc1c[nH]c2ccc(C#N)cc12',
@@ -281,10 +257,8 @@ EXOTIC_RESIDUE_FRAGMENTS = {
     'Oxa': 'CC1C(=O)Nc2ccccc12',
 }
 
-# Ring-N residues carry their own secondary amine ring; the macrocycle
-# closure digit must not be attached to their nitrogen.
 _EXOTIC_RING_RESIDUES = {
-    'P': 'N1CCC[C@@H]1C(=O)',   # proline: backbone amine is the ring N
+    'P': 'N1CCC[C@@H]1C(=O)',
     'Hyp': 'N1CC[C@@H](O)C1C(=O)',
     'PipOH': 'N1CC[C@H](O)C[C@@H]1C(=O)',
     'ACPC': 'N[C@H]1CC[C@H](C1)C(=O)',
@@ -346,15 +320,10 @@ def build_cyclopeptide_smiles(residues, n_methyl_positions=None):
             return None
         body_frags.append(frag)
 
-    # head fragment (amine N becomes N9 for head-to-tail closure)
     head_frag = _unit_fragment(codes[0], 0, n_methyl, head=True)
     if head_frag is None:
         return None
 
-    # ring-digit handling: reuse-after-close is legal SMILES, so fragment
-    # digits that already closed need no rename; the one invariant is that
-    # a fragment must not open a digit still open (9 = the macrocycle).
-    # Descending order keeps two-digit renames from partial-matching.
     used = {9}
     remapped_parts = [head_frag]
     for bf in body_frags:

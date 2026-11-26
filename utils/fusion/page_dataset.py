@@ -37,7 +37,6 @@ def _decode_image(payload: Any) -> np.ndarray:
     array = np.frombuffer(raw, dtype=np.uint8)
     image = cv2.imdecode(array, cv2.IMREAD_COLOR)
     if image is None or image.size == 0:
-        # payloads may be stored via PIL (e.g. png-encoded differently)
         from PIL import Image
 
         with Image.open(io.BytesIO(raw)) as handle:
@@ -76,22 +75,19 @@ class MG2PageDataset(Dataset):
         self.decode_failures = 0
         self._row_group_cache: dict = {"meta": {}, "groups": {}, "lru": []}
         paths = sorted(Path(raw_root).glob(subset_glob))
-        paths = [p for p in paths if "test-" not in p.name]  # keep eval split out
+        paths = [p for p in paths if "test-" not in p.name]
         if not paths:
             raise FileNotFoundError(f"no train parquet under {raw_root}/{subset_glob}")
         taken = 0
         for path in paths:
             parquet = pq.ParquetFile(path)
-            # Index from metadata only: iterating content here would stream
-            # the whole page_image column (~10GB over 54k pages) just to
-            # count rows. cxsmiles is fetched lazily per row on demand.
             rows = parquet.metadata.num_rows
             has_cxsmiles = "cxsmiles" in parquet.schema_arrow.names
             for row in range(rows):
                 self.index.append({
                     "parquet": str(path),
                     "row": row,
-                    "cxsmiles": "" if not has_cxsmiles else None,  # lazy marker
+                    "cxsmiles": "" if not has_cxsmiles else None,
                 })
                 taken += 1
                 if limit and taken >= limit:
@@ -117,7 +113,7 @@ class MG2PageDataset(Dataset):
                 start += count
             file_cache["meta"][parquet] = (handle, boundaries)
             file_cache["lru"].append(parquet)
-            if len(file_cache["lru"]) > 2:  # bounded: one open file + prefetch
+            if len(file_cache["lru"]) > 2:
                 evicted = file_cache["lru"].pop(0)
                 if evicted != parquet:
                     file_cache["groups"].pop(evicted, None)

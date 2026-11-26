@@ -19,8 +19,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-_LABEL_CROP_FRACTION = 0.12   # window half-width as a fraction of image max side
-_LABEL_GRID_CELL = 160        # px per grid cell after upscale
+_LABEL_CROP_FRACTION = 0.12
+_LABEL_GRID_CELL = 160
 _LABEL_GRID_COLUMNS = 6
 
 
@@ -99,7 +99,6 @@ def parse_label_read_payload(response_text: str) -> dict:
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
-        # Last resort: first balanced JSON object in the response.
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if not match:
             raise
@@ -171,10 +170,6 @@ def rewrite_dummy_isotopes(smiles: str, numbers) -> str:
             return match.group(0)
         return f"[{int(number)}*]"
 
-    # Mixed-notation guard: if the SMILES contains any bare [*] (no isotope)
-    # alongside [n*] dummies, regex-match order may desync from the dummy
-    # order the numbers were built for — leave such smiles untouched rather
-    # than silently corrupt labels.
     if re.search(r"(?<!\d)\*", str(smiles)):
         return str(smiles)
     iterator = iter(ordered)
@@ -374,8 +369,6 @@ def read_labels_for_points(image, points, known_labels=None,
                 metadata={"source": "label_offload_reader", "cells": len(crops)},
             )
         except Exception:
-            # One malformed response must not kill the caller: degrade to no
-            # labels read, identical to every cell coming back 'unknown'.
             return {"labels": {}, "cells": len(crops)}
     finally:
         try:

@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 import torch
 
-try:  # optional runtime configuration
+try:
     import constants as project_constants
 except ImportError:  # pragma: no cover
     project_constants = None
@@ -40,19 +40,9 @@ MOLNEXTR_MOE_CONFIG_PATH = (
 MOLNEXTR_ATTACHMENT_CONFIDENCE_MIN = float(
     getattr(project_constants, "MOLNEXTR_ATTACHMENT_CONFIDENCE_MIN", 0.65) or 0.65
 )
-# Offloaded label rewrite for markush decodes (): one VLM read per
-# markush segment whose decode carries [n*] dummies; validated 44 exact
-# recoveries / zero losses on the numbering-only failure bucket.
-# production measurement: blanket wiring is NET NEGATIVE (-5.1 pts
-# exact, 0.3013 -> 0.2502, n=1195) — the reader's 39% positional accuracy
-# breaks already-correct rows (77 losses among no-duplicate rows) faster
-# than it fixes mislabeled ones. Default OFF; a positive policy needs
-# per-cell decoder-confidence gating or a neighbor-context reader.
 STRUCTURE_LABEL_REWRITE_ENABLED = bool(
     getattr(project_constants, "STRUCTURE_LABEL_REWRITE_ENABLED", False)
 )
-# Decoupled fragment-attachment fusion (see constants.py); empty checkpoint
-# disables it.
 MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT = (
     os.environ.get("MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT")
     or str(getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT", "") or "").strip()
@@ -70,15 +60,10 @@ MOLNEXTR_FRAGMENT_ATTACHMENT_MAX_ANCHOR_DISTANCE = float(
 MOLNEXTR_FRAGMENT_ATTACHMENT_CONFIDENCE_TEMPERATURE = float(
     getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_CONFIDENCE_TEMPERATURE", 1.0) or 1.0
 )
-# Accept research/debug-only expert checkpoints (default False; production
-# must use a gate-accepted checkpoint). Diagnosis sets
-# MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT=1.
 MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT = (
     os.environ.get("MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT", "").strip().lower()
     in ("1", "true", "yes", "on")
 )
-# Wavy-bond detection + edge-band inpaint re-decode (RGReco-style). Empty
-# checkpoint ⇒ disabled. Complete rows are never processed.
 MOLNEXTR_WAVY_DETECT_CHECKPOINT = str(
     getattr(project_constants, "MOLNEXTR_WAVY_DETECT_CHECKPOINT", "")
     or os.environ.get("MOLNEXTR_WAVY_DETECT_CHECKPOINT", "")
@@ -91,7 +76,6 @@ MOLNEXTR_WAVY_DETECT_BAND_FRACTION = float(
     getattr(project_constants, "MOLNEXTR_WAVY_DETECT_BAND_FRACTION", 0.30)
     or os.environ.get("MOLNEXTR_WAVY_DETECT_BAND_FRACTION", 0.30)
 )
-# Mask-level wavy inpaint re-decode. Disabled by default.
 MOLNEXTR_WAVY_MASK_INPAINT_ENABLED = (
     os.environ.get("MOLNEXTR_WAVY_MASK_INPAINT_ENABLED", "").strip().lower()
     in ("1", "true", "yes", "on")
@@ -118,17 +102,12 @@ SUPPORTED_MOLNEXTR_ATOMS = {
     "I",
 }
 
-# Raw atom-label abbreviations accepted by the quality gate. MolNexTR stores
-# some labels already truncated to 2 chars (Boc->Bo, Cbz->Cb), so 2-char
-# prefixes of known abbreviations are accepted too.
 _MOLNEXTR_RAW_ABBREVIATION_SUPPLEMENT = {
     "Me", "Et", "iPr", "tBu", "sBu", "iBu", "nPr", "nBu", "Ph", "Bn", "Bz",
     "Ts", "Tf", "Ac", "Bpin", "Bdan", "All", "Vi",
     "CN", "NO2", "CF3", "OH", "NH2", "SH", "COOH", "CONH2", "SO2NH2",
 }
 
-# Element symbols NOT in SUPPORTED_MOLNEXTR_ATOMS, excluded from the prefix
-# set so a truncation prefix cannot pass a real (unsupported) element atom.
 _NON_SUPPORTED_ELEMENT_SYMBOLS = {
     "He", "Li", "Be", "Ne", "Na", "Mg", "Al", "Ar", "K", "Ca", "Sc", "Ti",
     "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se",
@@ -139,8 +118,6 @@ _NON_SUPPORTED_ELEMENT_SYMBOLS = {
     "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm",
     "Bk", "Cf", "Es", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt",
     "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
-    # "Fm" (fermium) deliberately NOT excluded: the 2-char form of Fmoc is
-    # overwhelmingly more likely in this organic-chemistry context.
 }
 
 _ABBREVIATION_TRUNCATION_PREFIXES = None
@@ -156,8 +133,6 @@ def _abbreviation_truncation_prefixes():
         return _ABBREVIATION_TRUNCATION_PREFIXES
     prefixes = set()
     sources = [list(_MOLNEXTR_RAW_ABBREVIATION_SUPPLEMENT)]
-    # markush_labels loads abbrs.py via importlib without triggering the
-    # heavy utils.MolNexTR package __init__ (torch/cv2/matplotlib chain).
     try:
         from utils.markush_labels import ABBREVIATIONS as _ABBR
         sources.append(list(_ABBR))
@@ -246,15 +221,14 @@ class StructurePrediction:
     raw: Any = None
     elapsed_seconds: float = 0.0
     quality_issues: tuple[str, ...] = ()
-    # MoE routing metadata (populated only when the MoE decoder is active).
-    expert_weights: tuple[float, ...] = ()        # gate softmax over [complete, markush, fragment]
-    routed_expert: str = ""                       # "complete" | "markush" | "fragment"
-    routing_forced_complete: bool = False         # True if the safety floor forced Expert 0
-    routing_forced_default: bool = False          # set when the router falls back to Expert 0
+    expert_weights: tuple[float, ...] = ()
+    routed_expert: str = ""
+    routing_forced_complete: bool = False
+    routing_forced_default: bool = False
     routing_strategy: str = ""
     routing_confidence: float = -1.0
     routing_required_threshold: float = -1.0
-    confidence: float = -1.0                      # Protenix-style calibrated confidence (E[Tanimoto])
+    confidence: float = -1.0
     attachment_repair: Any = None
     expected_structure_type: str = ""
 
@@ -436,15 +410,13 @@ def _apply_fragment_attachment_fusion(
     backbone_molblock = extract_molblock(result)
     if _molblock_has_dummy_atom_local(backbone_molblock):
         if strip_existing_dummy:
-            # Combine mode: strip the diluted dummy emitted by the MoE mixture
-            # so fusion grafts a clean, high-evidence dummy onto the backbone.
             backbone_molblock, backbone_smiles = _strip_molblock_dummy(backbone_molblock, backbone_smiles)
             result["predicted_molfile"] = backbone_molblock
             result["predicted_smiles"] = backbone_smiles
             if not backbone_molblock or _molblock_has_dummy_atom_local(backbone_molblock):
                 return result
         else:
-            return result  # base path: keep an already-present dummy unchanged
+            return result
     try:
         from training.molnextr_markush.tools.fragment_attachment_fusion import (
             fuse_dummy_attachment,
@@ -472,17 +444,13 @@ def _apply_fragment_attachment_fusion(
         "temperature": float(temperature),
     }
     if not fused.ready:
-        # fuse can fail to serialize the SMILES on edge-case backbones even
-        # though the grafted molblock is valid; recover the SMILES from it.
         if "unparseable" in (fused.issue or "") and fused.molblock:
             recovered = _recover_fused_smiles(fused.molblock)
             if recovered:
                 result["attachment_repair"]["ready"] = True
                 result["attachment_repair"]["issue"] = "fused_smiles_recovered_from_molblock"
                 return _accept_grafted_dummy(result, fused.molblock, recovered, calibrated)
-        return result  # base stands; molnextr_expected_structure_issues emits the truthful missing-evidence signal
-    # Synthesize the grafted dummy into atom_sets so the 0.65
-    # attachment-confidence path scores it like a decoder-emitted dummy.
+        return result
     return _accept_grafted_dummy(result, fused.molblock, fused.smiles, calibrated)
 
 
@@ -507,9 +475,6 @@ def normalize_atom_symbol(symbol: Any) -> str:
 
 def is_markush_atom_symbol(symbol: Any) -> bool:
     text = str(symbol or "").strip()
-    # The decoder emits attachment dummies in bracketed isotope form ([1*],
-    # [13*], ...). Strip the brackets so the wildcard checks below recognize
-    # them instead of classifying them as unsupported atoms.
     if text.startswith("[") and text.endswith("]"):
         text = text[1:-1]
     if text in {"*", ""} or text.endswith("*"):
@@ -525,11 +490,6 @@ def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
         for issue in prediction.get("quality_issues") or []
         if str(issue)
     ]
-    # Decode/cardinality consistency (34.5-pt lever): the attachment
-    # set head predicts how many attachment points the image shows; when the
-    # decoded graph disagrees
-    # (15.1 pts ceiling). Non-fatal by contract — the string feeds risk
-    # scoring and downstream gates, never smile/molblock destruction.
     cardinality = prediction.get("attachment_set_cardinality")
     if cardinality is not None:
         try:
@@ -549,10 +509,6 @@ def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
                         f"cardinality_head_mismatch:decoded={decoded_dummies}"
                         f"_head={cardinality_value}"
                     )
-    # Symbols the decode layer explicitly kept as superatom labels
-    # ('superatom_label_kept:Ne') are flagged attachment points, not
-    # unsupported garbage; exempt them from the raw-symbol scan below so the
-    # non-fatal tag stays the single, accurate signal.
     kept_superatom_labels = {
         str(issue).split(":", 1)[1].strip()
         for issue in issues
@@ -710,7 +666,6 @@ class StructureRecognizer:
         self.moe_config_path = str(moe_config_path) if moe_config_path else None
         self.disable_moe_config = bool(disable_moe_config)
         self._model = None
-        # Fragment-attachment fusion. Empty checkpoint ⇒ disabled.
         self.fragment_attachment_checkpoint_path = (
             str(fragment_attachment_checkpoint_path).strip()
             if fragment_attachment_checkpoint_path is not None
@@ -737,28 +692,21 @@ class StructureRecognizer:
             if fragment_attachment_confidence_temperature is not None
             else MOLNEXTR_FRAGMENT_ATTACHMENT_CONFIDENCE_TEMPERATURE
         )
-        # Production-eligibility gate for the expert checkpoint (False ⇒ reject
-        # debug/smoke checkpoints). Diagnosis/smoke passes True explicitly.
         self.fragment_attachment_allow_debug_checkpoint = bool(
             fragment_attachment_allow_debug_checkpoint
             if fragment_attachment_allow_debug_checkpoint is not None
             else MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT
         )
         self._fragment_attachment_runtime = None
-        # Wavy-bond detection + edge-band inpaint re-decode (RGReco-style).
-        # Empty checkpoint ⇒ disabled (complete/markush byte-identical to base).
         self.wavy_detect_checkpoint_path = MOLNEXTR_WAVY_DETECT_CHECKPOINT
         self.wavy_detect_score_threshold = float(MOLNEXTR_WAVY_DETECT_SCORE_THRESHOLD)
         self.wavy_detect_band_fraction = float(MOLNEXTR_WAVY_DETECT_BAND_FRACTION)
         self.wavy_mask_inpaint_enabled = bool(MOLNEXTR_WAVY_MASK_INPAINT_ENABLED)
         self.wavy_mask_inpaint_fragment_only = bool(MOLNEXTR_WAVY_MASK_INPAINT_FRAGMENT_ONLY)
         self._wavy_detector = None
-        # Graph-level ghost-carbon repair; default enabled.
         self.graph_ghost_repair_enabled = bool(
             getattr(project_constants, "MOLNEXTR_GRAPH_GHOST_REPAIR_ENABLED", True)
         )
-        # Multi-class attachment detector (wavy/R-group/asterisk/dashed) whose
-        # masks guide the ghost-carbon repair; empty checkpoint disables it.
         self.attachment_detect_checkpoint_path = str(
             getattr(project_constants, "MOLNEXTR_ATTACHMENT_DETECT_CHECKPOINT", "")
             or os.environ.get("MOLNEXTR_ATTACHMENT_DETECT_CHECKPOINT", "")
@@ -771,8 +719,6 @@ class StructureRecognizer:
             getattr(project_constants, "MOLNEXTR_ATTACHMENT_DETECT_NUM_CLASSES", 5)
         )
         self._attachment_detector = None
-        # Inject detector attachment points as proposals into the
-        # attachment_set residual edit; disabled means no priors reach the model.
         self.attachment_prior_fusion_enabled = bool(
             getattr(project_constants, "MOLNEXTR_ATTACHMENT_PRIOR_FUSION_ENABLED", True)
         )
@@ -804,8 +750,6 @@ class StructureRecognizer:
                 moe_config.get("attachment_set_decode_mode") or ""
             ).strip().lower() == "direct_sidecar"
         ):
-            # A direct sidecar owns the final graph; the legacy endpoint graft
-            # would replace learned topology with post-hoc geometry.
             return False
         return bool(
             not self.disable_fragment_attachment
@@ -853,7 +797,6 @@ class StructureRecognizer:
                         checkpoint_path=self.wavy_detect_checkpoint_path,
                         device=self.device,
                     )
-                    # Force-load to validate the checkpoint eagerly.
                     self._wavy_detector._ensure_loaded()
                 except Exception:
                     self._wavy_detector = False
@@ -885,10 +828,6 @@ class StructureRecognizer:
         return det if det is not False else None
 
     def detect_segments(self, page_bgr: np.ndarray) -> StructureDetectionResult:
-        # MolDetv2-Doc-n (UniParser, mAP50 0.9936 on patent pages, 3.9ms
-        # whole-page single pass) is the only detector: no tile seams, no
-        # mask erosion — the fragmentation failure mode of the retired
-        # Mask R-CNN chain is gone by construction.
         from utils.page_detector import detect_structures_on_page
 
         detected = []
@@ -901,8 +840,6 @@ class StructureRecognizer:
                 image=crop, bbox=[x0, y0, x1, y1], score=score))
         if detected:
             return StructureDetectionResult(structures=detected, masks=None)
-        # Opt-in fusion cascade head (STRUCTURE_FUSION_DETECTION_ENABLED):
-        # experimental box-only alternative for pages MolDetv2 leaves empty.
         try:
             import constants as _constants
         except ImportError:
@@ -970,10 +907,6 @@ class StructureRecognizer:
             i for i, t in enumerate(expected_structure_types)
             if str(t or "").strip().lower() in {"fragment", "markush"}
         ]
-        # Run the attachment detector once over the fragment/markush crops
-        # before the model call: detections feed (1) attachment_priors for the
-        # residual-edit dummy graft and (2) the mask geometry for the
-        # ghost-carbon repair below. Complete rows are never detected.
         detector = self.attachment_detector
         attachment_masks_by_index: dict[int, list[dict]] = {}
         attachment_priors: list[list[dict] | None] = [None] * len(segment_files)
@@ -1004,8 +937,6 @@ class StructureRecognizer:
                      "bh": (d.bbox[3] - d.bbox[1]) / max(1, h_i)}
                     for d in dets_i
                 ]
-                # Pass raw normalized points + confidence; the model-side
-                # residual edit applies the gate, dedup, and cardinality cap.
                 if prior_fusion_active:
                     attachment_priors[i] = [
                         {"cx": d.cx, "cy": d.cy,
@@ -1031,10 +962,6 @@ class StructureRecognizer:
             trim_process_memory()
         elapsed = time.monotonic() - start
         per_image_elapsed = elapsed / max(len(segment_files), 1)
-        # Mask-level wavy inpaint re-decode: erase only the detector's
-        # predicted wavy pixels and re-decode; the re-decode wins iff it parses
-        # and drops atoms (the ghost-carbon signature). Opt-in via
-        # MOLNEXTR_WAVY_MASK_INPAINT_ENABLED.
         if (
             frag_idx
             and self.wavy_mask_inpaint_enabled
@@ -1108,12 +1035,9 @@ class StructureRecognizer:
                         }
                 except Exception as exc:
                     logger.warning("inpaint re-decode failed; base result kept: %s", exc)
-        # Fragment-attachment fusion: graft a dummy at the predicted wavy
-        # endpoint onto the base backbone molblock. Runs only for fragment rows.
         if frag_idx and self._fragment_attachment_enabled():
             runtime = self.fragment_attachment_runtime
             if runtime is not None:
-                # Strip existing dummy so fusion grafts a clean one onto the mixture backbone.
                 strip_existing = bool(not self.disable_moe_config and self.moe_config_path)
                 try:
                     endpoints = runtime.predict_endpoints(
@@ -1134,11 +1058,6 @@ class StructureRecognizer:
                     logger.warning("fragment fusion failed; base results kept: %s", exc)
                 finally:
                     trim_process_memory()
-        # Post-hoc dummy graft: when the detector found attachment marks but
-        # the decoder's molblock has no dummy, graft one at the detector's
-        # location (runs here so it also works under direct_sidecar, where the
-        # residual edit path is unreachable). Fragment/markush rows only; any
-        # graft failure leaves the base result unchanged.
         if prior_fusion_active and frag_idx:
             for i in frag_idx:
                 if not isinstance(results[i], dict):
@@ -1148,18 +1067,11 @@ class StructureRecognizer:
                     continue
                 molblock_i = extract_molblock(results[i])
                 smiles_i = str(results[i].get("predicted_smiles") or "")
-                # Skip if the decoder already emitted a dummy: check BOTH the
-                # molblock (atomic_num==0) AND the SMILES (`*`) — the [n*]
-                # form may keep the dummy only in the SMILES. Grafting onto
-                # such a row corrupts the graph.
                 if not molblock_i or _molblock_has_dummy_atom_local(molblock_i) or "*" in smiles_i:
-                    continue  # decoder already emitted a dummy; leave it
-                # Pick the highest-confidence detector attachment mark.
+                    continue
                 best_det = max(prior_dets, key=lambda d: float(d.get("confidence", 0.0)))
                 if float(best_det.get("confidence", 0.0)) < self.attachment_prior_min_confidence:
                     continue
-                # Convert the detector mark to the endpoint format
-                # fuse_dummy_attachment expects.
                 endpoint = {
                     "endpoint_presence": 1,
                     "endpoint_x": float(best_det.get("cx", 0.5)),
@@ -1180,10 +1092,6 @@ class StructureRecognizer:
                     )
                 except Exception as exc:
                     logger.warning("attachment graft failed; base result kept: %s", exc)
-        # Dummy pruning: when the decoder emits MORE dummies than the detector
-        # found marks, the excess are likely spurious. Prune the dummies
-        # farthest from any mark so the count matches the evidence; never adds
-        # dummies, and any failure leaves the base result unchanged.
         if prior_fusion_active and frag_idx:
             for i in frag_idx:
                 if not isinstance(results[i], dict):
@@ -1197,9 +1105,7 @@ class StructureRecognizer:
                     if isinstance(a, dict) and "*" in str(a.get("atom_symbol") or "")
                 ]
                 if len(dummy_atoms) <= len(prior_dets):
-                    continue  # decoder has fewer/equal dummies than detector marks; no prune
-                # Score each dummy by distance to its nearest detector mark.
-                # Keep only the len(prior_dets) closest dummies; flag the rest.
+                    continue
                 det_pts = [(float(d.get("cx", 0.5)), float(d.get("cy", 0.5))) for d in prior_dets]
                 scored = []
                 for as_idx, atom in dummy_atoms:
@@ -1209,15 +1115,12 @@ class StructureRecognizer:
                     dx, dy = float(coords[0]), float(coords[1])
                     min_dist = min(((dx - cx) ** 2 + (dy - cy) ** 2) ** 0.5 for cx, cy in det_pts)
                     scored.append((min_dist, as_idx))
-                scored.sort()  # closest first
+                scored.sort()
                 keep_count = min(len(prior_dets), len(scored))
                 keep_indices = {as_idx for _, as_idx in scored[:keep_count]}
                 prune_indices = {as_idx for _, as_idx in scored[keep_count:]}
                 if not prune_indices:
                     continue
-                # Remove pruned dummies from atom_sets only (annotate for
-                # downstream quality scoring); a full graph rewrite would risk
-                # corrupting valid backbones.
                 results[i]["detector_dummy_prune"] = {
                     "decoder_dummies": len(dummy_atoms),
                     "detector_marks": len(prior_dets),
@@ -1227,10 +1130,6 @@ class StructureRecognizer:
         predictions = []
         for result_index, (result, expected_type) in enumerate(zip(results, expected_structure_types)):
             if isinstance(result, dict):
-                # Graph-level "ghost carbon" repair: topology rules + mask
-                # geometry resolve the wavy vertex misread as carbon.
-                # Fragment-only: markush is excluded because *C(C) is
-                # sometimes a real substituent on markush scaffolds.
                 if self.graph_ghost_repair_enabled and str(
                     expected_type or ""
                 ).strip().lower() == "fragment":
@@ -1238,8 +1137,6 @@ class StructureRecognizer:
                         from utils.MolNexTR.graph_ghost_repair import (
                             apply_ghost_repair,
                         )
-                        # Mask context with decoded atoms' normalized coords so
-                        # the repair can test whether an atom lies inside a mask.
                         mask_ctx = None
                         detections = attachment_masks_by_index.get(result_index)
                         if detections:
@@ -1350,10 +1247,6 @@ class StructureRecognizer:
             image = cv2.imread(segment_file) if segment_file else None
             if image is None:
                 return smiles, molblock
-            # ChemicalOCR position mapping replaces the VLM grid
-            # reader (248-row measured: net +9, positional 26.2% vs 17-18.4%
-            # heatmap). OCR gives text + normalized bbox per glyph; numeric
-            # R-labels are Hungarian-matched to decoded dummy points.
             from PIL import Image as PILImage
             pil_image = PILImage.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
             cells = self._chemical_ocr_service()(pil_image)
@@ -1368,8 +1261,6 @@ class StructureRecognizer:
                     rlabels.append((int(m.group(1)),
                                     (b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
                 elif raw_text.upper().startswith("R") and len(raw_text) <= 6:
-                    # Levenshtein corrector: OCR-mangled R-labels
-                    # (Rl→R1, RS→R5) are rescued before position matching.
                     corrected = correct_r_label(raw_text)
                     if corrected is not None and cell.get("bbox"):
                         b = cell["bbox"]
@@ -1387,7 +1278,7 @@ class StructureRecognizer:
                     cost[i, j] = ((px - cx) ** 2 + (py - cy) ** 2) ** 0.5
             row_ind, col_ind = _lsa(cost)
             numbers = [None] * len(points)
-            match_distance = 0.15  # normalized units
+            match_distance = 0.15
             for i, j in zip(row_ind, col_ind):
                 if cost[i, j] < match_distance:
                     numbers[i] = rlabels[j][0]
@@ -1395,12 +1286,6 @@ class StructureRecognizer:
                 result["label_rewrite"] = {"applied": False,
                                            "reason": "no_confident_ocr_match"}
                 return smiles, molblock
-            # Per-cell decoder-confidence gate (): the decoder is
-            # confidently wrong on labels (right mean 0.968 vs wrong 0.951 —
-            # no discrimination), so only slots whose own confidence falls
-            # below the threshold are overridden; the rest keep the decoder's
-            # reading. atom_sets carries the per-atom confidence when
-            # return_confidence=True.
             atom_sets = result.get("atom_sets") or []
             _, dummy_atom_indices = dummy_points_from_raw(result)
             slot_confidences = []
@@ -1416,7 +1301,7 @@ class StructureRecognizer:
                 project_constants, 'STRUCTURE_LABEL_REWRITE_MAX_CONF', 0.95))
             for slot_index, conf in enumerate(slot_confidences):
                 if conf is not None and conf >= max_conf and slot_index < len(numbers):
-                    numbers[slot_index] = None  # decoder is sure; keep
+                    numbers[slot_index] = None
             if not any(number is not None for number in numbers):
                 result["label_rewrite"] = {"applied": False,
                                            "reason": "all_slots_high_confidence"}
@@ -1427,9 +1312,6 @@ class StructureRecognizer:
             from rdkit import Chem
             if Chem.MolFromSmiles(new_smiles) is None:
                 return smiles, molblock
-            # Keep the molblock's dummy isotopes in sync (assembly label
-            # matching reads them): dummies appear in the same order in the
-            # molfile as in the symbol stream.
             if molblock:
                 mol = Chem.MolFromMolBlock(molblock, sanitize=False, removeHs=False)
                 if mol is not None:

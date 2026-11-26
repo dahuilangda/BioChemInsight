@@ -120,15 +120,12 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         number = page.get('page_num')
         observed = {item['compound_id'] for item in units if str(item['page']) == str(number)}
         expected = {str(item.get('label_in_page') or '').strip() for item in page.get('compounds', []) if item.get('label_in_page') and item.get('evidence_kind') not in {'result_row', 'text_name', 'sequence'}}
-        # Member structures can be assembled elsewhere in the document. A
-        # result-row mention never requires detecting a molecule on that page.
         observed.update(item['compound_id'] for item in units if item['graph_valid'] and item['kind'] != 'template' and any(str(entry.get('label_in_page') or '') == item['compound_id'] and entry.get('evidence_kind') == 'template_member' for entry in page.get('compounds', [])))
         missing = sorted(expected - observed)
         inventory.append({'page': number, 'expected_subjects': len(expected), 'represented_subjects': len(expected & observed), 'missing_subjects': missing, 'page_read_ok': page.get('ok', True)})
         for label in missing:
             gaps.append({'gap_id': f'page:{number}:subject:{label}', 'unit_id': None, 'page': number,
                 'field': 'coverage', 'reason': 'Page inventory subject is not represented by an extracted unit', 'expected_subject': label, 'status': 'open'})
-    # A discovered result page must have accounted result records, not only structures.
     represented_result_pages = {str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in records if _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])}
     for row in records:
         represented_result_pages.update(str(page) for page in _json(row.get('RESULT_SOURCE_PAGES'), []))
@@ -175,9 +172,6 @@ def plan_recovery(report, max_actions=8):
         else: operation = 'human_review'
         if operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'}:
             scope_attempts = [item for item in attempts if item.get('operation') == operation and (str(item.get('page')) == str(gap.get('page')) or str(item.get('gap_id', '')).startswith(f"page:{gap.get('page')}:"))]
-            # One expensive page pass addresses every subject on that page.
-            # Repeating it for each missing label wastes budget and can never
-            # substitute for a different source of identity evidence.
             if scope_attempts:
                 operation = 'human_review'
         fingerprint = (gap.get('page') if operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'} else gap.get('unit_id') or gap['page'], operation)
@@ -393,7 +387,6 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     attempt.update(status=result.get('status'), result=result)
                     candidate = result.get('smiles') or (result.get('record') or {}).get('isomeric_smiles')
                     if row is not None and candidate and _graph(candidate)[0]:
-                        # A name-derived candidate is not an image-verified graph.
                         row['NAME_STRUCTURE_CANDIDATE'] = candidate
                         row['NAME_STRUCTURE_SOURCE'] = operation
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
@@ -443,9 +436,6 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             report['recovery_actions_used'] = used
             checkpoint()
             if before != json.dumps(records, sort_keys=True, default=str): changed = True
-        # Attempt/discovery state can unlock a different operation even when
-        # rows did not change. The round/action budgets bound replanning.
-    # Preserve the attempts across the final independent assessment.
     report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report)
     report['next_actions'] = plan_recovery(report)
     report['recovery_actions_used'] = used

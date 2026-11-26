@@ -70,7 +70,6 @@ async def assemble(payload: dict) -> dict:
     else:
         return {"ok": False, "error": "no template given"}
 
-    # fragment combinations apply to every enumerated variant
     for variant in enumerated:
         labels = _label_counts(variant)
         combos, unknown = _combinations(labels, fragment_sets)
@@ -190,12 +189,10 @@ def _stitch(mol, combo: dict) -> tuple[Chem.Mol | None, str]:
                         if a.GetAtomicNum() == 0
                         and _dummy_label(a) == label), None)
         if t_dummy is not None and f_dummy is not None:
-            _append_fragment(em, frag)  # both dummies kept so molzip pairs
+            _append_fragment(em, frag)
         elif t_dummy is not None:
             pending_plain.append((label, frag))
 
-    # molzip only pairs labels that appear on both sides; running it with
-    # just unpaired dummies would tear the template into fragments
     seam_counts: dict[str, int] = {}
     for a in em.GetAtoms():
         if a.GetAtomicNum() == 0 and a.GetAtomMapNum():
@@ -235,8 +232,7 @@ def _gate(mol, declared_formula) -> tuple[dict | None, str]:
         return None, f"valence rejected: {str(exc)[:90]}"
     except Chem.KekulizeException as exc:
         return None, f"kekulization rejected: {str(exc)[:90]}"
-    except Exception as exc:   # last graded tier: reject one member, keep
-        # the batch running; the reason is surfaced in the gap message
+    except Exception as exc:
         return None, f"sanitization failed ({type(exc).__name__}): {str(exc)[:80]}"
     if any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms()):
         return None, "unresolved attachment sites remain in assembled member"

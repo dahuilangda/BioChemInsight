@@ -12,26 +12,22 @@ VARIABLE_TOKEN_RE = re.compile(
 )
 ASSIGNMENT_RE = re.compile(
     rf"(?P<variables>{VARIABLE_TOKEN_RE.pattern}(?:\s*(?:,|/|and|or|及|和)\s*{VARIABLE_TOKEN_RE.pattern})*)"
-    # The word is whole: "a isoindole" is an article, not "a is oindole".
     r"\s*(?:=|:|(?:is|are|represents?|denotes?)(?![A-Za-z]))\s*"
     r"(?P<value>[^;\n。]+)",
     flags=re.IGNORECASE,
 )
 VARIABLE_SPLIT_RE = re.compile(r"\s*(?:,|/|and|or|及|和)\s*", flags=re.IGNORECASE)
 
-# NMR peak lists ("J = 3.7 Hz", "1H)") look like Markush assignments to
-# ASSIGNMENT_RE; reject the parsed value rather than emit a bogus variable.
 _NMR_SPECTRAL_VALUE_RE = re.compile(
-    r"H\s*z"                       # Hz frequency unit (any spacing / LaTeX-split "H z")
-    r"|\d+\s*H\s*\)"               # proton count 1H) 2H) 3H) — only inside NMR peak lists
-    r"|J\s*=\s*\d"                 # coupling constant J=3.7
-    r"|\b13C\b|\b19F\b|\b31P\b|\b15N\b"  # other NMR nuclei
-    r"|δ\s*\d",                    # chemical-shift marker δ7.24
+    r"H\s*z"
+    r"|\d+\s*H\s*\)"
+    r"|J\s*=\s*\d"
+    r"|\b13C\b|\b19F\b|\b31P\b|\b15N\b"
+    r"|δ\s*\d",
     flags=re.IGNORECASE,
 )
 
 
-# A mass reading ("m/z = 399.2 [M+H]+") has the shape of M and Z assigned.
 _MASS_READING_RE = re.compile(r"(?<![A-Za-z])m\s*/\s*z(?![A-Za-z])", flags=re.IGNORECASE)
 
 

@@ -83,7 +83,6 @@ def main() -> None:
                 "smiles": "[1*]C1CCCCC1", "variable_positions": ["R1"]}
     fragment = {"ref": "f1", "structure_type": "fragment", "smiles": "*CC"}
 
-    # Correct: ethyl at position 1 (the R1 site).
     correct_img = composite("[1*]C1CCCCC1", "*CC", "CCC1CCCCC1")
     correct = review_assembled_structure(
         correct_img,
@@ -95,7 +94,6 @@ def main() -> None:
     )
     print("CORRECT case:", {k: correct.get(k) for k in ("consistent", "confidence", "issues", "evidence")})
 
-    # Wrong: ethyl at position 2 (different ring carbon).
     wrong_img = composite("[1*]C1CCCCC1", "*CC", "CC1CCCCC1C")
     wrong = review_assembled_structure(
         wrong_img,

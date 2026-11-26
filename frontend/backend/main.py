@@ -18,7 +18,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-try:  # optional user runtime configuration
+try:
     import constants as project_constants
 except ImportError:  # pragma: no cover
     project_constants = None
@@ -45,7 +45,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import fitz  # PyMuPDF
+import fitz
 import pandas as pd
 from PIL import Image
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -139,7 +139,6 @@ MAX_CONCURRENT_TASKS = _int_setting("MAX_CONCURRENT_TASKS", 3)
 STRUCTURE_TASK_CONCURRENCY = _int_setting("STRUCTURE_TASK_CONCURRENCY", 3)
 TASK_STEP_HEARTBEAT_SECONDS = max(1.0, _float_setting("TASK_STEP_HEARTBEAT_SECONDS", 10.0))
 TASK_STEP_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_STEP_TIMEOUT_SECONDS", 0.0))
-# A perception call gives up after this long without a status poll for its task.
 PERCEPTION_WAIT_SECONDS = max(0.0, _float_setting("PERCEPTION_WAIT_SECONDS", 900.0))
 task_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
@@ -231,9 +230,6 @@ app = FastAPI(title="BioChemInsight API", version="0.1.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    # "*" origins cannot be combined with credentials per the CORS spec; the
-    # UI is served from the same origin (port 3000), so same-origin requests
-    # need no CORS at all and explicit origins cover proxied deployments.
     allow_origins=str(getattr(project_constants, 'API_ALLOWED_ORIGINS', '') or '').split(',') if str(getattr(project_constants, 'API_ALLOWED_ORIGINS', '') or '').strip() else [],
     allow_credentials=False,
     allow_methods=["*"],
@@ -566,9 +562,6 @@ def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, mol
             mol = _mol_from_molblock(normalized_molblock)
         except Exception:
             raise HTTPException(status_code=400, detail="无法解析提供的 Molfile")
-        # When the molblock's atom composition contradicts the SMILES, the
-        # pose is not trustworthy: regenerate from the SMILES, keeping the
-        # original molblock if regeneration is invalid.
         if normalized_smiles and mol is not None and not smiles_molblock_consistent(normalized_smiles, normalized_molblock):
             try:
                 from utils.pose_refinement import transfer_source_pose
@@ -729,8 +722,6 @@ async def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMolecul
 @app.post("/api/chem/render-batch", response_model=RenderSmilesBatchResponse)
 async def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmilesBatchResponse:
     results: List[RenderSmilesBatchResult] = []
-    # Keep the endpoint bounded so a table scroll cannot create an oversized
-    # single request. The frontend sends small viewport batches.
     for item in (payload.items or [])[:32]:
         try:
             image = render_smiles_to_image(item.smiles, item.width or 220, item.height or 170, item.molblock)
@@ -805,7 +796,6 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
     if not value:
         return value
     candidate = Path(value)
-    # Strip the Docker-internal /app/ prefix so paths resolve on the host.
     if value.startswith("/app/"):
         candidate = Path(value[5:])
     if candidate.is_absolute() and candidate.exists():
@@ -849,8 +839,6 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
             else:
                 normalized[key] = value
         if with_record_ids and not str(normalized.get("RECORD_ID") or "").strip():
-            # Stable across reloads before the first edit; subsequent edits carry
-            # this opaque identity, independently of compound IDs or row order.
             import uuid
             normalized["RECORD_ID"] = uuid.uuid5(uuid.NAMESPACE_URL, f"biocheminsight:{base_dir.resolve()}:{record_index}").hex
         records.append(normalized)
@@ -879,8 +867,6 @@ def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
     if not csv_path.exists():
         return []
     try:
-        # dtype=str: compound ids like "0012" / "3-5" / "1E5" must survive
-        # a read-write round trip unchanged.
         df = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
     except pd.errors.EmptyDataError:
         return []
@@ -1040,8 +1026,6 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 from utils.measurement_evidence import measurement_column
                 column_name = measurement_column(metadata)
             elif assigned:
-                # A read assigned to a detected endpoint is reported under
-                # that name, however each table prints its own header.
                 column_name = _assay_column_name(str(assigned), str(metadata.get("unit") or ""))
             else:
                 column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
@@ -1260,8 +1244,6 @@ def _assay_names_from_detection_diagnostics(diagnostics: List[dict]) -> List[str
     names: List[str] = []
     seen = set()
 
-    # Prefer the verified summary emitted by pipeline.py. Page-level names are
-    # raw detector evidence and are only used when no summary was produced.
     for item in diagnostics or []:
         if not isinstance(item, dict):
             continue
@@ -1569,9 +1551,6 @@ async def launch_structure_task(
             df = df.fillna("")
             raw_rows = df.to_dict(orient="records")
             records = _normalize_records(raw_rows, output_dir)
-            # rewrite the CSV from the raw rows: internal columns such as
-            # MOLNEXTR_RAW_MOLBLOCK are training data and must survive on
-            # disk; _normalize_records only governs API responses / task.data
             _csv_safe_frame(pd.DataFrame(raw_rows)).to_csv(csv_path, index=False, encoding="utf-8-sig")
             filtered_records = _load_csv_records(filtered_csv_path, output_dir)
             if filtered_records:
@@ -1865,7 +1844,6 @@ async def launch_merge_task(
     async with task_semaphore:
         task_manager.update(task_id, status="running", progress=0.1, message="Preparing data merge")
         
-        # 获取结构任务数据
         try:
             structure_task = _get_task_or_404(structure_task_id)
             if structure_task.status != "completed":
@@ -2043,8 +2021,6 @@ async def fetch_patent(payload: dict) -> UploadPDFResponse:
     async with httpx.AsyncClient(
             proxy=proxy, timeout=90, follow_redirects=True,
             headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}) as client:
-        # Google Patents URLs drop the kind code: /patent/US10887749/en, not
-        # /patent/US10887749B2/en. Try the number as given, then stripped.
         candidates = [number]
         stripped = re.sub(r"[A-Z]\d?$", "", number) if re.search(r"[0-9][A-Z]\d?$", number) else number
         if stripped != number:
@@ -2262,7 +2238,6 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
         clip = fitz.Rect(payload.x * bounds.width, payload.y * bounds.height,
                          (payload.x + payload.w) * bounds.width,
                          (payload.y + payload.h) * bounds.height)
-        # Bound raster size for scanned patents with unusually large pages.
         zoom = min(2.5, 2400 / max(clip.width, clip.height))
         pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False)
         image_bytes = pixmap.tobytes("png")
@@ -2655,7 +2630,6 @@ async def launch_full_pipeline_task(
                 params=params,
             )
 
-            # Phase 3: Assay extraction (0.55 - 0.90)
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, progress=0.56, message="Extracting bioactivity data")
 
@@ -3122,9 +3096,6 @@ async def cancel_task(task_id: str) -> TaskStatusResponse:
         return TaskStatusResponse(**(updated or task).to_dict())
 
     updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Cancel requested" if task.status == "running" else "Canceled", error=None)
-    # Running tasks are isolated child processes. Keep the inflight slot until
-    # the Celery parent observes cancellation and terminates the child, avoiding
-    # a brief concurrency oversubscription while cleanup is still in progress.
     return TaskStatusResponse(**(updated or task).to_dict())
 
 
@@ -3186,7 +3157,6 @@ async def get_task_merged(task_id: str) -> MergeResultResponse:
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
 async def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
-    # Serialize the revision check and write across web processes.
     import fcntl
     folder = _task_output_dir(_get_task_or_404(task_id))
     folder.mkdir(parents=True, exist_ok=True)
@@ -3244,7 +3214,6 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     pending_event = revision_path.with_suffix('.tmp')
     pending_event.write_text(json.dumps(event, ensure_ascii=False))
     original_csv = csv_path.read_bytes() if csv_path.exists() else None
-    # Preserve headers when the last record is deleted.
     df = pd.DataFrame(records) if records else pd.DataFrame(columns=["COMPOUND_ID", "SMILES"])
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
@@ -3263,13 +3232,11 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         params["structure_records_count"] = len(records)
         if "structure_records" in params:
             params["structure_records"] = records
-        # This is a derived file; the next export must merge the edited rows.
         (csv_path.parent / "merged.csv").unlink(missing_ok=True)
     try:
         task_manager.update(task_id, data=records, params=params,
                             result_path=str(csv_path), message="Structures updated")
     except Exception:
-        # Keep the export and revision pointer consistent when persistence fails.
         rollback_path = csv_path.with_suffix('.rollback.tmp')
         if original_csv is None:
             csv_path.unlink(missing_ok=True)
@@ -3277,7 +3244,6 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
             rollback_path.write_bytes(original_csv)
             rollback_path.replace(csv_path)
         raise
-    # Publish the event after task metadata commits.
     pending_event.replace(revision_path)
     updated = _get_task_or_404(task_id)
     try:
@@ -3406,8 +3372,6 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 coverage = json.loads((_task_output_dir(source) / "coverage_report.json").read_text())
             except (OSError, ValueError): coverage = {}
             (folder / "sar_harness.json").write_text(json.dumps(source_report, ensure_ascii=False))
-            # Old inventories may have interpreted result cells as sequences or
-            # inferred names. Refresh their evidence kinds before planning.
             inventory = coverage.get("page_entities") or []
             inventory_cache = folder / "recovery_page_inventory.json"
             if inventory and any(int(item.get("inventory_version") or 0) < 2 for item in inventory):
@@ -3449,7 +3413,6 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             task_manager.update(task_id, status="failed", progress=1, message="SAR recovery failed", error=str(exc))
 
 
-# --- Manual annotation: debug-mode training-data collection ---
 
 def _task_output_dir(task) -> Path:
     return Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
@@ -3482,8 +3445,6 @@ def _annotation_artifact_path(value: str, task_dir: Path) -> str:
 def _load_annotation_items(task) -> List[dict]:
     import csv as _csv
     output_dir = _task_output_dir(task)
-    # raw rows, NOT _normalize_records: the debug view needs MOLNEXTR_RAW_MOLBLOCK,
-    # which the API strip list hides, and paths are resolved per item below
     if task.type == "full_pipeline":
         csv_path = Path(task.result_path) if task.result_path else (output_dir / "structures.csv")
         records = []
@@ -3510,9 +3471,6 @@ def _load_annotation_items(task) -> List[dict]:
             "kind": "complete",
             "compound_id": str(rec.get("COMPOUND_ID") or ""),
             "smiles": smiles,
-            # debug mode shows the recognizer's own depiction, never the
-            # optimized layout; fall back for tasks parsed before the raw
-            # column existed
             "molblock": str(rec.get("MOLNEXTR_RAW_MOLBLOCK") or rec.get("MOLBLOCK") or ""),
             "segment_file": _annotation_artifact_path(segment, output_dir),
             "page": rec.get("PAGE_NUM"),
@@ -3529,8 +3487,6 @@ def _load_annotation_items(task) -> List[dict]:
                 "kind": "raw_%s" % (str(cand.get("structure_type") or "candidate")),
                 "compound_id": str(cand.get("markush_cell") or ""),
                 "smiles": smiles,
-                # candidates' molblock_full may be a VLM-correction CoordGen
-                # relayout; the raw snapshot keeps the recognizer pose
                 "molblock": str(cand.get("molblock_molnextr_raw") or molblock),
                 "segment_file": _annotation_artifact_path(
                     str(cand.get("segment_file") or ""), output_dir),
@@ -3551,8 +3507,6 @@ def _load_annotations(task) -> Dict[str, dict]:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return payload.get("annotations") or {}
     except (OSError, ValueError) as exc:
-        # keep the damaged file for inspection instead of silently treating
-        # it as empty (a subsequent save would destroy the history)
         corrupt = path.with_name(path.name + ".corrupt-%d" % int(time.time()))
         try:
             os.replace(path, corrupt)
@@ -3636,10 +3590,6 @@ async def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest)
         "updated_at": datetime.utcnow().isoformat(timespec="seconds"),
     })
     if payload.status == "corrected":
-        # the editor molblock is the single source of truth: JSME opened on
-        # the item's molblock, so untouched atoms keep their coordinates and
-        # the saved block carries the pose.  The SMILES label is derived
-        # from the molblock, never supplied separately.
         if not payload.corrected_molblock:
             raise HTTPException(status_code=400,
                                 detail="corrected requires the editor molblock")
@@ -3734,7 +3684,6 @@ def merge_structure_activity_records(
     
     print(f"Activity data for {len(assay_data_dict)} compounds")
     
-    # COMPOUND_ID 转为字符串，防止匹配错误
     merged_df = structures_df.copy()
     merged_df['COMPOUND_ID'] = merged_df['COMPOUND_ID'].astype(str)
     
@@ -3746,7 +3695,6 @@ def merge_structure_activity_records(
         if field not in merged_df.columns:
             merged_df[field] = None
     
-    # Only an unambiguous structure identity can claim an assay row.
     from utils.measurement_evidence import measurement_link_status, split_unverified_measurements
 
     assay_subjects = pd.Series(
@@ -3772,8 +3720,6 @@ def merge_structure_activity_records(
     if assay_only_rows:
         merged_df = pd.concat([merged_df, pd.DataFrame(assay_only_rows)], ignore_index=True)
 
-    # User corrections take precedence over extracted assay values, including
-    # deliberately cleared cells. Keep the original extraction as provenance.
     from utils.measurement_evidence import observation_values, user_measurement_edits
     for index, row in merged_df.iterrows():
         for column, value in {**observation_values(row), **user_measurement_edits(row)}.items():

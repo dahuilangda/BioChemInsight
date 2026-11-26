@@ -113,8 +113,6 @@ def run_assay_eval(paper, pdf_path, cache_path, out_dir):
         assay_page_end=max(truth["assay_pages"]),
         assay_names=[truth["assay_name"]],
         pages_per_chunk=2,
-        # Production passes the structure-side series identifier; page-level
-        # series expansion then supplies the member allowlist.
         compound_id_list=[truth["series_id"]],
         output_dir=out_dir,
         structure_records=None,

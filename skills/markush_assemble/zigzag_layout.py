@@ -62,24 +62,16 @@ from rdkit.Geometry import Point3D
 
 RDLogger.DisableLog("rdApp.*")
 
-BOND = 28.0                 # backbone bond length in layout units
-ZIG_TURN = 60.0             # travel turn for a 120 deg backbone vertex
-AXIS_STEP = 0.866025403784  # per-bond advance along a run axis (cos 30 deg)
-MIN_NONBONDED = 0.18        # min non-bonded atom distance, in BOND units
-                            # (real crops draw compressed regions tighter
-                            # than this; 0.18 * 28 units ~ 4 px at render
-                            # scale, distinct strokes, no label overlap)
+BOND = 28.0
+ZIG_TURN = 60.0
+AXIS_STEP = 0.866025403784
+MIN_NONBONDED = 0.18
 
-# shape gates measured off real patent crops (US20240287138A1 p24): the
-# silhouette must be an irregular oval built from long straight runs
-MIN_STRAIGHT_COVERAGE = 0.60   # backbone bonds inside >=3-bond collinear runs
-MIN_RADIUS_CV = 0.15           # coefficient of variation of outline radii
-CORNER_RANGE = (4, 6)          # visible corner count
+MIN_STRAIGHT_COVERAGE = 0.60
+MIN_RADIUS_CV = 0.15
+CORNER_RANGE = (4, 6)
 
 
-# --------------------------------------------------------------------------
-# molecular bookkeeping
-# --------------------------------------------------------------------------
 
 def _is_carbonyl_carbon(mol: Chem.Mol, idx: int) -> bool:
     """True when atom idx is a C carrying a double-bonded O."""
@@ -133,9 +125,6 @@ def find_macroring(mol: Chem.Mol) -> list[int]:
     return best
 
 
-# --------------------------------------------------------------------------
-# small vector helpers
-# --------------------------------------------------------------------------
 
 def _rot(vec: tuple[float, float], deg: float) -> tuple[float, float]:
     rad = math.radians(deg)
@@ -164,9 +153,6 @@ def _unit(deg: float) -> tuple[float, float]:
     return (math.cos(rad), math.sin(rad))
 
 
-# --------------------------------------------------------------------------
-# macroring backbone placement: K straight runs + corner polygon
-# --------------------------------------------------------------------------
 
 def _pick_corners(n_pos: list[int], rng: random.Random) -> list[int]:
     """Corner (run-break) vertices, always peptide nitrogens.
@@ -219,16 +205,12 @@ def _straight_run_positions(corners: list[int], V: int, bond: float, rng
     """
     K = len(corners)
     ms = [(corners[(s + 1) % K] - corners[s]) % V for s in range(K)]
-    # jittered ellipse: the aspect drives the outline radius variation
     aspect = rng.uniform(1.5, 1.7)
     rot = rng.uniform(0.0, math.pi)
     perim = AXIS_STEP * bond * V
     coeff = math.pi * (1.5 * (1.0 + 1.0 / aspect) - math.sqrt(1.0 / aspect))
     a_axis = perim / coeff
     b_axis = a_axis / aspect
-    # corner arc fractions proportional to the bond counts of their runs;
-    # radial jitter (alternating long/short) sharpens the corners into the
-    # visible ~105-140 degree breaks real drawings show
     corner_pts = []
     acc = 0
     for s in range(K):
@@ -258,9 +240,6 @@ def _straight_run_positions(corners: list[int], V: int, bond: float, rng
     return pos
 
 
-# --------------------------------------------------------------------------
-# substituent placement
-# --------------------------------------------------------------------------
 
 class _Layout:
     """Vertex-by-vertex 2D placement of one molecule around its macroring."""
@@ -271,8 +250,6 @@ class _Layout:
         self.pos: dict[int, tuple[float, float]] = {}
         self.ring_done: set[tuple[int, ...]] = set()
         self.placed: set[int] = set()
-        # local ring centre per placed small-ring atom: substituents on a
-        # ring vertex point away from THEIR ring, not from the molecule
         self.local_center: dict[int, tuple[float, float]] = {}
         n_atoms = mol.GetNumAtoms()
         self.bonded = [set() for _ in range(n_atoms)]
@@ -301,7 +278,6 @@ class _Layout:
     def _atom_center(self, idx: int) -> tuple[float, float]:
         return self.local_center.get(idx, self.centroid())
 
-    # -- geometry helpers ---------------------------------------------------
 
     def centroid(self) -> tuple[float, float]:
         xs = [self.pos[i][0] for i in self.placed]
@@ -323,7 +299,7 @@ class _Layout:
         if len(dirs) == 1:
             return _rot(dirs[0], 180.0)
         bis = _norm((sum(d[0] for d in dirs), sum(d[1] for d in dirs)))
-        out = (-bis[0], -bis[1])                  # flip interior -> exterior
+        out = (-bis[0], -bis[1])
         away = _norm((self.pos[idx][0] - center[0],
                       self.pos[idx][1] - center[1]))
         if out[0] * away[0] + out[1] * away[1] < 0:
@@ -363,9 +339,6 @@ class _Layout:
         p = self.pos[parent]
         center = center or self._atom_center(parent)
         away = _norm((p[0] - center[0], p[1] - center[1]))
-        # only the parent itself is exempt: its other neighbours (ring
-        # atoms, sibling branches) are exactly the collisions a wrong turn
-        # would produce, so they must be scored
         exclude = exclude if exclude is not None else {parent}
         signs = ([lean_pref, -lean_pref] if lean_pref else (1.0, -1.0))
         best = None
@@ -373,15 +346,14 @@ class _Layout:
             cand = _rot(hint, sign * ZIG_TURN)
             c = (p[0] + self.bond * cand[0], p[1] + self.bond * cand[1])
             cl = min(self._clearance(c, exclude), 1.5 * self.bond)
-            out = cand[0] * away[0] + cand[1] * away[1]   # unit direction
+            out = cand[0] * away[0] + cand[1] * away[1]
             score = cl / self.bond + 0.15 * out
             if lean_pref and sign == lean_pref:
-                score += 0.35            # keep the zig-zag rhythm on ties
+                score += 0.35
             if best is None or score > best[0]:
                 best = (score, cand, sign)
         return best[1], best[2]
 
-    # -- small rings ---------------------------------------------------------
 
     def place_ring(self, ring: tuple[int, ...], ring_center, entry=None,
                    parent=None) -> None:
@@ -421,7 +393,6 @@ class _Layout:
             self._place_full_ring(order[0], order[1:] + order[:1], n,
                                   ring_center, entry_dir)
         else:
-            # split the cycle into arcs between consecutive anchors
             for k in range(len(order)):
                 i = order[k]
                 if i in self.pos:
@@ -430,12 +401,12 @@ class _Layout:
                     while order[j] not in self.pos:
                         seq.append(order[j])
                         j = (j + 1) % len(order)
-                    seq.append(order[j])          # closing anchor
+                    seq.append(order[j])
                     if len(seq) > 2:
                         self._place_arc(seq, n, ring_center)
         self.ring_done.add(ring)
         for i in order:
-            self._place_branches(i)  # uses each atom's own local centre
+            self._place_branches(i)
 
     def _place_full_ring(self, entry: int, seq: list[int], n: int,
                          ring_center, entry_dir=None) -> None:
@@ -501,11 +472,6 @@ class _Layout:
         edges = len(seq) - 1
         chord = math.hypot(b[0] - a[0], b[1] - a[1])
         tau = math.radians(360.0 / n)
-        # polygon radius derived from the anchored chord (both endpoints
-        # match exactly, every ring edge shares one length), clamped so the
-        # fused ring never dwarfs or dwarfs into the parent structure —
-        # draftsmen absorb ring strain the same way, by slightly resizing
-        # the fused ring
         nominal = self.bond / (2.0 * math.sin(math.pi / n))
         radius = (chord / 2.0) / math.sin(tau * edges / 2.0)
         radius = min(max(radius, 0.72 * nominal), 1.38 * nominal)
@@ -528,7 +494,7 @@ class _Layout:
                        center[1] + radius * math.sin(base + s * tau * edges))
                 miss = math.hypot(end[0] - b[0], end[1] - b[1])
                 if miss > 0.3 * self.bond:
-                    continue               # this orientation misses the anchor
+                    continue
                 cl = sum(min(self._clearance(c, exclude), 2.0 * self.bond)
                          for c in trial)
                 trialpos = {i: c for i, c in zip(seq[1:-1], trial)}
@@ -544,7 +510,6 @@ class _Layout:
             self.placed.add(i)
             self.local_center[i] = center
 
-    # -- chains and branches ---------------------------------------------------
 
     def _place_branches(self, idx: int) -> None:
         """Lay every unplaced neighbour of idx: side chains, N-methyls and
@@ -564,11 +529,6 @@ class _Layout:
         if len(chains) == 1:
             self._place_chain(chains[0], idx)
         elif len(chains) > 1:
-            # quaternary ring vertex (alpha-methyl-serine type C alpha with
-            # two side chains): fan them symmetrically around the exterior
-            # bisector — a pure bisector would stack them.  Assignment and
-            # spread are scored for clearance so the fan does not swing a
-            # branch into the neighbouring carbonyl oxygen.
             b = self.exterior_bisector(idx, center)
             m = len(chains)
             offsets = [(-52.5 + 105.0 * k / (m - 1)) for k in range(m)]
@@ -612,15 +572,13 @@ class _Layout:
         alternating continuation would crowd already-placed atoms, the
         mirror lean is taken instead (the small kink draftsmen draw).
         """
-        if atom in self.pos:                 # re-entered a placed region
+        if atom in self.pos:
             return
         p = self.pos[parent]
         if first_dir is not None:
             d = first_dir
             lean = 0.0
         elif hint is None:
-            # first segment bond: exterior bisector of the parent vertex
-            # (away from the parent's OWN ring, not the molecule centroid)
             hint = self.exterior_bisector(parent, self._atom_center(parent))
             d = hint
             lean = 0.0
@@ -637,16 +595,14 @@ class _Layout:
         chains, ring_kids = [], []
         for kid in kids:
             if o is not None and kid == o:
-                continue                          # placed last (see below)
+                continue
             if self._unplaced_ring(kid) is not None:
                 ring_kids.append(kid)
             else:
                 chains.append(kid)
-        # chains first: a ring entered afterwards then opens on the side
-        # clear of them
         for k, kid in enumerate(chains):
             if len(chains) == 1:
-                nxt = -lean if lean else None    # None: outwardness pick
+                nxt = -lean if lean else None
             else:
                 nxt = (lean if k == 0 else -lean) or (1.0 if k == 0 else -1.0)
             self._place_chain(kid, atom, lean=nxt, hint=d)
@@ -659,7 +615,6 @@ class _Layout:
                            self.pos[atom][1] + self.bond * bd[1])
             self.placed.add(o)
 
-    # -- crowding relaxation ---------------------------------------------------
 
     def _relax_sidechains(self, cycle: list[int]) -> None:
         """Rigidly rotate crowded side-chain subtrees around their
@@ -672,7 +627,6 @@ class _Layout:
         attachment bond — exactly the local adjustment a draftsman makes.
         """
         cycle_set = set(cycle)
-        # spanning tree over the substituent graph, rooted at the macroring
         parent: dict[int, int] = {}
         depth: dict[int, int] = {}
         frontier = list(cycle)
@@ -740,8 +694,6 @@ class _Layout:
                     total = 0.0
                     dx, dy = base[0] - ppos[0], base[1] - ppos[1]
                     nd = (dx * c - dy * s, dx * s + dy * c)
-                    # angle quality at the attachment: keep ~120 deg to the
-                    # parent's other bonds
                     ang = 180.0
                     for nb in self.bonded[p]:
                         if nb in sub_set:
@@ -762,7 +714,6 @@ class _Layout:
                     for a in sub:
                         excl = sub_set | {p}
                         total += min(self._clearance(newpos[a], excl), cap)
-                    # subtree bonds must not cross other bonds
                     sub_bonds = [(a, b) for a in sub for b in self.bonded[a]
                                  if b in sub_set and a < b]
                     other = [(i1, j1) for (i1, j1) in all_bonds
@@ -800,9 +751,6 @@ class _Layout:
         return (pivot[0] + dx * c - dy * s, pivot[1] + dx * s + dy * c)
 
 
-# --------------------------------------------------------------------------
-# public API
-# --------------------------------------------------------------------------
 
 def layout_macrocycle(mol: Chem.Mol, bond: float = BOND, seed: int = 0
                       ) -> dict:
@@ -823,11 +771,6 @@ def layout_macrocycle(mol: Chem.Mol, bond: float = BOND, seed: int = 0
     V = len(cycle)
 
     rng = random.Random(seed)
-    # candidate corner plans: gate-passing silhouettes first; seeds only
-    # steer gap shuffling / ellipse aspect / wobble, so the search is
-    # cheap and reproducible.  Each candidate then goes through the full
-    # substituent placement, and the first geometrically clean layout wins
-    # (crowding that only shows up after DFS is caught here).
     plans = []
     for attempt in range(12):
         plan_rng = random.Random(seed * 101 + attempt)
@@ -848,10 +791,10 @@ def layout_macrocycle(mol: Chem.Mol, bond: float = BOND, seed: int = 0
             lay.pos[cycle[i]] = p
         lay.placed = set(cycle)
 
-        for atom in cycle:                       # substituents in ring order
+        for atom in cycle:
             lay._place_branches(atom)
 
-        lay._relax_sidechains(cycle)             # local crowding relief
+        lay._relax_sidechains(cycle)
 
         missing = [i for i in range(mol.GetNumAtoms()) if i not in lay.pos]
         if missing:
@@ -890,7 +833,6 @@ def _shape_gates(run_pos: list, V: int) -> dict:
     straight-run coverage (bonds in >=3-bond collinear runs), corner
     count, and the coefficient of variation of outline radii.
     """
-    # edge directions in line space (directions mod 180 deg)
     dirs = []
     for k in range(V):
         p, q = run_pos[k], run_pos[(k + 1) % V]
@@ -898,7 +840,6 @@ def _shape_gates(run_pos: list, V: int) -> dict:
         dirs.append(ang)
 
     def axis(angles):
-        # circular mean in double-angle space
         sx = sum(math.cos(math.radians(2.0 * a)) for a in angles)
         sy = sum(math.sin(math.radians(2.0 * a)) for a in angles)
         return math.degrees(math.atan2(sy, sx)) / 2.0 % 180.0
@@ -907,8 +848,6 @@ def _shape_gates(run_pos: list, V: int) -> dict:
         d = abs(a1 - a2) % 180.0
         return min(d, 180.0 - d)
 
-    # greedy run split: extend while the run axis stays within 40 deg of
-    # the axis the run started with
     runs: list[int] = []
     start = 0
     while start < V:
@@ -927,8 +866,6 @@ def _shape_gates(run_pos: list, V: int) -> dict:
     corner_count = len(runs)
     longest = max(runs)
 
-    # outline radius profile: 72 rays from the centroid against the ring
-    # polygon (max ray parameter over segment intersections)
     cx = sum(p[0] for p in run_pos) / V
     cy = sum(p[1] for p in run_pos) / V
     radii = []
@@ -943,8 +880,8 @@ def _shape_gates(run_pos: list, V: int) -> dict:
             if abs(denom) < 1e-12:
                 continue
             wx, wy = p[0] - cx, p[1] - cy
-            t = (wx * ey - wy * ex) / denom        # ray parameter
-            s_par = (wx * uy - wy * ux) / denom    # segment parameter
+            t = (wx * ey - wy * ex) / denom
+            s_par = (wx * uy - wy * ux) / denom
             if t > t_best and -1e-9 <= s_par <= 1.0 + 1e-9:
                 t_best = t
         radii.append(t_best)
@@ -1022,8 +959,6 @@ def render_smiles(smiles: str, out_png: str, seed: int = 0,
 
     rng = random.Random(seed)
     if not rotate:
-        # cancel the style pipeline's rotation: pre-rotate by the exact
-        # angle draw_molecule will apply (same seeded rng state)
         angle = rng.uniform(0, 360)
         rad = math.radians(-angle)
         conf = mol.GetConformer()
@@ -1034,7 +969,7 @@ def render_smiles(smiles: str, out_png: str, seed: int = 0,
             conf.SetAtomPosition(i, Point3D(x, y, 0.0))
 
     import numpy as np
-    np.random.seed(seed)               # ink noise of the ALIGNED profile
+    np.random.seed(seed)
     from skills.markush_assemble.style_calibration import ALIGNED
     from skills.markush_assemble.style_calibration import draw_molecule
     img = draw_molecule(mol, ALIGNED, rng)

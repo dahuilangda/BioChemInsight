@@ -11,19 +11,15 @@ from __future__ import annotations
 import os
 import tempfile
 
-# RDKit drawing canvas: width fixed, height from the conformer aspect ratio.
-# Kept >= 640 so atom labels stay legible after the panel compositing pass.
 REVIEW_RENDER_WIDTH = 720
 REVIEW_RENDER_MIN_HEIGHT = 240
-REVIEW_RENDER_MAX_ASPECT = 3.2  # height/width cap for tall molecules
+REVIEW_RENDER_MAX_ASPECT = 3.2
 
-# Two-panel review composite geometry, chosen by calibration against the
-# production vision endpoint.
 REVIEW_PANEL_HEIGHT = 720
-REVIEW_PANEL_MIN_WIDTH = 640    # each panel is at least this wide
-REVIEW_PANEL_MAX_WIDTH = 1560   # content wider than this is scaled down to fit
-REVIEW_PANEL_MARGIN = 44        # white border on every side
-REVIEW_PANEL_TOP_BAND = 68      # top white band carrying the label text
+REVIEW_PANEL_MIN_WIDTH = 640
+REVIEW_PANEL_MAX_WIDTH = 1560
+REVIEW_PANEL_MARGIN = 44
+REVIEW_PANEL_TOP_BAND = 68
 REVIEW_PANEL_FONT_SCALE = 0.62
 
 PANEL_LABEL_SOURCE = 'A: SOURCE'
@@ -68,7 +64,7 @@ def mol_from_molblock_tolerant(molblock):
                 Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES,
             )
         except Exception:
-            pass  # draw with raw bond orders from the block
+            pass
     return mol
 
 
@@ -132,7 +128,7 @@ def render_mol_own_coords(mol, width=None, height=None):
         try:
             drawer.drawOptions().kekulize = kek_mol is not None
         except AttributeError:
-            pass  # older RDKit: aromatic rings drawn with inner circles
+            pass
         drawer.DrawMolecule(kek_mol if kek_mol is not None else mol)
         drawer.FinishDrawing()
         path = tempfile.mktemp(suffix='_pose_render.png')

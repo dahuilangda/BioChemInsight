@@ -40,7 +40,6 @@ def _setting(name, default):
 
 
 def _property_url(base_url, name=None):
-    # POST carries the name intact, including slash/plus/stereochemical notation.
     return f"{base_url.rstrip('/')}/compound/name/property/SMILES,ConnectivitySMILES,InChIKey,MolecularFormula/JSON?name_type=complete"
 
 
@@ -83,7 +82,6 @@ class PubChemClient:
         self.opener = opener or urllib.request.urlopen
         self.clock = clock or time.time
         self.sleep = sleep or time.sleep
-        # Keep ample headroom below the documented limit; serialize runtime too.
         self.interval = max(1.0, float(_setting('PUBCHEM_MIN_INTERVAL_SECONDS', 1.0)))
         self.max_wait = min(30.0, max(0.0, float(_setting('PUBCHEM_MAX_WAIT_SECONDS', 10))))
 
@@ -123,7 +121,6 @@ class PubChemClient:
         if delay:
             adaptive = 5.0 if delay >= 5 else 2.0
             connection.execute('UPDATE state SET adaptive_interval=MAX(adaptive_interval, ?), slow_until=MAX(slow_until, ?) WHERE id=1', (adaptive, now + max(60, delay)))
-            # Later Green responses cannot erase worse feedback from another server.
             connection.execute('UPDATE state SET cooldown=MAX(cooldown, ?) WHERE id=1', (now + delay,))
             connection.commit()
         return delay
@@ -137,7 +134,6 @@ class PubChemClient:
         query = ' '.join(str(name or '').split())
         if not query or len(query) > 4096:
             return {'status': 'invalid', 'record': None}
-        # Preserve case: stereochemical r/R and s/S can carry different meanings.
         key = self.base_url + '\nproperties-v2\n' + query
         timeout = min(30.0, max(1.0, float(timeout_seconds or _setting('PUBCHEM_TIMEOUT_SECONDS', DEFAULT_TIMEOUT_SECONDS))))
         attempts = min(3, max(1, int(retries if retries is not None else _setting('PUBCHEM_RETRIES', DEFAULT_RETRIES))))
@@ -163,7 +159,6 @@ class PubChemClient:
                             self._feedback(connection, response.headers, response.status)
                             if response.status != 200:
                                 return {'status': 'unavailable', 'record': None, 'http_status': response.status}
-                            # HTML 503 bodies never reach the JSON parser.
                             payload = json.loads(response.read(2_000_000).decode('utf-8'))
                     except urllib.error.HTTPError as exc:
                         delay = self._feedback(connection, exc.headers or {}, exc.code)
@@ -197,7 +192,6 @@ class PubChemClient:
                         'queried_name': query, 'source': 'pubchem', 'retrieved_at': self.clock()}
                     return self._store(connection, key, {'status': 'found', 'record': result}, 30 * 86400)
         except (OSError, sqlite3.Error, TimeoutError) as exc:
-            # Never bypass the shared limiter if the state directory is unavailable.
             _LOG.warning('PubChem client unavailable: %s', type(exc).__name__)
             return {'status': 'unavailable', 'record': None, 'error': type(exc).__name__}
         return {'status': 'unavailable', 'record': None}

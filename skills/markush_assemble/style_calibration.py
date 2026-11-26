@@ -58,22 +58,16 @@ BASELINE = {
 }
 
 ALIGNED = {
-    # fixed bond length in px pins the absolute scale so the measured
-    # ratios (stroke/label vs bond length) land on the real distribution;
-    # the canvas is derived from the scaled extent
     "canvas": 0,
     "bond_line": (2.6, 2.6),
     "font_min": 8,
     "font_max": 16,
-    # see calibration note above — do not raise past ~0.2
     "label_padding": 0.14,
     "tight_crop_pad": (6, 14),
     "font_file": SERIF_FONT,
     "fixed_bond_length": 24.0,
     "fixed_font_size": 16,
     "multiple_bond_offset": 0.22,
-    # light print-gray + faint noise so ink darkness matches the scanned
-    # real crops (mean ink gray ~0.17); no blur, geometry stays crisp
     "ink_level": 0.86,
     "noise_sigma": 1.5,
 }
@@ -142,9 +136,6 @@ def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
         y = p.x * math.sin(rad) + p.y * math.cos(rad)
         conf.SetAtomPosition(i, Point3D(x, y, 0.0))
 
-    # coord units are not px: fixedBondLength rescales the layout, so the
-    # canvas is derived from the SCALED extent (baseline keeps its fixed
-    # large canvas; the tight crop removes the surplus either way)
     xs = [conf.GetAtomPosition(i).x for i in range(mol.GetNumAtoms())]
     ys = [conf.GetAtomPosition(i).y for i in range(mol.GetNumAtoms())]
     extent = max(max(xs) - min(xs), max(ys) - min(ys))
@@ -167,29 +158,15 @@ def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
         opts_hook(opts)
     if font_size > 0:
         opts.fixedFontSize = font_size
-    # patent C_alpha convention: carbons never print H or C symbols.
-    # RDKit derives a floating "H" label from the parsed explicit-H count
-    # on chiral carbons and prints a bare "C" on some wedge geometries;
-    # stripping the counts keeps SMILES/stereo identical (verified on the
-    # seq53 gold), and the label override silences the remaining fallback.
-    # degree-2 chiral carbons keep their explicit H (it defines the tag).
     for a in mol.GetAtoms():
         if a.GetSymbol() == "C" and a.GetDegree() >= 3:
             a.SetNumExplicitHs(0)
             a.SetNoImplicit(False)
             opts.atomLabels[int(a.GetIdx())] = ""
-    # patent wedge spec (wedge_spec.py): the planner picks the wedge bond
-    # per stereocentre under collision + convention scoring, and the
-    # glyphs are drawn as slim overlays.  RDKit's own wedging draws fat
-    # triangles on arbitrary bonds (a piperidine ring bond landed a
-    # glyph inside an NH crowd on the r7 seq68 render), so the molecule
-    # is drawn wedge-less and the overlay carries the stereo.
     marks = []
     used_overlay = False
     try:
         from wedge_spec import plan_wedge_marks
-        # page scale: the planner's collision constants live in OUTPUT
-        # pixels, while the conformer is in layout units — scale once here
         import numpy as _np
         _conf = mol.GetConformer()
         _blens = [math.hypot(_conf.GetAtomPosition(b.GetBeginAtomIdx()).x
@@ -202,10 +179,6 @@ def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
         marks, _report = plan_wedge_marks(mol, font_px=float(
             font_size or 16), page_scale=_page_scale)
         if not marks and _report.get("n_centers", 0) > 0:
-            # a chiral molecule with zero planned marks means the planner
-            # could not PROVE its mark set: drawing wedge-less would drop
-            # the stereo from the image entirely -- bail to the stock
-            # wedging path instead (fat glyphs, correct stereo)
             raise RuntimeError(
                 f"empty wedge plan for chiral molecule: {_report}")
         if _report.get("fallbacks"):
@@ -218,15 +191,10 @@ def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
         for b in prep.GetBonds():
             if b.GetBondDir() != Chem.BondDir.NONE:
                 b.SetBondDir(Chem.BondDir.NONE)
-        # draw the prepped molecule AS IS: DrawMolecule would otherwise
-        # re-run its own preparation (prepareMolsBeforeDrawing defaults
-        # to True) and its fat stock wedging could sneak back in
         opts.prepareMolsBeforeDrawing = False
         drawer.DrawMolecule(prep)
         used_overlay = True
     except Exception:
-        # planner failure must never cost the render: fall back to the
-        # stock wedging path
         rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol, kekulize=True)
     drawer.FinishDrawing()
     img = Image.open(io.BytesIO(drawer.GetDrawingText())).convert("L")
@@ -237,7 +205,6 @@ def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
                                     drawer.GetDrawCoords(i).y),
                          line_px=float(profile["bond_line"][0]))
 
-    # print-gray: scanned patent ink is not pure black
     ink_level = profile.get("ink_level")
     if ink_level:
         arr = np.array(img).astype(np.float32)
@@ -247,7 +214,6 @@ def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
             arr = arr + np.random.normal(0.0, sigma, arr.shape)
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
 
-    # tight-crop to ink bbox (patent crops carry only a few px of margin)
     arr = np.array(img)
     rows = np.nonzero((arr < 200).any(axis=1))[0]
     cols = np.nonzero((arr < 200).any(axis=0))[0]

@@ -41,9 +41,6 @@ def extract_page_markdowns(payload, expected_pages):
         raise ValueError(f'OCR response repeats page numbers: {numbers}')
     if set(by_page) == set(expected_pages):
         return [by_page[page] for page in expected_pages]
-    # Service page numbering may be relative to the extracted range rather
-    # than absolute; map by sorted position. A partial overlap is a real
-    # numbering fault, not a convention difference.
     if len(numbers) == len(expected_pages) and not (set(by_page) & set(expected_pages)):
         return markdowns
     raise ValueError(
@@ -68,7 +65,6 @@ def _page_image_maps(payload, expected_pages):
     if set(numbered) == set(expected_pages):
         return {p: i for p, i in numbered.items() if i}
     if not (set(numbered) & set(expected_pages)):
-        # Relative numbering: pages arrive in order, map by sorted position.
         ordered = [images for _, images in sorted(numbered.items())]
         mapped = dict(zip(sorted(expected_pages), ordered))
         return {p: i for p, i in mapped.items() if i}
@@ -278,7 +274,7 @@ def request_pdf_to_markdown(
             job_id = str(payload.get("job_id") or "").strip()
             if not job_id:
                 raise RuntimeError("PaddleOCR queue service did not return a job_id.")
-            break  # submit succeeded — exit retry loop
+            break
         except requests.RequestException as exc:
             if not _is_transient_request_error(exc):
                 raise

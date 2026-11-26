@@ -271,9 +271,6 @@ def build_compound_id_alias_map(compound_id_list):
         if not parts:
             continue
         core = normalize_compound_id_text(parts['core'])
-        # Target-style aliases (Example/Compound/No.) must only point at
-        # target compound IDs. An Intermediate/Preparation official must not
-        # capture an assay row keyed as Example N.
         own_prefix_is_target = (
             not parts.get('has_keyword')
             or parts.get('prefix') in TARGET_COMPOUND_ID_PREFIXES
@@ -547,8 +544,6 @@ def remap_assay_dict_to_official_ids(
 ):
     if not assay_dict or not compound_id_list:
         return assay_dict or {}
-    # A key that already equals an official ID (after normalization) resolves
-    # to it regardless of near-duplicate ambiguity between other officials.
     exact_officials = {}
     for official in compound_id_list or []:
         normalized = normalize_compound_id_text(official)

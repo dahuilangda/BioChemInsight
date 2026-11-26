@@ -63,7 +63,7 @@ def _parse_rows(text: str) -> list[dict]:
     return out
 
 
-_ANNOTATION_RE = re.compile(r"[\n(]")   # '(Analog of Trp)' style note lines
+_ANNOTATION_RE = re.compile(r"[\n(]")
 
 
 def _code_variants(code: str) -> set[str]:

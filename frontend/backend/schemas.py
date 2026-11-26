@@ -4,7 +4,7 @@ from typing import Literal, Dict, List, Optional
 
 from pydantic import BaseModel, Field, validator
 
-try:  # optional user runtime configuration
+try:
     import constants as project_constants
 except ImportError:  # pragma: no cover
     project_constants = None
@@ -95,7 +95,7 @@ class UpdateStructuresRequest(BaseModel):
 
 class AnnotationUpsertRequest(BaseModel):
     row_key: str
-    status: str  # confirmed | wrong | corrected
+    status: str
     corrected_molblock: Optional[str] = None
     original_smiles: Optional[str] = None
     segment_file: Optional[str] = None

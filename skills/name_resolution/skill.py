@@ -69,7 +69,6 @@ async def peptide_graph_validate(payload):
             return {'ok': False, 'status': 'unresolved', 'error': f'{type(exc).__name__}: {str(exc)[:200]}'}
     return await asyncio.to_thread(run)
 
-# Publish contracts for tool discovery; examples and document-specific names are absent.
 from skills.registry import get as _get_skill
 _get_skill('pubchem_lookup').input_schema = {'type': 'object', 'required': ['name', 'evidence'], 'properties': {
     'name': {'type': 'string', 'minLength': 1}, 'evidence': {'type': 'string', 'minLength': 1}, 'purpose': {'type': 'string'}}}

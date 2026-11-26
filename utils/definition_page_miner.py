@@ -10,7 +10,7 @@ def mine_definition_page(lines: list[dict], page: str,
                          page_width: float) -> list[dict]:
     if not lines:
         return []
-    split_x = page_width * 0.38          # code region | definition region
+    split_x = page_width * 0.38
     codes = [l for l in lines
              if l["box"][0] < split_x and _plausible_code(l["text"])]
     if not codes:

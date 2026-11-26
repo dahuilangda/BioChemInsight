@@ -44,7 +44,7 @@ def _try_sanitize(mol):
         Chem.SanitizeMol(mol3)
         return mol3
     except Exception:
-        return mol  # unsanitized but parseable
+        return mol
 
 
 def repair_radicals(mol):
@@ -61,10 +61,7 @@ def repair_rgroup_labels(smiles: str) -> str:
     [R1] → [1*], R1 (attached) → [1*], bare R → [*]
     Only rewrites bracket atoms; preserves the rest of the SMILES.
     """
-    # [R1] → [1*]
     result = re.sub(r"\[R\s*(\d+)\]", r"[\1*]", smiles)
-    # bare R followed by nothing (terminal dummy, not functional group)
-    # conservative: only replace standalone R when flanked by ring/branch chars
     result = re.sub(r"(?<=[=()#])R(?=[()=\d]|$)", "[*]", result)
     return result
 
@@ -86,27 +83,21 @@ def postprocess_markush_smiles(smiles: str) -> str:
     if not smiles or not smiles.strip():
         return smiles
 
-    # Step 1: R-group label normalization (string-level, always safe)
     repaired = repair_rgroup_labels(smiles)
 
-    # Step 2: lenient parse
     mol = _parse_lenient(repaired)
     if mol is None:
-        # try original
         mol = _parse_lenient(smiles)
         if mol is None:
             return smiles
         repaired = smiles
 
-    # Step 3: radical reset
     mol = repair_radicals(mol)
 
-    # Step 4: sanitize fallback ladder
     sanitized = _try_sanitize(mol)
     if sanitized is None:
-        return smiles  # unrepairable
+        return smiles
 
-    # Step 5: canonical output
     try:
         result = Chem.MolToSmiles(sanitized)
         return result if result else smiles

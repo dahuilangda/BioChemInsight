@@ -57,8 +57,6 @@ def refine_pose(mol, *, max_iterations=48, max_shift=0.32):
             common_rings = [len(ring) for ring in ring_sets if {left, centre, right} <= ring]
             smallest = min(common_rings, default=0)
             if smallest > 8:
-                # Macrocycle conformation belongs to the source/model. Do not
-                # force cyclic peptides into a regular polygon or a small-ring template.
                 continue
             if smallest:
                 angle = math.pi * (smallest - 2) / smallest
@@ -76,8 +74,6 @@ def refine_pose(mol, *, max_iterations=48, max_shift=0.32):
     nearby_pairs = ~adjacency[aa, bb] & (np.linalg.norm(source[aa] - source[bb], axis=1) < .62 + 2 * math.sqrt(2) * max_shift)
     repel = np.column_stack((aa[nearby_pairs], bb[nearby_pairs]))
     anchors = np.asarray([3.5 if i in ring_atoms else 2. for i in range(count)])
-    # Spatial broad phase: points farther away cannot enter the clearance
-    # region under the bounded displacement, so need not enter the solver.
     a = np.repeat(np.arange(count), len(edges)); i = np.tile(edges[:, 0], count); j = np.tile(edges[:, 1], count)
     eligible = ~adjacency[a, i] & ~adjacency[a, j]
     a, i, j = a[eligible], i[eligible], j[eligible]
@@ -146,7 +142,6 @@ def refine_pose(mol, *, max_iterations=48, max_shift=0.32):
         candidate = solution.x.reshape(-1, 2)
         report.update(status='refined', iterations=int(getattr(solution, 'nit', 0)))
     if not macro_atoms:
-        # Remove only incidental rigid drift using a proper rotation (det +1).
         centred = candidate - candidate.mean(axis=0)
         u, _, vt = np.linalg.svd(centred.T @ source)
         correction = np.eye(2); correction[-1, -1] = np.linalg.det(u @ vt)
@@ -170,7 +165,6 @@ def refine_pose(mol, *, max_iterations=48, max_shift=0.32):
     report.update(rms_shift_bonds=float(np.sqrt(np.mean(displacement ** 2))), max_shift_bonds=float(displacement.max()), objective_before=float(initial), objective_after=energy, crossings_before=before_crossings, crossings_after=after_crossings, step_fraction=fraction)
     if not accepted:
         return {**report, 'status': 'rejected_pose_or_topology_budget'}
-    # Coordinate updates on a copy; never partially mutate on rejection.
     edited = Chem.Mol(mol)
     conf = edited.GetConformer(); conf.Set3D(False)
     for i, point in enumerate(candidate * bond_scale + origin): conf.SetAtomPosition(i, (float(point[0]), float(point[1]), 0.))
@@ -201,8 +195,6 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
     reference = Chem.Mol(reference_mol)
     try: Chem.SanitizeMol(reference)
     except Exception:
-        # Reference chemistry is not adopted; malformed/aromatic bond orders
-        # may still carry valid image coordinates for element/connectivity mapping.
         try: reference.UpdatePropertyCache(strict=False); Chem.GetSymmSSSR(reference)
         except Exception: return None
     xy = np.asarray(reference.GetConformer().GetPositions())[:, :2]
@@ -221,9 +213,6 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
         modes = [(rdFMCS.BondCompare.CompareOrderExact, True), (rdFMCS.BondCompare.CompareAny, True)]
         from collections import Counter
         if any(len(ring) > 8 for ring in Chem.GetSymmSSSR(target)) and Counter(a.GetAtomicNum() for a in target.GetAtoms()) == Counter(a.GetAtomicNum() for a in reference.GetAtoms()):
-            # A corrected macrocycle closure can reuse the coordinate head's
-            # atoms even if that head missed the closure edge. Chemistry still
-            # comes entirely from the accepted graph, with strict pose validation.
             modes.append((rdFMCS.BondCompare.CompareOrderExact, False))
         for bond_comparison, ring_matching in modes:
             parameters = rdFMCS.MCSParameters()
@@ -250,8 +239,6 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
         rdDepictor.Compute2DCoords(target, canonOrient=False, coordMap={ti: Point2D(float(xy[ri, 0]), float(xy[ri, 1])) for ti, ri in mapping}, forceRDKit=True, bondLength=1.5)
         points = target.GetConformer()
         if any(np.linalg.norm(np.asarray([points.GetAtomPosition(ti).x, points.GetAtomPosition(ti).y]) - xy[ri]) > 1e-3 for ti, ri in mapping): return None
-        # Optional attachment labels retain the direction of the corresponding
-        # source dummy even when an incorrect intervening atom was removed.
         mapped = dict(mapping)
         for atom in target.GetAtoms():
             if atom.GetAtomicNum() or atom.GetIdx() in mapped or atom.GetDegree() != 1: continue
@@ -274,9 +261,6 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
     return target
 
 
-# Used at recognition time only, never during thumbnail rendering or editor open.
-# The chemistry comes from the accepted recognizer; this auxiliary decoder supplies
-# source image coordinates, which must pass the common-core and stereo gates.
 _source_coordinate_cache = {}
 _source_coordinate_lock = threading.RLock()
 

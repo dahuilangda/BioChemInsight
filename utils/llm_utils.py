@@ -83,8 +83,6 @@ VISION_MODEL_OUTER_TIMEOUT_PADDING_SECONDS = max(1, int(getattr(constants, 'VISI
 VISION_MODEL_CONCURRENCY = max(1, int(
     os.environ.get('VISION_MODEL_CONCURRENCY') or getattr(constants, 'VISION_MODEL_CONCURRENCY', 2)
 ))
-# Bound every vision generation: an unbounded decode on a dense
-# table image can degenerate and hold a self-hosted server for hours
 VISION_MAX_TOKENS = max(256, int(getattr(constants, 'VISION_MAX_TOKENS', 2048)))
 LLM_MODEL_TIMEOUT_SECONDS = int(getattr(constants, 'LLM_MODEL_TIMEOUT_SECONDS', 180))
 LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS = max(1, int(getattr(constants, 'LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS', 10)))
@@ -109,8 +107,6 @@ HTTP_PROXY = getattr(constants, 'HTTP_PROXY', '')
 HTTPS_PROXY = getattr(constants, 'HTTPS_PROXY', '')
 _visual_model_semaphore = threading.BoundedSemaphore(VISION_MODEL_CONCURRENCY)
 
-# Model endpoints matter only when the configured models answer. Under the
-# agent provider the coding agent answers every request and none is needed.
 if perception_provider.provider() == 'agent':
     logger.info("Perception requests are answered by the coding agent.")
 elif not (LLM_TEXT_MODEL_NAME and LLM_TEXT_MODEL_URL and LLM_TEXT_MODEL_KEY):
@@ -913,8 +909,6 @@ def parse_structure_confidence_review_batch_payload(response_text, expected_labe
                 if str(issue or '').strip()
             ],
         }
-        # Mirror the single-review contract: a high-confidence rejection must
-        # name issues. Soften instead of failing the whole batch.
         if not entry['consistent'] and entry['confidence'] == 'high' and not entry['issues']:
             entry['confidence'] = 'medium'
         by_label[label] = entry
@@ -1135,9 +1129,6 @@ _STRUCTURE_TYPE_SYNONYMS = {
     'markush_structure': 'markush',
     'fragment': 'fragment',
     'partial_structure': 'fragment',
-    # The classification contract explicitly allows these verdicts; they must
-    # survive normalization instead of being destroyed into an empty string
-    # (the empty string previously made whole segments vanish without a trace).
     'noise': 'noise',
     'artifact': 'noise',
     'non_structure': 'noise',
@@ -1155,7 +1146,6 @@ def _normalize_structure_type(raw_type, is_complete_compound):
     text = str(raw_type or '').strip().lower()
     normalized = _STRUCTURE_TYPE_SYNONYMS.get(text, text)
     if normalized not in {'complete_compound', 'markush', 'fragment', 'noise', 'uncertain'}:
-        # Unknown label: fall back to the boolean when present.
         normalized = 'complete_compound' if is_complete_compound else 'uncertain'
     return normalized
 
@@ -1167,10 +1157,6 @@ def parse_structure_classification_payload(response_text, schema_name, task_name
     structure_type = _normalize_structure_type(
         payload.get('structure_type'), payload.get('is_complete_compound'))
     if structure_type:
-        # The specific type carries more information than the boolean —
-        # reconcile the boolean to it instead of rejecting contradictory
-        # answers (a markush verdict with is_complete_compound=true is a
-        # confused boolean, not a lost row).
         is_complete_compound = structure_type == 'complete_compound'
     else:
         is_complete_compound = bool(payload.get('is_complete_compound'))
@@ -1192,13 +1178,6 @@ def parse_crop_check_payload(response_text):
     require_object_contract(payload, schema, task_name, prefix='payload')
     crop_status = str(payload.get('crop_status') or '').strip().lower()
     is_cropped = payload.get('is_cropped')
-    # Reconcile the boolean from the status: the specific status carries
-    # more information than the boolean (same philosophy as the
-    # structure_type/is_complete_compound reconciliation in
-    # parse_structure_classification_payload). Rejecting the whole payload
-    # here used to discard an otherwise usable verdict after two attempts.
-    # `uncertain` is not a clipping verdict: a true boolean there would
-    # reclassify the structure as a fragment and skip the border review.
     if crop_status == 'fragment':
         is_cropped = True
     elif crop_status in ('not_cropped', 'uncertain'):
@@ -1510,8 +1489,6 @@ def verify_compound_id_assignments(
             TEXT_MODEL_OUTPUT_SCHEMAS.get('verify_compound_id_assignments', {}),
             'verify_compound_id_assignments',
         )
-        # The verifier sees one OCR chunk; ids from continuation context may
-        # legitimately be absent. Keep the ids it judged, drop the rest.
         missing = [compound_id for compound_id in current_ids if compound_id not in payload]
         if missing and not payload:
             raise ModelContractError(
@@ -2932,8 +2909,6 @@ def run_text_json_task(
     token_limit = getattr(constants, 'TEXT_MAX_TOKENS', 8192) if max_tokens is None else max_tokens
     if type(token_limit) is not int or token_limit <= 0:
         raise ValueError('max_tokens must be a positive integer')
-    # Hard ceiling so no single call hangs beyond it; a caller-requested
-    # larger timeout is capped here.
     _hard_ceiling = getattr(constants, "LLM_MODEL_HARD_TIMEOUT_CEILING_SECONDS", 240)
     if request_timeout > _hard_ceiling:
         logger.warning(
@@ -3185,8 +3160,6 @@ def run_vision_json_task(
                 image_file, prompt, retries=1, preserve_response=preserve_response,
                 image_files=image_files, response_schema=response_schema,
             )
-        # retries=1: the outer run_json_task loop owns retry policy; an inner
-        # retry loop here would multiply attempts (2x2 -> 4 actual calls)
         if preserve_response:
             return call_visual_model(image_file, prompt, retries=1, preserve_response=True)
         return call_visual_model(image_file, prompt, retries=1)
@@ -3386,9 +3359,6 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
     largest_ring = payload.get('largest_ring')
 
     border_contact = analyze_border_contact(image_file)
-    # A confident complete_compound from the answering agent has already
-    # settled the boundary question; an unsure one gets the stricter border
-    # review alone, without a crop check in front of it.
     first_answer_settles = (
         structure_type == 'complete_compound'
         and str(payload.get('confidence') or '').strip().lower() == 'high'
@@ -3770,8 +3740,6 @@ def review_markush_fragment_candidate(
 
 
 def build_review_assembled_structure_prompt(assembly, scaffold_candidate, fragment_candidates):
-    # The evaluator receives source ownership and the image panels, not prior
-    # verdicts, full MOLBLOCKs or claimed SMILES that could bias its judgment.
     def project(item, keys):
         return {key: item[key] for key in keys if isinstance(item, dict) and key in item}
     return render_skill_reference(

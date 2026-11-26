@@ -48,8 +48,6 @@ class RigidCoordinates:
             values.extend((*centre, angle))
         self.initial = np.asarray(values)
         self.last = None
-        # Where a Cartesian derivative at an atom lands in the chart: free atoms
-        # own two coordinates, the atoms of a ring body share its three.
         self._free_slot = np.full(len(reference), -1, dtype=int)
         self._free_slot[self.free] = np.arange(len(self.free))
         self._offsets = np.array([offset for _, _, offset in self.bodies], dtype=int)
@@ -74,7 +72,6 @@ class RigidCoordinates:
             self.xy = self.reference.copy()
             self.xy[self.free] = values[: 2 * len(self.free)].reshape(-1, 2)
             if self.bodies:
-                # every ring body at once: x, y and angle of each, then its atoms
                 x, y, angle = (values[self._offsets + part] for part in (0, 1, 2))
                 co, si = np.cos(angle), np.sin(angle)
                 body = self._body_of_atom[self._body_atoms]
@@ -95,8 +92,6 @@ class RigidCoordinates:
         result = np.zeros((len(rows), len(values)))
         result[:, : 2 * len(self.free)] = rows[:, self.free].reshape(len(rows), 2 * len(self.free))
         if self.bodies:
-            # a body moves by the sum of the derivatives at its atoms, and turns
-            # by their moment about its centre
             gathered = rows[:, self._body_atoms]
             result[:, self._offsets] = np.add.reduceat(gathered[:, :, 0], self._starts, axis=1)
             result[:, self._offsets + 1] = np.add.reduceat(gathered[:, :, 1], self._starts, axis=1)
@@ -119,7 +114,6 @@ class RigidCoordinates:
             slot = 2 * self._free_slot[atoms[free]]
             columns += [base[free] + slot, base[free] + slot + 1]
             weights += [gx[free], gy[free]]
-        # fixed atoms sit in no body and own no coordinate: they get no entry
         body = self._body_of_atom[atoms] >= 0
         if body.any():
             offset = self._offsets[self._body_of_atom[atoms[body]]]

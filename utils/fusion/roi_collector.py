@@ -69,9 +69,6 @@ class RoICollector(nn.Module):
         self.out_dim = out_dim
         self.residual = residual
         if residual:
-            # Bridging-style (arXiv:2404.04624): identity pass-through of what
-            # the frozen decoder already consumes + zero-initialized correction,
-            # so step-0 output equals the stock interface's input distribution.
             if coarse_channels != out_dim:
                 raise ValueError(
                     f"residual mode requires coarse_channels == out_dim "
@@ -86,10 +83,6 @@ class RoICollector(nn.Module):
             nn.init.zeros_(self.norm.bias)
         self.residual = residual
         if residual:
-            # Bridging-style (arXiv:2404.04624): keep a pass-through of what the
-            # frozen decoder already understands and add a zero-initialized
-            # correction, so training starts exactly at the stock interface's
-            # expected distribution instead of a random projection.
             if coarse_channels != out_dim:
                 raise ValueError(
                     "residual mode requires coarse_channels == out_dim "
@@ -100,7 +93,6 @@ class RoICollector(nn.Module):
             nn.init.eye_(self.coarse_proj.weight.squeeze(-1).squeeze(-1)
                          if False else self.coarse_proj.weight.view(out_dim, -1).unsqueeze(-1).unsqueeze(-1)
                          if False else None) if False else None
-            # 1x1 conv identity init: weight (out, in, 1, 1) = eye
             with torch.no_grad():
                 self.coarse_proj.weight.zero_()
                 self.coarse_proj.weight += torch.eye(out_dim).view(out_dim, out_dim, 1, 1)
@@ -110,8 +102,8 @@ class RoICollector(nn.Module):
 
     def forward(
         self,
-        levels_bchw: dict[str, torch.Tensor],        # {'mid','fine','coarse'} (B,C,H,W)
-        boxes: list[torch.Tensor],                    # per image (K,4) normalized xyxy
+        levels_bchw: dict[str, torch.Tensor],
+        boxes: list[torch.Tensor],
     ) -> tuple[torch.Tensor, list[list[torch.Tensor]]]:
         device = levels_bchw["fine"].device
         total = sum(box.shape[0] for box in boxes)
@@ -120,9 +112,6 @@ class RoICollector(nn.Module):
             return empty, []
 
         fine = levels_bchw["fine"]
-        # Each level has its own grid side: normalize -> level pixels per
-        # level. Using one level's scale for another silently samples the
-        # wrong image region (round-2 audit's decisive finding).
         abs_boxes_by_level = {
             name: [box * torch.tensor(
                 [t.shape[-1], t.shape[-2], t.shape[-1], t.shape[-2]], device=device)
@@ -141,25 +130,22 @@ class RoICollector(nn.Module):
                                   size=(TOKENS_PER_SIDE, TOKENS_PER_SIDE),
                                   mode="nearest-exact")
         if self.residual:
-            # passthrough: coarse grid is 12x12 == the token grid already, so
-            # roi_align at (12,12) IS the identity layout; correction = the
-            # zero-init fine branch (learned during Stage B)
             coarse_full = roi_align(levels_bchw["coarse"], abs_boxes_by_level["coarse"],
                                     (TOKENS_PER_SIDE, TOKENS_PER_SIDE),
                                     spatial_scale=1.0, aligned=True)
-            passthrough = coarse_full.flatten(2).transpose(1, 2)              # (K,144,out)
-            correction = fine_tokens.flatten(2).transpose(1, 2)               # zero at init
+            passthrough = coarse_full.flatten(2).transpose(1, 2)
+            correction = fine_tokens.flatten(2).transpose(1, 2)
             tokens = passthrough + correction
         else:
             merged = self.norm((fine_tokens + coarse_up).permute(0, 2, 3, 1))
             tokens = merged.flatten(1, 2)
 
         hidden_levels: list[torch.Tensor] = []
-        for name in ("mid", "fine", "coarse"):  # decoder expects (256, 512, 1024)
+        for name in ("mid", "fine", "coarse"):
             rois = roi_align(levels_bchw[name], abs_boxes_by_level[name],
                              (TOKENS_PER_SIDE, TOKENS_PER_SIDE),
                              spatial_scale=1.0, aligned=True)
-            hidden_levels.append(rois.flatten(2).transpose(1, 2))      # (K, 144, C)
+            hidden_levels.append(rois.flatten(2).transpose(1, 2))
         per_box_hiddens = [
             [hidden_levels[0][k], hidden_levels[1][k], hidden_levels[2][k]]
             for k in range(total)

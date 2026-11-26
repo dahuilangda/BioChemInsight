@@ -60,7 +60,7 @@ def tanimoto(smiles_a, smiles_b):
     try:
         from rdkit import Chem, DataStructs
         from rdkit.Chem import AllChem
-        try:  # keep logs free of RDKit deprecation noise
+        try:
             from rdkit import RDLogger
             RDLogger.DisableLog("rdApp.*")
         except Exception:
@@ -246,7 +246,6 @@ def finalize(state):
                 },
             })
 
-    # in-place manifest update (keep every other field)
     for _, mpath in MANIFESTS:
         rows = per_manifest_rows.get(mpath, [])
         if not rows:

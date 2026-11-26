@@ -26,7 +26,7 @@ from skills.residue_lexicon import (_LOCK, _load, _save, _canonical_fragment,
 RDLogger.DisableLog("rdApp.*")
 
 SKILL = "peptide_notation"
-MAX_ATTEMPTS = 6   # composite rows need extra correction rounds
+MAX_ATTEMPTS = 6
 
 _PROMPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "prompt.md")
@@ -85,7 +85,7 @@ def _ask_model(notation: str, context: str, feedback: str) -> dict | None:
     text = resp.choices[0].message.content.strip()
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
-        return None                      # genuinely no JSON in the reply
+        return None
     try:
         return json.loads(text[start:end + 1])
     except json.JSONDecodeError as exc:
@@ -119,14 +119,12 @@ def _validate_units(parsed: dict) -> tuple[list[dict], list[str]]:
         for key in (code, name):
             cached = lex.get(key.casefold())
             if cached and cached.get("fragment_smiles"):
-                frag = cached["fragment_smiles"]   # stored canonical form
+                frag = cached["fragment_smiles"]
                 break
         if frag is None:
             try:
                 frag = _fragment_ok(u.get("fragment_smiles", ""))
             except NotBackboneForm as exc:
-                # the skeleton is an amino acid but sanitization failed —
-                # carry the concrete reason so the model fixes the right thing
                 failures.append(
                     f"unit '{code}': fragment_smiles "
                     f"'{u.get('fragment_smiles', '')[:60]}' rejected: {exc}")
@@ -163,7 +161,6 @@ def _find_amine_and_carboxyl(mol):
     amine = carboxyl = None
     head_symbol = mol.GetAtomWithIdx(0).GetSymbol() if mol.GetNumAtoms() else None
     if head_symbol not in ("N", "O"):
-        # cap-shaped: first carbon bearing a C=O
         for a in mol.GetAtoms():
             if a.GetSymbol() != "C":
                 continue
@@ -189,7 +186,6 @@ def _find_amine_and_carboxyl(mol):
         if carboxyl is not None:
             break
     if carboxyl is None:
-        # degenerate ring-carboxyl shape (ACPC-like): any carbonyl carbon
         for a in mol.GetAtoms():
             if a.GetSymbol() == "C" and any(
                     b.GetBondTypeAsDouble() == 2 and mol.GetAtomWithIdx(
@@ -229,8 +225,6 @@ def _assemble(units: list[dict], parsed: dict,
             notes.append(f"ring_size {parsed.get('ring_size')!r} out of "
                          f"range for {len(frags)} units; assembled full ring")
             ring_size = len(frags)
-        # units beyond the ring are the linear tail; its attachment point is
-        # unresolved until connector notes land, so only the ring assembles
         ring = frags[:ring_size]
         tail = []
 
@@ -250,12 +244,10 @@ def _assemble(units: list[dict], parsed: dict,
         ncap = len(caps)
         chain = list(range(len(ring) + len(tail)))
         head_amine = amines[ncap] if ncap < len(amines) else None
-        # cap acyls bond the head amine
         for i in range(ncap):
             if carboxyls[i] is None or head_amine is None:
                 return None, "cap cannot anchor: no acyl carbon or no head amine", notes
             em.AddBond(carboxyls[i], head_amine, Chem.BondType.SINGLE)
-        # chain bonds: carboxyl[i] -> amine[i+1]
         for i in range(len(chain) - 1):
             a, b = chain[i], chain[i + 1]
             if carboxyls[ncap + i] is None or amines[ncap + i + 1] is None:
@@ -263,10 +255,6 @@ def _assemble(units: list[dict], parsed: dict,
                               f"positions {i + 1}->{i + 2}"), notes
             em.AddBond(carboxyls[ncap + i], amines[ncap + i + 1],
                        Chem.BondType.SINGLE)
-        # ring closure: last chain carboxyl -> head amine (only for a true
-        # macrocycle; with a tail the closure skips the tail segment).
-        # linear_chain: an open ac-...-am/-OH chain carries the terminal
-        # group at its C-end instead of closing head-to-tail.
         linear_chain = bool(parsed.get("linear_chain"))
         if not linear_chain:
             if tail:
@@ -306,8 +294,6 @@ def _to_backbone_form(fragment: str) -> str:
     amine = mol.GetAtomWithIdx(0)
     if amine.GetSymbol() != "N":
         return fragment
-    # a free terminal OH would bond the next residue's amine in-chain;
-    # only the alpha carboxyl may terminate a fragment
     tail = em.GetAtomWithIdx(em.GetNumAtoms() - 1)
     if (tail.GetSymbol() == "O" and tail.GetDegree() == 1
             and tail.GetFormalCharge() == 0):
@@ -324,7 +310,6 @@ def _to_backbone_form(fragment: str) -> str:
                 amine = em.GetMol().GetAtomWithIdx(0)
             except Exception:
                 return fragment
-    # alpha C: carbon neighbor of the amine that carries a carboxyl
     for alpha in amine.GetNeighbors():
         if alpha.GetSymbol() != "C":
             continue
@@ -359,7 +344,7 @@ def _head_amine(fragment: str, digit: int, branch: str) -> str:
     smiles = Chem.MolToSmiles(mol, rootedAtAtom=0)
     if smiles.startswith("N") and not smiles.startswith("["):
         return f"N%{digit}{branch}{smiles[1:]}"
-    if smiles.startswith("[N"):                       # [NH] / [N] bracket
+    if smiles.startswith("[N"):
         close = smiles.index("]")
         return f"{smiles[:close]}%{digit}{branch}{smiles[close:]}"
     return fragment
@@ -390,8 +375,6 @@ def read_and_build(notation: str, declared_mass: float | None = None,
         try:
             parsed = _ask_model(notation, context, feedback)
         except ModelCallError as exc:
-            # an API fault is not a chemistry rejection: record the real
-            # cause and abort without burning correction rounds
             attempts.append({"attempt": n, "failure": str(exc)})
             return {"skill": SKILL, "smiles": None, "units": [],
                     "topology": {}, "attempts": attempts,
@@ -407,9 +390,6 @@ def read_and_build(notation: str, declared_mass: float | None = None,
         gaps: list[dict] = []
         tail_units = parsed.get("tail_units")
         if isinstance(tail_units, int) and tail_units > 0 and tail_units < len(units):
-            # prompt contract: ring_size units close the macrocycle,
-            # tail_units follow it linearly. The linear tail topology is
-            # not assembled yet: build the ring, name the dropped tail.
             ring_units = parsed.get("ring_size")
             if not isinstance(ring_units, int) or not 0 < ring_units <= len(units):
                 ring_units = len(units) - tail_units
@@ -485,8 +465,8 @@ def _deterministic_preflight(notation: str, declared_mass: float | None,
     try:
         from utils.peptide_harness import (NotationRow,
                                            PeptideResolutionHarness)
-    except Exception as exc:                      # import env problem: the
-        return {"ok": False, "attempts": [],      # model loop stays the path
+    except Exception as exc:
+        return {"ok": False, "attempts": [],
                 "deterministic_feedback":
                     f"(evidence ladder unavailable: {exc})"}
     harness = PeptideResolutionHarness(
@@ -571,7 +551,6 @@ async def invoke(payload: dict) -> dict:
     """Atomic operation: notation (+ optional declared mass) -> SMILES."""
     notation = str(payload.get("notation", "")).strip()
     if not notation:
-        # an empty notation would burn real LLM calls for nothing
         return {"skill": SKILL, "smiles": None, "units": [], "topology": {},
                 "attempts": [],
                 "gaps": [{"reason": "empty notation input"}]}

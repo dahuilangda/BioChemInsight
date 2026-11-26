@@ -105,9 +105,6 @@ def main() -> int:
         sys.stdout.flush()
         sys.stderr.flush()
         code = 1
-    # Daemon worker threads (OCR polling, model transport) abort loudly
-    # during interpreter shutdown; every terminal state is already in
-    # Redis at this point, so exit without joining them.
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)

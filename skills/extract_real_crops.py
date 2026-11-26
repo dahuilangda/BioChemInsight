@@ -51,16 +51,14 @@ import requests
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-MASS_TOLERANCE_DA = 0.8   # formula_matched evidence threshold (advisory)
+MASS_TOLERANCE_DA = 0.8
 BAND_POLL_TIMEOUT_S = 150.0
 OCR_SUBMIT_TIMEOUT_S = 30
 DETECT_TIMEOUT_S = 120
-CROP_PAD_PX = 10           # whitespace margin saved around the detected box
-DECODE_RETRY_PAD_PX = 16   # extra margin for the padded decode variant
-RIGHT_BAND_WIDTH_PX = 440  # narrow side bands truncate the layout block and
-                           # lose trailing digits ("SEQ ID NO. 51" -> "SEQ ID NO")
-LEFT_BAND_WIDTH_PX = 440   # GPC3 table rows print the SEQ ID / compound
-                           # number in the cell left of the structure
+CROP_PAD_PX = 10
+DECODE_RETRY_PAD_PX = 16
+RIGHT_BAND_WIDTH_PX = 440
+LEFT_BAND_WIDTH_PX = 440
 
 SEQ_PATTERN = re.compile(r"SEQ\s*ID\s*NO[\s.:#]*([0-9]{1,4})", re.IGNORECASE)
 FIG_PATTERN = re.compile(r"\bFIG[\s.]*([0-9]{1,3})", re.IGNORECASE)
@@ -69,9 +67,6 @@ COMPOUND_PATTERN = re.compile(
 PARTIAL_SEQ_HINT = re.compile(r"SEQ|S\.?E\.?Q|NO[\s.]*[0-9]", re.IGNORECASE)
 
 
-# --------------------------------------------------------------------------
-# named error ledger
-# --------------------------------------------------------------------------
 
 class ErrorLedger:
     """Collects per-stage failures so a batch over 600+ pages never dies on
@@ -84,9 +79,6 @@ class ErrorLedger:
         self.items.append({"stage": stage, "error": error[:300], **context})
 
 
-# --------------------------------------------------------------------------
-# stages: render / detect / band OCR
-# --------------------------------------------------------------------------
 
 def render_page(document, page_index: int, dpi: int):
     """PDF page -> PIL RGB image; raises ValueError with a named cause."""
@@ -193,7 +185,7 @@ def ocr_image(image, ocr_url: str) -> str:
             text = (block.get("block_content") or "").strip()
             if text:
                 block_texts.append(text)
-    if not block_texts:  # fallback: assembled markdown (non-header blocks)
+    if not block_texts:
         block_texts = [markdown for markdown in
                        (result.get("page_markdowns") or []) if markdown.strip()]
     return "\n".join(block_texts)
@@ -225,9 +217,6 @@ def run_label_ocr(band_tasks: list[dict], ocr_url: str, threads: int,
             candidates = extract_id_candidates(ocr_image(task["image"], ocr_url))
             if not candidates["seq_ids"] and task["position"] == "right" \
                     and PARTIAL_SEQ_HINT.search(candidates["text"] or ""):
-                # the widened band gives the layout detector room to keep the
-                # whole label as one block; upscaling is unnecessary and makes
-                # the job 10x slower on text-heavy pages
                 widened = task["widen"]()
                 if widened is not None:
                     candidates = extract_id_candidates(ocr_image(widened, ocr_url))
@@ -240,7 +229,7 @@ def run_label_ocr(band_tasks: list[dict], ocr_url: str, threads: int,
                        band=task["position"])
             task["ids"] = None
         finally:
-            task["image"] = None  # release band memory promptly
+            task["image"] = None
 
     with ThreadPoolExecutor(max_workers=threads) as pool:
         list(pool.map(ocr_band_task, band_tasks))
@@ -268,17 +257,6 @@ def merge_label_ids(crop_row: dict, tasks: list[dict]) -> None:
     crop_row["label_text"] = band_texts
 
 
-# --------------------------------------------------------------------------
-# table-evidence label matching (WO table families)
-# --------------------------------------------------------------------------
-# The US FIG sheets label every drawing "SEQ ID NO. n" beside the structure,
-# which SEQ_PATTERN recovers directly. The WO table families instead embed
-# structures in compound-table rows: KRAS prints the cyclo(...) sequence and
-# the masses in the cells right of the drawing; GPC3 prints the row's SEQ ID
-# to the left and the analytical m/z to the right. The evidence index lets
-# band OCR text resolve the row without a SEQ-pattern hit: exact/fuzzy
-# sequence-string match and exact mass-number match, both recorded as
-# labeled methods (never silently folded into "SEQ ID NO").
 
 _FLOAT_TOKEN = re.compile(r"\d{2,4}\.\d{1,4}")
 _CYCLO_FINDER = re.compile(r"cyclo\s*\(")
@@ -293,8 +271,8 @@ class TableEvidenceIndex:
     printed mass values of the compound table."""
 
     def __init__(self, table_rows: dict):
-        self.by_sequence: list[tuple[str, str]] = []   # (norm, seq_id)
-        self.by_mass: dict[float, str] = {}            # value -> seq_id
+        self.by_sequence: list[tuple[str, str]] = []
+        self.by_mass: dict[float, str] = {}
         for sid, row in table_rows.items():
             seq = row.get("sequence") or row.get("compound_sequence")
             if seq:
@@ -340,7 +318,6 @@ class TableEvidenceIndex:
         if not text:
             return None, None
         flat = re.sub(r"\s+", "", text)
-        # 1. sequence evidence: every cyclo(...) span in the band
         for m in _CYCLO_FINDER.finditer(flat):
             depth = 0
             for i in range(m.end() - 1, len(flat)):
@@ -356,13 +333,11 @@ class TableEvidenceIndex:
             for norm, sid in self.by_sequence:
                 if norm == cand or self._similar(norm, cand):
                     return sid, "band_sequence_match"
-        # 2. bare sequence evidence without the cyclo wrapper
         stripped = flat.strip("c").strip()
         if "-" in stripped:
             for norm, sid in self.by_sequence:
                 if norm == stripped or self._similar(norm, stripped):
                     return sid, "band_sequence_match"
-        # 3. mass evidence: printed mass values (observed m/z / exact mass)
         hits: dict[str, str] = {}
         for token in _FLOAT_TOKEN.findall(text):
             value = float(token)
@@ -397,9 +372,6 @@ def attach_table_evidence(rows: list[dict], index: TableEvidenceIndex | None,
                 break
 
 
-# --------------------------------------------------------------------------
-# Retired decode + verification checks
-# --------------------------------------------------------------------------
 
 class StructureDecoder:
     """Retired decode through the persistent host-side worker (the harness
@@ -471,8 +443,6 @@ def verify_pair(crop_row: dict, table_rows: dict, gold_smiles: dict | None) -> N
         crop_row["exact_mass"] = declared.get("exact_mass")
         crop_row.setdefault("sequence", declared.get("sequence"))
 
-    # image quality is part of the checks: a truncated or fragment crop must
-    # not become a training pair even when its label pairs cleanly
     if crop_row.get("image_flags"):
         crop_row["verified"] = False
         crop_row["verify_method"] = "image_quality"
@@ -482,7 +452,6 @@ def verify_pair(crop_row: dict, table_rows: dict, gold_smiles: dict | None) -> N
     gold = gold_smiles.get(str(seq_id)) if (gold_smiles and seq_id is not None) \
         else None
 
-    # advisory decode evidence, recorded but never a veto
     decoded_smiles = crop_row.get("smiles") or ""
     declared_mass = declared.get("exact_mass") if declared else None
     if decoded_smiles:
@@ -548,9 +517,6 @@ def mark_duplicate_crops(rows: list[dict]) -> None:
             duplicate["duplicate_of"] = group[0]["crop"]
 
 
-# --------------------------------------------------------------------------
-# per-patent extraction
-# --------------------------------------------------------------------------
 
 def crop_filename(page_number: int, box_index: int) -> str:
     return f"page_{page_number:03d}_box_{box_index}.png"
@@ -629,7 +595,7 @@ def extract_structure_crops(pdf_path: Path, args, ledger: ErrorLedger) -> list[d
             continue
         if page_filter and not any(lo <= page_number <= hi
                                    for lo, hi in page_filter):
-            visited_pages.add(page_number)  # excluded pages count as visited
+            visited_pages.add(page_number)
             continue
         try:
             page_image = render_page(document, page_index, args.dpi)
@@ -687,8 +653,6 @@ def extract_structure_crops(pdf_path: Path, args, ledger: ErrorLedger) -> list[d
             if not args.skip_ocr:
                 position_bands = dict(label_band_regions(page_image, bbox))
                 for position, band_image in position_bands.items():
-                    # bind loop values as defaults: the retry closure runs
-                    # after the loop has advanced to the next box
                     def widen_band(position=position,
                                    page_image=page_image,
                                    bbox=bbox,
@@ -721,8 +685,6 @@ def extract_structure_crops(pdf_path: Path, args, ledger: ErrorLedger) -> list[d
         visited_pages.add(page_number)
         pages_processed += 1
         if pages_processed % 20 == 0:
-            # incremental persist: a crash mid-patent must not lose hours of
-            # band OCR work
             write_resume_state(state_path, visited_pages, rows, params)
             print(f"[{patent}] {pages_processed} pages, {len(rows)} crops "
                   f"({time.time() - start_time:.0f}s)", flush=True)
@@ -735,9 +697,6 @@ def extract_structure_crops(pdf_path: Path, args, ledger: ErrorLedger) -> list[d
     return rows
 
 
-# --------------------------------------------------------------------------
-# decode + finalize
-# --------------------------------------------------------------------------
 
 def decode_detected_crops(rows: list[dict], args, ledger: ErrorLedger,
                           pdf_paths: list[Path]) -> None:
@@ -794,8 +753,6 @@ def decode_detected_crops(rows: list[dict], args, ledger: ErrorLedger,
     image_paths = [str(Path(args.out) / row["crop"]) for row in decode_queue]
     results = decoder.decode_paths(image_paths)
 
-    # rows whose first read is missing/invalid, or disagrees with the
-    # declared mass when one is associated
     mass_disputes: list[dict] = []
     for row, result in zip(decode_queue, results):
         smiles = result.get("smiles") or ""
@@ -1012,8 +969,6 @@ def main() -> int:
               f"{time.time() - phase_start:.0f}s", flush=True)
         all_rows.extend(patent_rows)
 
-    # association data must precede decode: the declared exact mass
-    # arbitrates between padding variants of the same drawing
     attach_table_evidence(all_rows, evidence_index)
     for row in all_rows:
         declared = (table_rows.get(str(row["seq_id"]))
@@ -1023,8 +978,6 @@ def main() -> int:
             row["sequence"] = declared.get("sequence")
 
     def persist_patent_state() -> None:
-        # decode results must survive a crash between phases; zero-box page
-        # markers are preserved so resume never re-OCRs a finished page
         for pdf_path in pdf_paths:
             patent = pdf_path.stem
             params = render_params(args)
