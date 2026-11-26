@@ -1399,7 +1399,19 @@ def review_markush_fragment_candidates(markush_candidates, page_contexts, audit_
     return markush_candidates
 
 
-def _build_markush_page_contexts(page_numbers, page_markdowns=None, candidates=None, max_chars_per_page=1800):
+# Characters of a page's text in a page context: the first part of a page
+# for a model, a whole page of text for the agent (tables can run far longer).
+_PAGE_CONTEXT_CHARS = {"model": 1800, "agent": 12000}
+
+
+def _build_markush_page_contexts(page_numbers, page_markdowns=None, candidates=None, max_chars_per_page=None):
+    """Page contexts for the Markush planner: the page's text, the variable
+    assignments read from it, and the candidates drawn on it."""
+    from utils import perception_provider
+
+    reader = "agent" if not perception_provider.resampling_enabled() else "model"
+    if max_chars_per_page is None:
+        max_chars_per_page = _PAGE_CONTEXT_CHARS[reader]
     candidates_by_page = {}
     for candidate in candidates or []:
         page = _safe_int(candidate.get('page'))
