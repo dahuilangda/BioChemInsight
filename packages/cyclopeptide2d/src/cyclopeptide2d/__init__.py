@@ -1,4 +1,4 @@
-"""Cyclic peptide two-dimensional structure generation."""
+"""Cyclic peptide 2D structure generation."""
 
 from .api import LayoutResult, depict, depict_record, depict_sequence, render_drawing, render_svg, validate_input
 

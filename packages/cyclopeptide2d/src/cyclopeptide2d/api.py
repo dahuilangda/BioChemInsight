@@ -41,7 +41,7 @@ def validate_input(smiles: str) -> Chem.Mol:
 def depict(
     smiles: str, *, seed: int = 0, maxiter: int = 350, time_budget: float | None = None
 ) -> LayoutResult:
-    """Generate a two-dimensional layout and its validation report."""
+    """Generate a 2D layout and its validation report."""
     return _depict_molecule(
         validate_input(smiles), seed=seed, maxiter=maxiter, time_budget=time_budget
     )
