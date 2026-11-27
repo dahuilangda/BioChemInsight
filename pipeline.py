@@ -4196,7 +4196,7 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
         record = {
             'COMPOUND_ID': compound_id,
             'SMILES': smiles,
-            'PAGE_NUM': source_pages[0] if source_pages else source_candidate.get('page', ''),
+            'PAGE_NUM': _safe_int(source_candidate.get('page'), source_pages[0] if source_pages else ''),
             'MOLBLOCK': molblock,
             'STRUCTURE_TYPE': 'markush_assembled',
             'RESULT_ONLY': 'false',
@@ -4456,7 +4456,8 @@ def plan_markush_relationships_for_group(
     try:
         from utils.text_fragment_assembly import build_text_fragment_assemblies
         text_assemblies, text_fragments, text_gaps = build_text_fragment_assemblies(
-            page_contexts, markush_candidates, output_dir, audit_path=audit_path)
+            page_contexts, markush_candidates, output_dir, audit_path=audit_path,
+            relationships=plan.get('relationships') or [])
         markush_candidates.extend(text_fragments)
         text_keys = {(item['compound_id'], item['scaffold_ref']) for item in text_assemblies}
         plan['assembly_candidates'] = [item for item in plan.get('assembly_candidates', [])

@@ -484,6 +484,10 @@ def _contract_fragment(candidate: Candidate) -> str | None:
 PROTON_MASS = 1.007276
 
 
+def neutral_mass_from_mz(ion_mz: float, ion_charge: int) -> float:
+    return ion_mz * abs(ion_charge) - ion_charge * PROTON_MASS
+
+
 def _declared_mass_matches(smiles: str, declared: float | None,
                            ion_mz: float | None = None,
                            ion_charge: int | None = None) -> tuple[
@@ -506,7 +510,7 @@ def _declared_mass_matches(smiles: str, declared: float | None,
             return True, round(avg - declared, 4), "avg"
         misses.append(f"exact {exact:.4f} / avg {avg:.4f} vs declared {declared}")
     if ion_mz is not None and ion_charge:
-        neutral = ion_mz * ion_charge - ion_charge * PROTON_MASS
+        neutral = neutral_mass_from_mz(ion_mz, ion_charge)
         if abs(exact - neutral) <= MASS_TOLERANCE:
             return True, round(exact - neutral, 4), "ion-mono"
         if abs(avg - neutral) <= MASS_TOLERANCE:
