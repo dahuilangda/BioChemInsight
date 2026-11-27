@@ -1168,6 +1168,7 @@ def parse_structure_classification_payload(response_text, schema_name, task_name
         'confidence': str(payload.get('confidence') or '').strip().lower(),
         'reason': str(payload.get('reason') or '').strip(),
         'largest_ring': payload.get('largest_ring'),
+        'terminal_wavy_attachment': payload.get('terminal_wavy_attachment') is True,
     }
 
 
@@ -3333,6 +3334,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
             image_file=image_file,
             prompt=prompt,
             parser=_parse_candidate_response,
+            context={'classification_prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest()},
             metadata={'strictness': strictness},
             audit_path=audit_path,
         )
@@ -3495,6 +3497,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
         'border_contact': border_contact,
         'strictness': strictness,
         'largest_ring': largest_ring,
+        'terminal_wavy_attachment': structure_type == 'fragment' and payload.get('terminal_wavy_attachment', False),
         'MODEL_CALL_OK': True,
     }
 
@@ -3703,6 +3706,16 @@ def review_markush_fragment_candidate(
 
     if prompt is None:
         prompt = build_review_markush_fragment_candidate_prompt(fragment_candidate, page_context, relationship=relationship)
+    fragment = fragment_candidate or {}
+    relation = relationship or {}
+    graph = fragment.get('molblock_full') or fragment.get('molblock') or ''
+    review_context = {
+        'fragment_smiles': fragment.get('smiles') or '',
+        'fragment_graph_sha256': hashlib.sha256(graph.encode()).hexdigest(),
+        'compound_id': relation.get('compound_id'),
+        'variables': relation.get('variable_positions') or [],
+        'scaffold_ref': relation.get('scaffold_ref'),
+    }
     try:
         def _parse_fragment_candidate_response(text):
             parsed = parse_markush_fragment_candidate_review_payload(text)
@@ -3716,6 +3729,7 @@ def review_markush_fragment_candidate(
             parser=_parse_fragment_candidate_response,
             audit_path=audit_path,
             metadata=metadata,
+            context=review_context,
         )
         payload['model_call_ok'] = True
         return payload

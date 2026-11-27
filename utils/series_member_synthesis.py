@@ -3,8 +3,11 @@
 Members come from full chemical names or substituent descriptions assembled
 onto the scaffold; all are verified against a substantial common core."""
 
-from rdkit import Chem
+import re
+import unicodedata
+
 from functools import lru_cache
+from rdkit import Chem
 from rdkit.Chem import rdFMCS
 from rdkit.Chem import AllChem
 
@@ -24,7 +27,6 @@ _CJK_RE = None
 def _contains_cjk(text):
     global _CJK_RE
     if _CJK_RE is None:
-        import re
         _CJK_RE = re.compile(r'[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]')
     return bool(_CJK_RE.search(str(text or '')))
 
@@ -290,9 +292,28 @@ def pubchem_radical_to_attachment_fragment(record):
     return fragment
 
 
+_FIXED_SUBSTITUENT_SMILES = {
+    'H': '*[H]', 'F': '*F', 'Cl': '*Cl', 'Br': '*Br', 'I': '*I',
+    'Me': '*C', 'Et': '*CC', 'Ph': '*c1ccccc1', 'Bn': '*Cc1ccccc1',
+    '3-F-Ph': '*c1cc(F)ccc1', '3-Cl-Ph': '*c1cc(Cl)ccc1',
+    '3-Me-Ph': '*c1cc(C)ccc1', '3-CF3-Ph': '*c1cc(C(F)(F)F)ccc1',
+    '3-Ac-Ph': '*c1cc(C(C)=O)ccc1',
+}
+
+
 def substituent_text_to_attachment_fragment(substituent_text, audit_path=None, series_id=''):
     """Local wildcard-aware name parsing first; PubChem is a conservative
     fallback only when its unique record has an unambiguous radical anchor."""
+    token = unicodedata.normalize('NFKC', str(substituent_text or '')).translate(_NAME_DASH_TRANSLATION)
+    token = re.sub(r'\s*-\s*', '-', token.strip())
+    if token in {'', '-'}:
+        return None
+    fixed_smiles = _FIXED_SUBSTITUENT_SMILES.get(token)
+    if fixed_smiles:
+        fragment = parse_attachment_fragment_smiles(fixed_smiles)
+        if fragment is not None:
+            fragment.SetProp('_LookupSource', 'explicit_substituent_abbreviation')
+            return fragment
     name = english_name_for_lookup(substituent_text, audit_path=audit_path, series_id=series_id)
     if not name:
         return None

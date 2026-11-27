@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import os
 import re
 import sys
@@ -35,7 +36,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import requests
-from fastapi import Body, FastAPI, File, Form, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from services.document_ledger import (Contradiction, DocumentLedger,
@@ -662,11 +663,14 @@ def harness_parse_notation(payload: dict = Body(...)):
 @app.post("/v1/harness/resolve-row")
 def harness_resolve_row(payload: dict = Body(...)):
     from utils.peptide_harness import NotationRow
+    ion_mz, ion_charge = _ion_measurement(payload)
     row = NotationRow(
         notation=str(payload.get("notation") or ""),
         seq_id=str(payload.get("seq_id") or ""),
         form=str(payload.get("form") or ""),
         declared_mass=payload.get("declared_mass"),
+        ion_mz=ion_mz,
+        ion_charge=ion_charge,
         cyclization={},
         smiles_reading=str(payload.get("smiles_reading") or ""),
         source="harness",
@@ -686,24 +690,41 @@ def harness_fragment_forms(payload: dict = Body(...)):
 def harness_mass_arbitration(payload: dict = Body(...)):
     from rdkit import Chem
     from rdkit.Chem import Descriptors
+    from utils.peptide_harness import neutral_mass_from_mz
 
     smiles = str(payload.get("smiles") or "")
-    declared = float(payload.get("declared_mass") or 0.0)
-    tolerance = float(payload.get("tolerance") or 0.8)
+    declared = payload.get("declared_mass")
+    tolerance = float(payload["tolerance"]) if payload.get("tolerance") is not None else 0.8
+    ion_mz, ion_charge = _ion_measurement(payload)
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return {"accepted": False, "reason": "smiles does not parse"}
     exact = Descriptors.ExactMolWt(mol)
     average = Descriptors.MolWt(mol)
-    delta_exact = abs(exact - declared)
-    delta_average = abs(average - declared)
-    if delta_exact <= tolerance or delta_average <= tolerance:
+    differences = []
+    if declared is not None:
+        neutral = float(declared)
+        differences.extend([(abs(exact - neutral), "exact"), (abs(average - neutral), "average")])
+    if ion_mz is not None and ion_charge is not None:
+        neutral = neutral_mass_from_mz(ion_mz, ion_charge)
+        differences.extend([(abs(exact - neutral), "ion-mono"), (abs(average - neutral), "ion-avg")])
+    delta, convention = min(differences, key=lambda pair: pair[0], default=(exact, ""))
+    if convention and delta <= tolerance:
         return {"accepted": True,
-                "convention": "exact" if delta_exact <= delta_average else "average",
-                "delta": round(min(delta_exact, delta_average), 4),
+                "convention": convention,
+                "delta": round(delta, 4),
                 "exact_mass": round(exact, 4), "average_mass": round(average, 4)}
-    return {"accepted": False, "delta": round(min(delta_exact, delta_average), 4),
+    return {"accepted": False, "delta": round(delta, 4),
             "exact_mass": round(exact, 4), "average_mass": round(average, 4)}
+
+
+def _ion_measurement(payload: dict) -> tuple[float | None, int | None]:
+    mz, charge = payload.get("ion_mz"), payload.get("ion_charge")
+    if mz is None and charge is None:
+        return None, None
+    if type(mz) not in {int, float} or not math.isfinite(mz) or mz <= 0 or type(charge) is not int or not charge:
+        raise HTTPException(422, "Provide a positive ion_mz and a nonzero integer ion_charge together.")
+    return float(mz), charge
 
 
 @app.post("/v1/ocr")

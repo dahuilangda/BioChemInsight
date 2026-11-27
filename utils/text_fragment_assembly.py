@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 
-def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=None):
+def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=None, *, relationships=()):
     from rdkit import Chem
     from rdkit.Chem import AllChem, Draw
     from PIL import Image, ImageDraw, ImageFont
@@ -21,21 +21,21 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
     folder = Path(output_dir) / 'text_fragments'; folder.mkdir(parents=True, exist_ok=True)
     assemblies, fragments, gaps = [], [], []
     seen = set()
+    scaffolds_by_ref = {
+        candidate['ref']: candidate for candidate in candidates
+        if candidate.get('ref') and candidate.get('structure_type') == 'markush'
+    }
+    row_scaffold_refs = {}
+    for relationship in relationships:
+        ref = relationship.get('scaffold_ref')
+        cid = str(relationship.get('compound_id') or '').strip()
+        if ref not in scaffolds_by_ref or not cid or cid.lower() == 'none':
+            continue
+        for page in relationship.get('source_pages') or []:
+            row_scaffold_refs.setdefault((page, cid), set()).add(ref)
     for context in contexts or []:
         page = context.get('page')
-        scaffolds = [candidate for candidate in candidates if candidate.get('page') == page and candidate.get('structure_type') == 'markush']
-        if len(scaffolds) != 1:
-            if context.get('text_assignments'):
-                gaps.append({'page': page, 'reason': 'No unique scaffold in the table scope'})
-            continue
-        scaffold = scaffolds[0]
-        block = scaffold.get('molblock_full') or scaffold.get('molblock') or ''
-        molecule = _load_mol(block)
-        if molecule is None:
-            gaps.append({'page': page, 'reason': 'Scaffold molblock unavailable'}); continue
-        sites = _dummy_atoms(molecule)
-        if not sites:
-            gaps.append({'page': page, 'reason': 'Scaffold has no explicit attachment sites'}); continue
+        local_refs = {ref for ref, candidate in scaffolds_by_ref.items() if candidate.get('page') == page}
         groups = {}
         for assignment in context.get('text_assignments') or []:
             cid = str(assignment.get('compound_id') or '').strip()
@@ -44,6 +44,20 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
             if cid and variable and text:
                 groups.setdefault(cid, {}).setdefault(variable, set()).add(text)
         for cid, assignments in groups.items():
+            refs_for_row = row_scaffold_refs.get((page, cid), local_refs)
+            if len(refs_for_row) != 1:
+                gaps.append({'page': page, 'compound_id': cid, 'reason': 'No unique scaffold in the table scope'})
+                continue
+            scaffold = scaffolds_by_ref[next(iter(refs_for_row))]
+            block = scaffold.get('molblock_full') or scaffold.get('molblock') or ''
+            molecule = _load_mol(block)
+            if molecule is None:
+                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Scaffold molblock unavailable'})
+                continue
+            sites = _dummy_atoms(molecule)
+            if not sites:
+                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Scaffold has no explicit attachment sites'})
+                continue
             if any(len(texts) != 1 for texts in assignments.values()):
                 gaps.append({'page': page, 'compound_id': cid, 'reason': 'Conflicting text for the same row and variable'}); continue
             if len(assignments) != len(sites):
@@ -86,13 +100,14 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
                 if product is None or any(atom.GetAtomicNum() == 0 for atom in product.GetAtoms()):
                     gaps.append({'page': page, 'compound_id': cid, 'reason': reason or 'Incomplete assembly'}); continue
                 Chem.SanitizeMol(product)
+                product = Chem.RemoveHs(product)
                 key = (cid, scaffold['ref'], tuple(variables))
                 if key in seen:
                     gaps.append({'page': page, 'compound_id': cid, 'reason': 'Duplicate member assignment'}); continue
                 seen.add(key)
                 assemblies.append({'record_id': f'text_assembly:{cid}:{page}', 'compound_id': cid,
                     'scaffold_ref': scaffold['ref'], 'fragment_refs': refs, 'variable_positions': variables,
-                    'source_pages': [page], 'assembly_status': 'assembled', 'blocked_reasons': [],
+                    'source_pages': sorted({scaffold['page'], page}), 'assembly_status': 'assembled', 'blocked_reasons': [],
                     'assembled_smiles': Chem.MolToSmiles(product), 'assembled_molblock': Chem.MolToMolBlock(product),
                     'method': 'name_parser_explicit_attachment', 'normalization_notes': [],
                     'text_assignment_evidence': evidence})

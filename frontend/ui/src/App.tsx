@@ -836,6 +836,7 @@ const App: React.FC = () => {
   const [sarOpen, setSarOpen] = React.useState(false);
   const [sarReport, setSarReport] = React.useState<{ coverage: { open_gaps: number; complete: boolean }; gaps: Array<{ gap_id: string; row_index?: number; page?: number; reason: string }>; next_actions: Array<{ operation: string; reason: string }> } | null>(null);
   const [assembleMarkush, setAssembleMarkush] = React.useState(false);
+  const [showAssemblyEvidence, setShowAssemblyEvidence] = React.useState(false);
   const [assemblyAvailability, setAssemblyAvailability] = React.useState<AssemblyAvailability>('checking');
   const [assemblyCheckAttempt, setAssemblyCheckAttempt] = React.useState(0);
   const assemblyAvailable = assemblyAvailability === 'available';
@@ -1278,17 +1279,22 @@ const App: React.FC = () => {
   }, [assayRecords, assayColumnNames]);
 
   const processedStructureRows = React.useMemo(() => {
+    const moleculeRows = showAssemblyEvidence ? structureRows : structureRows.filter(({ record }) =>
+      !['markush', 'fragment', 'text_substituent'].includes(String(record.STRUCTURE_TYPE || '').trim().toLowerCase()),
+    );
     const graphsById = new Map<string, Set<string>>();
-    structureRows.forEach(({ id, record }) => {
+    moleculeRows.forEach(({ id, record }) => {
+      const canonicalId = String(record.CANONICAL_COMPOUND_ID || id).trim();
       const graph=String(record.SMILES || '').trim();
-      if (!id || !graph || graph.includes('*')) return;
-      const graphs=graphsById.get(id) ?? new Set<string>();graphs.add(graph);graphsById.set(id,graphs);
+      if (!canonicalId || !graph || graph.includes('*')) return;
+      const graphs=graphsById.get(canonicalId) ?? new Set<string>();graphs.add(graph);graphsById.set(canonicalId,graphs);
     });
     const ambiguousIds=new Set([...graphsById].filter(([,graphs]) => graphs.size>1).map(([id]) => id));
     const legacyLinkedIds=new Set<string>();
-    const rows = structureRows.map((row) => {
+    const rows = moleculeRows.map((row) => {
       const status=String(row.record.MEASUREMENT_LINK_STATUS || '');
-      const mayLink=!ambiguousIds.has(row.id) && !['identifier_unverified','ambiguous_identity'].includes(status) && !['needs_review','failed'].includes(String(row.record.LOCAL_EVIDENCE_STATUS || '')) && !['markush','fragment','text_substituent'].includes(String(row.record.STRUCTURE_TYPE || ''));
+      const canonicalId = String(row.record.CANONICAL_COMPOUND_ID || row.id).trim();
+      const mayLink=!ambiguousIds.has(canonicalId) && !['identifier_unverified','ambiguous_identity'].includes(status) && !['needs_review','failed'].includes(String(row.record.LOCAL_EVIDENCE_STATUS || '')) && !['markush','fragment','text_substituent'].includes(String(row.record.STRUCTURE_TYPE || ''));
       if(mayLink) legacyLinkedIds.add(row.id);
       return {...row,assayData:{...(mayLink ? assayDataMap.get(row.id) ?? {} : {}),...measurementValues(row.record)} as Record<string,unknown>};
     });
@@ -1301,7 +1307,7 @@ const App: React.FC = () => {
           COMPOUND_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status,
           PAGE_NUM: pages[0], source_pages: pages.join(', '),
         } as StructureRecord,
-        index: rows.length,
+        index: editedStructures.length + rows.length,
         structureImage: null,
         pagePreviewImage: null,
         pagePreviewSource: '',
@@ -1365,7 +1371,7 @@ const App: React.FC = () => {
         showPageCell: true,
       };
     });
-  }, [structureRows, assayDataMap, unverifiedAssayDataMap]);
+  }, [structureRows, showAssemblyEvidence, editedStructures.length, assayDataMap, unverifiedAssayDataMap]);
 
   const gridColumnKeys = ['page', 'preview', 'id', 'source', 'structure', 'smiles', ...structureColumnsToRender.map((column) => `meta:${column}`), ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
   const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
@@ -5402,6 +5408,7 @@ const App: React.FC = () => {
                     <label><span>Density</span><select aria-label="Result density" value={reviewDensity} onChange={(event) => setReviewDensity(event.target.value)}><option value="compact">Compact</option><option value="roomy">Comfortable</option></select></label>
                     <label className="review-page-thumbs-option"><input type="checkbox" checked={showPageThumbnails} onChange={(event) => setShowPageThumbnails(event.target.checked)} /> Page thumbnails</label>
                     <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>
+                    <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>                    <div className="review-toolbar__views" role="group" aria-label="Result view">
                     <button type="button"
                             className={reviewView === 'table' ? 'is-active' : ''}

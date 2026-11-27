@@ -12,6 +12,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
 for _ek, _ev in [
     ("OMP_NUM_THREADS", "4"), ("MKL_NUM_THREADS", "4"),
     ("OPENBLAS_NUM_THREADS", "4"), ("NUMEXPR_NUM_THREADS", "4"),
@@ -130,6 +133,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
             )
             main.task_manager.update(task_id, metadata=metadata)
         started = time.monotonic()
+        status_read_failures = 0
         while True:
             return_code = process.poll()
             if return_code is not None:
@@ -144,7 +148,16 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
                 renew_execution_lock(task_id, lock_token)
             except Exception as exc:
                 print(f"Could not renew the execution lease of {task_id}: {exc}")
-            task = main.task_manager.get(task_id)
+            try:
+                task = main.task_manager.get(task_id)
+            except (RedisConnectionError, RedisTimeoutError) as exc:
+                status_read_failures += 1
+                if status_read_failures >= 3:
+                    raise
+                print(f"Could not read task status for {task_id}: {exc}")
+                time.sleep(TASK_CHILD_POLL_SECONDS)
+                continue
+            status_read_failures = 0
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
                 raise ChildProcessStopped("Task disappeared while child process was running")

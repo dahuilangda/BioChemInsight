@@ -1231,6 +1231,9 @@ def process_segment(
             fragment_molblock = ''
             fragment_molnextr_meta = {}
             if structure_type in {'markush', 'fragment'}:
+                recognition_type = structure_type
+                if structure_type == 'fragment' and classification.get('terminal_wavy_attachment'):
+                    recognition_type = 'markush'
                 box_allowed, box_review = review_segment_box_before_molnextr(
                     output_name,
                     segment_name,
@@ -1272,7 +1275,7 @@ def process_segment(
                             [segment_name],
                             batch_size=1,
                             return_confidence=True,
-                            expected_structure_types=[structure_type],
+                            expected_structure_types=[recognition_type],
                         )[0]
                         fragment_molnextr_meta = _molnextr_metadata_fields(prediction)
                     except Exception as e:
@@ -1289,7 +1292,7 @@ def process_segment(
                                     [padded_path],
                                     batch_size=1,
                                     return_confidence=True,
-                                    expected_structure_types=[structure_type],
+                                    expected_structure_types=[recognition_type],
                                 )[0]
                                 if str(retry_prediction.smiles or '').strip():
                                     prediction = retry_prediction
@@ -1355,7 +1358,7 @@ def process_segment(
                             try:
                                 tta_smiles = _tta_second_pass_smiles(
                                     recognizer, page_image, segment_bbox,
-                                    structure_type)
+                                    recognition_type)
                                 if tta_smiles:
                                     fragment_smiles = tta_smiles
                                     fragment_molblock = ''

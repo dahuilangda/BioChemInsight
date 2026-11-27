@@ -2341,13 +2341,8 @@ async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Reques
         task,
         "auto_detect_plan",
         _request_partition_id(request),
-        args=[
-            pdf_id,
-            payload.assay_names,
-            payload.detect_structure_pages,
-            payload.detect_assay_pages,
-            payload.detect_assay_names,
-        ],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
     queued = _get_task_or_404(task.id)
     return TaskStatusResponse(**queued.to_dict())
@@ -2381,12 +2376,8 @@ async def queue_structure_task(payload: StructureTaskRequest, request: Request) 
         task,
         "structure_extraction",
         _request_partition_id(request),
-        args=[
-            pdf_id,
-            pages,
-            payload.structure_filter_strictness,
-            payload.auto_detect_pages,
-        ],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
     queued = _get_task_or_404(task.id)
     return TaskStatusResponse(**queued.to_dict())
@@ -2425,15 +2416,8 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
         task,
         "bioactivity_extraction",
         _request_partition_id(request),
-        args=[
-            pdf_id,
-            pages,
-            payload.assay_names,
-            payload.lang,
-            payload.structure_task_id,
-            payload.auto_detect_pages,
-            payload.auto_detect_assay_names,
-        ],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
     queued = _get_task_or_404(task.id)
     return TaskStatusResponse(**queued.to_dict())
@@ -2591,14 +2575,16 @@ async def launch_full_pipeline_task(
                 _run_interruptible_step(task_id, "Extracting structures", structure_runner),
             )
             _raise_if_task_canceled(task_id)
+            params = dict(_get_task_or_404(task_id).params or {})
+            params.update(
+                detected_structure_pages=detected_structure_pages,
+                detected_assay_pages=detected_assay_pages,
+                raw_detected_assay_names=raw_detected_assay_names,
+                detected_assay_names=detected_assay_names,
+            )
             task_manager.update(
                 task_id,
-                params={
-                    "detected_structure_pages": detected_structure_pages,
-                    "detected_assay_pages": detected_assay_pages,
-                    "raw_detected_assay_names": raw_detected_assay_names,
-                    "detected_assay_names": detected_assay_names,
-                },
+                params=params,
             )
 
             structure_records = []
@@ -2707,6 +2693,7 @@ async def launch_full_pipeline_task(
                 message=message,
                 result_path=str(output_dir / "structures.csv"),
                 params={
+                    **(_get_task_or_404(task_id).params or {}),
                     "detected_structure_pages": detected_structure_pages,
                     "detected_assay_pages": detected_assay_pages,
                     "raw_detected_assay_names": raw_detected_assay_names,
@@ -2774,30 +2761,40 @@ def platform_capabilities():
     return {"markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True}}
 
 
-RESUME_ARGS_BUILDERS = {
-    "full_pipeline": lambda params, pdf_id: [
-        pdf_id, params.get("structure_filter_strictness", "strict"),
-        params.get("lang", DEFAULT_OCR_LANG), params.get("assay_names") or []],
-    "auto_detect_plan": lambda params, pdf_id: [
-        pdf_id, params.get("assay_names") or [],
-        params.get("detect_structure_pages", True),
-        params.get("detect_assay_pages", True),
-        params.get("detect_assay_names", True)],
-    "structure_extraction": lambda params, pdf_id: [
-        pdf_id, params.get("pages") or [],
-        params.get("structure_filter_strictness", "strict"),
-        params.get("assemble_markush", True), params.get("auto_detect_pages", True)],
-    "bioactivity_extraction": lambda params, pdf_id: [
-        pdf_id, params.get("pages") or [], params.get("assay_names") or [],
-        params.get("auto_detect_pages", True),
-        params.get("auto_detect_assay_names", True), params.get("lang", DEFAULT_OCR_LANG),
-        params.get("structure_task_id")],
+TASK_KWARGS_BUILDERS = {
+    "full_pipeline": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        structure_filter_strictness=params.get("structure_filter_strictness", "strict"),
+        lang=params.get("lang", DEFAULT_OCR_LANG),
+        assay_names=params.get("assay_names") or [],
+    ),
+    "auto_detect_plan": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        assay_names=params.get("assay_names") or [],
+        detect_structure_pages=params.get("detect_structure_pages", True),
+        detect_assay_pages=params.get("detect_assay_pages", True),
+        detect_assay_names=params.get("detect_assay_names", True),
+    ),
+    "structure_extraction": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        pages=params.get("pages") or [],
+        structure_filter_strictness=params.get("structure_filter_strictness", "strict"),
+        auto_detect_pages=params.get("auto_detect_pages", True),
+    ),
+    "bioactivity_extraction": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        pages=params.get("pages") or [],
+        assay_names=params.get("assay_names") or [],
+        lang=params.get("lang", DEFAULT_OCR_LANG),
+        structure_task_id=params.get("structure_task_id"),
+        auto_detect_pages=params.get("auto_detect_pages", True),
+        auto_detect_assay_names_flag=params.get("auto_detect_assay_names", True),
+    ),
 }
-
 
 def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
                    params: dict) -> None:
-    builder = RESUME_ARGS_BUILDERS.get(task_type)
+    builder = TASK_KWARGS_BUILDERS.get(task_type)
     if builder is None:
         task_manager.update(task_id, status="failed",
                             message=f"no resume path for task type {task_type}")
@@ -2806,17 +2803,23 @@ def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
     if task is None:
         return
     _enqueue_work_item(task, task_type, "default",
-                       args=builder(params, pdf_id))
+                       args=[], kwargs=builder(params, pdf_id))
 
 
 def _mark_awaiting_perception(task_id: str, exc) -> None:
     pending = _task_pending_requests(task_id)
+    task = task_manager.get(task_id)
+    if task is None:
+        return
     task_manager.update(
         task_id,
         status="awaiting_perception",
         message=f"{len(pending)} perception request(s) pending",
-        params={"perception_pending": len(pending),
-                "perception_request_dir": str(getattr(exc, "request_dir", ""))},
+        params={
+            **(task.params or {}),
+            "perception_pending": len(pending),
+            "perception_request_dir": str(getattr(exc, "request_dir", "")),
+        },
     )
 
 
@@ -2921,7 +2924,8 @@ async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Reques
         task,
         "full_pipeline",
         _request_partition_id(request),
-        args=[pdf_id, payload.structure_filter_strictness, payload.lang, payload.assay_names],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
     queued = _get_task_or_404(task.id)
     return TaskStatusResponse(**queued.to_dict())
@@ -3815,11 +3819,18 @@ def _full_pipeline_zip_key(task: Task, directory: Path) -> bytes:
         except OSError:
             return b''
         artifacts.append((str(path.relative_to(directory)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    payload = json.dumps((5, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
+    payload = json.dumps((6, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest().encode('ascii')
 
 
-def _build_results_zip(task: Task, task_output_dir: Path, merged_csv_path: Optional[Path] = None, *, cache_key: bytes = b'') -> Path:
+def _build_results_zip(
+    task: Task,
+    task_output_dir: Path,
+    merged_csv_path: Optional[Path] = None,
+    *,
+    cache_key: bytes = b"",
+    molecule_csv_path: Optional[Path] = None,
+) -> Path:
     zip_path = task_output_dir / f"{task.id}_results.zip"
     task_output_dir.mkdir(parents=True, exist_ok=True)
     if not (task_output_dir / "assay_metadata.txt").exists():
@@ -3839,9 +3850,10 @@ def _build_results_zip(task: Task, task_output_dir: Path, merged_csv_path: Optio
                 archive.write(path, arcname)
                 written_arcnames.add(arcname)
 
+            source_structures = task_output_dir / "structures.csv"
             candidates = [
                 (merged_csv_path, "merged_results.csv"),
-                (task_output_dir / "structures.csv", "structures.csv"),
+                (molecule_csv_path or source_structures, "structures.csv"),
                 (task_output_dir / "filtered_structures.csv", "filtered_structures.csv"),
                 (task_output_dir / "markush_relationships.json", "markush_relationships.json"),
                 (task_output_dir / "sequences.csv", "sequences.csv"),
@@ -3853,6 +3865,8 @@ def _build_results_zip(task: Task, task_output_dir: Path, merged_csv_path: Optio
                 (task_output_dir / "assays.csv", "bioactivity.csv"),
                 (task_output_dir / "assay_metadata.txt", "assay_metadata.txt"),
             ]
+            if molecule_csv_path is not None:
+                candidates.append((source_structures, "audit/structure_candidates.csv"))
             if task.result_path:
                 result_path = Path(task.result_path)
                 candidates.append((result_path, result_path.name))
@@ -3897,12 +3911,20 @@ async def download_task_artifact(task_id: str) -> FileResponse:
             pass
         with tempfile.TemporaryDirectory() as staging:
             merged_csv_path = None
+            molecule_csv_path = None
             merge_failed = False
             if structures_path.is_file():
                 try:
                     from pipeline import merge_data
 
-                    structures_df = pd.read_csv(structures_path, dtype={"COMPOUND_ID": str})
+                    structures_df = pd.read_csv(structures_path, dtype=str, keep_default_na=False)
+                    if "STRUCTURE_TYPE" in structures_df:
+                        kinds = structures_df["STRUCTURE_TYPE"].fillna("").str.strip().str.lower()
+                        evidence = kinds.isin({"markush", "fragment", "text_substituent"})
+                        if evidence.any():
+                            structures_df = structures_df.loc[~evidence].copy()
+                            molecule_csv_path = Path(staging) / "structures.csv"
+                            structures_df.to_csv(molecule_csv_path, encoding="utf-8-sig", index=False)
                     assay_data_dicts = _assay_dicts_from_json_files(
                         task_output_dir, (task.params or {}).get("detected_assay_names") or ()
                     )
@@ -3913,6 +3935,7 @@ async def download_task_artifact(task_id: str) -> FileResponse:
                     print(f"Warning: full-pipeline merge for download failed: {exc}")
             zip_path = _build_results_zip(
                 task, task_output_dir, merged_csv_path, cache_key=b'' if merge_failed else cache_key,
+                molecule_csv_path=molecule_csv_path,
             )
         return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
 
