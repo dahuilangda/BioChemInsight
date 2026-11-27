@@ -14,7 +14,6 @@ services:
       - "6066:6066"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./deploy/caddy_auth.conf:/etc/caddy/caddy_auth.conf:ro
       - ./deploy/certs:/certs:ro
       - caddy-data:/data
       - caddy-config:/config
