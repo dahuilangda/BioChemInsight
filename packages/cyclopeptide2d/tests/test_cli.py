@@ -8,10 +8,12 @@ SMILES = "N1CC(=O)NCC(=O)NCC(=O)NCC(=O)NCC(=O)NCC(=O)NCC(=O)NCC1=O"
 
 
 def test_cli_writes_accepted_structure(tmp_path):
-    assert main(["--smiles", SMILES, "--maxiter", "150", "--out", str(tmp_path)]) == 0
+    args = ["--smiles", SMILES, "--maxiter", "150", "--out", str(tmp_path)]
+    assert main([*args, "--width", "350", "--height", "520"]) == 0
     assert json.loads((tmp_path / "report.json").read_text())["qa_pass"]
     assert (tmp_path / "structure.mol").is_file()
-    assert "<svg" in (tmp_path / "structure.svg").read_text()
+    svg = (tmp_path / "structure.svg").read_text()
+    assert "width='350px'" in svg and "height='520px'" in svg
 
 
 def test_cli_invalid_input_writes_report_only(tmp_path):

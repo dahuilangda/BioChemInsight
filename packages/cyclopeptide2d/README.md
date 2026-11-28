@@ -71,7 +71,7 @@ Draw directly from HELM, BILN, FASTA, or a one-letter sequence:
 
 ```bash
 cyclopeptide2d --sequence 'PEPTIDE1{G.G.G.G.G.G.G.G}$PEPTIDE1,PEPTIDE1,8:R2-1:R1$$$V2.0' --out ./cycle
-cyclopeptide2d --sequence AGLP --format sequence --out ./linear
+cyclopeptide2d --sequence AGLP --format sequence --out ./linear --width 350 --height 520
 ```
 
 Read a batch of SMILES, one per line, and write results to numbered subdirectories in input order.
