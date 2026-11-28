@@ -78,24 +78,25 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
     baseline = json.loads(args.baseline.read_bytes())
-    if baseline["sources"]["panel"] != file_hash(args.panel):
-        raise ValueError("Baseline uses a different evaluation panel")
-    report = summarize(
-        read_jsonl(args.panel), baseline["rows"], read_jsonl(args.predictions), args.image_root
-    )
-    report["sources"] = {
+    sources = {
         "panel": file_hash(args.panel),
         "baseline": file_hash(args.baseline),
         "predictions": file_hash(args.predictions),
     }
+    if baseline["sources"]["panel"] != sources["panel"]:
+        raise ValueError("Baseline uses a different evaluation panel")
     provenance = args.predictions.with_suffix(".sources.json")
     if provenance.exists():
-        sources = json.loads(provenance.read_bytes())
+        recorded = json.loads(provenance.read_bytes())
         for key in ("panel", "predictions"):
-            if sources[key] != report["sources"][key]:
+            if recorded[key] != sources[key]:
                 raise ValueError(f"Prediction provenance mismatch for {key}")
-        report["sources"]["adapter"] = sources["adapter"]
-        report["sources"]["base_weights"] = sources["base_weights"]
+        sources["adapter"] = recorded["adapter"]
+        sources["base_weights"] = recorded["base_weights"]
+    report = summarize(
+        read_jsonl(args.panel), baseline["rows"], read_jsonl(args.predictions), args.image_root
+    )
+    report["sources"] = sources
     with args.out.open("x") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
