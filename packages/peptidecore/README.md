@@ -2,7 +2,7 @@
 
 Peptide monomer definitions, explicit connections, molecular assembly, and structure decomposition. Requires Python 3.10+ and RDKit.
 
-The bundled HELMCoreLibrary snapshot contains 270 backbone entries and 52 terminal entries. The backbone entries include the 22 proteinogenic residues, D residues, and other modified residues. Custom libraries can add peptide monomers and chemical linkers.
+The bundled HELMCoreLibrary snapshot contains 270 backbone entries and 52 terminal entries. The backbone entries comprise 22 proteinogenic residues and 248 other entries, including D residues and modified backbones. Custom libraries can add peptide monomers and chemical linkers.
 
 ## Installation
 
@@ -41,7 +41,7 @@ Forward conversion accepts `sequence`, `fasta`, `helm`, and `biln`. Reverse conv
 
 The `monomers` command searches symbols and names and returns the matching definitions with the library digest. Use `--library snapshot.json` on any command to select a validated library snapshot.
 
-Use `--library builtin:extended` or `extended_library()` to include the pentanoyl terminal cap and the three-attachment cyclohexyl amino acid alongside the 322 core entries.
+Use `--library builtin:extended` or `extended_library()` to include the pentanoyl terminal cap and the three-attachment cyclohexyl amino acid alongside the 322 core entries. The extended catalogue contains 271 backbone and 53 terminal entries.
 
 ### BILN
 
