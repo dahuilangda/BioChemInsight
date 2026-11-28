@@ -105,13 +105,15 @@ def _recognize_file(image_path: str) -> dict:
             primary = response.json()
         except requests.RequestException:
             return {"smiles": "", "ok": False, "error": "recognition_unavailable"}
-        if primary["ok"]:
+        if primary["ok"] and _valid_smiles(primary["smiles"]):
             return primary
 
     from utils.molsight_service import molsight_service
 
     result = molsight_service().predict(image_path)
     smiles = (result.get("smiles") or "") if result.get("ok") else ""
+    if not _valid_smiles(smiles):
+        smiles = ""
     return {"smiles": smiles, "ok": bool(smiles),
             "error": None if smiles else "recognition_failed"}
 
@@ -1272,6 +1274,8 @@ def harness_parse_page(
 
 
 def _valid_smiles(smiles: str) -> bool:
+    if not smiles or not smiles.strip():
+        return False
     from rdkit import Chem, RDLogger
     RDLogger.DisableLog("rdApp.*")
     return Chem.MolFromSmiles(smiles) is not None

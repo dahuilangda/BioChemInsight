@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import requests
 
 from services import structure_api
@@ -22,10 +23,13 @@ def test_api_uses_configured_recognition_service(tmp_path, monkeypatch):
     assert structure_api._recognize_file(str(crop)) == expected
 
 
-def test_api_preserves_recovery_when_primary_cannot_decode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("primary", [
+    {"smiles": "", "ok": False, "error": "recognition_failed"},
+    {"smiles": "C1", "ok": True, "error": None},
+])
+def test_api_preserves_recovery_when_primary_has_no_valid_graph(tmp_path, monkeypatch, primary):
     crop = tmp_path / "crop.png"
     crop.touch()
-    primary = {"smiles": "", "ok": False, "error": "recognition_failed"}
     response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: primary)
 
     monkeypatch.setattr(structure_api, "STRUCTURE_RECOGNITION_URL", "http://recognition/recognize")
@@ -38,8 +42,6 @@ def test_api_preserves_recovery_when_primary_cannot_decode(tmp_path, monkeypatch
 
 
 def test_missing_configured_checkpoint_fails_explicitly(tmp_path, monkeypatch):
-    import pytest
-
     missing = tmp_path / "missing.pth"
     monkeypatch.setattr(structure_recognition, "MOLNEXTR_MODEL_PATH", str(missing))
 
