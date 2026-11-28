@@ -454,3 +454,5 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 复核了固定分片的 SHA-256、样本 ID 顺序与原始 Parquet 切片。第六分片完成后，官方 M2S 同图对照覆盖前 72 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配为 45/72、37/72、19/72，完整标注为 36/72、0/72、0/72。以公开 DS4SD 评分与 RDKit 2024.03.5 复评，这 72 张中 MarkushGlyph 为 40/72；两套本地模型各在全 103 张上为 0/103。两种评分的等价条件不同。逐图产物为 `three_models_72_verified.json`、`glyph_72_ds4sd_scores.json`、`wildcard5_ds4sd_scores.json`。MarkushGlyph 尚余 31 张。
 
 第七分片完成后，官方 M2S 同图对照覆盖前 84 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图为 56/84、46/84、21/84，完整标注为 44/84、0/84、0/84。DS4SD 复评同 84 张的 MarkushGlyph 完整匹配为 50/84。前 72 张中两套评分判定一致 66 张，分歧包括 ID 46、66 的双键立体标记缺失，公开评分配置忽略立体化学。本轮逐图产物为 `three_models_84_verified.json` 与 `glyph_84_ds4sd_scores.json`，尚余 19 张。
+
+官方 M2S 103 张现已全部跑完，三个模型的样本 ID、参考结构与图像哈希逐图核对，缺失为 0。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图命中分别为 73/103、61/103、30/103；严格完整标注为 59/103、0/103、0/103。MarkushGlyph 的严格完整命中按参考标注分层为仅重复组 8/18、仅可变位置 9/21、两类并存 2/8、其余 40/56。公开 DS4SD 复评给出 66/103、0/103、0/103。MarkushGlyph 的两套规则对 94/103 张判断一致。全量产物为 `three_models_103_verified.json`、`glyph_103_ds4sd_scores.json`、`wildcard5_ds4sd_scores.json`、`native_ds4sd_scores.json`。
