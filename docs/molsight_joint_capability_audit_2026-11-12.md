@@ -978,3 +978,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在同一 56 张侧链富集合成图上核对图像哈希和结构参考，初始 MolSight 字符解码命中 22/56，富集训练后的联合端口组装命中 8/56。共同命中 3 张，字符独有 19 张，组装独有 5 张。根据参考答案选取任一路径命中的上限是 27/56，尚未验证可部署的候选选择。见 `output/molsight-residue-grounding.7ilCl9/enriched-decoder-overlap.json`。
 
 只在字符输出无法通过 RDKit 解析时使用组装候选。侧链富集面板上 15/56 张触发，恢复两张组装独有命中，完整结构从 22/56 增至 24/56，无丢失。其余三张组装独有命中的字符输出均可解析。两条路径的测试面板有样本重叠，该规则在真实专利图的收益尚未验证。见 `output/molsight-residue-grounding.7ilCl9/enriched-selector-validity.json` 和 `original-selector-validity.json`。
+
+在同一 13 张真实专利头尾环肽图上重放 RDKit 解析失败回退。初始 MolSight 字符解码全部正常终止，6 张触发回退。字符、组装和回退后的完整结构均为 0/13。见 `output/molsight-residue-grounding.7ilCl9/patent-selector-validity.json`。
