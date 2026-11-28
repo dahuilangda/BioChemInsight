@@ -1024,3 +1024,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 单候选解码的图像特征复用和省略非必要 token 对数概率合并做热身后 CUDA 配对。2 张 512 像素图、96 token 上限，各运行 3 次。新旧预测逐值一致，计时中位数为 2.524 s 与 2.555 s，范围重叠；增量峰值显存均为 436,323,328 字节。见 `output/molsight-reviewed-joint.hK4LJR/lean-decode-cuda-warm.json`。
 
 实测同一验证权重在 512、768、1024 输入上的图像特征网格为 64×64、96×96、128×128。按 12 层、512 通道和 FP32 的交叉注意力 K/V 张量大小推算，四图批次仅交叉注意力缓存就分别约为 0.75、1.69、3.00 GiB。该估算不含模型、自注意力缓存或临时缓冲区。见 `output/molsight-reviewed-joint.hK4LJR/validation-cross-cache-shape.json`。
+
+在同一验证权重上以 24-token 上限比较 FP32 与 BF16。512 输入的两张图均出现 token 或终止状态差异，768 输入的两张图均一致。BF16 的增量峰值显存在 512 输入从约 201 MiB 降到 109 MiB，在 768 输入从 451 MiB 降到 244 MiB。共享 GPU 上的 1024 输入比较因显存不足结束。BF16 未用于这次完整精度验证。见 `output/molsight-reviewed-joint.hK4LJR/validation-bf16-diagnostic.log`。
