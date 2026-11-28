@@ -29,9 +29,12 @@ def parse(smiles: str | None) -> Chem.Mol | None:
     return molecule
 
 
-def verified_cycles(audit: Path, references: list[dict]) -> set[int]:
-    from peptidecore import from_helm
+def verified_cycles(
+    audit: Path, references: list[dict], library_path: Path | None = None
+) -> set[int]:
+    from peptidecore import from_helm, load_library
 
+    library = load_library(library_path)
     entries = json.loads(audit.read_text(encoding="utf-8"))
     if len(entries) != len(references):
         raise ValueError("Cyclic audit coverage differs from the reference panel")
@@ -40,7 +43,7 @@ def verified_cycles(audit: Path, references: list[dict]) -> set[int]:
         if entry["id"] != index:
             raise ValueError(f"Cyclic audit identity differs at row {index}")
         for candidate in entry["verified"]:
-            record = from_helm(candidate["helm"])
+            record = from_helm(candidate["helm"], library=library)
             expected = parse(reference["SMILES"])
             molecule = record.molecule
             peptide_nodes = sum(
@@ -49,6 +52,7 @@ def verified_cycles(audit: Path, references: list[dict]) -> set[int]:
             ring_connections = sum(
                 molecule.GetBondBetweenAtoms(connection.source_atom, connection.target_atom).IsInRing()
                 for connection in record.connections
+                if connection.connection in record.graph.connections
             )
             if (
                 expected is None
@@ -90,6 +94,7 @@ def score(
     cyclic_audit: Path | None = None,
     *,
     baseline_predictions: Path | None = None,
+    cyclic_library: Path | None = None,
 ) -> dict:
     with panel.open(newline="", encoding="utf-8") as stream:
         references = list(csv.DictReader(stream))
@@ -101,7 +106,7 @@ def score(
     groups = ["all", "alpha_backbone", "other"]
     cycle_indices = set()
     if cyclic_audit is not None:
-        cycle_indices = verified_cycles(cyclic_audit, references)
+        cycle_indices = verified_cycles(cyclic_audit, references, cyclic_library)
         groups.append("verified_cyclic")
     scores = {
         group: dict.fromkeys(("records", "parsed", "graph_exact", "stereo_exact"), 0)
@@ -149,6 +154,8 @@ def score(
     if baseline_predictions is not None:
         report["baseline_predictions_sha256"] = digest(baseline_predictions)
         report["paired"] = paired
+    if cyclic_library is not None:
+        report["cyclic_library_sha256"] = digest(cyclic_library)
     return report
 
 
@@ -159,10 +166,14 @@ def main() -> None:
     parser.add_argument("--panel", type=Path, required=True)
     parser.add_argument("--predictions", type=Path, required=True)
     parser.add_argument("--cyclic-audit", type=Path)
+    parser.add_argument("--cyclic-library", type=Path)
     parser.add_argument("--baseline-predictions", type=Path)
     args = parser.parse_args()
+    if args.cyclic_library is not None and args.cyclic_audit is None:
+        parser.error("--cyclic-library requires --cyclic-audit")
     print(json.dumps(score(
-        args.panel, args.predictions, args.cyclic_audit, baseline_predictions=args.baseline_predictions
+        args.panel, args.predictions, args.cyclic_audit, baseline_predictions=args.baseline_predictions,
+        cyclic_library=args.cyclic_library,
     ), indent=2))
 
 
