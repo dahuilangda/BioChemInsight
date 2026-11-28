@@ -1062,3 +1062,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在相同解码设置下比较有无 980 个普通单键目标的两组。32 张开发图里完整命中均为 13 张，逐图无新增或丢失。普通小分子为 5/6，两类多肽共 5/14，Markush 为 0/6，带连接位点的分子为 3/6。只有一张 Markush 的预测文本变化，解析及终止状态逐图一致。该结果适用于普通单键监督集中在 3 张训练图的这轮试验。见 `output/molsight-reviewed-plain.kPyyKb/pilot-paired.json`。
 
 扩大覆盖的两组完成 32 步，采样哈希及逐步监督计数与计划一致。两组各使用 2,052 个有向楔键目标，普通单键组另外使用 10,032 个有向目标。留出参考键评测和 32 张开发图自由解码复用前一轮的评测口径。见 `output/molsight-drawing-coverage.xPQkKA/verified-exposure.json`。
+
+扩大覆盖后在同一 124 张留出图上评估参考键。87 张 replay 图与留出图的记录 ID、结构分量、图像 SHA-256 和参考 SMILES 均无重叠。三个单键类别内，仅楔键组正确区分实虚楔 417/821、普通单键 0/2,056；增加普通单键监督后，2,877 条参考键全部预测为普通单键，普通单键 2,056/2,056、实虚楔 0/821。楔键分数 AUROC 从 0.321 降到 0.282，两组完整七类判定均为 0/2,877。该评测提供参考序列和键端点。见 `output/molsight-drawing-coverage.xPQkKA/direction-comparison.log` 与 `direction-split-overlap.json`。
