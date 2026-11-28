@@ -1022,3 +1022,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 完整面板两组的启动记录有 6 个运行时源码哈希不同。逐文件匹配提交后，差异涉及贪心解码、边评分优化、方向推理接口和紧凑 HELM 路径。两组 472 条初始化输出逐条一致，但最终结果仍应披露运行时差异，不能只凭这次训练宣称单变量因果。见 `output/molsight-reviewed-joint.hK4LJR/paired-runtime-source-differences.json`。
 
 单候选解码的图像特征复用和省略非必要 token 对数概率合并做热身后 CUDA 配对。2 张 512 像素图、96 token 上限，各运行 3 次。新旧预测逐值一致，计时中位数为 2.524 s 与 2.555 s，范围重叠；增量峰值显存均为 436,323,328 字节。见 `output/molsight-reviewed-joint.hK4LJR/lean-decode-cuda-warm.json`。
+
+实测同一验证权重在 512、768、1024 输入上的图像特征网格为 64×64、96×96、128×128。按 12 层、512 通道和 FP32 的交叉注意力 K/V 张量大小推算，四图批次仅交叉注意力缓存就分别约为 0.75、1.69、3.00 GiB。该估算不含模型、自注意力缓存或临时缓冲区。见 `output/molsight-reviewed-joint.hK4LJR/validation-cross-cache-shape.json`。
