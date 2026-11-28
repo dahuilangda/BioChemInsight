@@ -430,3 +430,5 @@ MarkushGlyph 官方推理覆盖到第二个固定分片（ID 12–23，生成耗
 在 MarkushGlyph 已完成的同一 24 张图上，加入第五轮 MolNexTR 复评。按相同图像哈希和标准评分，基础图匹配分别为 MarkushGlyph 13/24、MolNexTR 11/24、联合 MolSight 5/24；完整标注分别为 11/24、0/24、0/24。逐图比较见 `output/m2s_markush_comparison_20261128/paired_three_models_24.json`。第三个 12 图分片的生成进程收到 SIGTERM，未产出结果，后续拆成 4 图一组运行。
 
 第三分片的三个 4 图子批次已全部生成。前三个固定分片共 36 张（ID 0–35），在逐图验证输入哈希后，MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配分别为 21/36、16/36、9/36，完整标注分别为 18/36、0/36、0/36。MarkushGlyph 还有 67 张未评估。逐图产物为 `output/m2s_markush_comparison_20261128/paired_three_models_36.json`。
+
+完成第四个固定分片后，同图对照覆盖 M2S 的前 48 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配分别为 27/48、23/48、11/48，完整标注分别为 23/48、0/48、0/48。MarkushGlyph 的 23 个完整命中包括仅含可变位置 5/13、仅含重复组 3/8、两类并存 0/1、其余 15/26。剩余 55 张尚未运行 MarkushGlyph。逐图和分层报告为 `output/m2s_markush_comparison_20261128/paired_three_models_48.json`。
