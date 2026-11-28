@@ -30,3 +30,23 @@ def test_cli_draws_cyclic_helm_from_stdin(tmp_path, monkeypatch):
     assert report["qa_pass"]
     assert report["chemical_record"]["source"]["text"] == helm
     assert "<svg" in (tmp_path / "structure.svg").read_text()
+
+
+def test_cli_routes_file_to_batch_with_ordered_reports(tmp_path, monkeypatch):
+    from cyclopeptide2d import cli
+    from cyclopeptide2d.api import LayoutResult
+
+    source = tmp_path / "peptides.smi"
+    source.write_text("CCC\n\nCCO\n", encoding="utf-8")
+
+    def draw(entries, **options):
+        assert entries == ["CCC", "CCO"]
+        assert options["device"] == "cuda:all"
+        return [LayoutResult(None, {"qa_pass": False, "input": text}) for text in entries]
+
+    monkeypatch.setattr(cli, "depict_many", draw)
+    target = tmp_path / "results"
+    assert main(["--smiles-file", str(source), "--device", "cuda:all", "--out", str(target)]) == 2
+    for index, text in enumerate(("CCC", "CCO"), start=1):
+        report = json.loads((target / str(index) / "report.json").read_text())
+        assert report["input"] == text
