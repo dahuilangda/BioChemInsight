@@ -408,3 +408,9 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 对诊断中的前 8 张图（ID 0、6、15、23、34、36、49、56）叠加预测范围进行目检。ID 34 有明确的方括号，预测框覆盖部分分子但偏离真实右括号。其余图中可见的是键内或基团旁的括号与下标，例如 ID 6 的 `(CH₂)ₑ` 和 ID 56 的 `(CH₂)q`；多张图的预测范围落在说明正文。训练渲染使用包围原子子图的成对方括号，当前定位头与组装方式缺少对这些行内标注的监督。叠加图存于 `output/m2s_markush_comparison_20261128/repeat_prediction_overlay.png`。
 
 另外检查第五轮 MolNexTR 的逐原子输出和分子文件，103 张图中均未观察到可从预测原子符号直接恢复的数字 R 基（`R` 加数字），普通 SMILES 中也没有带数字同位素的通配原子。该检查只覆盖数字 R 基。
+
+### v5 联合训练的 Markush 标签覆盖
+
+逐行扫描 v5 已准入的 Arrow 训练文件。357,866 条 Markush 目标中，201,689 条是 CXSMILES，156,177 条是 ESMILES。64,891 条带 SRU 标记，其中 14,602 条来自真实 USPTO；76,998 条带 CXSMILES 可变位置标记，其中 7,469 条来自真实 USPTO。两类标记可在同一目标中出现。4,914 条目标含起止符的 token 序列超过 512。统计按序列标记计数，训练、验证和测试的逐来源结果位于 `output/m2s_markush_comparison_20261128/v5_markush_target_coverage.json`。现有语料已覆盖真实重复组和可变位置，联合权重在 M2S 上仍没有输出 CXSMILES。
+
+MarkushGlyph 官方推理覆盖到第二个固定分片（ID 12–23，生成耗时约 194 秒）。这 12 张中，完整标注匹配为 MarkushGlyph 3/12、联合 MolSight 0/12，基础图为 4/12 和 1/12。前两个分片合计 24 张，完整匹配为 11/24 和 0/24，基础图为 13/24 和 5/24。其余 79 张尚未运行 MarkushGlyph。两份逐图配对报告为 `paired_shard00.json`、`paired_shard01.json`。
