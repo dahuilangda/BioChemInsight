@@ -502,6 +502,8 @@ def run(args):
     }
     if args.helm_targets is not None:
         plan["helm_targets_sha256"] = targets.sha256
+    if args.helm_specialist:
+        plan["helm_specialist"] = True
     validation_limits = {
         domain: 128 if domain == "complete" else 192 if domain == "peptide" else 64
         for domain in json.loads(args.weights)
@@ -678,7 +680,7 @@ def run(args):
                 batch_size=args.eval_batch_size,
                 precision=args.eval_precision,
             )
-            regression = (
+            regression = not args.helm_specialist and (
                 scores["complete"]["resolved_exact"]
                 < baseline["complete"]["resolved_exact"] - args.retention_tolerance
             )
@@ -750,6 +752,7 @@ def main():
     parser.add_argument("--heads", type=int, required=True)
     parser.add_argument("--peptide-tags", type=Path)
     parser.add_argument("--helm-targets", type=Path)
+    parser.add_argument("--helm-specialist", action="store_true")
     parser.add_argument("--excluded-domains", nargs="*", default=[])
     parser.add_argument("--peptide-group-weights")
     parser.add_argument("--stratum-weights")
@@ -797,6 +800,16 @@ def main():
     parser.add_argument("--allow-nondeterministic", action="store_true")
     parser.add_argument("--compile-layers", action="store_true")
     args = parser.parse_args()
+    if args.helm_specialist and (
+        args.helm_targets is None
+        or args.encoder_lr != 0
+        or set(json.loads(args.weights)) != {"peptide"}
+        or args.peptide_tags is not None
+        or args.retention_checkpoint is not None
+    ):
+        parser.error("HELM specialist requires peptide-only targets and a frozen encoder")
+    if not args.helm_specialist and "complete" not in json.loads(args.weights):
+        parser.error("Joint training requires complete-molecule validation")
     if args.validation_per_domain is not None and args.validation_per_domain < 1:
         parser.error("--validation-per-domain must be positive")
     if args.objective == "grpo":
