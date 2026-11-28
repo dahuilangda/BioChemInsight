@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Constrained peptide graph optimization for 2D depiction"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "scipy>=1.11", "rdkit>=2023.9"]
+dependencies = ["numpy>=1.24", "scipy>=1.11", "rdkit>=2023.9", "threadpoolctl>=3.1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.9"]
