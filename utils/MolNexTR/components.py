@@ -653,7 +653,7 @@ class GraphPredictor(nn.Module):
             )
 
     def forward(self, hidden, indices=None):
-        b, l, dim = hidden.size()
+        b, l, _ = hidden.size()
         if indices is None:
             index = [i for i in range(3, l, 3)]
             hidden = hidden[:, index]
@@ -661,13 +661,29 @@ class GraphPredictor(nn.Module):
             batch_id = torch.arange(b).unsqueeze(1).expand_as(indices).reshape(-1)
             indices = indices.view(-1)
             hidden = hidden[batch_id, indices].view(b, -1, dim)
-        b, l, dim = hidden.size()
-        results = {}
-        hh = torch.cat([hidden.unsqueeze(2).expand(b, l, l, dim), hidden.unsqueeze(1).expand(b, l, l, dim)], dim=3)
-        results['edges'] = self.mlp(hh).permute(0, 3, 1, 2)
+        results = {'edges': self.edge_logits(hidden).permute(0, 3, 1, 2)}
         if self.coords:
             results['coords'] = self.coords_mlp(hidden)
         return results
+
+    def edge_logits(self, hidden):
+        batch, atoms, width = hidden.shape
+        if hidden.dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled():
+            pairs = torch.cat((
+                hidden.unsqueeze(2).expand(batch, atoms, atoms, width),
+                hidden.unsqueeze(1).expand(batch, atoms, atoms, width),
+            ), dim=-1)
+            return self.mlp(pairs)
+
+        projection, activation, classifier = self.mlp
+        first, second = projection.weight.split(width, dim=1)
+        left = F.linear(hidden, first, projection.bias)
+        right = F.linear(hidden, second).unsqueeze(1)
+        if torch.is_grad_enabled():
+            return classifier(activation(left.unsqueeze(2) + right))
+        blocks = [classifier(activation(block.unsqueeze(2) + right))
+                  for block in left.split(64, dim=1)]
+        return torch.cat(blocks, dim=1)
 
 
 def get_edge_prediction(edge_prob):
