@@ -5,6 +5,7 @@ import time
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from queue import Empty, SimpleQueue
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -79,18 +80,25 @@ def depict_many(
         ]
 
     count = min(len(devices), len(molecules))
+    pending: SimpleQueue[int] = SimpleQueue()
+    for index in sorted(range(len(molecules)), key=lambda i: -molecules[i].GetNumAtoms()):
+        pending.put(index)
 
-    def draw_shard(index: int) -> list[LayoutResult]:
-        return [
-            _depict_molecule(
-                molecule, seed=seed, maxiter=maxiter, time_budget=time_budget, device=devices[index]
+    def draw_on_device(selected: str) -> list[tuple[int, LayoutResult]]:
+        completed = []
+        while True:
+            try:
+                index = pending.get_nowait()
+            except Empty:
+                return completed
+            result = _depict_molecule(
+                molecules[index], seed=seed, maxiter=maxiter, time_budget=time_budget, device=selected
             )
-            for molecule in molecules[index::count]
-        ]
+            completed.append((index, result))
 
     with ThreadPoolExecutor(max_workers=count) as workers:
-        shards = list(workers.map(draw_shard, range(count)))
-    return [shards[i % count][i // count] for i in range(len(molecules))]
+        results = dict(item for shard in workers.map(draw_on_device, devices[:count]) for item in shard)
+    return [results[index] for index in range(len(molecules))]
 
 
 def _wedge_counts(molecule: Chem.Mol) -> tuple[int, int]:

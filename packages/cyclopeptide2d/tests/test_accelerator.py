@@ -77,3 +77,25 @@ def test_atom_broad_phase_matches_exhaustive_contacts():
     gap = np.maximum(0.88 - np.linalg.norm(new[:, None] - placed, axis=-1), 0)
     gap[0, 19] = 0
     assert _atom_penalty(new, placed, 0, 19, 0.88) == pytest.approx(80 * np.sum(gap**2))
+
+
+def test_batch_dispatch_starts_largest_layouts_on_separate_devices(monkeypatch):
+    from threading import Barrier
+    from types import SimpleNamespace
+
+    from cyclopeptide2d import api
+
+    devices = ("cuda:0", "cuda:1")
+    monkeypatch.setattr(api, "SearchScorer", lambda _: SimpleNamespace(devices=devices))
+    start_large = Barrier(2)
+
+    def draw(molecule, *, device, **kwargs):
+        atoms = molecule.GetNumAtoms()
+        if atoms >= 8:
+            start_large.wait(timeout=5)
+        return api.LayoutResult(molecule, {"device": device, "atoms": atoms})
+
+    monkeypatch.setattr(api, "_depict_molecule", draw)
+    results = api.depict_many(["C" * n for n in (9, 3, 8, 4)], device="cuda:all")
+    assert [item.report["atoms"] for item in results] == [9, 3, 8, 4]
+    assert {results[i].report["device"] for i in (0, 2)} == set(devices)
