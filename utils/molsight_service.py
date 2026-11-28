@@ -31,17 +31,23 @@ class MolsightService:
                 and os.path.exists(_WORKER_SCRIPT)
                 and os.path.exists(_VENV_PYTHON))
 
-    def _start(self):
+    def _worker_command(self) -> list[str]:
+        return [_VENV_PYTHON, _WORKER_SCRIPT,
+                "--device", os.environ.get("MOLSIGHT_DEVICE", "cuda:0")]
+
+    def _worker_environment(self) -> dict[str, str]:
         env = dict(os.environ)
         env.setdefault("CUDA_VISIBLE_DEVICES", os.environ.get("MOLSIGHT_GPU", "0"))
-        with open(os.environ.get(
-            "MOLSIGHT_WORKER_LOG", "/tmp/molsight_worker_stderr.log"
-        ), "ab") as log:
+        return env
+
+    def _worker_log(self) -> str:
+        return os.environ.get("MOLSIGHT_WORKER_LOG", "/tmp/molsight_worker_stderr.log")
+
+    def _start(self):
+        with open(self._worker_log(), "ab") as log:
             self._process = subprocess.Popen(
-                [_VENV_PYTHON, _WORKER_SCRIPT,
-                 "--device", os.environ.get("MOLSIGHT_DEVICE", "cuda:0")],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=log, text=True, bufsize=1, env=env)
+                self._worker_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=log, text=True, bufsize=1, env=self._worker_environment())
         self._replies = queue.SimpleQueue()
         threading.Thread(
             target=self._read_replies, args=(self._process.stdout, self._replies),

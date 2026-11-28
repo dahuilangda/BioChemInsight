@@ -163,6 +163,24 @@ def recognize_structure(file: UploadFile = File(...)):
     return result
 
 
+@app.post("/v1/structures/recognize-markush")
+def recognize_markush(file: UploadFile = File(...)):
+    from utils.markushglyph_service import markushglyph_service
+
+    service = markushglyph_service()
+    if not service.enabled:
+        raise HTTPException(status_code=503, detail="markush_recognition_unavailable")
+    contents = file.file.read()
+    try:
+        _decode_upload(contents)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with tempfile.NamedTemporaryFile(suffix=".png") as image:
+        image.write(contents)
+        image.flush()
+        return service.predict(image.name)
+
+
 @app.post("/v1/structures/parse")
 def parse_page(
     file: UploadFile = File(...),
