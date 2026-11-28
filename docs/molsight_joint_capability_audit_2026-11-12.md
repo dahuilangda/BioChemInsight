@@ -306,3 +306,16 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 | `markush_v14_realpatent_sft_r3/epoch_0.pth` | `2bbfc2d0ff5e` |
 
 这条链最早核验到的文件是本地 MolSight Markush 续训权重。更早记录指向本地多轮 Markush 微调与扩层。早期权重对照脚本将官方 MolSight-extra 作为起点，但首次训练加载文件缺少可独立核对的哈希。独立的 `ocsr_reboot` 分支使用 `models/molnextr_best.pth`，SHA-256 前缀为 `5990bc19aaaf`。 [MolSight 官方权重列表](https://github.com/hustvl/MolSight#weights)
+
+### 官方权重同图对照
+
+18 张开发样本使用相同图像、解码上限及化学评分。各对照使用其自身词表。官方 MolSight-Markush 的 `[R1]` 型输出通过显式格式适配评分。混合扩展和无法确定的标记仍保留为失败。此对照没有执行文档上下文识别。
+
+| 权重 | 小分子 | 真实线性肽候选 | 真实环肽候选 | Markush | 专利风格合成大环 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 官方 MolSight-extra | 3/4 | 2/4 | 0/2 | 0/4 | 0/4 |
+| 官方 MolSight-Markush | 1/4 | 0/4 | 0/2 | 1/4 | 0/4 |
+| 本地 patent-sft-v5 | 3/4 | 2/4 | 0/2 | 0/4 | 0/4 |
+| 本地 graph-joint-focus-v2 | 3/4 | 3/4 | 0/2 | 0/4 | 0/4 |
+
+在单卡上用官方 MolSight-Markush `49ac71907fb6` 完成 12 次 BF16 监督更新。其中小分子 4 次、多肽 4 次、Markush 3 次、附件 1 次。每域使用 2 个开发样本验证执行，更新前后没有精确命中。连续训练与第 6 步保存后恢复的最终模型、优化器和调度器哈希完全一致。该实验验证训练和恢复路径，尚无识别提升证据。
