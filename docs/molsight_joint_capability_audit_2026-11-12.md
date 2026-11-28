@@ -436,3 +436,5 @@ MarkushGlyph 官方推理覆盖到第二个固定分片（ID 12–23，生成耗
 第三组使用 `--markush-cxsmiles-only`，维持 128 步与三倍标注权重。27 次小分子更新与混合格式组使用相同图像和顺序；逐索引核查其余 101 次全部为 CXSMILES，其中 37 次带 SRU 标记。24 张 USPTO 验证图上，CXSMILES 单格式组基础图 4/24、终止 19/24、CXSMILES 输出 0/24、完整标注 0/24。混合格式三倍权重组为 4/24、14/24、0/24、0/24。训练格式限制提高了该批样本的终止数，未恢复完整标注。产物为 `output/m2s_markush_comparison_20261128/annotation_cx_only128_dev24.json`。
 
 CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权重与冻结编码器。逐索引核实 607 次 Markush 更新全部使用 CXSMILES，其中 559 次来自合成图，48 次来自真实 USPTO，222 次目标带 SRU。另有 161 次小分子更新。同一 24 张真实 USPTO 验证图上，第 384 步与第 768 步的基础图均为 4/24，正常终止为 18/24 与 19/24，完整标注与 CXSMILES 输出均为 0/24。该实验的真实 Markush 更新只占 48/607，无法衡量提高真实样本比例的效果。逐图产物为 `output/m2s_markush_comparison_20261128/annotation_cx_only768_dev24.json`。
+
+用 `--markush-source markushgrapher_real_uspto-mol-m-54k` 重做 768 步实验。607 次 Markush 更新均为真实图 CXSMILES，其中 512 次带 SRU；161 次小分子更新的索引和顺序与原组相同。原组的真实图比例是 48/607。24 张真实 USPTO 验证图上，仅真实图组在第 384、768 步的基础图为 2/24、1/24，原组均为 4/24；仅真实图组正常终止均为 19/24，两组完整标注和 CXSMILES 输出仍为 0/24。按来源筛选也改变了 SRU 标签比例，因此这组结果不能把退步单独归因于图像来源。逐图产物为 `output/m2s_markush_comparison_20261128/annotation_real_cx768_dev24.json`。
