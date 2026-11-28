@@ -1058,3 +1058,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 新对照将两组 replay 池都限制到 87 张含核验普通单键的训练图（86 个结构分量），其他采样及配置相同。按 32 步重放预计普通单键覆盖从旧试验的 3 张增至 26 张独立结构图，每步至少一张，合计 10,032 个有向普通单键目标。两组均预计接收 2,052 个有向楔键目标。两组和留出评估已排队。见 `output/molsight-drawing-coverage.xPQkKA/expected-exposure.json`。
 
 普通单键试验的仅楔键对照与早前人工楔键组使用逐值相等的权重。在对齐样本 ID、参考结构与输入尺寸的 32 张开发图上，本次确定性 CUDA、禁用 TF32、逐图编码的运行与早前回放相比有 5 条预测文本和 2 条终止状态不同。解析成功、字面精确和结构精确的判定逐图一致。普通单键的结构收益以本次同设置的两组结果为准。见 `output/molsight-reviewed-plain.kPyyKb/wedges-pilot.json` 与 `output/molsight-reviewed-trainonly.KulRLq/reviewed-pilot.json`。
+
+在相同解码设置下比较有无 980 个普通单键目标的两组。32 张开发图里完整命中均为 13 张，逐图无新增或丢失。普通小分子为 5/6，两类多肽共 5/14，Markush 为 0/6，带连接位点的分子为 3/6。只有一张 Markush 的预测文本变化，解析及终止状态逐图一致。该结果适用于普通单键监督集中在 3 张训练图的这轮试验。见 `output/molsight-reviewed-plain.kPyyKb/pilot-paired.json`。
