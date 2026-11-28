@@ -918,3 +918,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 按实际解码规则将边概率与反向边的倒置类别平均后，32 步对照和方向组在三个单键类别内分别命中 886/1,642 和 884/1,642；两组六类化学键与无键共同竞争时，楔键完整命中仍为 0。未合并时的固定实楔偏差被部分抵消，方向监督仍未显示收益。见 `output/molsight-reviewed-trainonly.KulRLq/reviewed-symmetric-directions.json`。
 
 方向标注对齐现覆盖人工复核或完整渲染标注中的普通单键。630 张训练图中，87 张有完整方向标签，得到 13,303 条有监督的普通单键；其余 543 张只保留已标注楔键。留出的 124 张测试图有 2,056 条已知普通单键和 821 条楔键。三组逐条确认原楔键集合不变，未标注单键不作为负例。见 `output/molsight-direction-join.kNcbFg/direction-class-train-summary.json`。
+
+32 步两组在 32 张开发图上的端到端完整命中逐张一致，共 13 张。各域为小分子 5/6、连接点 3/6、Markush 0/6、已标多肽 2/6、发现多肽 3/8。另在 124 张方向测试图上给定参考序列，按实际正反方向合并概率，并加入 2,056 条已知普通单键。楔键检测 AUROC 为对照 0.270、方向组 0.295。两组在三个单键类别内均未选择普通单键，方向组对 821 条楔键有 442 条类别正确。见 `output/molsight-reviewed-trainonly.KulRLq/pilot-paired.json` 和 `reviewed-direction-classes.json`。
