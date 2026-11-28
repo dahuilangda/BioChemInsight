@@ -414,3 +414,11 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 逐行扫描 v5 已准入的 Arrow 训练文件。357,866 条 Markush 目标中，201,689 条是 CXSMILES，156,177 条是 ESMILES。64,891 条带 SRU 标记，其中 14,602 条来自真实 USPTO；76,998 条带 CXSMILES 可变位置标记，其中 7,469 条来自真实 USPTO。两类标记可在同一目标中出现。4,914 条目标含起止符的 token 序列超过 512。统计按序列标记计数，训练、验证和测试的逐来源结果位于 `output/m2s_markush_comparison_20261128/v5_markush_target_coverage.json`。现有语料已覆盖真实重复组和可变位置，联合权重在 M2S 上仍没有输出 CXSMILES。
 
 MarkushGlyph 官方推理覆盖到第二个固定分片（ID 12–23，生成耗时约 194 秒）。这 12 张中，完整标注匹配为 MarkushGlyph 3/12、联合 MolSight 0/12，基础图为 4/12 和 1/12。前两个分片合计 24 张，完整匹配为 11/24 和 0/24，基础图为 13/24 和 5/24。其余 79 张尚未运行 MarkushGlyph。两份逐图配对报告为 `paired_shard00.json`、`paired_shard01.json`。
+
+### MolNexTR 续训图像与 M2S 的重叠
+
+沿第五轮训练谱系核对 9 份现存训练 CSV，共 1,397,215 行与 343,468 个不同图像路径。扫描完成，所有路径均可读取。与官方 M2S 的 103 张图按尺寸及解码后的 RGB 像素 SHA-256 比较，完全重复为 0。这个检查覆盖可追溯的续训输入；裁切、缩放或重绘的近重复以及原始 MolNexTR 的预训练数据仍待验证。逐清单行数与哈希位于 `output/m2s_markush_comparison_20261128/molnextr_image_overlap.json`。
+
+### Markush 标注权重对照
+
+从同一个 v5 权重起步，固定随机种子、训练顺序和预算，各执行 12 次更新（Markush 10 次，小分子 2 次）。逐步日志确认两组数据索引一致，训练计划差异仅为标注权重及对应代码哈希。以 512 像素和 512 token 在 24 张真实 USPTO 验证图上自由解码。样本来自不同数据组件，重复组、可变位置、两类同时出现各 8 张。初始、默认权重和三倍标注权重三组均为基础图 3/24、完整标注 0/24、CXSMILES 输出 0/24，其中正常终止分别为 16/24、20/24 和 21/24。短程加权未带来完整标注收益。逐图结果位于 `output/m2s_markush_comparison_20261128/annotation_weight_dev24.json`。
