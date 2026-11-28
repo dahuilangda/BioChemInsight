@@ -806,6 +806,20 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
     return value
 
 
+def _markush_fragment_page(record: dict) -> int | None:
+    for key, pattern in (
+        ("BOX_COORDS_FILE", r"highlight_([1-9]\d*)_\d+\.json"),
+        ("PAGE_IMAGE_FILE", r"page_([1-9]\d*)\.png"),
+    ):
+        name = re.split(r"[/\\]", str(record.get(key) or ""))[-1]
+        match = re.fullmatch(pattern, name)
+        if match:
+            return int(match[1])
+    explicit = str(record.get("MARKUSH_FRAGMENT_PAGE") or "").strip()
+    match = re.fullmatch(r"([1-9]\d*)(?:\.0+)?", explicit)
+    return int(match[1]) if match else None
+
+
 def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_ids: bool = False) -> List[dict]:
     internal_columns = {
         "CANDIDATE_SOURCE",
@@ -838,6 +852,11 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
                     normalized[key] = value
             else:
                 normalized[key] = value
+        if str(normalized.get("STRUCTURE_TYPE") or "").strip() == "markush_assembled":
+            fragment_page = _markush_fragment_page(normalized)
+            if fragment_page is not None:
+                normalized["MARKUSH_FRAGMENT_PAGE"] = fragment_page
+                normalized["PAGE_NUM"] = fragment_page
         if with_record_ids and not str(normalized.get("RECORD_ID") or "").strip():
             import uuid
             normalized["RECORD_ID"] = uuid.uuid5(uuid.NAMESPACE_URL, f"biocheminsight:{base_dir.resolve()}:{record_index}").hex
@@ -2334,7 +2353,7 @@ async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Reques
             "detect_structure_pages": payload.detect_structure_pages,
             "detect_assay_pages": payload.detect_assay_pages,
             "detect_assay_names": payload.detect_assay_names,
-            "perception_provider": payload.perception_provider or "gemma",
+            "perception_provider": payload.perception_provider or "deployment",
         },
     )
     _enqueue_work_item(
@@ -2369,7 +2388,7 @@ async def queue_structure_task(payload: StructureTaskRequest, request: Request) 
             "structure_filter_strictness": payload.structure_filter_strictness,
             "assemble_markush": payload.assemble_markush,
             "auto_detect_pages": payload.auto_detect_pages,
-            "perception_provider": payload.perception_provider or "gemma",
+            "perception_provider": payload.perception_provider or "deployment",
         },
     )
     _enqueue_work_item(
@@ -2406,7 +2425,7 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
             "auto_detect_assay_names": payload.auto_detect_assay_names,
             "lang": payload.lang,
             "structure_task_id": payload.structure_task_id,
-            "perception_provider": payload.perception_provider or "gemma",
+            "perception_provider": payload.perception_provider or "deployment",
         },
         metadata={
             "structure_task_id": payload.structure_task_id,
@@ -2917,7 +2936,7 @@ async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Reques
             "assemble_markush": payload.assemble_markush,
             "lang": payload.lang,
             "assay_names": payload.assay_names or [],
-            "perception_provider": payload.perception_provider or "gemma",
+            "perception_provider": payload.perception_provider or "deployment",
         },
     )
     _enqueue_work_item(

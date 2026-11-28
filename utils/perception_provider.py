@@ -59,6 +59,8 @@ def set_provider(mode: str) -> None:
     do not."""
     global _DECLARED_PROVIDER
     mode = str(mode or "").strip().lower()
+    if mode == "deployment":
+        mode = "gemma"
     if mode not in {"agent", "gemma", ""}:
         raise ValueError(f"unknown perception provider: {mode!r}")
     with _PROVIDER_LOCK:
@@ -106,7 +108,7 @@ def provider() -> str:
     if declared in {"agent", "gemma"}:
         return declared
     env = os.environ.get("PERCEPTION_PROVIDER", "").strip().lower()
-    if env in {"agent", "gemma"}:
+    if env == "agent":
         return env
     return "gemma"
 

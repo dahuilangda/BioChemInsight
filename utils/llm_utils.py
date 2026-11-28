@@ -730,7 +730,9 @@ def build_read_markush_definitions_prompt(known_variables):
     return (
         "Transcribe each visible Markush variable definition from tables, prose, "
         "or embedded images. Preserve each variable token, substituent text, and "
-        "any shorthand exactly as printed. Use the governing row identifier as "
+        "any shorthand exactly as printed. Skip cells containing only a structure "
+        "drawing. Do not name, interpret, or transcribe a drawing as text. "
+        "Use the governing row identifier as "
         "compound_id for row-specific definitions and JSON null for general definitions. "
         f"Variables in scope: {known}. "
         "Return one JSON object with assignments (a list of objects with variable, "
@@ -808,6 +810,8 @@ def parse_structure_confidence_review_payload(response_text):
     confidence = str(payload.get('confidence') or '').strip().lower()
     evidence = str(payload.get('evidence') or '').strip()
     issues = [str(item or '').strip() for item in payload.get('issues') or [] if str(item or '').strip()]
+    if consistent and (issues or confidence == 'low'):
+        raise ModelContractError(f"{task_name} acceptance requires readable evidence and no mismatches")
     if not consistent and confidence == 'high' and not issues:
         raise ModelContractError(f"{task_name} payload high-confidence rejection requires non-empty issues")
     return {
@@ -1835,18 +1839,16 @@ def plan_markush_structure_context(
                     decision.get('role') == 'markush_scaffold'
                     for decision in page_decisions
                 )
+                missing_evidence = ""
                 if not scaffold_ref and not has_inherited_markush_context and not has_markush_scaffold_page:
-                    raise ModelContractError(
-                        f"plan_markush_structure_context relationship {record_id} is ready without scaffold context"
-                    )
-                elif not variable_positions or not fragment_refs:
-                    raise ModelContractError(
-                        f"plan_markush_structure_context relationship {record_id} is ready without variable or fragment evidence"
-                    )
+                    missing_evidence = "missing scaffold context"
+                elif not any(variable_positions) or not any(fragment_refs):
+                    missing_evidence = "missing variable or fragment evidence"
                 elif pose_consistency not in {'consistent', 'unknown', 'not_applicable'}:
-                    raise ModelContractError(
-                        f"plan_markush_structure_context relationship {record_id} is ready with inconsistent pose"
-                    )
+                    missing_evidence = "inconsistent pose"
+                if missing_evidence:
+                    assembly_status = 'uncertain'
+                    reason = f"{reason} ({missing_evidence})"
             normalized_relationships.append({
                 'record_id': record_id,
                 'compound_id': compound_id,
@@ -3759,7 +3761,7 @@ def build_review_assembled_structure_prompt(assembly, scaffold_candidate, fragme
     return render_skill_reference(
         'biocheminsight-vision-models',
         'references/review_assembled_structure_prompt.md',
-        {'ASSEMBLY_JSON': json.dumps(project(assembly, ('compound_id','variable_positions','source_pages','text_assignment_evidence','text_default_assignments')),ensure_ascii=False),
+        {'ASSEMBLY_JSON': json.dumps(project(assembly, ('compound_id','variable_positions','substituent_assignments','source_pages','table_assignment_evidence','text_assignment_evidence','text_default_assignments')),ensure_ascii=False),
          'SCAFFOLD_JSON': json.dumps(project(scaffold_candidate, ('ref','page','structure_type')),ensure_ascii=False),
          'FRAGMENTS_JSON': json.dumps([project(item, ('ref','page','structure_type','candidate_source','text_evidence')) for item in fragment_candidates or []],ensure_ascii=False)})
 

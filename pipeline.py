@@ -1544,14 +1544,17 @@ def _ground_plan_variables(plan, candidates, enabled=True):
             for ref in (relationship.get('fragment_refs') or [])
             if str(ref or '').strip()
         ]
-        if len(fragment_refs) == 1 and len(variables) > 1:
+        if len(variables) > 1 and len(fragment_refs) in {1, len(variables)}:
             record_id = str(relationship.get('record_id') or 'rel')
-            for position in variables:
-                split_relationship = dict(relationship)
-                split_relationship['record_id'] = f'{record_id}:v{position}'
-                split_relationship['variable_positions'] = [position]
-                split_relationship['split_from_record_id'] = record_id
-                output.append(split_relationship)
+            refs = fragment_refs if len(fragment_refs) == len(variables) else fragment_refs * len(variables)
+            for position, ref in zip(variables, refs):
+                output.append({
+                    **relationship,
+                    'record_id': f'{record_id}:v{position}',
+                    'variable_positions': [position],
+                    'fragment_refs': [ref],
+                    'split_from_record_id': record_id,
+                })
             stats['relationships_split'] += 1
             continue
         output.append(relationship)
@@ -1689,7 +1692,8 @@ def _aggregate_compound_relationships(plan, enabled=True):
         if not scaffold_ref or compound_id == 'None':
             continue
         status = str(relationship.get('assembly_status') or '').strip().lower()
-        if status not in {'ready', 'needs_context'}:
+        review = relationship.get('visual_review') or {}
+        if status != 'ready' or not review.get('model_call_ok') or review.get('assembly_status') != 'ready':
             continue
         key = (scaffold_ref, compound_id)
         if key not in groups:
@@ -1730,7 +1734,16 @@ def _aggregate_compound_relationships(plan, enabled=True):
         primary = dict(source_members[0])
         primary['variable_positions'] = variables
         primary['fragment_refs'] = fragment_refs
+        if len(set(fragment_refs)) != len(fragment_refs):
+            continue
         primary['assembly_status'] = 'ready'
+        primary['source_pages'] = sorted({
+            page for member in source_members for value in member.get('source_pages') or []
+            if (page := _safe_int(value)) is not None
+        })
+        if any(member.get('pose_consistency') != 'consistent' for member in source_members):
+            primary['pose_consistency'] = 'unknown'
+            primary['pose_review_advisory'] = True
         existing = str(primary.get('reason') or '').strip()
         note = (f'compound-level aggregation of {len(source_members)} '
                 f'same-compound relationships ({compound_id} on one scaffold)')
@@ -3395,6 +3408,132 @@ def review_markush_relationships_with_visual_evidence(
     return plan
 
 
+def _recover_markush_fragment_relationships(plan, page_contexts, candidates, group_pages, audit_path=None):
+    from utils import perception_provider
+
+    relationships = plan.setdefault('relationships', [])
+    reviewed_refs = {
+        ref for relation in relationships
+        if relation.get('assembly_status') == 'ready'
+        and (relation.get('visual_review') or {}).get('model_call_ok')
+        for ref in relation.get('fragment_refs') or []
+    }
+    by_ref = {candidate['ref']: candidate for candidate in candidates}
+    scopes = {
+        context.get('page'): context.get('inherited_markush_context') or {}
+        for context in page_contexts if context.get('page') in group_pages
+    }
+    proposed = [
+        candidate for candidate in candidates
+        if candidate.get('structure_type') == 'fragment'
+        and candidate['ref'] not in reviewed_refs
+        and scopes.get(candidate.get('page'), {}).get('active_scaffold_ref') in by_ref
+    ]
+    unread = [candidate for candidate in proposed if not candidate.get('fragment_visual_review')]
+    if unread and perception_provider.resampling_enabled():
+        review_markush_fragment_candidates(unread, page_contexts, audit_path=audit_path)
+    elif unread:
+        waiting = []
+        with perception_provider.collect_requests() as batch:
+            for candidate in unread[:24]:
+                try:
+                    review_markush_fragment_candidates([candidate], page_contexts, audit_path=audit_path)
+                except perception_provider._Deferred:
+                    waiting.append(candidate)
+            batch.flush()
+        review_markush_fragment_candidates(waiting, page_contexts, audit_path=audit_path)
+    for candidate in proposed:
+        review = candidate.get('fragment_visual_review') or {}
+        compound_id = str(review.get('compound_id') or '').strip()
+        variable = normalize_variable_position(review.get('variable_position') or '')
+        if (
+            not review.get('model_call_ok')
+            or review.get('visual_role') not in {'fragment', 'substituent'}
+            or review.get('compound_id_source') not in {'row_label', 'local_label'}
+            or compound_id.lower() in {'', 'none', 'null'}
+            or not all(review.get(key) for key in (
+                'molnextr_consistent', 'has_attachment_evidence',
+                'molnextr_has_attachment_atom', 'attachment_site_consistent',
+            ))
+        ):
+            continue
+        scaffold_ref = scopes[candidate['page']]['active_scaffold_ref']
+        scaffold = by_ref[scaffold_ref]
+        if not variable or variable not in _scaffold_authoritative_variables(scaffold):
+            continue
+        relationships.append({
+            'record_id': f"fragment:{candidate['ref']}",
+            'compound_id': compound_id,
+            'compound_id_source': review['compound_id_source'],
+            'source_pages': sorted({scaffold['page'], candidate['page']}),
+            'scaffold_ref': scaffold_ref,
+            'fragment_refs': [candidate['ref']],
+            'variable_positions': [variable],
+            'assembly_status': 'ready',
+            'pose_consistency': 'consistent',
+            'visual_review': {**review, 'assembly_status': 'ready'},
+        })
+    return plan
+
+
+def _ground_markush_table_assignments(pdf_file, plan, page_contexts, candidates, audit_path=None):
+    import fitz
+    from utils.markush_table_evidence import read_row_assignment
+
+    by_ref = {candidate['ref']: candidate for candidate in candidates}
+    contexts = {context['page']: context for context in page_contexts}
+    cache = {}
+    words = {}
+    with fitz.open(pdf_file) as document:
+        for relation in plan.get('relationships') or []:
+            refs = relation.get('fragment_refs') or []
+            if relation.get('assembly_status') != 'ready' or len(refs) != 1:
+                continue
+            fragment = by_ref.get(refs[0]) or {}
+            page_number = _safe_int(fragment.get('page'))
+            row_id = str(relation.get('compound_id') or '').strip()
+            if not page_number or not 1 <= page_number <= len(document) or not row_id:
+                continue
+            box = _read_box_payload({'BOX_COORDS_FILE': fragment.get('box_coords_file')})
+            dimensions = (box.get('page_width'), box.get('page_height'))
+            if len(box.get('box') or []) != 4 or not all(isinstance(value, (int, float)) and value > 0 for value in dimensions):
+                continue
+            page = document[page_number - 1]
+            x_scale, y_scale = page.rect.width / dimensions[0], page.rect.height / dimensions[1]
+            rect = [value * (x_scale if index % 2 == 0 else y_scale) for index, value in enumerate(box['box'])]
+            scaffold = by_ref.get(relation.get('scaffold_ref')) or {}
+            variables = set(_scaffold_authoritative_variables(scaffold)) - {'R'}
+            if page_number not in words:
+                words[page_number] = page.get_text('words')
+            try:
+                evidence = read_row_assignment(page, words[page_number], rect, row_id, variables, cache, audit_path)
+            except Exception as exc:
+                relation['assembly_status'] = 'uncertain'
+                relation['table_assignment_error'] = str(exc)
+                continue
+            if evidence is None:
+                continue
+            variable = evidence['variable']
+            relation['variable_positions'] = [variable]
+            relation['table_assignment_evidence'] = evidence
+            context = contexts.get(page_number)
+            if context is None:
+                continue
+            text_assignments = evidence['text_assignments']
+            replace = {variable, *text_assignments}
+            context['text_assignments'] = [
+                assignment for assignment in context.get('text_assignments') or []
+                if str(assignment.get('compound_id') or '').strip() != row_id
+                or normalize_variable_position(assignment.get('variable_position')) not in replace
+            ]
+            context['text_assignments'].extend(
+                {'compound_id': row_id, 'variable_position': site, 'substituent_text': text,
+                 'evidence_type': 'table_cell_coordinates'}
+                for site, text in text_assignments.items()
+            )
+    return plan
+
+
 _ASSEMBLY_REVIEW_ROUNDS = 4
 
 
@@ -4155,6 +4294,8 @@ def _assembled_visual_review_status(visual_review):
 
 
 def _build_markush_assembled_structure_records(markush_plan_payload):
+    from utils.markush_assembly import assembled_graph_matches
+
     records = []
     if not isinstance(markush_plan_payload, dict):
         return records
@@ -4173,7 +4314,11 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
         compound_id = str(assembly.get('compound_id') or '').strip()
         smiles = str(assembly.get('assembled_smiles') or '').strip()
         molblock = _preserve_molblock(assembly.get('assembled_molblock'))
-        if not smiles:
+        visual_status = _assembled_visual_review_status(assembly.get('assembled_visual_review'))
+        if visual_status != 'passed' or not assembled_graph_matches(smiles, molblock):
+            assembly['assembly_status'] = 'blocked'
+            reason = 'assembly_visual_review_not_passed' if visual_status != 'passed' else 'assembled_molblock_smiles_mismatch'
+            assembly['blocked_reasons'] = [*(assembly.get('blocked_reasons') or []), reason]
             continue
         source_pages = [page for page in (assembly.get('source_pages') or []) if _safe_int(page) is not None]
         fragment_refs = [str(ref or '').strip() for ref in assembly.get('fragment_refs') or [] if str(ref or '').strip()]
@@ -4213,6 +4358,7 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
             'INDEPENDENT_NAME_REVIEW': json.dumps(assembly.get('independent_name_review') or {}, ensure_ascii=False),
             'MARKUSH_SCAFFOLD_REF': scaffold_ref,
             'MARKUSH_FRAGMENT_REFS': ','.join(fragment_refs),
+            'MARKUSH_FRAGMENT_PAGE': _safe_int(source_candidate.get('page'), ''),
             'MARKUSH_SCAFFOLD_IMAGE_FILE': scaffold_candidate.get('image_file', ''),
             'MARKUSH_SCAFFOLD_BOX_COORDS_FILE': scaffold_candidate.get('box_coords_file', ''),
             'MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE': scaffold_candidate.get('page_image_file', ''),
@@ -4233,9 +4379,7 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
                 for item in assembly.get('normalization_notes') or []
                 if str(item or '').strip()
             ),
-            'MARKUSH_ASSEMBLY_VISUAL_REVIEW': _assembled_visual_review_status(
-                assembly.get('assembled_visual_review') or {}
-            ),
+            'MARKUSH_ASSEMBLY_VISUAL_REVIEW': visual_status,
         }
         records.append(record)
     return records
@@ -4405,24 +4549,13 @@ def plan_markush_relationships_for_group(
             print(f"Warning: Markush deterministic completion failed for pages {group_pages}: {exc}")
             plan['deterministic_completion_error'] = str(exc)
         try:
-            plan = _aggregate_compound_relationships(plan)
-        except Exception as exc:
-            print(f"Warning: Markush compound aggregation failed for pages {group_pages}: {exc}")
-            plan['compound_aggregation_error'] = str(exc)
-        try:
-            plan = _fill_text_default_sites(
-                plan, page_contexts, markush_candidates,
-                audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'))
-        except Exception as exc:
-            print(f"Warning: text-default site filling failed for pages {group_pages}: {exc}")
-            plan['text_default_error'] = str(exc)
-        try:
             plan = _active_fragment_search(
                 plan,
                 page_contexts,
                 markush_candidates,
                 audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),
             )
+            plan = _ground_plan_variables(plan, markush_candidates)
         except Exception as exc:
             print(f"Warning: active fragment search failed for pages {group_pages}: {exc}")
             plan['active_search_error'] = str(exc)
@@ -4439,11 +4572,33 @@ def plan_markush_relationships_for_group(
         except Exception as exc:
             print(f"Warning: Markush visual relationship review failed for pages {group_pages}: {exc}")
             plan['visual_review_error'] = str(exc)
-        try:
-            plan = _complete_referenced_relationships(plan, markush_candidates)
-        except Exception as exc:
-            print(f"Warning: post-review Markush completion failed for pages {group_pages}: {exc}")
-            plan['post_review_completion_error'] = str(exc)
+    if check_cancel:
+        check_cancel()
+    try:
+        plan = _recover_markush_fragment_relationships(
+            plan, page_contexts, markush_candidates, group_pages,
+            audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),
+        )
+    except Exception as exc:
+        plan['fragment_relationship_error'] = str(exc)
+    try:
+        plan = _ground_markush_table_assignments(
+            pdf_file, plan, page_contexts, markush_candidates, audit_path=audit_path,
+        )
+    except Exception as exc:
+        plan['table_assignment_error'] = str(exc)
+    try:
+        plan = _aggregate_compound_relationships(plan)
+    except Exception as exc:
+        print(f"Warning: Markush compound aggregation failed for pages {group_pages}: {exc}")
+        plan['compound_aggregation_error'] = str(exc)
+    try:
+        plan = _fill_text_default_sites(
+            plan, page_contexts, markush_candidates,
+            audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'))
+    except Exception as exc:
+        print(f"Warning: text-default site filling failed for pages {group_pages}: {exc}")
+        plan['text_default_error'] = str(exc)
     if progress_callback:
         progress_callback(progress_pages_completed, progress_total_pages,
                            f'Assembling Markush structures (pages {min(group_pages)}-{max(group_pages)})')
