@@ -1767,7 +1767,8 @@ def _finalize_layout(work, problem, x, report, seed, graph=None):
     from .geometry import DEFAULT_CONFIG, _layout_metrics
 
     positions = {i: (float(a * 30), float(b * 30)) for i, (a, b) in enumerate(xy)}
-    small_rings = [list(r) for r in work.GetRingInfo().AtomRings() if len(r) <= 8]
+    atom_rings = work.GetRingInfo().AtomRings()
+    small_rings = [list(r) for r in atom_rings if len(r) <= 8]
     metrics = _layout_metrics(
         positions,
         _adjacency(work),
@@ -1777,6 +1778,7 @@ def _finalize_layout(work, problem, x, report, seed, graph=None):
         small_rings=small_rings,
         close_ring=ring,
         backbone_paths=None if graph is None else graph.paths,
+        macrocycles=[cycle for cycle in atom_rings if len(cycle) >= 9],
     )
     closure, angles = problem.closure(x), problem.angle_slack(x)
     link_error = float(np.abs(closure).max()) if closure.size else 0.0
