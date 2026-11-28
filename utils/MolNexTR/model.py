@@ -20,7 +20,7 @@ from .components import Encoder, Decoder
 from .chemical import convert_graph_to_smiles
 from .tokenization import get_tokenizer
 from .image_pose import project_atoms, transform_with_pose
-from .stereo_head import accepts_stereo_extension, load_stereo_head, propose_stereo
+from .stereo_head import accepts_stereo_extension, chartok_stereo_extension, load_stereo_head, propose_stereo
 
 
 def _markush_config_enabled(config):
@@ -692,6 +692,7 @@ class molnextr:
         expected_structure_types=None,
         attachment_priors=None,
         return_image_pose=False,
+        recover_chartok_stereo: bool = False,
     ):
         device = self.device
         outputs = []
@@ -967,7 +968,14 @@ class molnextr:
             for item_index, pred in enumerate(batch_predictions):
                 smiles = smiles_by_index[item_index]
                 molfile = molblock_by_index[item_index]
+                recovered = None
+                if recover_chartok_stereo and smiles and not pred.get("decode_quality_issue"):
+                    recovered = chartok_stereo_extension(smiles, molfile, pred["chartok_coords"]["smiles"])
+                    if recovered is not None:
+                        smiles, molfile = recovered
                 pred_dict = {"predicted_smiles": smiles, "predicted_molfile": molfile}
+                if recovered is not None:
+                    pred_dict["chartok_stereo_recovered"] = True
                 if quality_issues_by_index[item_index]:
                     pred_dict["quality_issues"] = quality_issues_by_index[item_index]
                 for _meta_key in (
@@ -1046,12 +1054,14 @@ class molnextr:
         _trim_process_memory()
         return outputs
 
-    def predict_image(self, image, return_atoms_bonds=False, return_confidence=False):
+    def predict_image(self, image, return_atoms_bonds=False, return_confidence=False, *,
+                      recover_chartok_stereo: bool = False):
         """Predict SMILES and molecular structure from a single input image
         (see :meth:`predict_images` for the shared arguments).
         """
         return self.predict_images([
-            image], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence)[0]
+            image], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence,
+            recover_chartok_stereo=recover_chartok_stereo)[0]
 
     def predict_image_files(
         self,
@@ -1064,6 +1074,7 @@ class molnextr:
         expected_structure_types=None,
         attachment_priors=None,
         return_image_pose=False,
+        recover_chartok_stereo: bool = False,
     ):
         """Predict SMILES and molecular structure from a list of image file
         paths. ``attachment_priors`` optionally supplies per-file detector
@@ -1093,6 +1104,7 @@ class molnextr:
                     expected_structure_types=expected_structure_types[idx:idx + file_batch_size],
                     attachment_priors=attachment_priors[idx:idx + file_batch_size],
                     return_image_pose=return_image_pose,
+                    recover_chartok_stereo=recover_chartok_stereo,
                 )
             )
             del input_images
