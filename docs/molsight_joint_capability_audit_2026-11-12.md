@@ -389,3 +389,5 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 | Markush | 127/400 | 140/400 | 14 | 1 |
 
 独立的 `evaluate_end_to_end.py` 日志给出 M2S 60/103 → 62/103、IP5 Markush 385/878 → 384/878、USPTO Markush 42/74 → 42/74。该脚本的主匹配使用去掉 CXSMILES 扩展的参考结构，因此这些分数应与前节保留完整 Markush 标注的严格指标分别引用。留出集仍需要独立的训练重叠核查。
+
+在官方 M2S 的同一批 103 张图上重跑第五轮 MolNexTR 末轮权重（SHA-256 前缀 `7349919320fd`）。逐图核对了样本 ID、图像 SHA-256 和完整参考 CXSMILES。与联合 MolSight 使用同一评分函数时，基础分子图命中为 MolNexTR 61/103、MolSight 30/103，完整标注精确匹配均为 0/103。MolNexTR 的 103 条输出均非空，97 条可解析，全部使用普通 SMILES，未输出 CXSMILES 扩展、ESMILES 或括号 R 基标记。逐图预测保存在 `output/m2s_markush_comparison_20261128/wildcard5_predictions.json`。第五轮的训练重叠尚待核查。
