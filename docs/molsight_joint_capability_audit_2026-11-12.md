@@ -285,6 +285,24 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 
 用发布工件 `491c648a203c` 在 CUDA 上做了 14 张只读检查。小分子 0/4，真实线性候选 0/4，真实环肽候选 0/2，专利风格的大环合成渲染 2/4，均为完整异构 SMILES 精确匹配。权重未改变。这批结果用于定位问题，规模不足以排名。
 
-第一轮受控训练从原生 MolSight 权重起步。模型共享视觉编码器和序列解码器，使用任务标记区分完整分子、Markush 和多肽输出。完整分子输出异构 SMILES 与原子键图。Markush 输出带连接点的骨架以及有文本证据的变量定义。多肽输出单体和显式连接，使用 PeptideCore 重组后与原子图核对。先跑三域各自的基线和联合对照，再启用原子坐标与键监督。真实图、金标和文档家族在候选训练前冻结，拆分时同时检查图像、结构和专利家族重叠。
+第一轮受控训练使用 SHA-256 已与上游发布记录核对的 MolSight 权重作为原始对照，并将本地续训权重列为独立对照。模型共享视觉编码器和序列解码器，使用任务标记区分完整分子、Markush 和多肽输出。完整分子输出异构 SMILES 与原子键图。Markush 输出带连接点的骨架以及有文本证据的变量定义。多肽输出单体和显式连接，使用 PeptideCore 重组后与原子图核对。先跑三域各自的基线和联合对照，再启用原子坐标与键监督。真实图、金标和文档家族在候选训练前冻结，拆分时同时检查图像、结构和专利家族重叠。
 
 上线验收记录三域各自的精确匹配、无效输出率、拒识后准确率与覆盖率、延迟和显存。保留逐样本预测，与对照做配对比较，再以固定种子的短训练验证多卡梯度、断点恢复和推理加载。生产权重只在三域及主要子组通过受控比较后更新。
+
+
+### 检查点来源
+
+发布工件 `491c648a203c` 的 544 个 backbone 张量与 `molsight_graph_joint_focus_v2/update_000500.pth` 逐一相等。按实际文件 SHA-256 与训练计划中的初始哈希回溯，来源链依次为：
+
+| 检查点 | SHA-256 前缀 |
+| --- | --- |
+| `molsight_graph_joint_focus_v2/update_000500.pth` | `9208dbd01d26` |
+| `molsight_patent_sft_v5/update_002000.pth` | `a5138b8d9147` |
+| `molsight_patent_sft_v4/update_001500.pth` | `ca1f6a96e83b` |
+| `molsight_patent_sft_v3/update_002000.pth` | `1f822edb5ca1` |
+| `molsight_patent_sft_v2/update_002000.pth` | `c83026fb599b` |
+| `molsight_aromatic_sft_v4/update_001000.pth` | `b0041c41e03b` |
+| `molsight_peptide_replay_v1/update_000250.pth` | `1c2abdaac37b` |
+| `markush_v14_realpatent_sft_r3/epoch_0.pth` | `2bbfc2d0ff5e` |
+
+这条链最早核验到的文件是本地 MolSight Markush 续训权重。更早记录指向本地多轮 Markush 微调与扩层。早期权重对照脚本将官方 MolSight-extra 作为起点，但首次训练加载文件缺少可独立核对的哈希。独立的 `ocsr_reboot` 分支使用 `models/molnextr_best.pth`，SHA-256 前缀为 `5990bc19aaaf`。 [MolSight 官方权重列表](https://github.com/hustvl/MolSight#weights)
