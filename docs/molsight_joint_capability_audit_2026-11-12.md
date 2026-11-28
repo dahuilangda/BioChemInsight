@@ -994,3 +994,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 以阶段 MolNexTR `c296442e7f7d` 同一次 CPU 前向的原子分数和一键及两键候选，比较全组内外均值差、按组大小加权的均值差、跨边界相邻原子分数差。局部边界分数在 IP5 将首位从 0/156 提至 4/156、前十从 30/156 提至 36/156；M2S 前十从 8/18 降至 4/18，USPTO 从 3/17 降至 0/17。大小加权也未跨面板改善。该试验只评分单重复组成员，不涉及重复标签、多组或端到端图输出。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-rerank-summary.json`。
 
 将图桥枚举接到重复组重排试验，三套面板共 191 张图，其中 176 张有可评分的预测图和原子分数。在同一次前向生成的图上，逐图枚举集合与穷举完全一致，三种重排的正确边界名次也与原运行一致。176 张的累计枚举时间从 0.332 s 降至 0.061 s。这里只计 CPU 枚举时间。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/fast-rerank-parity.json`。
+
+将阶段 MolNexTR `c296442e7f7d` 的 M2S 图像推理结果直接流入重复组回放 CLI。18 张单重复组图的记录顺序及前十内正确边界名次逐张复现，首位命中 3 张，前十命中 8 张，另有 1 张保留错误状态。此命令输出候选供重排和诊断。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/m2s-repeat-cli-verification.json`。
