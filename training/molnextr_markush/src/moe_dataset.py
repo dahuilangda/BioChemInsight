@@ -118,13 +118,11 @@ def implant_markush_attachment_isotopes(smiles: str, dummy_labels: dict[int, str
         return base
     isotope: dict[int, int] = {}
     used: set[int] = set()
-    # Prefer the CXSMILES variable number (R4 -> 4); sequential isotopes are a
-    # fallback for non-numeric labels or collisions.
     for atom in molecule.GetAtoms():
         if int(atom.GetAtomicNum()) != 0 or int(atom.GetDegree()) < 1:
             continue
         number = _isotope_from_variable_label((dummy_labels or {}).get(int(atom.GetIdx())))
-        if number and number not in used:
+        if number:
             isotope[int(atom.GetIdx())] = number
             used.add(number)
     sequence = 0
