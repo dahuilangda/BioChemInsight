@@ -972,3 +972,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用合并去重后的 371 张训练图重训主链头，以 100 张验证图选阈值，固定单体头、侧链头和联合端口匹配。56 张侧链富集测试图在参考中心与身份下，正确主链从 228/537 升至 499/537，完整结构从 0/56 升至 22/56。纯图像推理在同面板从 0/56 升至 2/56，原合成面板从 7/47 降至 6/47，真实专利环肽仍为 0/13。见 `output/molsight-residue-grounding.7ilCl9/enriched-backbone-assembly-summary.json` 和 `enriched-backbone-oracle-summary.json`。
 
 以扩充后的 371 张训练图重训单体身份头，沿用坐标扰动、主链头、侧链头及解码阈值。在 111 张独立图像上逐图配对，原合成面板从 6/47 升至 9/47，侧链富集面板从 2/56 升至 8/56，真实专利面板仍为 0/13。合并去重的 98 张合成测试图中，1,409 个参考残基有 1,280 个同时定位及分类正确。见 `output/molsight-residue-grounding.7ilCl9/enriched-identity-assembly-summary.json` 和 `enriched-identity-paired.json`。
+
+完整验证面板的 32 步对照组已完成。与初始化权重逐图配对，完整结构命中从 175/472 降至 170/472（新增 2，丢失 7）；下降来自主要多肽分组的 57/192 至 52/192。小分子保持 90/128，Markush 保持 0/64。含人工核验方向标签的实验组仍在运行。见 `output/molsight-reviewed-joint.hK4LJR/control-retention-paired.json`。
