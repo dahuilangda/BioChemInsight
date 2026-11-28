@@ -1102,3 +1102,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 固定每域按记录 ID 取前 6 张 512 像素验证图，比较同权重的贪心与束宽 5。小分子完整结构为贪心 5/6、束搜索首位 4/6、任一候选 4/6；发现集多肽为 2/6、1/6、2/6；Markush 完整标注均为 0/6。三组各产生 30 条正常结束的束候选。该开发样本不支持以束搜索直接替换贪心作为通用策略。见 `output/molsight-beam-multidomain.9dHzvY/summary.json`。
 
 在 6 张发现集多肽图的自由候选上，用远距边头给候选自身的远距键打分。4 张图至少有一条候选可对齐并含远距键。仅按边分数重排后完整命中为 1/6，与束搜索首选同分；逐图新增 1 张、丢失 1 张。贪心为 2/6。该开发样本未显示单独使用远距边分数的净收益。见 `output/molsight-beam-multidomain.9dHzvY/distant-rerank.json`。
+
+在同一 6 图候选池中，对每条可评分候选分别使用正确图像和同分辨率错配图像，按远距键分数差重排。正确图像的分数逐条复现上一轮。差分改变 1 张图的首选，但该图两次均未命中。完整命中仍为 1/6。见 `output/molsight-beam-multidomain.9dHzvY/distant-rerank-image-contrast.json`。
