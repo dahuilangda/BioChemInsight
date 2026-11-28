@@ -1082,3 +1082,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 按冻结数据的 token ID 复核大环肽目标长度，计入起止符。3,418 张训练图的目标为 464–890 token，中位数 670；63 张验证图为 523–849，中位数 698。五条未生成 EOS 的验证预测对应目标为 533–777 token，均低于 2,048 上限。其余 58 条正常结束的输出中，27 条不可解析、31 条可解析但连接图错误。见 `output/molsight-reviewed-joint.hK4LJR/validation-target-token-length.json`。
 
 在同一 63 张专利大环肽图上向联合模型边头提供参考 token 和原子索引，单独检验无向连接关系。已核对两组参考端点，合计 19,457 条参考键。每图按边存在分数取与参考键等量的候选，对照组命中 250 条、人工核验组命中 249 条，无一张恢复全部边。阈值 0.5 时两组均选择 2,763,942 对原子，真阳性均为 19,457 条。该诊断使用参考原子，当前边头仍不能可靠恢复大环肽连接图。见 `output/molsight-reviewed-joint.hK4LJR/long-cycle-reference-edge-summary.json`。
+
+按训练计划的采样哈希重建人工核验组 32 步，并逐步核对实际图监督计数。128 次主批次样本中，84 次带连接图监督，其中 62 次是完整小分子，8 次是专利大环肽且来自 8 张不同图，27 次 Markush 均只有字符监督。当前大环边头结果对应这 8 张图的训练暴露。见 `output/molsight-reviewed-joint.hK4LJR/graph-supervision-exposure.json`。
