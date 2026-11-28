@@ -293,13 +293,22 @@ def depict_sequence(
 
 def render_svg(result: LayoutResult, *, width: int = 1000, height: int = 1000) -> str:
     """Render an accepted layout using its existing coordinates."""
-    return render_drawing(result, width=width, height=height)[0]
+    drawer, _ = _draw_molecule(result, width, height)
+    return drawer.GetDrawingText()
 
 
 def render_drawing(
     result: LayoutResult, *, width: int = 1000, height: int = 1000
 ) -> tuple[str, tuple[tuple[float, float], ...]]:
     """Return SVG and atom coordinates in the SVG coordinate system."""
+    drawer, atom_count = _draw_molecule(result, width, height)
+    points = map(drawer.GetDrawCoords, range(atom_count))
+    return drawer.GetDrawingText(), tuple((float(point.x), float(point.y)) for point in points)
+
+
+def _draw_molecule(
+    result: LayoutResult, width: int, height: int
+) -> tuple[rdMolDraw2D.MolDraw2DSVG, int]:
     if not result.accepted:
         raise ValueError("layout_failed_geometry_qa")
     if width < 1 or height < 1:
@@ -331,8 +340,4 @@ def render_drawing(
     options.prepareMolsBeforeDrawing = False
     drawer.DrawMolecule(work)
     drawer.FinishDrawing()
-    positions = tuple(
-        (float(drawer.GetDrawCoords(index).x), float(drawer.GetDrawCoords(index).y))
-        for index in range(work.GetNumAtoms())
-    )
-    return drawer.GetDrawingText(), positions
+    return drawer, work.GetNumAtoms()
