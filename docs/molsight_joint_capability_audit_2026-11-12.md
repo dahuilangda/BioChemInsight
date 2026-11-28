@@ -1000,3 +1000,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用 IP5 中可枚举出正确边界的 62 张图拟合候选排序，训练前按 RGB 像素和标准化基础图比对两套评估集并排除 1 条重叠项。排序仅使用原子成员分数、切边分数差和候选大小。M2S 前五从 3/18 升至 9/18，首位保持 3/18；USPTO 前五从 1/17 升至 5/17，首位从 1/17 升至 2/17。两套评估集此前用于启发式诊断，仍需新的盲测面板。这次只评估候选成员，未生成完整 Markush 输出。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/fitted-repeat-ranker-transfer.json`。
 
 将两种排序的前十重复组候选写回预测分子图，保留能从 Molfile 恢复的别名与立体化学，以固定 `n/HT` 序列化为 CXSMILES。18 张 M2S 单重复组中，17 张至少有一个可解析候选。完整结构首位两种排序均为 0/18，前十从均值差的 3/18 降至拟合排序的 2/18，虽然正确成员覆盖从 8/18 升至 10/18。诊断中仅供给参考重复标签和连接方式未增加命中。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/complete-repeat-replay.json`。
+
+只查看前十中有正确重复成员的 M2S 图。均值差的 8 张中，4 张带原子别名的图正确，保留立体后仍为 4 张，完整 Markush 为 3 张。拟合排序的 10 张依次为 3、3、2 张。两组在带别名的图这一层损失最大，立体化学未增加损失，完整重复或其他 Markush 字段各再损失 1 张。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-complete-layered-errors.json`。
