@@ -3,7 +3,13 @@ from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 
-from glyph.ocsr.eval import USPTO_BENCHMARK_TOTAL_ROWS, load_uspto_benchmark
+from glyph.ocsr.eval import (
+    USPTO_BENCHMARK_TOTAL_ROWS,
+    canonical_smiles,
+    chirality_canonical_smiles,
+    graph_canonical_smiles,
+    load_uspto_benchmark,
+)
 from glyph.ocsr.full_eval import benchmark_label_rows, grade_uspto_predictions
 from glyph.ocsr.postprocess import postprocess_smiles
 from rdkit import rdBase
@@ -17,6 +23,29 @@ def digest(path: Path) -> str:
 def read_predictions(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as stream:
         return [json.loads(line) for line in stream]
+
+
+def compare_pairs(labels: list[dict], local: list[str | None], glyph: list[str | None]) -> dict:
+    comparisons = {}
+    outcomes = {
+        (True, True): "both_correct",
+        (True, False): "molnextr_only",
+        (False, True): "ocsrglyph_only",
+        (False, False): "neither",
+    }
+    for name, normalize in (
+        ("full_stereo", canonical_smiles),
+        ("chirality_kept", chirality_canonical_smiles),
+        ("graph", graph_canonical_smiles),
+    ):
+        totals = dict.fromkeys(outcomes.values(), 0)
+        for label, left, right in zip(labels, local, glyph, strict=True):
+            expected = normalize(label["smiles"])
+            left_matches = expected is not None and normalize(left) == expected
+            right_matches = expected is not None and normalize(right) == expected
+            totals[outcomes[left_matches, right_matches]] += 1
+        comparisons[name] = totals
+    return comparisons
 
 
 def score(benchmark: Path, molnextr: Path, ocsrglyph: Path) -> dict:
@@ -56,6 +85,7 @@ def score(benchmark: Path, molnextr: Path, ocsrglyph: Path) -> dict:
         "rdkit": rdBase.rdkitVersion,
         "molnextr": grade_uspto_predictions(labels, local_smiles),
         "ocsrglyph": grade_uspto_predictions(labels, glyph_smiles),
+        "paired_full_5719": compare_pairs(labels, local_smiles, glyph_smiles),
     }
 
 
