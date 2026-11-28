@@ -1013,7 +1013,14 @@ class molnextr:
                     pred_dict['input_pixel_projection'] = {
                         **pose, 'coordinate_alignment_verified': False,
                         'rgb_sha256': source_images[idx + item_index][1],
-                        'atoms': project_atoms(pose, pred['chartok_coords']['coords']),
+                        'atoms': [
+                            {**point, 'atom_symbol': symbol}
+                            for point, symbol in zip(
+                                project_atoms(pose, pred['chartok_coords']['coords']),
+                                pred['chartok_coords']['symbols'],
+                                strict=True,
+                            )
+                        ],
                     }
                 if return_atoms_bonds:
                     coords = pred['chartok_coords']['coords']
