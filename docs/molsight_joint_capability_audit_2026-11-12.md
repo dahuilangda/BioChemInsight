@@ -1020,3 +1020,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 完整验证实验的训练日志确认两组各完成 32 次更新，逐步的领域、图像数、图监督图像数、replay 数、分辨率和学习率一致。两组各累计 84 张图监督训练图和 18,281 个 teacher-forced token。实验组记录 306 条人工核验方向监督，按多肽、小分子、Markush、附件分别为 62、108、104、32，对照为零。按 token 加权的训练 NLL 为 0.23361 与 0.23366，最终自由解码分数尚在计算。见 `output/molsight-reviewed-joint.hK4LJR/reviewed-update-exposure-paired.json`。
 
 完整面板两组的启动记录有 6 个运行时源码哈希不同。逐文件匹配提交后，差异涉及贪心解码、边评分优化、方向推理接口和紧凑 HELM 路径。两组 472 条初始化输出逐条一致，但最终结果仍应披露运行时差异，不能只凭这次训练宣称单变量因果。见 `output/molsight-reviewed-joint.hK4LJR/paired-runtime-source-differences.json`。
+
+单候选解码的图像特征复用和省略非必要 token 对数概率合并做热身后 CUDA 配对。2 张 512 像素图、96 token 上限，各运行 3 次。新旧预测逐值一致，计时中位数为 2.524 s 与 2.555 s，范围重叠；增量峰值显存均为 436,323,328 字节。见 `output/molsight-reviewed-joint.hK4LJR/lean-decode-cuda-warm.json`。
