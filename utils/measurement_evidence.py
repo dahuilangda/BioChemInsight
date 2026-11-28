@@ -14,6 +14,7 @@ from pathlib import Path
 
 import constants
 from utils import perception_provider
+from utils.compound_labels import complete_compound_label
 
 KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
@@ -176,7 +177,10 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
 def apply_local_evidence(record, evidence):
     previous = str(record.get('COMPOUND_ID') or '')
     subject = evidence['compound_id'].strip()
-    verified = evidence['confidence'] == 'high' and not evidence['gap'] and bool(subject)
+    verified = evidence['confidence'] == 'high' and not evidence['gap'] and complete_compound_label(subject)
+    document_label = record.get('ID_SOURCE') == 'document_text'
+    if document_label and previous.casefold().split() != subject.casefold().split():
+        verified = False
     record['LOCAL_EVIDENCE_STATUS'] = 'verified' if verified else 'needs_review'
     record['LOCAL_EVIDENCE_JSON'] = json.dumps(evidence, ensure_ascii=False)
     record['PREVIOUS_ANNOTATION_TEXT'] = record.get('ANNOTATION_TEXT', '')
@@ -199,9 +203,10 @@ def apply_local_evidence(record, evidence):
         if previous and previous != subject:
             record['PREVIOUS_COMPOUND_ID'] = previous
             record['OWNERSHIP_CORRECTION'] = 'local region evidence conflicts with previous assignment'
-        record['COMPOUND_ID'] = subject
-        record['ID_SOURCE'] = 'local_region_evidence'
-        record['ID_CONFIDENCE'] = evidence['confidence']
+        if not document_label:
+            record['COMPOUND_ID'] = subject
+            record['ID_SOURCE'] = 'local_region_evidence'
+            record['ID_CONFIDENCE'] = evidence['confidence']
         observations.extend(evidence['observations'])
         for item in evidence['observations']:
             record[f"{item['column']}__source_kind"] = item['source_kind']
@@ -247,9 +252,11 @@ def review_structure_regions(jobs, *, audit_path=None):
                     padding = 0 if attempt == 0 else max(36, int(max(core[2]-core[0], core[3]-core[1]) * .25))
                     region = (max(0, core[0]-padding), max(0, core[1]-padding), min(image.width, core[2]+padding), min(image.height, core[3]+padding))
                     if attempt == 2:
-                        above=max(16,int((core[3]-core[1])*.25))
-                        below=max(24,int((core[3]-core[1])*.45))
-                        region=(0,max(0,core[1]-above),image.width,min(image.height,core[3]+below))
+                        above = max(16, int((core[3] - core[1]) * .35))
+                        below = max(24, int((core[3] - core[1]) * .45))
+                        side = int((core[2] - core[0]) * .8)
+                        region = (max(0, core[0] - side), max(0, core[1] - above),
+                                  min(image.width, core[2] + side), min(image.height, core[3] + below))
                     crop = image.crop(region)
                     if attempt:
                         ImageDraw.Draw(crop).rectangle((core[0]-region[0], core[1]-region[1], core[2]-region[0]-1, core[3]-region[1]-1), outline='#e64a3d', width=2)
@@ -270,7 +277,11 @@ def review_structure_regions(jobs, *, audit_path=None):
                             break
                         continue
                     attempts.append(reading)
-                    if reading['confidence'] == 'high' and not reading['gap']:
+                    subject = reading['compound_id'].strip()
+                    document_label = row.get('COMPOUND_ID') if row.get('ID_SOURCE') == 'document_text' else ''
+                    matches_document = not document_label or document_label.casefold().split() == subject.casefold().split()
+                    if (reading['confidence'] == 'high' and not reading['gap'] and matches_document
+                            and (not subject or complete_compound_label(subject))):
                         evidence = reading
                         break
                     if evidence_rank is None or _CROP_RANK[attempt] < evidence_rank:

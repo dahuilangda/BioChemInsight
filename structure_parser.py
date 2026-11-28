@@ -31,6 +31,7 @@ from utils.structure_router import glyph_backend_available
 import constants as project_constants
 from utils.image_utils import save_box_image
 from utils.pdf_utils import split_pdf_to_images
+from utils.compound_labels import complete_compound_label, resolve_compound_labels
 from utils.file_utils import create_directory
 from utils.model_harness import ModelCapacityError
 from utils.llm_utils import (
@@ -430,7 +431,7 @@ def parse_compound_id_response(raw_value):
     compact_value = re.sub(r'\s+', ' ', value).strip()
     if not compact_value:
         return None
-    if compact_value.lower() in {'none', 'null'} or compact_value.lower().startswith('error:'):
+    if not complete_compound_label(compact_value) or compact_value.lower().startswith('error:'):
         return None
     return compact_value
 
@@ -893,11 +894,12 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                 role = str(verdict.get('role') or '').strip()
                 if role:
                     row['VISUAL_ROLE'] = role
-                    row['ID_EVIDENCE'] = (
-                        f"Page scheme review: {str(verdict.get('evidence') or '')[:120]}")
+                    if row.get('ID_SOURCE') != 'document_text':
+                        row['ID_EVIDENCE'] = (
+                            f"Page scheme review: {str(verdict.get('evidence') or '')[:120]}")
                 local_id = str(verdict.get('compound_id') or '').strip()
-                if local_id and local_id.lower() != 'none':
-                    if not str(row.get('COMPOUND_ID') or '').strip():
+                if complete_compound_label(local_id):
+                    if not complete_compound_label(row.get('COMPOUND_ID')):
                         row['COMPOUND_ID'] = local_id
                         row['ID_SOURCE'] = 'local_label'
                         row['ID_CONFIDENCE'] = str(verdict.get('confidence')
@@ -915,6 +917,34 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
             continue
         except Exception as exc:
             print(f"Warning: page scheme review failed for page {page_num}: {exc}")
+
+
+def _apply_document_labels(pdf_file, page_number, jobs):
+    import fitz
+
+    indexed_jobs = []
+    with fitz.open(pdf_file) as document:
+        page = document[page_number - 1]
+        for job in jobs:
+            try:
+                geometry = json.loads(_FsPath(job['box_json_path']).read_text(encoding='utf-8'))
+                x0, y0, x1, y1 = geometry['box']
+                sx = page.rect.width / geometry['page_width']
+                sy = page.rect.height / geometry['page_height']
+            except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+                continue
+            if x0 < x1 and y0 < y1:
+                indexed_jobs.append((job, (x0 * sx, y0 * sy, x1 * sx, y1 * sy)))
+        matches = resolve_compound_labels(page, [box for _, box in indexed_jobs])
+    for index, evidence in matches.items():
+        row = indexed_jobs[index][0]['row']
+        if row.get('ID_SOURCE') == 'manual':
+            continue
+        previous = row.get('COMPOUND_ID')
+        if previous and previous != evidence['label']:
+            row['PREVIOUS_COMPOUND_ID'] = previous
+        row.update(COMPOUND_ID=evidence['label'], ID_SOURCE='document_text',
+                   ID_CONFIDENCE='high', ID_EVIDENCE=evidence['label'])
 
 
 def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
@@ -948,11 +978,12 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
 def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
     pending_jobs = []
     for job in id_jobs:
-        row = job.get('row') or {}
+        row = job['row']
         existing_id = parse_compound_id_response(row.get('COMPOUND_ID'))
-        if existing_id and existing_id.lower() != 'none':
+        if existing_id:
             row['COMPOUND_ID'] = existing_id
             continue
+        row.pop('COMPOUND_ID', None)
         image_file = job.get('image_file')
         if image_file:
             pending_jobs.append(job)
@@ -977,7 +1008,7 @@ def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
         print(f"Received {len(id_results)} compound ID results from streamed batch chunk {start}:{end}")
 
         for i, job in enumerate(chunk_jobs):
-            row = job.get('row') or {}
+            row = job['row']
             page_num = job.get('page_num')
             segment_idx = job.get('segment_idx')
             image_file = job.get('image_file', 'unknown')
@@ -995,7 +1026,7 @@ def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
                 row['INITIAL_ID_RAW_RESPONSE'] = id_result.get('initial_raw_response', '')
                 if id_result.get('sequence_ref'):
                     row['SEQUENCE_REF'] = id_result['sequence_ref']
-                if cpd_id is not None:
+                if complete_compound_label(cpd_id):
                     row['COMPOUND_ID'] = cpd_id
                     print(f"Assigning compound ID '{cpd_id}' to streamed row (page {page_num}, segment {segment_idx}) from image {image_file}")
                     resolved_count += 1
@@ -1990,6 +2021,7 @@ def extract_structures_from_pdf(
                 adjusted_segment_info.append((global_data_idx, p_num, segment_idx))
             data_list.extend(page_data)
             filtered_data_list.extend(filtered_page_data)
+            page_jobs = []
             for local_idx, page_num, segment_idx in segment_info:
                 if local_idx >= len(page_data):
                     continue
@@ -1997,7 +2029,7 @@ def extract_structures_from_pdf(
                 page_image_path = os.path.join(images_dir, f'page_{page_num}.png')
                 box_json_path = os.path.join(
                     segmented_dir, f'highlight_{page_num}_{segment_idx}.json')
-                pending_id_jobs.append({
+                page_jobs.append({
                     'row': page_data[local_idx],
                     'image_file': image_file,
                     'page_num': page_num,
@@ -2005,6 +2037,9 @@ def extract_structures_from_pdf(
                     'page_image_path': page_image_path,
                     'box_json_path': box_json_path,
                 })
+            if page_jobs:
+                _apply_document_labels(pdf_file, page_jobs[0]['page_num'], page_jobs)
+                pending_id_jobs.extend(page_jobs)
             flush_pending_id_jobs(flush_all=False)
             checkpoint_page = next((p for _, p, _ in adjusted_segment_info), None)
             if checkpoint_page is None:
@@ -2028,6 +2063,10 @@ def extract_structures_from_pdf(
         failed_pages: dict[int, dict] = {}
         for page_idx, i in enumerate(range(page_start, page_end + 1)):
             if i in resumed_rows:
+                _apply_document_labels(pdf_file, i, [
+                    {'row': row, 'box_json_path': row['BOX_COORDS_FILE']}
+                    for row in resumed_rows[i] if row.get('BOX_COORDS_FILE')
+                ])
                 resumed_page_rows.extend(resumed_rows[i])
                 resumed_page_filtered.extend(resumed_filtered.get(i) or [])
                 continue

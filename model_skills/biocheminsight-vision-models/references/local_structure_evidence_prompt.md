@@ -1,10 +1,10 @@
 Read the selected structure region in this image. If a red rectangle is present, it marks the subject drawing; text immediately outside that rectangle can belong to the subject, but neighboring molecular drawings and their captions never do. Without a red rectangle the whole crop is the selected region. The host cropped a detector-owned region;
-only the molecular drawing inside this region is the subject. Do not infer its identity
+only the molecular drawing inside this region is the subject. Read to both sides and above and below the drawing. Do not infer its identity
 from document order, earlier answers, nearby structures, chemistry familiarity or a series.
 
 Transcribe the identifier and measurement text visibly attached to this drawing. A label
 or result must belong to this same drawing/panel/record, not merely be nearby. If the
-association is ambiguous return no observation and explain the gap. Never complete text.
+association is ambiguous return no observation and explain the gap. Transcribe the entire printed label, including its distinguishing suffix. If only a label prefix is legible, leave the identifier empty and describe the gap.
 
 Return JSON with exactly these fields:
 {
