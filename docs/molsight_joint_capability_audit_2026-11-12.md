@@ -862,3 +862,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 保留第五轮 MolNexTR 的预测连接图，把拟合后的坐标用于像素楔键采样。五张图的候选楔键从 2、0、0、0、0 增至 2、4、1、5、4。两种坐标均保留 5/5 正确连接图，完整异构结构均为 0/5。候选计数尚未逐键核实。见 `output/cyclic-rerank-aspect.TvQQPs/fitted-wedges.json`。
 
 逐原子比较同五条结构的 32 个参考 CIP 中心。墨迹拟合前，像素规则恢复 1 个正确中心，31 个未标。拟合后，13 个正确、18 个未标、1 个反转，无新增参考外中心。全部对称映射得到相同计数。见 `output/cyclic-rerank-aspect.TvQQPs/fitted-wedge-cip.json`。
+
+第 153 条的唯一候选落在结构上方的序列说明文字上。原像素裁剪中，两端落在 `Trp-Lys` 字符，上述构型反转来自文字误报。该处不能作为化学键方向的识别样本。见 `output/cyclic-rerank-aspect.TvQQPs/center153-candidate.png`。
