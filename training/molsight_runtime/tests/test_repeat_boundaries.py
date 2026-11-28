@@ -42,3 +42,23 @@ def test_rank_repeat_cut_candidates_rejects_unaligned_and_nonfinite_scores():
         rank_repeat_cut_candidates(molecule, [0.2])
     with pytest.raises(ValueError, match="one finite"):
         rank_repeat_cut_candidates(molecule, [0.2, float("nan")])
+
+
+def test_rank_prediction_stream_keeps_rejected_records():
+    import json
+
+    from rank_repeat_boundaries import rank_predictions
+
+    molecule = Chem.MolFromSmiles("CCC")
+    row = {
+        "id": "valid",
+        "molfile": Chem.MolToMolBlock(molecule),
+        "atoms": [{"repeat_membership_score": score} for score in (0.9, 0.8, 0.1)],
+    }
+    inputs = [row, {"id": "invalid"}, {**row, "id": "unaligned", "atoms": []}]
+    result = list(rank_predictions(map(json.dumps, inputs), limit=1))
+
+    assert [record["id"] for record in result] == ["valid", "invalid", "unaligned"]
+    assert result[0]["candidates"][0]["atoms"] == (0, 1)
+    assert result[1]["error"] == "missing_molfile"
+    assert result[2]["error"] == "Expected one finite repeat membership score per atom"
