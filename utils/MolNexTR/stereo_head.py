@@ -60,3 +60,35 @@ def accepts_stereo_extension(baseline: str, proposal: str) -> bool:
         Chem.MolToSmiles(reference_graph) == Chem.MolToSmiles(candidate_graph)
         and candidate.HasSubstructMatch(reference, useChirality=True)
     )
+
+
+def chartok_stereo_extension(baseline: str, molblock: str, decoded: str) -> tuple[str, str] | None:
+    proposal = decoded.removeprefix("<sos>")
+    if "@" not in proposal or "@" in baseline or not molblock:
+        return None
+    if not accepts_stereo_extension(baseline, proposal):
+        return None
+    source = Chem.MolFromMolBlock(molblock, sanitize=False, removeHs=False)
+    candidate = Chem.MolFromSmiles(proposal)
+    if source is None or candidate is None or not source.GetNumConformers():
+        return None
+    if source.GetNumAtoms() != candidate.GetNumAtoms() or source.GetNumBonds() != candidate.GetNumBonds():
+        return None
+    if Chem.GetMolSubstanceGroups(source) or any(
+        atom.GetAtomicNum() == 0 or atom.HasProp("molFileAlias") for atom in source.GetAtoms()
+    ):
+        return None
+    params = Chem.AdjustQueryParameters.NoAdjustments()
+    params.makeBondsGeneric = True
+    query = Chem.AdjustQueryProperties(source, params)
+    atom_map = candidate.GetSubstructMatch(query)
+    if not atom_map:
+        return None
+    candidate = Chem.RenumberAtoms(candidate, atom_map)
+    candidate.AddConformer(Chem.Conformer(source.GetConformer()))
+    block = Chem.MolToMolBlock(candidate)
+    readback = Chem.MolFromMolBlock(block, removeHs=False)
+    smiles = Chem.MolToSmiles(candidate)
+    if readback is None or Chem.MolToSmiles(readback) != smiles:
+        return None
+    return smiles, block
