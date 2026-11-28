@@ -275,7 +275,19 @@ def run(args):
         stopping = update + 1 >= stop
         regression = False
         evaluation = not args.preflight and ((update + 1) % config['eval_every'] == 0 or update + 1 == config['updates'])
+        save = stopping or evaluation or (update + 1) % config['save_every'] == 0
+        if save:
+            if any(value.is_floating_point() and not torch.isfinite(value).all() for value in student.state_dict().values()):
+                raise FloatingPointError('Nonfinite model state before checkpoint save')
+            if any(torch.is_tensor(value) and value.is_floating_point() and not torch.isfinite(value).all()
+                   for state in optimizer.state.values() for value in state.values()):
+                raise FloatingPointError('Nonfinite optimizer state before checkpoint save')
         if evaluation:
+            pending = output / 'pending' / f'update_{update+1:06d}.pth'
+            if rank == 0:
+                pending.parent.mkdir(exist_ok=True)
+            save_checkpoint(pending, distributed, optimizer, scheduler, scaler, update + 1,
+                plan, tokenizer.stoi, baseline, selected, rank=rank, world_size=world, device=device)
             scores, rows = evaluate(student, validation, selected, evaluation_metadata, device=device,
                 rank=rank, world_size=world, batch_size=config['eval_batch_size'], precision='fp32',
                 encode_individually=encode_individually)
@@ -288,15 +300,12 @@ def run(args):
         if args.preflight:
             if any(not torch.equal(value, student.state_dict()[key].detach().cpu()) for key, value in snapshot.items()):
                 raise RuntimeError('Zero-LR preflight changed model state')
-        if stopping or evaluation or regression or (update + 1) % config['save_every'] == 0:
+        if save:
             suffix = '.regressed.pth' if regression else '.pth'
-            if any(value.is_floating_point() and not torch.isfinite(value).all() for value in student.state_dict().values()):
-                raise FloatingPointError('Nonfinite model state before checkpoint save')
-            if any(torch.is_tensor(value) and value.is_floating_point() and not torch.isfinite(value).all()
-                   for state in optimizer.state.values() for value in state.values()):
-                raise FloatingPointError('Nonfinite optimizer state before checkpoint save')
             save_checkpoint(output / f'update_{update+1:06d}{suffix}', distributed, optimizer, scheduler,
                 scaler, update + 1, plan, tokenizer.stoi, baseline, selected, rank=rank, world_size=world, device=device)
+            if evaluation and rank == 0:
+                pending.unlink()
         if regression:
             raise RuntimeError('Retained recognition domain regressed')
         if stopping:
