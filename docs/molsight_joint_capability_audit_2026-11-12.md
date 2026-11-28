@@ -748,3 +748,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 像素原子图工件在三张同一专利的人工复核原图上完成图像输入诊断，核验了原图与来源 PDF 哈希。参考原子数为 149、150、148，模型候选峰数为 150、148、148。连接图和完整结构均为 0/3；低置信峰重试和像素楔键补判都未增加完整命中。候选点总数接近参考仅说明数量偏差小，不能验证点位对应。该专利家族的历史训练独立性未建立，结果用于诊断。逐图报告见 `molnextr-frozen-native-coords.gPFUHA/visual-node-patents.json`。
 
 三张原图的原始预测均未通过化学验证。SEQ53 和 SEQ83 出现碳价态 5，SEQ68 的规范化会改动预测原子状态。SEQ83 使用已有的唯一显式氢修正规则后，连接图与参考完全一致，完整立体结构仍不匹配。再叠加像素楔键补判，模型仍只分配了 15 个参考中的 16 个手性中心。该修正规则只在诊断中使用。原始预测和重放见 `molnextr-frozen-native-coords.gPFUHA/visual-node-patent-graphs.json`、`visual-node-patent-hydrogen.json` 和 `visual-node-patent-hydrogen-wedge.json`。
+
+SEQ83 的补氢候选与参考连接图共有 16 个原子同构映射。所有映射均得到同样的手性差异，15 个已标注中心一致，1 个 S 中心遗漏，没有反转。只在对应原子补入正确手性后的诊断重放完整匹配，反向标注不匹配。该重放使用参考定位和判定，验证的是剩余误差范围。见 `molnextr-frozen-native-coords.gPFUHA/visual-node-patent-stereo-alignment.json`。
