@@ -1,7 +1,7 @@
 import argparse
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from glyph.markush.data.pipeline import opt_to_standard_cxsmiles
@@ -38,7 +38,7 @@ def score(panel, native, glyph):
         if target != first[ident]["gold"]:
             raise ValueError(f"Native target differs at {ident}")
         try:
-            parse_structure(target)
+            document = parse_structure(target)
             supported = True
         except StructureError:
             supported = False
@@ -58,7 +58,30 @@ def score(panel, native, glyph):
             if supported
             else {}
         )
-        rows.append({"id": ident, "gold_supported": supported, "scores": matches})
+        if not supported:
+            stratum = "unsupported"
+        elif document.variation_records and "Sg:" in target:
+            stratum = "position_and_repeat"
+        elif document.variation_records:
+            stratum = "position"
+        elif "Sg:" in target:
+            stratum = "repeat"
+        else:
+            stratum = "other"
+        rows.append(
+            {
+                "id": ident,
+                "gold_supported": supported,
+                "stratum": stratum,
+                "scores": matches,
+            }
+        )
+    strata = defaultdict(Counter)
+    for row in rows:
+        counts = strata[row["stratum"]]
+        counts["records"] += 1
+        for name in ("native", "glyph"):
+            counts[name] += row["scores"].get(name, {}).get("literal_exact", False)
     return {
         "records": len(rows),
         "gold_supported": sum(row["gold_supported"] for row in rows),
@@ -86,6 +109,7 @@ def score(panel, native, glyph):
                 ]
             )
         ),
+        "strata": dict(sorted(strata.items())),
         "rows": rows,
     }
 
