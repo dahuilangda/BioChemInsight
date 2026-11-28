@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 
-from rdkit import Chem
+from rdkit import Chem, DataStructs
 
 from .errors import PeptideError
 from .library import Monomer, MonomerLibrary, parse_smiles
@@ -44,6 +44,7 @@ class _Variant:
     ports: tuple[tuple[str, int, int], ...]
     elements: tuple[tuple[int, int], ...]
     query_indices: tuple[int, ...]
+    fingerprint: DataStructs.ExplicitBitVect
 
 
 def _port_partitions(ports, groups=()):
@@ -177,6 +178,7 @@ def _variants(monomers: tuple[Monomer, ...]) -> tuple[_Variant, ...]:
                             tuple(ports),
                             tuple(sorted(elements.items())),
                             indices,
+                            Chem.PatternFingerprint(attachment_query),
                         )
                     )
     return tuple(variants)
@@ -191,6 +193,7 @@ def find_matches(
 ) -> MatchSearch:
     variants = _variants(tuple(m for _, m in sorted(library.monomers.items())))
     elements = Counter(a.GetAtomicNum() for a in molecule.GetAtoms())
+    fingerprint = Chem.PatternFingerprint(molecule)
     adjacency = [{a.GetIdx() for a in atom.GetNeighbors()} for atom in molecule.GetAtoms()]
     candidates = {}
     limits = set()
@@ -200,6 +203,8 @@ def find_matches(
         if variant.query.GetNumAtoms() > molecule.GetNumAtoms() or any(
             count > elements[number] for number, count in variant.elements
         ):
+            continue
+        if not DataStructs.AllProbeBitsMatch(variant.fingerprint, fingerprint):
             continue
         matches = molecule.GetSubstructMatches(
             variant.query, useChirality=True, uniquify=False, maxMatches=max_matches + 1
