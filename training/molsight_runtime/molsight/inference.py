@@ -3,7 +3,7 @@
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
-from .decoding import GreedyDecoder
+from .decoding import BeamSearchDecoder, GreedyDecoder
 from .direction import predict_bond_directions
 from .model import get_edge_prediction
 from .policy import frozen_forward, policy_mode, sample_completions
@@ -89,3 +89,45 @@ def predict_images(
                 for index, length in enumerate(lengths)
             ]
     return predictions
+
+
+def predict_beam_candidates(model, images, *, beam_size=3):
+    if type(beam_size) is not int or beam_size < 2:
+        raise ValueError("Beam size must be an integer of at least two")
+    policy = getattr(model, "module", model)
+    strategy = BeamSearchDecoder(beam_size, EOS_ID)
+    with policy_mode(policy, adapters=None), frozen_forward(images.device):
+        features = policy.get_image_features(images).flatten(2).transpose(1, 2)
+        features = features.repeat_interleave(beam_size, dim=0)
+        tokens = torch.tensor([policy.initial_tokens], device=features.device).repeat(len(features), 1)
+        scores = features.new_zeros(len(features), dtype=torch.float32)
+        cache, hooks = policy.install_kv_cache_hooks()
+        self_attention = tuple(
+            projection
+            for block in policy.decoder.blocks
+            for projection in (block.attn.key, block.attn.value)
+        )
+        try:
+            while tokens.shape[1] < policy.max_len:
+                _, logits, _, _ = policy.decoder(tokens[:, -1:], features, kv_cache=cache)
+                logits = logits[:, -1]
+                for logit_filter in policy.logit_filters:
+                    logit_filter.apply(logits, tokens)
+                tokens, done = strategy.update(tokens, logits, scores)
+                if done or tokens.shape[1] >= policy.max_len:
+                    break
+                for projection in self_attention:
+                    cache[projection] = cache[projection].index_select(0, strategy.source_indices)
+        finally:
+            for hook in hooks:
+                hook.remove()
+    candidates = []
+    for finished in strategy.finished_sequences or ({} for _ in images):
+        group = []
+        for sequence, score in finished.items():
+            content = list(sequence[policy.sample_begin:-1])
+            candidate = policy.tokenizer.sequence_to_smiles(content)
+            candidate["avg_logprob"] = score / (len(content) + 1)
+            group.append(candidate)
+        candidates.append(sorted(group, key=lambda candidate: -candidate["avg_logprob"]))
+    return candidates

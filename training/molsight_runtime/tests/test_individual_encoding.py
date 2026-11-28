@@ -65,3 +65,20 @@ def test_validation_resume_preserves_batches(monkeypatch):
     assert batches == [[3, 4]]
     with pytest.raises(ValueError, match="batch boundary"):
         run(completed=journal[0][:1])
+
+
+def test_beam_search_reports_reordered_parent_sequences():
+    from molsight.decoding import BeamSearchDecoder
+
+    decoder = BeamSearchDecoder(2, eot=4)
+    tokens = torch.tensor([[0], [0]])
+    scores = torch.zeros(2)
+    logits = torch.tensor([[0., 3., 3., -10., -10.]]).repeat(2, 1)
+    tokens, done = decoder.update(tokens, logits, scores)
+    assert not done
+
+    logits = torch.tensor([[0., 0., 0., 0., -10.], [-10., 4., 4., -10., -10.]])
+    next_tokens, done = decoder.update(tokens, logits, scores)
+    assert not done
+    assert decoder.source_indices.tolist() == [1, 1]
+    torch.testing.assert_close(next_tokens[:, :-1], tokens[decoder.source_indices])

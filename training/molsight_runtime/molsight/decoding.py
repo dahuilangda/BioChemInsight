@@ -194,6 +194,7 @@ class BeamSearchDecoder(TokenDecoder):
         self.patience = patience or 1.0
         self.max_candidates: int = round(beam_size * self.patience)
         self.finished_sequences = None
+        self.source_indices = None
 
         assert (
             self.max_candidates > 0
@@ -201,6 +202,7 @@ class BeamSearchDecoder(TokenDecoder):
 
     def reset(self):
         self.finished_sequences = None
+        self.source_indices = None
 
     def update(
         self, tokens: Tensor, logits: Tensor, sum_logprobs: Tensor
@@ -224,8 +226,9 @@ class BeamSearchDecoder(TokenDecoder):
                 for logprob, token in zip(*logprobs[idx].topk(self.beam_size + 1)):
                     new_logprob = (sum_logprobs[idx] + logprob).item()
                     sequence = tuple(prefix + [token.item()])
-                    scores[sequence] = new_logprob
-                    sources[sequence] = idx
+                    if sequence not in scores or new_logprob > scores[sequence]:
+                        scores[sequence] = new_logprob
+                        sources[sequence] = idx
 
             # STEP 2: rank the candidates and keep the top beam_size sequences for each audio
             saved = 0
@@ -244,7 +247,7 @@ class BeamSearchDecoder(TokenDecoder):
             finished_sequences.append(finished)
 
         tokens = torch.tensor(next_tokens, device=tokens.device)
-        # self.inference.rearrange_kv_cache(source_indices)
+        self.source_indices = torch.tensor(source_indices, device=tokens.device)
 
         # add newly finished sequences to self.finished_sequences
         assert len(self.finished_sequences) == len(finished_sequences)
