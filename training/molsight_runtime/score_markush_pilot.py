@@ -18,6 +18,15 @@ def atom_label_only(target):
     )
 
 
+def annotation_presence(text: str | None) -> dict[str, bool]:
+    _, _, metadata = (text or "").partition("|")
+    metadata = re.sub(r"\$[^$]*\$", "", metadata.split("|", 1)[0])
+    return {
+        "repeat": re.search(r"(?:^|,)Sg:n:", metadata) is not None,
+        "variation": re.search(r"(?:^|,)m:\d+:", metadata) is not None,
+    }
+
+
 def paired_statistics(outcomes, gained="gained", lost="lost"):
     count = sum(map(len, outcomes.values()))
     wins = len(outcomes.get(gained, ()))
@@ -41,6 +50,16 @@ def summarize(panel, baseline, predictions, image_root):
         raise ValueError("Predictions and baseline must cover the full evaluation panel")
 
     changes = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    annotation_outcomes = {
+        name: dict.fromkeys(("both_present", "missed", "extra", "both_absent"), 0)
+        for name in annotation_presence(None)
+    }
+    presence_outcome = {
+        (True, True): "both_present",
+        (True, False): "missed",
+        (False, True): "extra",
+        (False, False): "both_absent",
+    }
     rows = []
     for ident, target in targets.items():
         reference = references[ident]
@@ -50,6 +69,14 @@ def summarize(panel, baseline, predictions, image_root):
 
         gold = target["cxsmiles_standard"]
         text = prediction["prediction"]
+        expected_annotations = annotation_presence(gold)
+        predicted_annotations = annotation_presence(text)
+        annotations = {
+            name: presence_outcome[expected, predicted_annotations[name]]
+            for name, expected in expected_annotations.items()
+        }
+        for name, outcome in annotations.items():
+            annotation_outcomes[name][outcome] += 1
         gold_graph = base_graph(gold)
         scores = {
             "base_exact": gold_graph is not None and gold_graph == base_graph(text),
@@ -78,13 +105,19 @@ def summarize(panel, baseline, predictions, image_root):
                 "atom_label_only": label_only,
                 "baseline": previous,
                 "pilot": scores,
+                "annotations": annotations,
             }
         )
     statistics = {
         group: {metric: paired_statistics(outcomes) for metric, outcomes in metrics.items()}
         for group, metrics in changes.items()
     }
-    return {"changes": changes, "statistics": statistics, "rows": rows}
+    return {
+        "changes": changes,
+        "statistics": statistics,
+        "annotation_outcomes": annotation_outcomes,
+        "rows": rows,
+    }
 
 
 def read_jsonl(path):
