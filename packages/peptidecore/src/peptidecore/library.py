@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files
+from pathlib import Path
 from types import MappingProxyType
 
 from rdkit import Chem
@@ -245,3 +246,39 @@ def core_library() -> MonomerLibrary:
         source_url=manifest["source_url"],
         source_revision=manifest["source_git_blob"],
     )
+
+
+@lru_cache(maxsize=1)
+def extended_library() -> MonomerLibrary:
+    return core_library().extend(
+        (
+            Monomer(
+                "pentanoyl",
+                "PEPTIDE",
+                "Pentanoyl terminal cap",
+                "CCCCC(=O)[OH:2]",
+                (Attachment("R2", "O[*:2]"),),
+                monomer_type="Terminal",
+            ),
+            Monomer(
+                "cyclohexyl-aa-4port",
+                "PEPTIDE",
+                "4-substituted 1-aminocyclohexane-1-carboxyl residue",
+                "[OH:2]C(=O)[C@]1(N[H:1])CC[C@@H]([H:3])CC1",
+                (
+                    Attachment("R1", "[*:1][H]"),
+                    Attachment("R2", "O[*:2]"),
+                    Attachment("R3", "[*:3][H]"),
+                ),
+            ),
+        ),
+        name="PeptideCoreExtended",
+    )
+
+
+def load_library(source: str | Path | None = None) -> MonomerLibrary:
+    if source is None:
+        return core_library()
+    if source == "builtin:extended":
+        return extended_library()
+    return MonomerLibrary.from_json(Path(source).read_text(encoding="utf-8"))

@@ -5,7 +5,7 @@ from .biln import from_biln, parse_biln, to_biln
 from .decomposition import DecompositionResult, UnidentifiedFragment, decompose_smiles
 from .errors import PeptideError
 from .helm import from_helm, parse_helm, to_helm
-from .library import Attachment, Monomer, MonomerLibrary, core_library
+from .library import Attachment, Monomer, MonomerLibrary, core_library, extended_library, load_library
 from .matching import ResidueMatch
 from .model import AtomicConnection, Chain, ChemicalRecord, Connection, Endpoint, PeptideGraph
 from .sequence import from_fasta, from_sequence, to_sequence
@@ -31,6 +31,8 @@ __all__ = [
     "PeptideGraph",
     "assemble",
     "core_library",
+    "extended_library",
+    "load_library",
     "from_fasta",
     "from_helm",
     "from_sequence",
