@@ -736,3 +736,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 后续查明，冻结试训把初始检查点使用的离散坐标 token 改成了连续坐标。固定同一批 8 张小分子及 512 token，对初始和试训两份权重分别切换推理模式。在离散模式下，两者均为 8/8 正常终止、6/8 可解析、5/8 连接图正确；在连续模式下，两者均为 1/8 正常终止、0/8 可解析。这将该面板的回退定位到坐标模式切换，前一次异配置对照不能归因于冻结策略。已启动同模式续训。结果见 `molnextr-frozen-pilot.pvCqOl/coordinate-mode-factorial.json`。
 
 同模式冻结续训完成 32 步。训练允许最长 2,048 个离散坐标 token，留出评测仍统一用 1,024。检查点 `c8f1e0ed0aa5` 明确保存离散坐标模式，351 个编码器张量逐项相等。17 张图上，试训与初始权重的小分子连接图同为 5/8，Markush 和多肽仍无连接图命中。试训正常终止 13/17，初始为 17/17。该版本保住了小分子诊断面的连接图命中数，多肽解码仍有回退。结果见 `molnextr-frozen-native-coords.gPFUHA/frozen-free-decode-strict.json`。
+
+对同模式续训中四张触及 1,024 token 上限的多肽图复跑 2,048 token。四张均输出 EOS，实际生成 1,027–1,209 token；参考结构在相同词表下只需 751–843 token。试训多报 66–72 个原子（其中 11–48 个与已有原子使用相同网格坐标），最大原子度数为 9–12。四张仍无可解析图。提高上限能让序列结束，当前失配主要需要在原子重复、额外节点和边上继续定位。结果见 `molnextr-frozen-native-coords.gPFUHA/peptide-budget-replay.jsonl` 和 `peptide-budget-raw-summary.json`。
