@@ -854,3 +854,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 将像素楔键规则应用到第五轮 MolNexTR 已命中的五份连接图，坐标来自模型并按裁剪框反投影，参考只用于评分。仅第 54 条产生 2 条候选楔键，其余四条没有候选。五条均可重建，完整结构仍为 0/5。反投影坐标未逐点核验，实验不能单独归因于规则或坐标误差。见 `output/cyclic-rerank-aspect.TvQQPs/wedge-transfer.json`。
 
 对五张原图各取 25 个模型输入坐标，与实际裁剪和缩放变换的逆映射比较。现有反投影最大坐标差小于 (10^{-12}) 原图像素。叠加图中的偏差在这五张图上无法由裁剪逆映射公式解释。见 `output/cyclic-rerank-aspect.TvQQPs/projection-check.json`。
+
+在同五张核验环肽上，固定长解码权重的预测图，比较 chartok 反投影和连续姿态头。沿预测单键的中段取样，按到最近墨迹的中位像素距离，连续姿态在四张图上更远，仅第 184 条从 22.27 px 降到 20.36 px。该指标衡量贴合墨迹的程度，未使用逐原子参考位置。见 `output/cyclic-rerank-aspect.TvQQPs/pose-ink-compare.json`。
