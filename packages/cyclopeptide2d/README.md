@@ -93,7 +93,7 @@ CPU is the default and requires no PyTorch installation. Pass `device="cuda"` or
 
 Use `device="cuda:all"` to use all visible GPUs or `device="cuda:0,1"` to choose a subset. CUDA indices follow `CUDA_VISIBLE_DEVICES`. Large search layers distribute candidate ranges across the selected devices. Reports list the GPUs that actually scored candidates in `search_devices`.
 
-Use `depict_many(smiles_list, device="cuda:all")` to draw independent structures concurrently, with one stream of layouts per selected device. The resulting list follows the input order, and `time_budget` applies to each structure.
+Use `depict_many(smiles_list, device="cuda:all")` to draw independent structures concurrently, with one worker per selected device. Workers take larger molecules first and pick up another molecule as soon as they finish. The resulting list follows the input order, and `time_budget` applies to each structure.
 
 CUDA evaluates batches of contact and bond-crossing scores in direction searches. The search also scores newly formed peptide bonds against nonincident placed bonds so that it can deprioritize crossings before continuous refinement. Small searches, constrained optimization, structure and stereo validation, and drawing remain on the CPU. Reports record the device that performed the search and the number of accelerated layers. Both paths use the same acceptance criteria.
 
