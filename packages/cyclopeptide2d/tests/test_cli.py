@@ -50,3 +50,22 @@ def test_cli_routes_file_to_batch_with_ordered_reports(tmp_path, monkeypatch):
     for index, text in enumerate(("CCC", "CCO"), start=1):
         report = json.loads((target / str(index) / "report.json").read_text())
         assert report["input"] == text
+
+
+def test_cli_rejected_rerun_clears_previous_structure(tmp_path, monkeypatch):
+    from cyclopeptide2d import cli
+    from cyclopeptide2d.api import LayoutResult
+
+    source = tmp_path / "input.smi"
+    source.write_text(f"{SMILES}\n")
+    destination = tmp_path / "drawings"
+    args = ["--smiles-file", str(source), "--out", str(destination)]
+    assert main(args) == 0
+    numbered = destination / "1"
+    assert (numbered / "structure.svg").is_file()
+
+    monkeypatch.setattr(cli, "depict_many", lambda *a, **kw: [LayoutResult(None, {"qa_pass": False})])
+    assert main(args) == 2
+    assert not (numbered / "structure.svg").exists()
+    assert not (numbered / "structure.mol").exists()
+    assert not json.loads((numbered / "report.json").read_text())["qa_pass"]

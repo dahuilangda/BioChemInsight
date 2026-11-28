@@ -13,12 +13,18 @@ from .api import LayoutResult, depict, depict_many, depict_sequence, render_svg
 
 def _write_result(result: LayoutResult, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
+    mol_path = destination / "structure.mol"
+    svg_path = destination / "structure.svg"
+    if result.accepted:
+        svg = render_svg(result)
+        Chem.MolToMolFile(result.molecule, str(mol_path))
+        svg_path.write_text(svg, encoding="utf-8")
+    elif (destination / "report.json").is_file():
+        mol_path.unlink(missing_ok=True)
+        svg_path.unlink(missing_ok=True)
     (destination / "report.json").write_text(
         json.dumps(result.report, indent=2) + "\n", encoding="utf-8"
     )
-    if result.accepted:
-        Chem.MolToMolFile(result.molecule, str(destination / "structure.mol"))
-        (destination / "structure.svg").write_text(render_svg(result), encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -78,10 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 text, input_format=args.format or "HELM", library=library, **options
             )
     except (ImportError, OSError, ValueError) as error:
-        (args.out / "report.json").write_text(
-            json.dumps({"qa_pass": False, "error": str(error)}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        _write_result(LayoutResult(None, {"qa_pass": False, "error": str(error)}), args.out)
         return 2
     _write_result(result, args.out)
     return 0 if result.accepted else 2
