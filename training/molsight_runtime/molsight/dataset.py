@@ -421,13 +421,22 @@ class PubchemDataset(Dataset):
                         else:
                             edges[u, v] = t
                             edges[v, u] = 11 - t
-                if 'edge_stereo_known' in self.df.columns:
-                    coverage = self.df.loc[idx, 'edge_stereo_known']
-                    if not pd.isna(coverage):
-                        if coverage in (0, "0"):
-                            edges.masked_fill_(edges.eq(1), SINGLE_DIRECTION_UNKNOWN)
-                        elif coverage not in (1, "1"):
-                            raise ValueError(f'Invalid edge_stereo_known at sample {idx}')
+                direction_fields = ('bond_direction_known', 'edge_stereo_known')
+                direction_labels = set()
+                for field in direction_fields:
+                    if field not in self.df.columns or pd.isna(self.df.loc[idx, field]):
+                        continue
+                    coverage = str(self.df.loc[idx, field]).strip().lower()
+                    if coverage in ('false', '0', '0.0'):
+                        direction_labels.add(False)
+                    elif coverage in ('true', '1', '1.0'):
+                        direction_labels.add(True)
+                    else:
+                        raise ValueError(f'Invalid {field} at sample {idx}')
+                if len(direction_labels) > 1:
+                    raise ValueError(f'Conflicting bond direction coverage at sample {idx}')
+                if direction_labels == {False}:
+                    edges.masked_fill_(edges.eq(1), SINGLE_DIRECTION_UNKNOWN)
                 ref['edges'] = edges
             else:
                 ref['edges'] = torch.ones(len(indices), len(indices), dtype=torch.long) * (-100)
