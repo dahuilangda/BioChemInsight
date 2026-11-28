@@ -12,8 +12,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pyarrow.compute as pc
 import torch
 import torch.distributed as dist
+from annotation_loss import AnnotationCriterion
 from molsight.checkpoint import (
     capture_rng,
     load_parameters,
@@ -25,7 +27,6 @@ from molsight.cpu import loader_options
 from molsight.evaluation import aggregate, compare
 from molsight.helm_targets import HelmPreparedDataset, HelmTargets, compare_helm
 from molsight.inference import predict_images
-from annotation_loss import AnnotationCriterion
 from molsight.loss import Criterion, GRPOLoss
 from molsight.model import MolsightModel
 from molsight.metrics import TokenMetrics
@@ -433,6 +434,14 @@ def run(args):
             temperature=args.retention_temperature,
         )
     training_metadata = training.metadata(args.peptide_tags)
+    excluded_domains = list(args.excluded_domains)
+    if args.markush_cxsmiles_only:
+        excluded_format = "markush_non_cxsmiles"
+        is_cxsmiles = pc.match_substring_regex(training.table["SMILES"], r"^[^ ]+ \|.*\|$")
+        for row, annotated in zip(training_metadata, is_cxsmiles, strict=True):
+            if row["category"] == "markush" and not annotated.as_py():
+                row["category"] = excluded_format
+        excluded_domains.append(excluded_format)
     sampler = DomainBatchSampler(
         training_metadata,
         updates=args.updates,
@@ -443,7 +452,7 @@ def run(args):
         world_size=world_size,
         seed=args.seed,
         start_update=start,
-        excluded_domains=args.excluded_domains,
+        excluded_domains=excluded_domains,
         peptide_group_weights=(
             json.loads(args.peptide_group_weights)
             if args.peptide_group_weights
@@ -506,6 +515,8 @@ def run(args):
     }
     if args.helm_targets is not None:
         plan["helm_targets_sha256"] = targets.sha256
+    if args.markush_cxsmiles_only:
+        plan["markush_cxsmiles_only"] = True
     if args.annotation_weight != 1:
         plan["annotation_weight"] = args.annotation_weight
         plan["annotation_loss_sha256"] = file_hash(Path(__file__).with_name("annotation_loss.py"))
@@ -792,6 +803,7 @@ def main():
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--label-smoothing", type=float, default=0.1)
     parser.add_argument("--annotation-weight", type=float, default=1.0)
+    parser.add_argument("--markush-cxsmiles-only", action="store_true")
     parser.add_argument("--max-grad-norm", type=float, default=1)
     parser.add_argument("--retention-tolerance", type=float, default=0.03)
     parser.add_argument("--retention-checkpoint", type=Path)
@@ -826,6 +838,8 @@ def main():
         parser.error("--validation-per-domain must be positive")
     if not math.isfinite(args.annotation_weight) or args.annotation_weight < 1:
         parser.error("--annotation-weight must be finite and at least 1")
+    if args.markush_cxsmiles_only and "markush" not in json.loads(args.weights):
+        parser.error("--markush-cxsmiles-only requires a Markush sampling weight")
     if args.annotation_weight != 1 and args.objective != "supervised":
         parser.error("--annotation-weight requires supervised training")
     if args.objective == "grpo":
