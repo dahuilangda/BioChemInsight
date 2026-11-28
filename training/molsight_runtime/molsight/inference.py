@@ -10,13 +10,18 @@ from .policy import frozen_forward, policy_mode, sample_completions
 from .tokenizer import EOS_ID, PAD_ID
 
 
-def predict_images(model, images, *, formats=("char",), direction_head=None):
+def predict_images(
+    model, images, *, formats=("char",), direction_head=None, encode_individually=False,
+):
     policy = getattr(model, "module", model)
     with policy_mode(policy, adapters=None), frozen_forward(images.device):
+        image_features = None
+        if encode_individually and len(images) > 1:
+            image_features = torch.cat([policy.get_image_features(image) for image in images.split(1)])
         predictions, intermediate = sample_completions(
             policy,
             images,
-            None,
+            image_features,
             GreedyDecoder(temperature=0, eot=EOS_ID, return_token_logps=False),
             1,
         )
