@@ -28,9 +28,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 COPY requirements-harness.txt /tmp/requirements-harness.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install \
+        --timeout 60 --retries 4 \
         --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
         -r /tmp/requirements-harness.txt && \
     pip install --no-deps \
+        --timeout 60 --retries 4 \
         --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
         hgvs==1.5.7 && \
     python -c "import torch; assert torch.__version__ == '2.9.1+cu128', torch.__version__" && \

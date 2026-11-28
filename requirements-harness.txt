@@ -1,7 +1,5 @@
 # Harness skill service (services/structure_api.py) — pinned to the versions
 # proven in the host molsight_venv (python 3.12, CUDA 12.8 wheels).
-# torch +cu128 wheels live on the PyTorch index, everything else on PyPI.
---extra-index-url https://download.pytorch.org/whl/cu128
 
 # --- ML stack (GPU inference: MolDetv2 YOLO detector + MolSight OCSR) ---
 torch==2.9.1+cu128
