@@ -980,3 +980,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 只在字符输出无法通过 RDKit 解析时使用组装候选。侧链富集面板上 15/56 张触发，恢复两张组装独有命中，完整结构从 22/56 增至 24/56，无丢失。其余三张组装独有命中的字符输出均可解析。两条路径的测试面板有样本重叠，该规则在真实专利图的收益尚未验证。见 `output/molsight-residue-grounding.7ilCl9/enriched-selector-validity.json` 和 `original-selector-validity.json`。
 
 在同一 13 张真实专利头尾环肽图上重放 RDKit 解析失败回退。初始 MolSight 字符解码全部正常终止，6 张触发回退。字符、组装和回退后的完整结构均为 0/13。见 `output/molsight-residue-grounding.7ilCl9/patent-selector-validity.json`。
+
+复查同批专利图的字符输出，5 条未通过 SMILES 语法解析，1 条只在 RDKit 化学净化时失败。其余 7 条虽可解析，但原子数、分子式和去立体连接图均与参考不符。该面板没有可仅靠立体修复恢复的字符候选。见 `output/molsight-residue-grounding.7ilCl9/patent-character-errors.json`。
