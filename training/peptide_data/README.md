@@ -50,6 +50,8 @@ The two recorded methods produced review images for 73 distinct structures. Ther
 
 These figures describe this synthetic review set. They do not establish independent chemical coverage or model accuracy. Further work includes general layout support, small-cycle constraints, readable long-peptide layouts, glyph and wedge inspection, patent-style calibration, family-separated evaluation, and full trainer validation.
 
+The corpus layout command accepts `--device`. It defaults to CPU with parallel workers. Use one worker when selecting CUDA to avoid multiple processes duplicating GPU buffers.
+
 ## Dense recognition candidates
 
 Use `training.peptide_data.export_dense` with a rendered corpus record file, one input size, and the target decoder token budget. The export includes canonical SMILES, image-normalized atom coordinates in SMILES atom order, and directional bond labels recovered from visible wedges. The source drawings remain review candidates. Keep every drawing of a structure in the same data split.
