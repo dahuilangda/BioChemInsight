@@ -654,3 +654,5 @@ USPTO-Markush 的 17 张单 SRU 图中有 8 张基础图正确。扩展候选将
 对第六轮清单 `db19d7c1c17e` 的 222,507 条训练结构扫描标准化基础图。M2S 和 USPTO-Markush 未检出完全匹配。IP5-Markush 有 2 个评测 ID 的基础图匹配训练清单，两张均无重复组。三个基准的单 SRU 样本均未检出此类重合。检查限于本轮清单及标准化基础图，未覆盖历轮预训练数据、近似结构或图像相似度。逐图报告见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat_benchmark_training_overlap.json`。
 
 IP5-Markush 同次前向对照覆盖全部 156 张单 SRU 图及 44 张无 SRU 对照。扩展枚举将正确候选覆盖从 45/156 提至 63/156，新增 18 张均为单跨组键，且没有丢失可枚举的正确候选。统一使用成员分数均值差排序时，首位由 1/156 降至 0/156，前五由 21/156 降至 14/156。前五新增 1 张单键目标，丢失 8 张双键目标。固定阈值下成员命中为零，无 SRU 对照也未触发。该结果支持将边界枚举与排序分别评估。逐图汇总见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/ip5_stratified_comparison.json`。
+
+24 张固定抽样的 M2S 同权重对照中，MarkushGlyph 贪心解码和四次采样投票均命中 16/24 张完整结构和 20/24 张基础图。两项指标没有逐图新增或丢失命中，5 张的输出字符串变化。该样本未显示四次采样的准确率收益。样本 ID 和逐图结果见 `output/m2s_markush_comparison_20261128/voting.PK6RkG/`。
