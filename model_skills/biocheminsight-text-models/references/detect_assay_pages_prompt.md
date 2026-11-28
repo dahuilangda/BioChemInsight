@@ -25,19 +25,7 @@ Rules
 4) Every input page must produce one decision.
 
 Output contract
-Return only JSON:
-```json
-{
-  "assay_pages": [1],
-  "assay_names": ["visible assay name"],
-  "decisions": [
-    {
-      "page": 1,
-      "has_assay_data": true,
-      "confidence": "high|medium|low",
-      "assay_names": ["names visible on this page"],
-      "reason": "short semantic reason"
-    }
-  ]
-}
-```
+
+Return a JSON object with `assay_pages` as an array of page numbers, `assay_names` as an array of distinct source-supported result labels, and `decisions` as one object per input page. Each decision contains `page`, `has_assay_data`, `confidence` (high, medium, or low), `assay_names`, and a short `reason`.
+
+Preserve the endpoint and disambiguating assay context from the source. Exclude analytical identity characterization. A number, unit or identifier alone cannot name a result column. When a continuation lacks a recoverable header, record the gap in the reason and leave its assay names empty.

@@ -54,8 +54,18 @@ def register(
     return decorator
 
 
+_FORMER_SKILL_NAMES = {
+    'opsin_resolve': 'resolve_chemical_name',
+    'pubchem_lookup': 'lookup_compound_by_name',
+}
+
+
+def canonical_skill_name(name: str) -> str:
+    return _FORMER_SKILL_NAMES.get(name, name)
+
+
 def get(name: str) -> Skill | None:
-    return _REGISTRY.get(name)
+    return _REGISTRY.get(canonical_skill_name(name))
 
 
 def listing() -> list[dict]:

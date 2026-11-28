@@ -74,11 +74,12 @@ DOCUMENT_AUTO_DETECT_CACHE_DIR = (
     os.environ.get('DOCUMENT_AUTO_DETECT_CACHE_DIR')
     or str(getattr(_constants, 'DOCUMENT_AUTO_DETECT_CACHE_DIR', '') or '')
 ).strip()
-DOCUMENT_AUTO_DETECT_CACHE_VERSION = 11
+DOCUMENT_AUTO_DETECT_CACHE_VERSION = 12
 
 
 def normalize_detected_assay_names(assay_names):
-    """Remove identical strings only; semantic reconciliation is model-owned."""
+    from utils.measurement_evidence import is_result_label
+
     ordered = []
     seen = set()
     for raw_name in assay_names or []:
@@ -86,7 +87,7 @@ def normalize_detected_assay_names(assay_names):
             raise TypeError("assay names must be strings")
         if not raw_name.strip():
             raise ValueError("assay names must not be empty")
-        if raw_name not in seen:
+        if is_result_label(raw_name) and raw_name not in seen:
             seen.add(raw_name)
             ordered.append(raw_name)
     return ordered
@@ -4690,6 +4691,7 @@ def extract_structures(
     detection_confidence=None,
     *,
     check_cancel=None,
+    include_table_measurements=True,
 ):
     """
     从 PDF 文件中提取化学结构并保存为 CSV，支持不连续页面。
@@ -4876,9 +4878,16 @@ def extract_structures(
             )
             harness.ensure_sequences()
             unique_structures = harness.reconcile_structures(unique_structures)
+            from utils.sar_harness import attach_result_tables, save_sar_report
+
+            table_gaps = None
+            if include_table_measurements:
+                _, table_gaps = attach_result_tables(
+                    unique_structures, pdf_file, harness.page_entities,
+                    audit_path=audit_path, check_cancel=check_cancel,
+                )
             harness_paths = harness.write_outputs(unique_structures)
-            from utils.sar_harness import save_sar_report
-            save_sar_report(output_dir, unique_structures, page_entities=harness.page_entities)
+            save_sar_report(output_dir, unique_structures, page_entities=harness.page_entities, table_gaps=table_gaps)
             if harness_paths.get('sequences'):
                 print(f"Sequence records saved to {harness_paths['sequences']}")
             if harness_paths.get('coverage'):
@@ -5088,10 +5097,7 @@ def extract_assays(
     """
     from utils.measurement_evidence import unique_assay_names
 
-    assay_names = unique_assay_names(name.strip() for name in (assay_names or []) if name and name.strip())
-    if not assay_names:
-        return {}
-
+    assay_names = unique_assay_names(name.strip() for name in normalize_detected_assay_names(assay_names))
     if isinstance(assay_pages, (int, tuple)):
         if isinstance(assay_pages, tuple) and len(assay_pages) == 2:
             start, end = assay_pages

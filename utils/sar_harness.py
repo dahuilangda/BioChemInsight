@@ -44,7 +44,7 @@ def _graph(smiles):
     return Chem.MolToSmiles(mol), any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())
 
 
-def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=None, previous=None):
+def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=None, table_gaps=None, previous=None):
     previous = previous or {}
     attempts = list(previous.get('attempts') or [])
     units, gaps, identities = [], [], {}
@@ -126,17 +126,28 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         for label in missing:
             gaps.append({'gap_id': f'page:{number}:subject:{label}', 'unit_id': None, 'page': number,
                 'field': 'coverage', 'reason': 'Page inventory subject is not represented by an extracted unit', 'expected_subject': label, 'status': 'open'})
+    for index, item in enumerate(table_gaps if table_gaps is not None else previous.get('table_gaps', ())):
+        gaps.append({
+            'gap_id': f"page:{item['page']}:table:{index}", 'unit_id': None, 'page': item['page'],
+            'field': 'result_records', 'reason': item['reason'], 'status': 'open',
+        })
     represented_result_pages = {str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in records if _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])}
     for row in records:
         represented_result_pages.update(str(page) for page in _json(row.get('RESULT_SOURCE_PAGES'), []))
         represented_result_pages.update(str(item.get('page')) for item in _json(row.get('BIOACTIVITY_OBSERVATIONS'), []) if item.get('page'))
     represented_result_pages.update(str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in assay_records or [] if row.get('PAGE_NUM') or row.get('page_num'))
-    for page in result_pages or []:
-        if str(page) not in represented_result_pages:
+    table_pages = inventory_result_pages(page_entities)
+    table_source_pages = {
+        str(page)
+        for row in records for page in _json(row.get('RESULT_SOURCE_PAGES'), [])
+    }
+    for page in sorted(set(result_pages or ()) | set(table_pages)):
+        covered = table_source_pages if page in table_pages and result_pages is None else represented_result_pages
+        if str(page) not in covered:
             gaps.append({'gap_id': f'page:{page}:results', 'unit_id': None, 'page': page, 'field': 'result_records',
                 'reason': 'Result page discovered but compound-level cells have not been accounted for', 'status': 'open'})
     return {'goal': 'Recover traceable compound–structure–measurement relationships from the document',
-        'units': units, 'gaps': gaps, 'result_pages': result_pages, 'measurement_discovery': previous.get('measurement_discovery'), 'page_inventory': inventory, 'attempts': attempts, 'recovery_actions_used': int(previous.get('recovery_actions_used') or 0),
+        'units': units, 'gaps': gaps, 'result_pages': result_pages, 'measurement_discovery': previous.get('measurement_discovery'), 'page_inventory': inventory, 'attempts': attempts, 'table_gaps': table_gaps if table_gaps is not None else previous.get('table_gaps', []), 'recovery_actions_used': int(previous.get('recovery_actions_used') or 0),
         'coverage': {'units': len(units), 'open_gaps': len(gaps), 'inventory_pages': len(inventory),
             'inventory_checked': bool(inventory), 'correctness_confirmed': bool(units) and all(row.get('STRUCTURE_IMAGE_VERIFIED') in {True, 'True', 'true'} or row.get('STRUCTURE_REVIEW_SOURCE') == 'user' for row in records) and not gaps, 'complete': bool(units) and bool(inventory) and not gaps},
         'operations': OPERATIONS, 'planning_failures': list(previous.get('planning_failures') or [])}
@@ -306,6 +317,31 @@ def _append_observations(records, extracted):
         target['RESULT_SOURCE_PAGES'] = json.dumps(sorted(set(pages + [result['page']])))
 
 
+def inventory_result_pages(page_entities) -> list[int]:
+    return sorted({
+        int(page['page_num']) for page in page_entities or ()
+        if page.get('page_num') and any(item.get('evidence_kind') == 'result_row' for item in page.get('compounds', ()))
+    })
+
+
+def attach_result_tables(records, pdf_file, page_entities, *, audit_path=None, check_cancel=None):
+    from utils.measurement_evidence import read_measurement_page
+
+    result_pages = inventory_result_pages(page_entities)
+    gaps = []
+    for page in result_pages:
+        if check_cancel:
+            check_cancel()
+        try:
+            result = read_measurement_page(pdf_file, page, audit_path=audit_path)
+        except Exception as exc:
+            gaps.append({'page': page, 'reason': str(exc)})
+            continue
+        _append_observations(records, result)
+        gaps.extend({'page': page, 'reason': gap} for gap in result['gaps'])
+    return result_pages, gaps
+
+
 def new_recovery_session(parent_report):
     """A user-requested new task gets a fresh budget; evidence history survives.
 
@@ -322,8 +358,10 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     from utils.measurement_evidence import review_structure_regions, read_measurement_page
     from utils.api_harness import APIHarness
     import constants
-    import copy
-    records = copy.deepcopy(records)
+    from copy import deepcopy
+    from utils.measurement_evidence import structure_result_fields
+
+    records = [structure_result_fields(row) for row in deepcopy(records)]
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
     checkpoint_path = Path(output_dir) / 'recovery_checkpoint.json'
     report = save_sar_report(output_dir, records, page_entities=page_entities, result_pages=result_pages)
@@ -412,6 +450,11 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     _append_observations(records, result)
                     from utils.text_fragment_assembly import attach_source_name_candidates
                     attach_source_name_candidates(records, pdf_file)
+                    if result['records']:
+                        page = int(action['page'])
+                        report['table_gaps'] = [
+                            gap for gap in report.get('table_gaps', ()) if gap['page'] != page
+                        ] + [{'page': page, 'reason': gap} for gap in result['gaps']]
                     attempt.update(status='recovered' if result['records'] else 'no_extractable_records', gaps=result['gaps'])
                 elif operation == 'locate_boxes':
                     from utils.sar_regions import locate_structure_regions

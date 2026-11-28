@@ -7,6 +7,7 @@ import json
 import math
 from copy import deepcopy
 
+from utils.measurement_evidence import is_result_label
 from utils.model_harness import (
     ModelContractError,
     require_json_object,
@@ -320,6 +321,8 @@ class MeasurementRequest:
         for field in ("compound_id", "id_kind", "assay_name", "endpoint", "raw"):
             if not isinstance(item[field], str) or not item[field].strip():
                 raise ModelContractError(f"Observation requires non-empty {field}")
+        if not is_result_label(item["endpoint"]) or not is_result_label(item["assay_name"]):
+            raise ModelContractError("Observation requires a scientific result endpoint and assay name")
         for field in ("target", "unit", "conditions"):
             if item[field] is not None and (
                 not isinstance(item[field], str) or not item[field].strip()
