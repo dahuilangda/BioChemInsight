@@ -62,6 +62,8 @@ A three-item batch with two 16-residue rings and one short peptide exercised bot
 
 On a shared machine with GPU 0 at 99% utilization, two alternating six-item batch trials took 5.24 and 5.43 s with fixed shards, and 5.92 and 5.04 s with dynamic dispatch. Dynamic dispatch assigned the three long rings across both GPUs in each trial. Fixed shards assigned all three to GPU 0. All structures and coordinates matched. The mixed timings provide no clear throughput gain under this load. See `output/peptide_cuda_batch_dispatch/shared_dual_gpu_timings.json`.
 
+Per-phase timing on the same 16-residue ring separated search from the rest of the layout. Over three alternating trials, median search time was 1.85 s on CPU, 0.66 s on the busy GPU and 0.27 s on the less busy GPU. Total times were 2.56, 1.38 and 0.98 s. Each run outside the search phase took about 0.7 s at the median. See `output/peptide_cuda_batch_dispatch/shared_layout_phase_profile.json`.
+
 ## Remaining work
 
 - Multiple registered ports on one atom and broader crosslink geometry coverage.
