@@ -928,3 +928,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 对独立方向头留出集中的 13 张专利头尾环肽重跑两份 MolNexTR 检查点。Wildcard 6 正常结束 0/13，1600-token 权重正常结束 3/13，两侧均无正确连接图或完整结构。用扩展单体库反解参考结构后，13 条均得到能重组为完整异构结构的 HELM，且都有多种合法分解。沿用 MolSight 实际词表，SMILES 目标需 428–830 token（中位 659），各样本最短的已验证 HELM 需 110–159 token（中位 139），已验证候选无未知 token。这里只测参考目标的可表达性，未用于训练或影响留出预测。见 `output/molsight-direction-probe.Hlk11D/long-peptide-report.json` 和 `peptide-helm-token-cost.json`。
 
 对训练拆分中被自动标为环肽候选的真实 USPTO 图扩大筛选，2,020 张来自 177 个连通分量，按分量和异构 SMILES 去重后为 1,978 条。使用扩展单体库及每条 2 秒预算，6 条（4 个分量）有精确头尾闭环 HELM，49 条有精确的其他拓扑表达，1,912 条只获得部分分解，11 条达到搜索上限。每分量只测一张的前一轮只找到 2 条。候选标签未并入已验收训练表，评测拆分未作发掘。见 `output/molsight-compact-helm.5CRkyq/real-helm-train-outcomes.json`。
+
+128 步全版 HELM 模型在 12 张验证图上从未自由生成 `PEPTIDE` 前缀。复测为所有图固定提供相同 `PEPTIDE1{` 起始字符，后续自由生成上限为 256 token。6 条输出正常结束，仍无可重组 HELM 或精确结构，输出包含原子 SMILES 片段、重复残基和未登录的单体名。固定格式起始字符未解决该模型的正文问题。见 `output/molsight-compact-helm.5CRkyq/forced-prefix-summary.json`。
