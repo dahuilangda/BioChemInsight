@@ -63,3 +63,11 @@ def test_routes_by_image_and_falls_back_on_invalid_helm(monkeypatch, extended, a
     assert [row["source"] for row in rows] == expected_sources
     assert calls == [(specialist, [1.0, 2.0]), (general, fallback)]
     assert rows[1]["smiles"] == (from_helm(helm, library=library).smiles if accepts_helm else "CC")
+    calls.clear()
+    both = routed_helm.RoutedHelm(general, specialist, router, library=library).predict(
+        torch.tensor([0.0, 1.0, 2.0]).reshape(3, 1, 1, 1), include_baseline=True
+    )
+    assert [row["baseline_smiles"] for row in both] == ["CC"] * 3
+    assert [row["baseline_terminated"] for row in both] == [True] * 3
+    assert [row["smiles"] for row in both] == [row["smiles"] for row in rows]
+    assert calls == [(specialist, [1.0, 2.0]), (general, [0.0, 1.0, 2.0])]

@@ -7,7 +7,6 @@ import torch
 from fit_peptide_router import load_encoder
 from molsight.benchmark_formats import compare
 from molsight.helm_targets import load_helm_library
-from molsight.inference import predict_images
 from molsight.prepared import ImageReader, file_hash
 from molsight.routed_helm import RoutedHelm
 
@@ -30,10 +29,9 @@ def run(args):
     for path in args.pairs:
         for pair in json.loads(path.read_bytes()):
             images = reader(pair, pair["input_size"]).unsqueeze(0).to(args.device)
-            baseline = predict_images(general, images)
-            routed = recognizer.predict(images)[0]
+            routed = recognizer.predict(images, include_baseline=True)[0]
             before = compare(
-                pair["SMILES"], baseline["smiles"][0], prediction_format="bracket-r"
+                pair["SMILES"], routed["baseline_smiles"], prediction_format="bracket-r"
             )
             after = compare(
                 pair["SMILES"], routed["smiles"], prediction_format="bracket-r"
@@ -44,7 +42,7 @@ def run(args):
                     "record_key": pair["record_key"],
                     "group": group,
                     "route": routed,
-                    "general": baseline["smiles"][0],
+                    "general": routed["baseline_smiles"],
                     "general_scores": before,
                     "routed_scores": after,
                 }

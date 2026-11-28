@@ -50,7 +50,7 @@ class RoutedHelm:
         self.threshold = router["threshold"]
 
     @torch.inference_mode()
-    def predict(self, images):
+    def predict(self, images, *, include_baseline=False):
         from peptidecore import PeptideError, from_helm
 
         grid = self.general.get_image_features(images)
@@ -85,12 +85,17 @@ class RoutedHelm:
         fallback = [
             index for index, row in enumerate(result) if row["source"] == "general"
         ]
-        if fallback:
+        if include_baseline or fallback:
+            indices = list(range(len(images))) if include_baseline else fallback
             predictions = predict_images(
-                self.general, images[fallback], image_features=grid[fallback]
+                self.general, images[indices], image_features=grid[indices]
             )
             for index, smiles, terminated in zip(
-                fallback, predictions["smiles"], predictions["terminated"], strict=True
+                indices, predictions["smiles"], predictions["terminated"], strict=True
             ):
-                result[index].update(smiles=smiles, terminated=terminated)
+                row = result[index]
+                if include_baseline:
+                    row.update(baseline_smiles=smiles, baseline_terminated=terminated)
+                if row["source"] == "general":
+                    row.update(smiles=smiles, terminated=terminated)
         return result
