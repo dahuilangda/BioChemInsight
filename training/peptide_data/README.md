@@ -49,3 +49,9 @@ The artifacts in `output/peptide_review_v1` contain the 96-record design, a comp
 The two recorded methods produced review images for 73 distinct structures. There are 152 style/layout representations and 456 resolution previews. Seventeen CoordGen style/layout representations fail the 384-pixel screen, eleven fail at 512, and three still fail at 768. Fully expanded long peptides are a principal resolution problem. The residue solver still fails all eight small head-to-tail examples in this design; those failures remain part of its coverage report even when a separate engine produces a review drawing.
 
 These figures describe this synthetic review set. They do not establish independent chemical coverage or model accuracy. Further work includes general layout support, small-cycle constraints, readable long-peptide layouts, glyph and wedge inspection, patent-style calibration, family-separated evaluation, and full trainer validation.
+
+## Dense recognition candidates
+
+Use `training.peptide_data.export_dense` with a rendered corpus record file, one input size, and the target decoder token budget. The export includes canonical SMILES, image-normalized atom coordinates in SMILES atom order, and directional bond labels recovered from visible wedges. The source drawings remain review candidates. Keep every drawing of a structure in the same data split.
+
+Use the exported CSV as both the input table and the explicit coordinate table for the Dense trainer. The coordinates use image axes. Keep the same token budget in the corpus filter, training labels, validation, and inference.
