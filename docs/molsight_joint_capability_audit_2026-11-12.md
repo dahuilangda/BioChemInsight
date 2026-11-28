@@ -1040,3 +1040,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 完整逐图编码重放中，抽取最先出现的四个历史预测差异，用当前运行时和同一第 32 步对照权重逐张重放。四张的文本与终止状态均和当前逐图编码加批量解码一致，均与历史记录不同。该抽查把这四个差异与批量解码区分开，尚未定位引起历史差异的具体运行条件。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-disagreement-attribution.json`。
 
 独立回放最初沿用默认 CUDA 设置，历史训练验证则启用确定性算法并禁用矩阵乘法和 cuDNN TF32。用同一当前代码与权重恢复训练验证的整组设置后，四张差异样本逐张重解全部与历史输出一致。保留旧回放的部分结果，并在训练设置下重启完整逐图编码、批量解码对照。该试验未单独归因到其中某个开关。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-deterministic-attribution.json`。
+
+四张历史输出差异样本逐张复跑时，只将 `torch.backends.cudnn.allow_tf32` 设为 false，保留其他默认 CUDA 设置，也全部复现历史文本和终止状态。关闭 cuDNN TF32 对这四张已足够。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-cudnn-tf32-attribution.json`。
