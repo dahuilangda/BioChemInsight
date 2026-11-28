@@ -74,7 +74,13 @@ cyclopeptide2d --sequence 'PEPTIDE1{G.G.G.G.G.G.G.G}$PEPTIDE1,PEPTIDE1,8:R2-1:R1
 cyclopeptide2d --sequence AGLP --format sequence --out ./linear
 ```
 
-Pass `-` to read the input from stdin. Use `--library` with a PeptideCore library snapshot to resolve custom monomers.
+Read a batch of SMILES, one per line, and write results to numbered subdirectories in input order.
+
+```bash
+cyclopeptide2d --smiles-file structures.smi --out ./batch --device cuda:all
+```
+
+Pass `-` to read the selected input from stdin. Use `--library` with a PeptideCore library snapshot to resolve custom monomers.
 PeptideCore provides the `to-smiles` and `from-smiles` commands and preserves ring closure in HELM or BILN output.
 
 `python -m cyclopeptide2d` provides the same interface.
@@ -85,7 +91,7 @@ PeptideCore provides the `to-smiles` and `from-smiles` commands and preserves ri
 | `structure.mol` | Molecule with 2D coordinates |
 | `structure.svg` | Monochrome structure drawing |
 
-Exit code 0 indicates acceptance. Exit code 2 indicates invalid input, unsupported structure, or failed validation. Rejected layouts produce a report only. Use a separate output directory for each run; files from previous runs are not removed.
+Exit code 0 indicates that all inputs passed validation. Exit code 2 indicates that at least one input was rejected. Each batch item has its own report. A rejected layout clears the previous drawing files in its destination when a prior report exists.
 
 ## CPU and CUDA
 
