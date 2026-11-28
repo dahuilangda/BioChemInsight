@@ -108,7 +108,7 @@ def run(args):
             with torch.autocast(
                 "cuda", dtype=torch.bfloat16, enabled=args.precision == "bf16"
             ):
-                predictions = predict_images(model, images)
+                predictions = predict_images(model, images, encode_individually=args.encode_individually)
             torch.cuda.synchronize(args.device)
             timings.append(time.monotonic() - begin)
             for offset, index in enumerate(indices.tolist()):
@@ -158,6 +158,8 @@ def run(args):
         "peak_allocated_bytes": torch.cuda.max_memory_allocated(args.device),
         "optimizer_updates": 0,
         "precision": args.precision,
+        "batch_size": args.batch_size,
+        "encode_individually": args.encode_individually,
         "prediction_format": args.prediction_format,
         "allow_helm": args.allow_helm,
         "deterministic": True,
@@ -180,6 +182,7 @@ def main():
     parser.add_argument("--input-size", type=int, default=1024)
     parser.add_argument("--max-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--encode-individually", action="store_true")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--precision", choices=("fp32", "bf16"), default="fp32")
     parser.add_argument("--device", type=torch.device, default=torch.device("cuda:0"))
