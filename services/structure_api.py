@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -1311,7 +1312,8 @@ def _ink_ring_signature(crop_path: str) -> dict:
 def _verify_structure_impl(crop_path: str | None, smiles: str,
                            declared_formula: str | None,
                            declared_mw: float | None,
-                           sequence_text: str | None) -> dict:
+                           sequence_text: str | None,
+                           visual_review: str | None = None) -> dict:
     """Independent-signal verification of a decoded structure.
 
     Every signal answers a different question and none trusts another:
@@ -1389,7 +1391,11 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
             signals["sequence_agreement"] = {"built": None,
                                              "note": "grammar could not build"}
 
-    if crop_path and os.path.exists(crop_path) and smiles:
+    if visual_review is not None:
+        signals["visual_review"] = visual_review
+        if visual_review == "differs":
+            contradictions.append("source drawing and candidate graph differ")
+    elif crop_path and os.path.exists(crop_path) and smiles:
         try:
             from utils.model_arbiter import model_arbiter
 
@@ -1406,7 +1412,8 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
         + (signals.get("mw", {}).get("match") is not None)
         + (signals.get("sequence_agreement", {}).get("agree") is not None)
         + (signals.get("arbiter", {}).get("candidate_broke_ring") is not None)
-        + (signals.get("ink_geometry", {}).get("macrocycle_like") is not None)
+        + (visual_review == "matches")
+        + (visual_review is None and signals.get("ink_geometry", {}).get("macrocycle_like") is not None)
     )
     if contradictions:
         return {"verdict": "contradiction", "signals": signals,
@@ -1425,12 +1432,13 @@ async def verify_structure(
     formula: str | None = Form(default=None),
     mw: float | None = Form(default=None),
     sequence_text: str | None = Form(default=None),
+    visual_review: Literal["matches", "differs", "uncertain"] | None = Form(default=None),
 ):
     """Multi-signal verification: does this decode deserve trust?
 
     SMILES validity, formula and mass agreement, sequence-text
-    rebuild agreement, and VLM ring comparison are independent witnesses;
-    the verdict names every contradiction instead of picking a winner."""
+    rebuild agreement, and visual review provide independent evidence.
+    A supplied visual review is used directly."""
     contents = await file.read()
     crop_path = None
     try:
@@ -1438,7 +1446,7 @@ async def verify_structure(
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
             cv2.imwrite(tmp.name, image)
             crop_path = tmp.name
-        return _verify_structure_impl(crop_path, smiles, formula, mw, sequence_text)
+        return _verify_structure_impl(crop_path, smiles, formula, mw, sequence_text, visual_review)
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     finally:
