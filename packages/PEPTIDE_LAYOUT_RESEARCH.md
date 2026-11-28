@@ -73,3 +73,5 @@ A device-order comparison rotated three modes over the same six-item batch. Medi
 - Compact long-chain layouts evaluated at the actual model input size.
 - Intrinsic glyph and stereo-mark clearance, patent-style calibration, and independent real-image evaluation.
 - Controlled CPU/GPU and training comparisons with unchanged baseline checkpoints.
+
+After pruning distant bond pairs in seed scoring, three paired CPU draws of the 16-residue ring gave medians of 3.15 s before pruning and 2.52 s after pruning. Pose, local coordinates, geometry checks, energy, and stereo round-trip matched exactly. In one separate run with a 128 MiB per-device allocator cap and one BLAS thread, CPU, single GPU, and dual GPU took 2.64 s, 1.86 s, and 1.59 s. All coordinates matched, and both GPUs scored candidates in the dual-GPU draw. See `output/peptide-profile-current.HxEJeT/paired-cpu.json` and `current-dual-cuda.json`.
