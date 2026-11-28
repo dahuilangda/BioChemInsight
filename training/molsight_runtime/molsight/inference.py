@@ -48,7 +48,7 @@ def predict_images(model, images, *, formats=("char",)):
         if "edges" in formats:
             if policy.decoder.edge_predictor is None:
                 raise ValueError("The checkpoint has no edge predictor")
-            logits = policy.decoder.edge_predictor(hidden, indices)
+            logits = policy.decoder.edge_predictor(hidden, indices, inference=True)
             predictions["edges"], predictions["edge_scores"] = get_edge_prediction(
                 logits.softmax(dim=-1),
                 lengths,

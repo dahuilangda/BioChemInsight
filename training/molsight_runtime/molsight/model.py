@@ -43,13 +43,23 @@ class EdgePredictor(nn.Module):
 
         return results
     
-    def forward(self, hidden, indices):
+    def _infer_edges(self, hidden):
+        projection, activation, classifier = self.mlp
+        weight_left, weight_right = projection.weight.chunk(2, dim=1)
+        left = F.linear(hidden, weight_left, projection.bias)
+        right = F.linear(hidden, weight_right)
+        return torch.cat([
+            classifier(activation(block.unsqueeze(2) + right.unsqueeze(1)))
+            for block in left.split(16, dim=1)
+        ], dim=1)
+
+    def forward(self, hidden, indices, *, inference=False):
         b, l, dim = hidden.size()
         batch_id = torch.arange(b).unsqueeze(1).expand_as(indices).reshape(-1)
         indices = indices.view(-1) - 1  # Output of the previous token represent the next token, so we need to subtract 1 
         hidden = hidden[batch_id, indices].view(b, -1, dim)
 
-        return self._forward(hidden)   # [b, l, l, 7]
+        return self._infer_edges(hidden) if inference else self._forward(hidden)
 
 
 class LocationPredictor(nn.Module):

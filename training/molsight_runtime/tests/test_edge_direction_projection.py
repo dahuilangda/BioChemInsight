@@ -27,3 +27,17 @@ def test_single_atom_does_not_force_edge_symmetry_on_diagonal():
     probabilities[0, 0, 5] = 0.75
 
     assert get_edge_prediction(probabilities, [1]) == ([[[5]]], [[[0.75]]])
+
+
+def test_factorized_inference_matches_dense_projection():
+    from molsight.model import EdgePredictor
+
+    torch.manual_seed(42)
+    head = EdgePredictor(32).eval()
+    hidden = torch.randn(2, 28, 32)
+    indices = torch.arange(1, 26).repeat(2, 1)
+    with torch.inference_mode():
+        dense = head(hidden, indices)
+        factored = head(hidden, indices, inference=True)
+    torch.testing.assert_close(factored, dense)
+    assert torch.equal(dense.argmax(-1), factored.argmax(-1))
