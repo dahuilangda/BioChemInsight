@@ -119,7 +119,11 @@ def run(args):
                     "prediction": predictions["smiles"][offset],
                     "tokens": len(predictions["tokens"][offset]),
                     "terminated": predictions["terminated"][offset],
-                    **compare(pair["SMILES"], predictions["smiles"][offset]),
+                    **compare(
+                        pair["SMILES"],
+                        predictions["smiles"][offset],
+                        prediction_format=args.prediction_format,
+                    ),
                 }
                 rows.append(row)
                 stream.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -147,6 +151,7 @@ def run(args):
         "peak_allocated_bytes": torch.cuda.max_memory_allocated(args.device),
         "optimizer_updates": 0,
         "precision": args.precision,
+        "prediction_format": args.prediction_format,
         "deterministic": True,
         "allow_tf32": False,
         "auxiliary_formats_loaded": configuration.formats,
@@ -160,6 +165,7 @@ def main():
     for name in ("checkpoint", "source-vocab", "vocab", "pairs", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--heads", type=int, required=True)
+    parser.add_argument("--prediction-format", choices=("native", "bracket-r"), default="native")
     parser.add_argument("--input-size", type=int, default=1024)
     parser.add_argument("--max-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=4)
