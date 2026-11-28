@@ -374,3 +374,18 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 逐样本结果、图像重叠检查和 9 份固定分片见 `output/m2s_markush_comparison_20261128`。MarkushGlyph 的初次全量推理在 10 分钟时终止且未写出预测，后续按分片保存独立结果。
 
 首个固定分片的 12 张图已完成。官方 MarkushGlyph 适配器 `2879b0380c26` 使用发布推理流程，本地模型使用原生预处理。配对程序逐条核对两边读取的图像 SHA-256。在同一严格评分下，MarkushGlyph 为 8/12，本地联合检查点为 0/12。基础分子图分别为 9/12 和 4/12。MarkushGlyph 的同分片 DS4SD 公共评分为 9/12，与严格评分采用不同口径。该分片不能代表全量成绩，完整的 MarkushGlyph 复跑尚余 91 张。
+
+### MolNexTR 第五轮权重来源与配对结果
+
+`molnextr_wildcard5_v1` 的启动参数及控制台加载记录均指向第四轮的 `swin_base_transformer_last.pth`。该文件当前 SHA-256 为 `cc4dfd79c0bcaba778eb83aa235ed67ef8cd76708be4f5bcd2e41e14a6165b49`。按各轮日志的 `load_path` 回溯，初始文件为 `models/molnextr_best.pth`（当前 SHA-256 前缀 `5990bc19aaaf`），依次经过 `molnextr_uspto54k_v2`、`molnextr_ip5m_mix`、`molnextr_synth_mix_v1`、`molnextr_synth_mix_v2`、`molnextr_multidomain_v1` 和五轮 wildcard 训练。哈希来自现存文件，历史加载路径来自日志。
+
+以下比较使用第四、第五轮各自的末轮 checkpoint。逐行核对了样本索引与参考结构，分数采用 `evaluate_csv.py` 的标准化分子匹配规则。产物位于 `~/molsight_work/molsight_dense_v1/m5_e2e_gate/csv_swin_base_transformer_last_held*_molnextr_wildcard{4,5}_v1.json`。
+
+| 留出集 | 第四轮 | 第五轮 | 新增命中 | 丢失命中 |
+| --- | ---: | ---: | ---: | ---: |
+| 小分子 | 218/400 | 228/400 | 14 | 4 |
+| 多肽 | 225/400 | 229/400 | 8 | 4 |
+| 环肽 | 104/203 | 107/203 | 5 | 2 |
+| Markush | 127/400 | 140/400 | 14 | 1 |
+
+独立的 `evaluate_end_to_end.py` 日志给出 M2S 60/103 → 62/103、IP5 Markush 385/878 → 384/878、USPTO Markush 42/74 → 42/74。该脚本的主匹配使用去掉 CXSMILES 扩展的参考结构，因此这些分数应与前节保留完整 Markush 标注的严格指标分别引用。留出集仍需要独立的训练重叠核查。
