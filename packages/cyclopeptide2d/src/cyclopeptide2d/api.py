@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
+from rdkit.Geometry import Point3D
 
 from .accelerator import SearchScorer
+from .chemistry import stereo_roundtrip_ok
 from .solver import residue_pose_layout
 
 if TYPE_CHECKING:
@@ -54,6 +56,42 @@ def depict(
     )
 
 
+def _wedge_counts(molecule: Chem.Mol) -> tuple[int, int]:
+    for bond in molecule.GetBonds():
+        if bond.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH):
+            bond.SetBondDir(Chem.BondDir.NONE)
+    Chem.WedgeMolBonds(molecule, molecule.GetConformer())
+    directions = [bond.GetBondDir() for bond in molecule.GetBonds()]
+    return directions.count(Chem.BondDir.BEGINWEDGE), directions.count(Chem.BondDir.BEGINDASH)
+
+
+def _orient_wedges(molecule: Chem.Mol, report: dict) -> Chem.Mol:
+    candidate = Chem.Mol(molecule)
+    solid, hashed = _wedge_counts(candidate)
+    report["drawing_reflected"] = False
+    if hashed <= solid:
+        return molecule
+    conformer = candidate.GetConformer()
+    for i, (x, y, z) in enumerate(conformer.GetPositions()):
+        conformer.SetAtomPosition(i, Point3D(-float(x), float(y), float(z)))
+    reflected_solid, reflected_hashed = _wedge_counts(candidate)
+    if (
+        reflected_solid <= solid
+        or reflected_solid + reflected_hashed != solid + hashed
+        or not stereo_roundtrip_ok(candidate)
+    ):
+        return molecule
+    pose = np.asarray(report["solution_pose"]).reshape(-1, 3)
+    pose[:, 0] *= -1
+    pose[:, 2] = np.pi - pose[:, 2]
+    local = np.asarray(report["solution_local"])
+    local[:, 1] *= -1
+    report["solution_pose"] = pose.ravel().tolist()
+    report["solution_local"] = local.tolist()
+    report["drawing_reflected"] = True
+    return candidate
+
+
 def _depict_molecule(
     molecule: Chem.Mol,
     *,
@@ -88,6 +126,8 @@ def _depict_molecule(
     report.setdefault("qa_pass", False)
     if laid is not None and Chem.MolToSmiles(laid) != Chem.MolToSmiles(molecule):
         raise RuntimeError("layout_changed_molecular_identity")
+    if laid is not None and report["qa_pass"]:
+        laid = _orient_wedges(laid, report)
     report["input_smiles"] = Chem.MolToSmiles(molecule)
     return LayoutResult(laid, report)
 
