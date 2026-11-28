@@ -15,7 +15,8 @@ import os
 import sys
 import time
 from collections import Counter
-from multiprocessing import Pool
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -46,7 +47,7 @@ def source_hashes():
     }
 
 
-def _worker(job):
+def _worker(job, *, device: str = "cpu"):
     index, smiles, helm, stratum, seed, deadline_seconds, out_dir = job
     started = time.monotonic()
     record = {
@@ -63,7 +64,7 @@ def _worker(job):
         if expected is None or Chem.MolToSmiles(expected) != chemical.smiles:
             raise ValueError("HELM and design structure differ")
         result = depict_record(
-            chemical, seed=seed, maxiter=350, time_budget=deadline_seconds
+            chemical, seed=seed, maxiter=350, time_budget=deadline_seconds, device=device
         )
         report = result.report
         record["engine_report"] = report
@@ -109,9 +110,12 @@ def build_corpus(
     workers: int,
     deadline_seconds: int,
     design: Path | None = None,
+    device: str = "cpu",
 ) -> dict:
     if workers < 1 or deadline_seconds <= 0 or per_stratum < 1:
         raise ValueError("Workers, design count, and time budget must be positive")
+    if device != "cpu" and workers != 1:
+        raise ValueError("Use one corpus worker per CUDA device")
     out.mkdir(parents=True, exist_ok=False)
     (out / "svg").mkdir(exist_ok=True)
     (out / "mol").mkdir()
@@ -147,8 +151,9 @@ def build_corpus(
     )
     started = time.monotonic()
     outcomes = []
-    with Pool(workers) as pool:
-        for done, record in enumerate(pool.imap_unordered(_worker, jobs), 1):
+    context = get_context("spawn" if device != "cpu" else None)
+    with context.Pool(workers) as pool:
+        for done, record in enumerate(pool.imap_unordered(partial(_worker, device=device), jobs), 1):
             outcomes.append(record)
             path = out / "records" / f"{record['index']:06d}.json"
             path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
@@ -186,6 +191,7 @@ def build_corpus(
             r.get("reason", "?") for r in outcomes if r["status"] != "accepted"
         ).most_common(8),
         "workers": workers,
+        "device": device,
         "deadline_seconds": deadline_seconds,
         "wall_seconds": round(time.monotonic() - started, 1),
         "record_files_sha256": {
@@ -207,9 +213,10 @@ def main():
     parser.add_argument(
         "--strata", default="head_to_tail_patent,head_to_tail_patent_large"
     )
-    parser.add_argument("--workers", type=int, default=max(1, available_cpus() - 1))
+    parser.add_argument("--workers", type=int)
     parser.add_argument("--deadline-seconds", type=int, default=100)
     parser.add_argument("--design", type=Path)
+    parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
     strata = tuple(s for s in args.strata.split(",") if s)
     unknown = set(strata) - set(STRATA)
@@ -220,9 +227,12 @@ def main():
         seed=args.seed,
         per_stratum=args.per_stratum,
         strata=strata,
-        workers=args.workers,
+        workers=args.workers if args.workers is not None else (
+            max(1, available_cpus() - 1) if args.device == "cpu" else 1
+        ),
         deadline_seconds=args.deadline_seconds,
         design=args.design,
+        device=args.device,
     )
     print(
         json.dumps(
