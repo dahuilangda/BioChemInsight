@@ -11,7 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -30,11 +30,22 @@ from fastapi.responses import JSONResponse
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    try:
+        yield
+    finally:
+        from utils.markushglyph_service import shutdown_markushglyph_service
+
+        await asyncio.to_thread(shutdown_markushglyph_service)
+
+
 app = FastAPI(
     title="BioChemInsight Structure API",
     description="Structure detection, recognition and verification, compound identity, "
                 "document text extraction and sequence interpretation.",
     version="1.1",
+    lifespan=_lifespan,
 )
 
 STRUCTURE_RECOGNITION_URL = os.environ.get("STRUCTURE_RECOGNITION_URL", "")
