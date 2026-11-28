@@ -996,3 +996,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 将图桥枚举接到重复组重排试验，三套面板共 191 张图，其中 176 张有可评分的预测图和原子分数。在同一次前向生成的图上，逐图枚举集合与穷举完全一致，三种重排的正确边界名次也与原运行一致。176 张的累计枚举时间从 0.332 s 降至 0.061 s。这里只计 CPU 枚举时间。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/fast-rerank-parity.json`。
 
 将阶段 MolNexTR `c296442e7f7d` 的 M2S 图像推理结果直接流入重复组回放 CLI。18 张单重复组图的记录顺序及前十内正确边界名次逐张复现，首位命中 3 张，前十命中 8 张，另有 1 张保留错误状态。此命令输出候选供重排和诊断。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/m2s-repeat-cli-verification.json`。
+
+用 IP5 中可枚举出正确边界的 62 张图拟合候选排序，训练前按 RGB 像素和标准化基础图比对两套评估集并排除 1 条重叠项。排序仅使用原子成员分数、切边分数差和候选大小。M2S 前五从 3/18 升至 9/18，首位保持 3/18；USPTO 前五从 1/17 升至 5/17，首位从 1/17 升至 2/17。两套评估集此前用于启发式诊断，仍需新的盲测面板。这次只评估候选成员，未生成完整 Markush 输出。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/fitted-repeat-ranker-transfer.json`。
