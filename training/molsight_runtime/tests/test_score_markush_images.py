@@ -52,3 +52,11 @@ def test_repeat_stratum_distinguishes_backbone_from_full_match():
     molnextr[0]["gold"] = "CCCC"
     with pytest.raises(ValueError, match="target differs"):
         score_pair(panel, native, molnextr, "molnextr", "bracket-r")
+
+
+def test_empty_native_extension_preserves_plain_wildcard_identity():
+    from molsight.structure import parse_structure
+
+    structure = parse_structure("*C.CN1CCCCC1 ||")
+    assert structure.equivalent(parse_structure("CN1CCCCC1.C*"))
+    assert structure.equivalent(parse_structure(structure.model_text))

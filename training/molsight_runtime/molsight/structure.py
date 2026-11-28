@@ -290,6 +290,7 @@ def parse_structure(text: str) -> StructureLabel:
 def _parse_structure(text: str) -> StructureLabel:
     if not isinstance(text, str) or not text or text.count("<sep>") > 1:
         raise StructureError("invalid_structure_label")
+    text = text.removesuffix(" ||") if "<sep>" not in text else text
     base, _, extension = text.partition("<sep>")
     native_cxsmiles = " |" in base
     if native_cxsmiles:
