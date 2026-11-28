@@ -1,7 +1,10 @@
 import hashlib
 import json
 
+import torch
+
 from .evaluation import compare
+from .prepared import PreparedDataset
 
 
 class HelmTargets:
@@ -42,6 +45,20 @@ class HelmTargets:
         if target is None or target[:2] != (split, row["image_sha256"]):
             raise ValueError(f"Missing or mismatched HELM target: {row['record_key']}")
         return target[2:]
+
+
+class HelmPreparedDataset(PreparedDataset):
+    def __init__(self, manifest, split, targets, **kwargs):
+        super().__init__(manifest, split, **kwargs)
+        self.helm_targets = targets
+
+    def __getitem__(self, index):
+        sample = super().__getitem__(index)
+        row = self.table.slice(index, 1).to_pylist()[0]
+        helm, tokens = self.helm_targets.lookup(row, self.split)
+        if helm is not None:
+            sample["label"] = torch.tensor(tokens, dtype=torch.long)
+        return sample
 
 
 def compare_helm(gold, prediction, target_helm):

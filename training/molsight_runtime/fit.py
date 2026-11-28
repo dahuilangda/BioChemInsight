@@ -23,7 +23,7 @@ from molsight.checkpoint import (
 )
 from molsight.cpu import loader_options
 from molsight.evaluation import aggregate, compare
-from molsight.helm_targets import HelmTargets, compare_helm
+from molsight.helm_targets import HelmPreparedDataset, HelmTargets, compare_helm
 from molsight.inference import predict_images
 from molsight.loss import Criterion, GRPOLoss
 from molsight.model import MolsightModel
@@ -155,6 +155,7 @@ def evaluate(
         generator=generator,
     )
     rows = []
+    helm_targets = getattr(dataset, "helm_targets", None)
     for batch in loader:
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=precision == "bf16"):
             predictions = predict_images(model, batch["image"].to(device))
@@ -163,7 +164,7 @@ def evaluate(
             gold = batch["smiles"][offset]
             record_key = metadata[index]["record_key"]
             target = (
-                dataset.helm_targets.text_for(record_key) if dataset.helm_targets else None
+                helm_targets.text_for(record_key) if helm_targets else None
             )
             scores = (
                 compare(gold, prediction)
@@ -273,11 +274,13 @@ def run(args):
     if file_hash(vocabulary) != specification["vocabulary_sha256"]:
         raise ValueError("Vocabulary changed after dataset admission")
     tokenizer = CharTokenizer(vocabulary)
-    training = PreparedDataset(args.manifest, "train", max_len=args.max_len)
-    validation = PreparedDataset(args.manifest, "validation", max_len=args.max_len)
-    if args.helm_targets is not None:
-        targets = HelmTargets(args.helm_targets, training.manifest_sha256, tokenizer, args.max_len)
-        training.helm_targets = validation.helm_targets = targets
+    if args.helm_targets is None:
+        training = PreparedDataset(args.manifest, "train", max_len=args.max_len)
+        validation = PreparedDataset(args.manifest, "validation", max_len=args.max_len)
+    else:
+        targets = HelmTargets(args.helm_targets, file_hash(args.manifest), tokenizer, args.max_len)
+        training = HelmPreparedDataset(args.manifest, "train", targets, max_len=args.max_len)
+        validation = HelmPreparedDataset(args.manifest, "validation", targets, max_len=args.max_len)
     checkpoint = torch.load(
         args.checkpoint, map_location="cpu", mmap=True, weights_only=False
     )

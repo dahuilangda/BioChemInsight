@@ -1,8 +1,21 @@
 import torch
 
-from .inference import predict_images
+from .decoding import GreedyDecoder
+from .policy import frozen_forward, policy_mode, sample_completions
+from .tokenizer import EOS_ID
 
 DOMAINS = ("attachment", "complete", "markush", "peptide")
+
+
+def predict_images(model, images, *, image_features):
+    with policy_mode(model, adapters=None), frozen_forward(images.device):
+        predictions, intermediate = sample_completions(
+            model, images, image_features, GreedyDecoder(temperature=0, eot=EOS_ID), 1
+        )
+    predictions["terminated"] = (
+        intermediate["raw_tokens"].eq(EOS_ID).any(dim=1).tolist()
+    )
+    return predictions
 
 
 def pool_features(model, grid):

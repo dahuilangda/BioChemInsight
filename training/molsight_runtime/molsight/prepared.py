@@ -111,7 +111,6 @@ class PreparedDataset(Dataset):
         self.specification = specification
         self.split = split
         self.max_len = max_len
-        self.helm_targets = None
         self.table = None
         self.reader = None
         self.mapping = None
@@ -136,11 +135,7 @@ class PreparedDataset(Dataset):
     def __getitem__(self, index):
         self._open()
         row = self.table.slice(index, 1).to_pylist()[0]
-        tokens = (
-            row["token_ids"]
-            if self.helm_targets is None
-            else self.helm_targets.lookup(row, self.split)[1]
-        )
+        tokens = row["token_ids"]
         if (
             not 2 <= len(tokens) <= self.max_len
             or tokens[0] != SOS_ID

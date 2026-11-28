@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 from fit_peptide_router import load_encoder
-from molsight.evaluation import compare
+from molsight.benchmark_formats import compare
 from molsight.inference import predict_images
 from molsight.prepared import ImageReader, file_hash
 from molsight.routed_helm import RoutedHelm

@@ -1,4 +1,4 @@
-from molsight.evaluation import compare
+from molsight.benchmark_formats import compare
 
 
 def test_bracket_r_group_scoring_preserves_label_positions():

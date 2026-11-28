@@ -14,7 +14,8 @@ from molsight.checkpoint import load_parameters, model_configuration, model_stat
 from molsight.cpu import loader_options
 from molsight.helm_targets import compare_helm
 from molsight.inference import predict_images
-from molsight.evaluation import aggregate, compare
+from molsight.benchmark_formats import compare
+from molsight.evaluation import aggregate
 from molsight.model import MolsightModel
 from molsight.prepared import ImageReader
 from molsight.tokenizer import CharTokenizer
