@@ -5,6 +5,7 @@ import hashlib
 import json
 import platform
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ import cyclopeptide2d
 from cyclopeptide2d import depict
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -23,6 +24,7 @@ def main():
     parser.add_argument("--maxiter", type=int, default=350)
     parser.add_argument("--budget", type=float, default=100)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--require-cuda", action="store_true", help="Fail if any run uses no CUDA layers")
     args = parser.parse_args()
     if args.repeats < 1 or args.maxiter < 1 or args.budget <= 0:
         parser.error("Repeats, iterations and budget must be positive")
@@ -87,17 +89,30 @@ def main():
         for name, value in sources.items()
     )
     timings = [run["seconds"] for record in result["records"] for run in record["runs"]]
+    devices = Counter(
+        run["report"].get("search_device", "unknown")
+        for record in result["records"] for run in record["runs"]
+    )
+    accelerated = sum(
+        run["report"].get("accelerated_search_layers", 0) > 0
+        for record in result["records"] for run in record["runs"]
+    )
     result["summary"] = {
         "cases": len(cases),
         "runs": len(timings),
         "accepted_runs": sum(
             run["accepted"] for record in result["records"] for run in record["runs"]
         ),
+        "search_devices": dict(devices),
+        "accelerated_runs": accelerated,
         "median_seconds": float(np.median(timings)),
         "p95_seconds": float(np.percentile(timings, 95)),
     }
     args.out.write_text(json.dumps(result, indent=2) + "\n")
+    if args.require_cuda and accelerated != len(timings):
+        parser.exit(1, f"CUDA search ran in {accelerated}/{len(timings)} layouts\n")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
