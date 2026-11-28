@@ -730,3 +730,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 共享编码器原型让旧版和紧凑解码器复用同一份图像特征。5 张冒烟图只做了一次编码前向，旧版分支输出与独立运行逐条一致，紧凑分支均返回姿态结果。这组检查只验证接口和特征复用。另在按初始正确性平衡选出的 24 张小分子编码器替换诊断中，两侧完整命中均为 12/24；进一步规范化确认有 3 张输出的连接图实际不同。报告见 `molnextr-compact-pilot.SNRyRC/shared-decoder-smoke.json` 与 `encoder-retention-canonical.json`。
 
 冻结编码器试训的 8 张小分子自由解码已经配齐。初始权重的连接图匹配为 5/8，试训后为 0/8，完整立体匹配均为 0/8。余下的 Markush 图触发了另一个超时：冻结版本在 1,024 token 到顶时仍未输出 EOS，原始图包含 1,018 个通配节点和 62,268 条边，最高度数为 399。独立复跑的堆栈停在 RDKit `SanitizeMol`，位于已有无构象防护之前。原始图与配对结果见 `molnextr-frozen-pilot.pvCqOl/blocked-row-raw.json` 和 `small-free-decode-paired.json`。
+
+训练子仓库 `4689354` 增加可选的 EOS 组装要求。开启后，未终止的解码保留原子数、边数和 token 诊断，跳过分子组装。以该口径补齐冻结试训的 17 张图后，初始权重全部正常终止，试训权重 16 张未终止，17 张均无可解析输出。初始权重仍为小分子连接图 5/8，Markush 和多肽连接图均为 0。冻结编码器本身未能保住自由解码。结果见 `molnextr-frozen-pilot.pvCqOl/frozen-free-decode-strict.json`。
