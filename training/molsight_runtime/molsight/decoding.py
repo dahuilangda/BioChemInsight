@@ -215,17 +215,20 @@ class BeamSearchDecoder(TokenDecoder):
             self.finished_sequences = [{} for _ in range(n_audio)]
 
         logprobs = F.log_softmax(logits.float(), dim=-1)
-        next_tokens, source_indices, finished_sequences = [], [], []
+        best = logprobs.topk(self.beam_size + 1, dim=-1)
+        scores_by_source = (best.values + sum_logprobs[:, None]).tolist()
+        tokens_by_source = best.indices.tolist()
+        prefixes = tokens.tolist()
+        next_tokens, next_scores, source_indices, finished_sequences = [], [], [], []
         for i in range(n_audio):
             scores, sources, finished = {}, {}, {}
 
             # STEP 1: calculate the cumulative log probabilities for possible candidates
             for j in range(self.beam_size):
                 idx = i * self.beam_size + j
-                prefix = tokens[idx].tolist()
-                for logprob, token in zip(*logprobs[idx].topk(self.beam_size + 1)):
-                    new_logprob = (sum_logprobs[idx] + logprob).item()
-                    sequence = tuple(prefix + [token.item()])
+                prefix = prefixes[idx]
+                for new_logprob, token in zip(scores_by_source[idx], tokens_by_source[idx], strict=True):
+                    sequence = (*prefix, token)
                     if sequence not in scores or new_logprob > scores[sequence]:
                         scores[sequence] = new_logprob
                         sources[sequence] = idx
@@ -236,7 +239,7 @@ class BeamSearchDecoder(TokenDecoder):
                 if sequence[-1] == self.eot:
                     finished[sequence] = scores[sequence]
                 else:
-                    sum_logprobs[len(next_tokens)] = scores[sequence]
+                    next_scores.append(scores[sequence])
                     next_tokens.append(sequence)
                     source_indices.append(sources[sequence])
 
@@ -248,6 +251,7 @@ class BeamSearchDecoder(TokenDecoder):
 
         tokens = torch.tensor(next_tokens, device=tokens.device)
         self.source_indices = torch.tensor(source_indices, device=tokens.device)
+        sum_logprobs.copy_(sum_logprobs.new_tensor(next_scores))
 
         # add newly finished sequences to self.finished_sequences
         assert len(self.finished_sequences) == len(finished_sequences)
