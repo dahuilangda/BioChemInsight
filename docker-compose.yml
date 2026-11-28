@@ -73,7 +73,7 @@ services:
       http_proxy: ${http_proxy:-}
       https_proxy: ${https_proxy:-}
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
-      MOLNEXTR_MODEL_PATH: /app/data/models/molnextr_e2e.pth
+      STRUCTURE_RECOGNITION_CHECKPOINT: ${STRUCTURE_RECOGNITION_CHECKPOINT:-/app/data/models/molnextr_e2e.pth}
       NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,redis,biocheminsight-redis}
       no_proxy: ${no_proxy:-localhost,127.0.0.1,redis,biocheminsight-redis}
     volumes:
@@ -207,8 +207,9 @@ services:
       STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
       VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
       OCR_SERVICE_URL: http://172.200.0.1:8010
-      NO_PROXY: localhost,127.0.0.1
-      no_proxy: localhost,127.0.0.1
+      STRUCTURE_RECOGNITION_URL: http://web:8000/internal/structures/recognize
+      NO_PROXY: localhost,127.0.0.1,web
+      no_proxy: localhost,127.0.0.1,web
     volumes:
       - ./output/.vision-slots:/app/output/.vision-slots
       - ./output/${PERCEPTION_DIR:-.perception}:/app/output/${PERCEPTION_DIR:-.perception}

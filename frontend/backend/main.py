@@ -2241,6 +2241,23 @@ class ManualRegionRequest(BaseModel):
     h: float
 
 
+@app.post("/internal/structures/recognize", include_in_schema=False)
+def recognize_structure_image(file: UploadFile = File(...)) -> dict:
+    from structure_parser import predict_lock_guard
+    from utils.structure_recognition import StructureRecognizer
+
+    with tempfile.NamedTemporaryFile(suffix=".png") as crop:
+        shutil.copyfileobj(file.file, crop)
+        crop.flush()
+        with predict_lock_guard():
+            prediction, = StructureRecognizer(disable_moe_config=True).predict_segment_files(
+                [crop.name], batch_size=1, return_confidence=True,
+            )
+    smiles = prediction.smiles or ""
+    return {"smiles": smiles, "ok": bool(smiles),
+            "error": None if smiles else "recognition_failed"}
+
+
 @app.post("/api/pdfs/{pdf_id}/regions/recognize")
 def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
     """Recognize a user-selected region using the shared inference service.

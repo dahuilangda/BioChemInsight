@@ -1975,7 +1975,9 @@ def extract_structures_from_pdf(
     extraction_start_page = max(1, page_start - 1)
     split_pdf_to_images(pdf_file, images_dir, page_start=extraction_start_page, page_end=page_end)
 
-    recognizer = StructureRecognizer(detection_confidence=detection_confidence)
+    recognizer = StructureRecognizer(
+        detection_confidence=detection_confidence, disable_moe_config=True,
+    )
 
     data_list = []
     filtered_data_list = []

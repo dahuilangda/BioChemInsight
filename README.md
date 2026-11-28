@@ -158,3 +158,7 @@ docker run --rm --gpus all --shm-size=16g -v $(pwd):/workspace -w /workspace \
 ```
 
 Full reference: [`training/molnextr_markush/README.md`](training/molnextr_markush/README.md).
+
+### Structure recognition checkpoint
+
+Set `STRUCTURE_RECOGNITION_CHECKPOINT` to the container path of the end-to-end recognition checkpoint and recreate the recognition services. The document worker and the structure API use the same primary checkpoint. The public route, request fields, and response format remain stable.

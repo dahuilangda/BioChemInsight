@@ -30,7 +30,8 @@ from utils.markush_labels import is_markush_label
 
 MOLNEXTR_MODEL_FILE = "molnextr_best.pth"
 MOLNEXTR_MODEL_PATH = (
-    os.environ.get("MOLNEXTR_MODEL_PATH")
+    os.environ.get("STRUCTURE_RECOGNITION_CHECKPOINT")
+    or os.environ.get("MOLNEXTR_MODEL_PATH")
     or str(getattr(project_constants, "MOLNEXTR_MODEL_PATH", "") or "").strip()
 )
 MOLNEXTR_MOE_CONFIG_PATH = (
@@ -555,9 +556,13 @@ def molnextr_expected_structure_issues(prediction: Any, expected_structure_type:
 
 
 def resolve_molnextr_model_path() -> str:
+    if MOLNEXTR_MODEL_PATH:
+        configured = Path(MOLNEXTR_MODEL_PATH)
+        if not configured.is_file():
+            raise FileNotFoundError(f"Structure recognition checkpoint not found: {configured}")
+        return str(configured)
     root = Path(__file__).resolve().parents[1]
     candidates = [
-        Path(MOLNEXTR_MODEL_PATH) if MOLNEXTR_MODEL_PATH else None,
         Path("/app/models") / MOLNEXTR_MODEL_FILE,
         root / "models" / MOLNEXTR_MODEL_FILE,
         Path.cwd() / "models" / MOLNEXTR_MODEL_FILE,

@@ -35,6 +35,7 @@ app = FastAPI(
     version="1.1",
 )
 
+STRUCTURE_RECOGNITION_URL = os.environ.get("STRUCTURE_RECOGNITION_URL", "")
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://localhost:8010")
 _OCR_TIMEOUT_SECONDS = 180.0
 
@@ -91,14 +92,27 @@ def _crop_payload(page_bgr: np.ndarray, bbox: list[int], include: bool) -> dict:
 
 
 def _recognize_file(image_path: str) -> dict:
+    if STRUCTURE_RECOGNITION_URL:
+        try:
+            with open(image_path, "rb") as crop:
+                response = requests.post(
+                    STRUCTURE_RECOGNITION_URL,
+                    files={"file": ("structure.png", crop, "image/png")},
+                    timeout=(5, 160),
+                )
+            response.raise_for_status()
+            primary = response.json()
+        except requests.RequestException:
+            return {"smiles": "", "ok": False, "error": "recognition_unavailable"}
+        if primary["ok"]:
+            return primary
+
     from utils.molsight_service import molsight_service
 
     result = molsight_service().predict(image_path)
-    return {
-        "smiles": result.get("smiles") if result.get("ok") else "",
-        "ok": bool(result.get("ok")),
-        "error": result.get("error") or (None if result.get("ok") else result.get("reason", "recognition_failed")),
-    }
+    smiles = (result.get("smiles") or "") if result.get("ok") else ""
+    return {"smiles": smiles, "ok": bool(smiles),
+            "error": None if smiles else "recognition_failed"}
 
 
 @app.get("/healthz")

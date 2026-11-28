@@ -146,3 +146,7 @@ docker run --rm --gpus all --shm-size=16g -v $(pwd):/workspace -w /workspace \
 ```
 
 完整参考：[`training/molnextr_markush/README.md`](training/molnextr_markush/README.md)。
+
+### 结构识别权重
+
+将 `STRUCTURE_RECOGNITION_CHECKPOINT` 指向容器内的端到端识别权重，并重建识别相关服务。文档 worker 和结构 API 共用同一主模型。公开接口的路径、请求字段及响应格式保持一致。
