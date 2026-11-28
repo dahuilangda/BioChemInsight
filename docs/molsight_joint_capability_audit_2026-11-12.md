@@ -722,3 +722,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 在同一 12 张小分子图上用 384 像素和 512 token 做自由解码。初始检查点的可解析输出为 12/12、基础图为 9/12。原 compact 和使用初始编码器及边头的混合版本均为 1/12 可解析、0/12 基础图；三个版本的完整立体匹配均为 0/12。两种 compact 组合各有一张达到解码上限。直接替换编码器未恢复自由解码，后续冻结编码器的训练仍需单独验证 token 与原子解码是否保留。逐图结果见 `molnextr-compact-pilot.SNRyRC/hybrid-free-decode.json`。
 
 训练子仓库 `3e1be42` 增加 `--freeze-encoder`，`15e39b2` 以解码器步数恢复训练进度。用初始姿态检查点和 compact balanced 清单在 CPU 上完成 32 个优化步，梯度累积为 2，解码器学习率为 1.25e-5，351 个编码器张量与初始权重逐项相等。留出图按图像名哈希固定选取，并排除暴露登记里的样本。诊断队列含 8 张小分子、8 张多肽和 1 张符合条件的 Markush 图。训练记录见 `molnextr-frozen-pilot.pvCqOl/train.log` 与 `verification.json`。
+
+第一版 compact 检查点的 882 张能力面板已完成与初始检查点的配对。按暴露登记过滤后，小分子完整匹配从 142/365 降至 2/365（增加 1、丢失 141），Markush 为 0/75，多肽从 1/330 降至 0/330，环肽子集两者均为 0/231。已核对两套逐图 ID 顺序和 compact 检查点哈希。该版本未通过联合能力门槛。报告见 `molnextr-compact-pilot.SNRyRC/first-arm-vs-warm-start.json`。
