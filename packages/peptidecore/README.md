@@ -41,7 +41,7 @@ Forward conversion accepts `sequence`, `fasta`, `helm`, and `biln`. Reverse conv
 
 The `monomers` command searches symbols and names and returns the matching definitions with the library digest. Use `--library snapshot.json` on any command to select a validated library snapshot.
 
-Use `--library builtin:extended` or `extended_library()` to include the pentanoyl terminal cap and the three-attachment cyclohexyl amino acid alongside the 322 core entries. The extended catalogue contains 271 backbone and 53 terminal entries.
+Use `--library builtin:extended` or `extended_library()` to include the pentanoyl terminal cap and the three-attachment cyclohexyl amino acid alongside the 322 core entries. The extended catalogue contains 271 backbone and 53 terminal entries. In a standalone HELM → SMILES → decomposition check, all 324 entries recovered the same isomeric structure. The decomposer returned a unique graph for 271 and reported ambiguity for 53.
 
 ### BILN
 
