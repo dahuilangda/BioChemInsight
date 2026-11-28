@@ -782,3 +782,5 @@ SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图�
 203 条环肽标记候选也已配对。连接图从 99 到 101（新增 3、丢失 1），完整立体结构从 20 到 19（丢失 1）。三张连接图新增均在没有连续三段 α 肽骨架的组内。用原核心库核验的 7 条环肽在两版均为 4/7 连接图及 0/7 完整结构。见 `wildcard6-manifest.MzlGnL/evaluation/cyclic-format-paired.json`。
 
 环肽评分新增显式的扩展库快照参数，并要求至少一条 HELM 显式连接成环；旧核心库报告逐项复现。纳入第 54、146 条后，已核验子集扩大至 9 条。第五、六轮均为 7/9 可解析、5/9 连接图命中、0/9 完整立体匹配，逐图命中一致。203 条总面板分数不受子集变化影响。见 `wildcard6-manifest.MzlGnL/evaluation/cyclic-extended-format-paired.json`。
+
+对两轮均命中连接图的 5 条已核验环肽，枚举去立体图的原子映射并逐中心比较 CIP 标签。参考结构共有 32 个带标签的原子中心，两轮在这 32 处均未输出构型，所有对称映射下计数一致。这 10 条原始预测 SMILES 均无手性原子标记。统计仅覆盖 CIP 原子中心。见 `wildcard6-manifest.MzlGnL/evaluation/cyclic-verified-stereo-errors.json`。
