@@ -45,6 +45,7 @@ class _Variant:
     elements: tuple[tuple[int, int], ...]
     query_indices: tuple[int, ...]
     fingerprint: DataStructs.ExplicitBitVect
+    atom_count: int
 
 
 def _port_partitions(ports, groups=()):
@@ -179,6 +180,7 @@ def _variants(monomers: tuple[Monomer, ...]) -> tuple[_Variant, ...]:
                             tuple(sorted(elements.items())),
                             indices,
                             Chem.PatternFingerprint(attachment_query),
+                            attachment_query.GetNumAtoms(),
                         )
                     )
     return tuple(variants)
@@ -194,17 +196,18 @@ def find_matches(
     variants = _variants(tuple(m for _, m in sorted(library.monomers.items())))
     elements = Counter(a.GetAtomicNum() for a in molecule.GetAtoms())
     fingerprint = Chem.PatternFingerprint(molecule)
+    atom_count = molecule.GetNumAtoms()
     adjacency = [{a.GetIdx() for a in atom.GetNeighbors()} for atom in molecule.GetAtoms()]
     candidates = {}
     limits = set()
     for variant in variants:
         if time.monotonic() >= deadline:
             return MatchSearch(tuple(candidates.values()), tuple(sorted(limits | {"timeout"})))
-        if variant.query.GetNumAtoms() > molecule.GetNumAtoms() or any(
-            count > elements[number] for number, count in variant.elements
+        if (
+            variant.atom_count > atom_count
+            or not DataStructs.AllProbeBitsMatch(variant.fingerprint, fingerprint)
+            or any(count > elements[number] for number, count in variant.elements)
         ):
-            continue
-        if not DataStructs.AllProbeBitsMatch(variant.fingerprint, fingerprint):
             continue
         matches = molecule.GetSubstructMatches(
             variant.query, useChirality=True, uniquify=False, maxMatches=max_matches + 1
