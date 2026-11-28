@@ -1,6 +1,8 @@
 import argparse
 import json
 import os
+import sys
+from time import perf_counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +17,7 @@ from molsight.tokenizer import CharTokenizer
 
 
 def replay_validation(
-    checkpoint_path: Path, peptide_tags: Path, device: torch.device
+    checkpoint_path: Path, peptide_tags: Path, device: torch.device, *, progress=None,
 ) -> dict:
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.use_deterministic_algorithms(True)
@@ -53,9 +55,11 @@ def replay_validation(
     model.requires_grad_(False).eval().to(device)
     batch_size = config["eval_batch_size"]
     encode_individually = config.get("eval_encode_individually", False)
+    started = perf_counter()
     metrics, rows = evaluate(
         model, dataset, selected, metadata, device=device, rank=0, world_size=1,
         batch_size=batch_size, precision="fp32", encode_individually=encode_individually,
+        progress=progress,
     )
     baseline = checkpoint["baseline"]
     regression = None
@@ -65,10 +69,19 @@ def replay_validation(
             < baseline[domain]["resolved_exact"] - config["retention_tolerance"]
             for domain in config["retention_domains"]
         )
+    runtime = runtime_signature()
+    expected_sources = plan["runtime"]["sources"]
+    actual_sources = runtime["sources"]
+    source_differences = sorted(
+        key for key in expected_sources.keys() | actual_sources.keys()
+        if expected_sources.get(key) != actual_sources.get(key)
+    )
     return {
         "checkpoint_sha256": file_hash(checkpoint_path),
         "update": checkpoint["update"],
-        "runtime": runtime_signature(),
+        "runtime": runtime,
+        "runtime_source_differences": source_differences,
+        "seconds": perf_counter() - started,
         "device": str(device),
         "world_size": 1,
         "training_world_size": plan["world_size"],
@@ -92,7 +105,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.out.exists():
         parser.error("Report path already exists")
-    report = replay_validation(args.checkpoint, args.peptide_tags, args.device)
+    next_report = 32
+
+    def progress(done, total):
+        nonlocal next_report
+        if done >= next_report or done == total:
+            print(json.dumps({"evaluated": done, "total": total}), file=sys.stderr, flush=True)
+            next_report = done + 32
+
+    report = replay_validation(args.checkpoint, args.peptide_tags, args.device, progress=progress)
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")

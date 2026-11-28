@@ -138,6 +138,7 @@ def evaluate(
     batch_size,
     precision,
     encode_individually=False,
+    progress=None,
 ):
     buckets = defaultdict(list)
     for index in selected:
@@ -157,6 +158,7 @@ def evaluate(
         num_workers=0,
         generator=generator,
     )
+    local_total = sum(map(len, batches))
     rows = []
     helm_targets = getattr(dataset, "helm_targets", None)
     for batch in loader:
@@ -192,6 +194,8 @@ def evaluate(
                     **scores,
                 }
             )
+        if progress is not None:
+            progress(len(rows), local_total)
     if world_size > 1:
         gathered = [None] * world_size
         dist.all_gather_object(gathered, rows)
