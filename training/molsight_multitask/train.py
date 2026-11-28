@@ -44,9 +44,11 @@ def validate_configuration(config):
                 'retention_weight', 'retention_supervised_weight', 'retention_temperature',
                 'retention_batch_size', 'retention_tolerance', 'retention_domains', 'excluded_domains'}
     missing = required - config.keys()
-    extra = config.keys() - required - {'reviewed_directions', 'direction_replay'}
+    extra = config.keys() - required - {'reviewed_directions', 'direction_replay', 'eval_encode_individually'}
     if missing or extra:
         raise ValueError(f'Configuration fields differ: missing={missing}, extra={extra}')
+    if type(config.get('eval_encode_individually', False)) is not bool:
+        raise ValueError('eval_encode_individually must be a boolean')
     for name in ('updates', 'batch_size', 'accumulation', 'eval_every', 'save_every',
                  'eval_batch_size', 'max_len', 'retention_batch_size'):
         if type(config[name]) is not int or config[name] < 1:
@@ -108,6 +110,7 @@ def parameter_groups(model, config, preflight):
 def run(args):
     config = json.loads(args.experiment.read_text())
     validate_configuration(config)
+    encode_individually = config.get('eval_encode_individually', False)
     if not torch.cuda.is_available():
         raise RuntimeError('This trainer requires CUDA; CPU objective tests use a separate harness')
     os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
@@ -223,7 +226,8 @@ def run(args):
         for index, (domain, sampler) in enumerate(anchors.items())}
     if baseline is None and not args.preflight:
         baseline, rows = evaluate(student, validation, selected, evaluation_metadata, device=device,
-            rank=rank, world_size=world, batch_size=config['eval_batch_size'], precision='fp32')
+            rank=rank, world_size=world, batch_size=config['eval_batch_size'], precision='fp32',
+            encode_individually=encode_individually)
         if rank == 0:
             (output / 'baseline.json').write_text(json.dumps({'metrics': baseline, 'records': rows,
                 'peptide_strata': aggregate(rows, group_by='peptide_stratum')}, indent=2) + '\n')
@@ -273,7 +277,8 @@ def run(args):
         evaluation = not args.preflight and ((update + 1) % config['eval_every'] == 0 or update + 1 == config['updates'])
         if evaluation:
             scores, rows = evaluate(student, validation, selected, evaluation_metadata, device=device,
-                rank=rank, world_size=world, batch_size=config['eval_batch_size'], precision='fp32')
+                rank=rank, world_size=world, batch_size=config['eval_batch_size'], precision='fp32',
+                encode_individually=encode_individually)
             regression = any(scores[domain]['resolved_exact'] < baseline[domain]['resolved_exact'] - config['retention_tolerance']
                              for domain in config['retention_domains'])
             if rank == 0:

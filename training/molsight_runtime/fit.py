@@ -137,6 +137,7 @@ def evaluate(
     world_size,
     batch_size,
     precision,
+    encode_individually=False,
 ):
     buckets = defaultdict(list)
     for index in selected:
@@ -160,7 +161,9 @@ def evaluate(
     helm_targets = getattr(dataset, "helm_targets", None)
     for batch in loader:
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=precision == "bf16"):
-            predictions = predict_images(model, batch["image"].to(device))
+            predictions = predict_images(
+                model, batch["image"].to(device), encode_individually=encode_individually,
+            )
         for offset, index in enumerate(batch["idx"].tolist()):
             prediction = predictions["smiles"][offset]
             gold = batch["smiles"][offset]
