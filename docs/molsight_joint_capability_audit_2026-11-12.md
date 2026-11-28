@@ -276,3 +276,15 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 **新发现资产风险（待用户决策）**：skills/name_resolution、frontend/ui/scripts/precompress-assets.js、11 个 utils、training 多个模块被活引用但从未 git add——fresh clone 会断链；另有 upload_to_hf*.sh 含明文 HF token 建议轮换。
 
 **回归**：全仓 py_compile ✓、tsc+前端构建 ✓、端到端 11 条保留 + ledger 19/19 真实终态 ✓。备份：code_backup_20261113.tar.gz。
+
+## 2026-11-28 三域训练验收
+
+公开对照用 OCSRGlyph 的 USPTO-5719 全立体化学口径，小分子另跑 Wild-OCSR。Markush 分别复跑 MarkushGlyph 的图片输入和 MarkushGrapher-2 的文档输入。M2S 与 IP5-M 比较必须用相同的输入范围、金标和评分器。多肽单独报真实线性、非天然残基、头尾环、侧链交联和大环。每张图同时报告同构分子图、立体化学、单体图与闭合位点的准确率。合成渲染只用于训练和分布诊断。[Glyph](https://arxiv.org/abs/2607.28532) · [MolParser](https://arxiv.org/abs/2411.11098) · [MarkushGrapher-2](https://arxiv.org/abs/2603.28550)
+
+现有 882 条开发面板中，真实发现组的 32 条线性候选有 5 条可用完整分子协议评分。28 条环肽候选中有 1 条已用于诊断，其余 27 条只有 2 条可用。完整分子标签能被解析只证明符合评分协议，人工仍需核对图、单体和闭合位点。96 条 Markush 使用单独的结构与取代基评分协议。复核可运行 `python -m training.molsight_data.audit_complete_targets PAIRS... --exposures EXPOSURES`。
+
+用发布工件 `491c648a203c` 在 CUDA 上做了 14 张只读检查。小分子 0/4，真实线性候选 0/4，真实环肽候选 0/2，专利风格的大环合成渲染 2/4，均为完整异构 SMILES 精确匹配。权重未改变。这批结果用于定位问题，规模不足以排名。
+
+第一轮受控训练从原生 MolSight 权重起步。模型共享视觉编码器和序列解码器，使用任务标记区分完整分子、Markush 和多肽输出。完整分子输出异构 SMILES 与原子键图。Markush 输出带连接点的骨架以及有文本证据的变量定义。多肽输出单体和显式连接，使用 PeptideCore 重组后与原子图核对。先跑三域各自的基线和联合对照，再启用原子坐标与键监督。真实图、金标和文档家族在候选训练前冻结，拆分时同时检查图像、结构和专利家族重叠。
+
+上线验收记录三域各自的精确匹配、无效输出率、拒识后准确率与覆盖率、延迟和显存。保留逐样本预测，与对照做配对比较，再以固定种子的短训练验证多卡梯度、断点恢复和推理加载。生产权重只在三域及主要子组通过受控比较后更新。
