@@ -428,3 +428,5 @@ MarkushGlyph 官方推理覆盖到第二个固定分片（ID 12–23，生成耗
 在相同的 24 张 USPTO 验证图上，以参考基础 SMILES 初始化解码缓存，测试原始 v5 和 128 步三倍权重模型。只提供基础 SMILES 时，两者均未主动生成 CXSMILES 分隔符（0/24）。再提供分隔符后，原始 v5 与加权版本分别有 11/24 和 7/24 条可解析，完整标注仍均为 0/24。缓存预填充的首步 logits 与整段前向计算做了数值核对。这是使用参考前缀的诊断，不能作为图像独立识别成绩。逐图结果见 `output/m2s_markush_comparison_20261128/annotation_gold_prefix_dev24.json`。
 
 在 MarkushGlyph 已完成的同一 24 张图上，加入第五轮 MolNexTR 复评。按相同图像哈希和标准评分，基础图匹配分别为 MarkushGlyph 13/24、MolNexTR 11/24、联合 MolSight 5/24；完整标注分别为 11/24、0/24、0/24。逐图比较见 `output/m2s_markush_comparison_20261128/paired_three_models_24.json`。第三个 12 图分片的生成进程收到 SIGTERM，未产出结果，后续拆成 4 图一组运行。
+
+第三分片的三个 4 图子批次已全部生成。前三个固定分片共 36 张（ID 0–35），在逐图验证输入哈希后，MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配分别为 21/36、16/36、9/36，完整标注分别为 18/36、0/36、0/36。MarkushGlyph 还有 67 张未评估。逐图产物为 `output/m2s_markush_comparison_20261128/paired_three_models_36.json`。
