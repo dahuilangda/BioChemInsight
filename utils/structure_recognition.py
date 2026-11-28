@@ -912,6 +912,8 @@ class StructureRecognizer:
         beam_size: int = 1,
         n_best: int = 1,
         expected_structure_types: list[str | None] | None = None,
+        *,
+        return_image_pose: bool = False,
     ) -> list[StructurePrediction]:
         if not segment_files:
             return []
@@ -960,6 +962,7 @@ class StructureRecognizer:
                          "class": d.class_name}
                         for d in dets_i
                     ]
+        pose_options = {"return_image_pose": True} if return_image_pose else {}
         try:
             results = self.model.predict_image_files(
                 segment_files,
@@ -972,6 +975,7 @@ class StructureRecognizer:
                 attachment_priors=(
                     attachment_priors if prior_fusion_active else None
                 ),
+                **pose_options,
             )
 
         finally:
@@ -1020,6 +1024,7 @@ class StructureRecognizer:
                             attachment_priors=(
                                 [attachment_priors[i]] if prior_fusion_active else None
                             ),
+                            **pose_options,
                         )[0]
                     finally:
                         try:
