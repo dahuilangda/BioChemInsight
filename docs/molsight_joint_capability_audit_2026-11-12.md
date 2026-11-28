@@ -434,3 +434,5 @@ MarkushGlyph 官方推理覆盖到第二个固定分片（ID 12–23，生成耗
 完成第四个固定分片后，同图对照覆盖 M2S 的前 48 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配分别为 27/48、23/48、11/48，完整标注分别为 23/48、0/48、0/48。MarkushGlyph 的 23 个完整命中包括仅含可变位置 5/13、仅含重复组 3/8、两类并存 0/1、其余 15/26。剩余 55 张尚未运行 MarkushGlyph。逐图和分层报告为 `output/m2s_markush_comparison_20261128/paired_three_models_48.json`。
 
 第三组使用 `--markush-cxsmiles-only`，维持 128 步与三倍标注权重。27 次小分子更新与混合格式组使用相同图像和顺序；逐索引核查其余 101 次全部为 CXSMILES，其中 37 次带 SRU 标记。24 张 USPTO 验证图上，CXSMILES 单格式组基础图 4/24、终止 19/24、CXSMILES 输出 0/24、完整标注 0/24。混合格式三倍权重组为 4/24、14/24、0/24、0/24。训练格式限制提高了该批样本的终止数，未恢复完整标注。产物为 `output/m2s_markush_comparison_20261128/annotation_cx_only128_dev24.json`。
+
+CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权重与冻结编码器。逐索引核实 607 次 Markush 更新全部使用 CXSMILES，其中 559 次来自合成图，48 次来自真实 USPTO，222 次目标带 SRU。另有 161 次小分子更新。同一 24 张真实 USPTO 验证图上，第 384 步与第 768 步的基础图均为 4/24，正常终止为 18/24 与 19/24，完整标注与 CXSMILES 输出均为 0/24。该实验的真实 Markush 更新只占 48/607，无法衡量提高真实样本比例的效果。逐图产物为 `output/m2s_markush_comparison_20261128/annotation_cx_only768_dev24.json`。
