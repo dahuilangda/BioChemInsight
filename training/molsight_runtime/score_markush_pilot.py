@@ -1,7 +1,7 @@
 import argparse
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import comb
 from pathlib import Path
 
@@ -40,6 +40,25 @@ def paired_statistics(outcomes, gained="gained", lost="lost"):
         "net_percentage_points": 100 * (wins - losses) / count if count else None,
         "mcnemar_exact_p": min(1.0, 2 * tail / (1 << discordant)),
     }
+
+
+def compare_annotation_outcomes(before: list[dict], after: list[dict]) -> dict:
+    transitions = defaultdict(Counter)
+    changed = []
+    reference_has_annotation = ("both_present", "missed")
+    for old, new in zip(before, after, strict=True):
+        if old["id"] != new["id"] or old["annotations"].keys() != new["annotations"].keys():
+            raise ValueError("Annotation comparison uses different evaluation rows")
+        for name, previous in old["annotations"].items():
+            current = new["annotations"][name]
+            if (previous in reference_has_annotation) != (current in reference_has_annotation):
+                raise ValueError(f"Annotation reference differs at {old['id']}")
+            transitions[name][f"{previous} -> {current}"] += 1
+            if previous != current:
+                changed.append(
+                    {"id": old["id"], "annotation": name, "before": previous, "after": current}
+                )
+    return {"transitions": dict(transitions), "changed": changed}
 
 
 def summarize(panel, baseline, predictions, image_root):
