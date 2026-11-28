@@ -108,7 +108,7 @@ On hosts with many CPU cores, BLAS thread overhead can dominate refinement for i
 
 `examples/profile_layouts.py --device cuda:all` records acceptance, end-to-end time, and the devices used for a JSON list of fixed inputs.
 
-On a 16-residue cyclic peptide, three paired runs took a median of 2.81 s on CPU and 1.12 s on one GPU. A separate batch check exercised 13 accelerated layers on each of two GPUs and matched the CPU coordinates exactly. In a shared-GPU timing run, using the less busy GPU alone took 3.94 s, while using both took 4.57–4.61 s. Measure throughput under your usual GPU load when selecting devices.
+On a 16-residue cyclic peptide, three paired runs took a median of 2.81 s on CPU and 1.12 s on one GPU. A separate batch check exercised 13 accelerated layers on each of two GPUs and matched the CPU coordinates exactly. In a shared-GPU timing run, using the less busy GPU alone took 3.94 s, while using both took 4.57–4.61 s. For a batch of twelve modified six-residue cycles, CUDA scored no search layers. The CPU run took 10.7 s including output verification, and the CUDA-requested run took 11.4 s. Both produced byte-identical SVG and MOL files.
 
 ## Method
 
