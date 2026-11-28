@@ -135,6 +135,8 @@ class PoseProblem:
         self.ab_a, self.ab_b, self.ab_c = atom[mask], ba[mask], bb[mask]
         self.ab_bond = bi[mask]
         self.ab_rest = 0.40 + 0.16 * labels[self.ab_a]
+        self._aa_max_rest = float(self.aa_rest.max(initial=0.0))
+        self._ab_max_rest = float(self.ab_rest.max(initial=0.0))
 
         self._aa_rows = np.full((self.n, self.n), -1, dtype=int)
         self._aa_rows[self.ai, self.aj] = np.arange(len(self.ai))
@@ -542,13 +544,13 @@ class PoseProblem:
         The index is rebuilt on every call because residue coordinates can change."""
         tree = cKDTree(xy)
         pairs = tree.query_pairs(
-            float(self.aa_rest.max()) + aa_margin + extra, output_type="ndarray"
+            self._aa_max_rest + aa_margin + extra, output_type="ndarray"
         )
         rows = self._aa_rows[pairs[:, 0], pairs[:, 1]]
         aa = np.sort(rows[rows >= 0])
         a, b = xy[self.bonds[:, 0]], xy[self.bonds[:, 1]]
         v = b - a
-        reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + float(self.ab_rest.max()) + ab_margin + extra
+        reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + self._ab_max_rest + ab_margin + extra
         near = cKDTree((a + b) * 0.5).sparse_distance_matrix(
             tree, float(reach.max()), output_type="ndarray"
         )
@@ -578,7 +580,7 @@ class PoseProblem:
         if len(rows_aa):
             d = xy[self.ai[rows_aa]] - xy[self.aj[rows_aa]]
             near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= np.nextafter(
-                float(self.aa_rest.max()) + aa_margin, np.inf
+                self._aa_max_rest + aa_margin, np.inf
             )
             aa = rows_aa[near]
         ab = rows_ab
@@ -586,9 +588,7 @@ class PoseProblem:
             a, b = xy[self.ab_b[rows_ab]], xy[self.ab_c[rows_ab]]
             v = b - a
             d = xy[self.ab_a[rows_ab]] - (a + b) * 0.5
-            reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + float(
-                self.ab_rest.max()
-            ) + ab_margin
+            reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + self._ab_max_rest + ab_margin
             near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= np.nextafter(reach, np.inf)
             ab = rows_ab[near]
         return aa, ab
