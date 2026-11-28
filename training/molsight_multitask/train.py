@@ -42,8 +42,10 @@ def validate_configuration(config):
                 'eval_batch_size', 'max_len', 'max_grad_norm', 'weight_decay',
                 'retention_weight', 'retention_supervised_weight', 'retention_temperature',
                 'retention_batch_size', 'retention_tolerance', 'retention_domains', 'excluded_domains'}
-    if set(config) != required:
-        raise ValueError(f'Configuration fields differ: missing={required-set(config)}, extra={set(config)-required}')
+    missing = required - config.keys()
+    extra = config.keys() - required - {'reviewed_directions'}
+    if missing or extra:
+        raise ValueError(f'Configuration fields differ: missing={missing}, extra={extra}')
     for name in ('updates', 'batch_size', 'accumulation', 'eval_every', 'save_every',
                  'eval_batch_size', 'max_len', 'retention_batch_size'):
         if type(config[name]) is not int or config[name] < 1:
@@ -158,7 +160,9 @@ def run(args):
     stop = args.stop_after or (2 if args.preflight else config['updates'])
     if not start < stop <= config['updates']:
         raise ValueError('Stop boundary must follow the resume update and lie within the plan')
-    training = GraphDataset(config['manifest'], 'train', sidecar=config['train_sidecar'], max_len=config['max_len'])
+    directions = config.get('reviewed_directions')
+    training = GraphDataset(config['manifest'], 'train', sidecar=config['train_sidecar'],
+                            max_len=config['max_len'], reviewed_directions=directions)
     validation = PreparedDataset(config['manifest'], 'validation', max_len=config['max_len'])
     validation_graphs = GraphStore(config['validation_sidecar'], manifest_sha256=validation.manifest_sha256, split='validation')
     anchor_data = PreparedDataset(config['manifest'], 'train', max_len=config['max_len'])
@@ -188,6 +192,8 @@ def run(args):
         'graph_admission_sha256': {'train': training.graphs.admission_sha256, 'validation': validation_graphs.admission_sha256},
         'runtime': runtime_signature(), 'multitask_sources': sources, 'training_precision': 'bf16',
         'evaluation_precision': 'fp32', 'chemical_head_inference': 'auxiliary_only_no_drawing_stereo_claim'}
+    if directions:
+        plan['reviewed_directions_sha256'] = file_hash(directions)
     baseline = None
     if restart:
         if restart['plan'] != plan or restart['validation_indices'] != selected:

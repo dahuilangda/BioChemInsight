@@ -27,6 +27,18 @@ def chemical_targets(annotation):
     return targets
 
 
+def apply_reviewed_directions(targets, wedges):
+    for start, end, kind in wedges:
+        if (
+            type(start) is not int or type(end) is not int or type(kind) is not int
+            or not 0 <= start < len(targets) or not 0 <= end < len(targets)
+            or kind not in (5, 6) or targets[start, end] != 1 or targets[end, start] != 1
+        ):
+            raise ValueError('Reviewed wedge must identify a distinct single bond')
+        targets[start, end], targets[end, start] = kind, 11 - kind
+    return targets
+
+
 def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
     """Return a differentiable sum and valid-image denominator for DDP.
 
@@ -42,13 +54,20 @@ def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
         raise ValueError('Edge matrices must be square')
     if not 0 < positive_weight < 1:
         raise ValueError('Positive weight must be between zero and one')
-    if targets.dtype != torch.long or ((targets != -100) & ((targets < 0) | (targets > 4))).any():
-        raise ValueError('Chemical labels must be 0..4 or -100')
+    if targets.dtype != torch.long or ((targets != -100) & ((targets < 0) | (targets > 6))).any():
+        raise ValueError('Edge labels must be 0..6 or -100')
     value = logits.float()
     grouped = torch.stack((value[..., 0], torch.logsumexp(value[..., [1, 5, 6]], dim=-1),
                            value[..., 2], value[..., 3], value[..., 4]), dim=-1)
-    losses = F.cross_entropy(grouped.reshape(-1, 5), targets.reshape(-1),
+    directional = targets.ge(5)
+    topology = targets.masked_fill(directional, 1)
+    losses = F.cross_entropy(grouped.reshape(-1, 5), topology.reshape(-1),
                              ignore_index=-100, reduction='none').reshape(targets.shape)
+    direction_logits = value[directional]
+    direction_loss = direction_logits[:, [1, 5, 6]].logsumexp(-1) - direction_logits.gather(
+        1, targets[directional].unsqueeze(-1)
+    ).squeeze(-1)
+    losses = losses.masked_scatter(directional, losses[directional] + direction_loss)
     positive, negative = targets.gt(0), targets.eq(0)
     positive_counts = positive.sum((1, 2))
     negative_counts = negative.sum((1, 2))

@@ -9,7 +9,7 @@ from torch.nn.utils.rnn import pad_sequence
 import torch.nn.functional as F
 
 from molsight.prepared import PreparedDataset, file_hash
-from molsight_multitask.edges import chemical_targets
+from molsight_multitask.edges import apply_reviewed_directions, chemical_targets
 
 
 class GraphStore:
@@ -69,10 +69,25 @@ class GraphStore:
         return graph
 
 
+def load_reviewed_directions(path):
+    entries = {}
+    with Path(path).open() as source:
+        for line in source:
+            row = json.loads(line)
+            record = row['record_key']
+            if record in entries or not row['wedges']:
+                raise ValueError('Duplicate direction record or missing wedge annotations')
+            entries[record] = row
+    if not entries:
+        raise ValueError('Reviewed direction file is empty')
+    return entries
+
+
 class GraphDataset(PreparedDataset):
-    def __init__(self, manifest, split, *, sidecar, max_len=2048):
+    def __init__(self, manifest, split, *, sidecar, max_len=2048, reviewed_directions=None):
         super().__init__(manifest, split, max_len=max_len)
         self.graphs = GraphStore(sidecar, manifest_sha256=self.manifest_sha256, split=split)
+        self.directions = load_reviewed_directions(reviewed_directions) if reviewed_directions else {}
         if self.graphs.records != len(self):
             raise ValueError('Graph sidecar record coverage differs from source dataset')
 
@@ -82,12 +97,18 @@ class GraphDataset(PreparedDataset):
         graph = self.graphs.get(index, record_key=row['record_key'], component=row['component'],
                                 image_sha256=row['image_sha256'], smiles=sample['smiles'],
                                 token_ids=sample['label'].tolist())
+        reviewed = self.directions.get(row['record_key'])
+        if reviewed and (graph is None or any(
+            reviewed[field] != row[field] for field in ('component', 'image_sha256', 'SMILES')
+        )):
+            raise ValueError('Reviewed directions do not match the admitted graph record')
         if graph is None:
             sample['atom_indices'] = torch.empty(0, dtype=torch.long)
             sample['chemical_edges'] = torch.empty(0, 0, dtype=torch.long)
         else:
             sample['atom_indices'] = torch.tensor(graph['atom_indices'], dtype=torch.long)
-            sample['chemical_edges'] = chemical_targets(graph)
+            edges = chemical_targets(graph)
+            sample['chemical_edges'] = apply_reviewed_directions(edges, reviewed['wedges']) if reviewed else edges
         return sample
 
 
