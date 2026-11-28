@@ -73,7 +73,10 @@ class SearchScorer:
             )
 
         if len(devices) == 1:
-            result = score(devices[0], 0, len(parents))
+            result = self._device_costs(
+                devices[0], coordinates, placed, parents, ni, ci,
+                overlap, bonds, placed_segments, margin, pairs,
+            )
         else:
             bounds = np.linspace(0, len(parents), len(devices) + 1, dtype=int)
             if self._executor is None:
