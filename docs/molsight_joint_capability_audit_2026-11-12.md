@@ -488,3 +488,5 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 | 环肽候选 | 84/203 | 55/84 | 57/84 | 1/84 | 1/84 |
 
 第五轮在整个多肽留出集的标准化得分提升 4 例。上述主链子集的图匹配减少 1 例，完整匹配减少 1 例。后续肽训练按主链及环闭合复核留出集，并以完整异构结构匹配评估立体识别。
+
+复算入口为 `training/molsight_runtime/score_legacy_structure_panel.py --panel <reference.csv> --predictions <evaluate_csv.json>`。JSON 输出记录两个输入文件的 SHA-256、RDKit 版本及各子集的分母、可解析数、图匹配数和立体匹配数。
