@@ -2,6 +2,8 @@
 
 import math
 import time
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -54,6 +56,41 @@ def depict(
     return _depict_molecule(
         validate_input(smiles), seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
     )
+
+
+def depict_many(
+    smiles: Iterable[str],
+    *,
+    seed: int = 0,
+    maxiter: int = 350,
+    time_budget: float | None = None,
+    device: str = "cpu",
+) -> list[LayoutResult]:
+    molecules = [validate_input(text) for text in smiles]
+    if not molecules:
+        return []
+    devices = SearchScorer(device).devices
+    if len(devices) < 2 or len(molecules) == 1:
+        return [
+            _depict_molecule(
+                molecule, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
+            )
+            for molecule in molecules
+        ]
+
+    count = min(len(devices), len(molecules))
+
+    def draw_shard(index: int) -> list[LayoutResult]:
+        return [
+            _depict_molecule(
+                molecule, seed=seed, maxiter=maxiter, time_budget=time_budget, device=devices[index]
+            )
+            for molecule in molecules[index::count]
+        ]
+
+    with ThreadPoolExecutor(max_workers=count) as workers:
+        shards = list(workers.map(draw_shard, range(count)))
+    return [shards[i % count][i // count] for i in range(len(molecules))]
 
 
 def _wedge_counts(molecule: Chem.Mol) -> tuple[int, int]:
