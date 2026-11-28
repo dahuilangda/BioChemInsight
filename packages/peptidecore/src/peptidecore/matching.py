@@ -39,13 +39,19 @@ class _Variant:
     monomer: Monomer
     aliases: tuple[str, ...]
     query: Chem.Mol
-    partial: Chem.Mol
     real: tuple[int, ...]
     ports: tuple[tuple[str, int, int], ...]
     elements: tuple[tuple[int, int], ...]
     query_indices: tuple[int, ...]
     fingerprint: DataStructs.ExplicitBitVect
     atom_count: int
+    atom_signatures: tuple[tuple[int, tuple[int, bool, bool]], ...]
+    bond_signatures: tuple[tuple[int, int, bool], ...]
+    origins: tuple[tuple[int, int], ...]
+
+
+def _atom_signature(atom: Chem.Atom) -> tuple[int, bool, bool]:
+    return atom.GetIsotope(), atom.GetIsAromatic(), bool(atom.GetChiralTag())
 
 
 def _port_partitions(ports, groups=()):
@@ -168,19 +174,29 @@ def _variants(monomers: tuple[Monomer, ...]) -> tuple[_Variant, ...]:
                 for _, _, index in ports:
                     edit.ReplaceAtom(index, Chem.AtomFromSmarts("*"))
                 elements = Counter(partial.GetAtomWithIdx(i).GetAtomicNum() for i in real)
+                real_set = set(real)
+                atom_signatures = tuple((i, _atom_signature(partial.GetAtomWithIdx(i))) for i in real)
+                bond_signatures = tuple(
+                    (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), bool(bond.GetStereo()))
+                    for bond in partial.GetBonds()
+                    if bond.GetBeginAtomIdx() in real_set and bond.GetEndAtomIdx() in real_set
+                )
+                origins = tuple((partial.GetAtomWithIdx(i).GetIntProp("_origin"), i) for i in real)
                 for attachment_query, indices in _attachment_queries(edit.GetMol(), tuple(ports)):
                     variants.append(
                         _Variant(
                             monomer,
                             aliases,
                             attachment_query,
-                            partial,
                             tuple(real),
                             tuple(ports),
                             tuple(sorted(elements.items())),
                             indices,
                             Chem.PatternFingerprint(attachment_query),
                             attachment_query.GetNumAtoms(),
+                            atom_signatures,
+                            bond_signatures,
+                            origins,
                         )
                     )
     return tuple(variants)
@@ -197,6 +213,15 @@ def find_matches(
     elements = Counter(a.GetAtomicNum() for a in molecule.GetAtoms())
     fingerprint = Chem.PatternFingerprint(molecule)
     atom_count = molecule.GetNumAtoms()
+    atom_signatures = tuple(_atom_signature(atom) for atom in molecule.GetAtoms())
+    stereo_bonds = {
+        pair
+        for bond in molecule.GetBonds()
+        if bond.GetStereo()
+        for pair in ((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()),
+                     (bond.GetEndAtomIdx(), bond.GetBeginAtomIdx()))
+    }
+
     adjacency = [{a.GetIdx() for a in atom.GetNeighbors()} for atom in molecule.GetAtoms()]
     candidates = {}
     limits = set()
@@ -229,33 +254,12 @@ def find_matches(
             boundary = {(a, b) for a in owned for b in adjacency[a] - owned_set}
             if boundary != {(a, b) for _, a, b in ports}:
                 continue
-            if any(
-                variant.partial.GetAtomWithIdx(i).GetIsotope()
-                != molecule.GetAtomWithIdx(match[i]).GetIsotope()
-                or variant.partial.GetAtomWithIdx(i).GetIsAromatic()
-                != molecule.GetAtomWithIdx(match[i]).GetIsAromatic()
-                or bool(variant.partial.GetAtomWithIdx(i).GetChiralTag())
-                != bool(molecule.GetAtomWithIdx(match[i]).GetChiralTag())
-                for i in variant.real
-            ):
+            if any(atom_signatures[match[i]] != value for i, value in variant.atom_signatures):
                 continue
-            if any(
-                bool(bond.GetStereo())
-                != bool(
-                    molecule.GetBondBetweenAtoms(
-                        match[bond.GetBeginAtomIdx()], match[bond.GetEndAtomIdx()]
-                    ).GetStereo()
-                )
-                for bond in variant.partial.GetBonds()
-                if bond.GetBeginAtomIdx() in variant.real and bond.GetEndAtomIdx() in variant.real
-            ):
+            if any(((match[a], match[b]) in stereo_bonds) != value
+                   for a, b, value in variant.bond_signatures):
                 continue
-            origins = tuple(
-                sorted(
-                    (variant.partial.GetAtomWithIdx(i).GetIntProp("_origin"), match[i])
-                    for i in variant.real
-                )
-            )
+            origins = tuple(sorted((origin, match[i]) for origin, i in variant.origins))
             candidate = ResidueMatch(
                 variant.monomer.symbol,
                 variant.monomer.polymer_type,
