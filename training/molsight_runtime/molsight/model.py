@@ -714,6 +714,7 @@ class MolsightModel(nn.Module):
 
         # repeat text tensors by the group size, for beam search or best-of-n sampling
         image_features = image_features.repeat_interleave(n_samples, dim=0)  # [n_img * n_group, C, H, W]
+        image_features = image_features.flatten(2).transpose(1, 2)
         tokens = tokens.repeat_interleave(n_samples, dim=0).to(image_features.device)    # [n_img * n_group, 1]
 
         def _main_loop(image_features: Tensor, tokens: Tensor, kv_cache: dict, decode_strategy: TokenDecoder):
@@ -724,7 +725,7 @@ class MolsightModel(nn.Module):
 
             for i in range(self.max_len):
                 hidden_states, logits, edge_pred, loc_pred = self.decoder(tokens[:, -1:],  # [n_img * n_group, 1]
-                                                        image_features.flatten(2).permute(0, 2, 1), 
+                                                        image_features,
                                                         kv_cache=kv_cache)
                 all_hidden_states.append(hidden_states)    # [n_img * n_group, 1, hidden_size]
 
@@ -790,7 +791,7 @@ class MolsightModel(nn.Module):
         batch_preds['avg_logprob'] = avg_logprobs
 
         return batch_preds, {
-            'image_features': image_features.flatten(2).permute(0, 2, 1),
+            'image_features': image_features,
             'hidden_states': hidden_states,
             'raw_tokens': raw_tokens,
             'token_logps': F.log_softmax(logits.float() / (getattr(decode_strategy, 'temperature', 1.0) or 1.0), dim=-1).gather(
