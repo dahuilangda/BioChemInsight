@@ -60,6 +60,8 @@ A 16-residue synthetic head-to-tail ring exercised 13 CUDA search layers per lay
 
 A three-item batch with two 16-residue rings and one short peptide exercised both RTX 4070 Ti SUPER devices. The two rings each used 13 CUDA search layers, preserved input order and produced identical coordinates. PyTorch reserved 28 MiB per device, excluding CUDA context overhead. The test ran on shared GPUs and checked correctness only. See `output/peptide_cuda_batch_dispatch/two_gpu_layout_smoke.json`.
 
+On a shared machine with GPU 0 at 99% utilization, two alternating six-item batch trials took 5.24 and 5.43 s with fixed shards, and 5.92 and 5.04 s with dynamic dispatch. Dynamic dispatch assigned the three long rings across both GPUs in each trial. Fixed shards assigned all three to GPU 0. All structures and coordinates matched. The mixed timings provide no clear throughput gain under this load. See `output/peptide_cuda_batch_dispatch/shared_dual_gpu_timings.json`.
+
 ## Remaining work
 
 - Multiple registered ports on one atom and broader crosslink geometry coverage.
