@@ -17,7 +17,7 @@ def predict_images(model, images, *, formats=("char",), direction_head=None):
             policy,
             images,
             None,
-            GreedyDecoder(temperature=0, eot=EOS_ID),
+            GreedyDecoder(temperature=0, eot=EOS_ID, return_token_logps=False),
             1,
         )
         predictions["terminated"] = (

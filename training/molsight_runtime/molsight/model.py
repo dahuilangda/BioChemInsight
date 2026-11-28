@@ -725,6 +725,8 @@ class MolsightModel(nn.Module):
         image_features = image_features.flatten(2).transpose(1, 2)
         tokens = torch.tensor([self.initial_tokens], device=image_features.device).repeat(n_img * n_samples, 1)
 
+        return_token_logps = getattr(decode_strategy, "return_token_logps", True)
+
         def _main_loop(image_features: Tensor, tokens: Tensor, kv_cache: dict, decode_strategy: TokenDecoder):
             all_hidden_states = []
             all_logits = []
@@ -739,7 +741,8 @@ class MolsightModel(nn.Module):
 
                 # now we need to consider the logits at the last token only
                 logits = logits[:, -1]  # [n_img * n_group, vocab_size]
-                all_logits.append(logits.unsqueeze(1))  # [n_img * n_group, 1, vocab_size]
+                if return_token_logps:
+                    all_logits.append(logits.unsqueeze(1))
 
                 # apply the logit filters, e.g. for suppressing or applying penalty to
                 for logit_filter in self.logit_filters:
@@ -752,7 +755,7 @@ class MolsightModel(nn.Module):
                     break
 
             hidden_states = torch.cat(all_hidden_states, dim=1)  # [n_img * n_group, seq_len, hidden_size]
-            logits = torch.cat(all_logits, dim=1)
+            logits = torch.cat(all_logits, dim=1) if return_token_logps else None
             return hidden_states, logits, tokens, sum_logprobs
         
         # call the main sampling loop
@@ -798,14 +801,16 @@ class MolsightModel(nn.Module):
         batch_preds['tokens'] = tokens
         batch_preds['avg_logprob'] = avg_logprobs
 
-        return batch_preds, {
+        intermediate = {
             'image_features': image_features,
             'hidden_states': hidden_states,
             'raw_tokens': raw_tokens,
-            'token_logps': F.log_softmax(logits.float() / (getattr(decode_strategy, 'temperature', 1.0) or 1.0), dim=-1).gather(
-                -1, raw_tokens[:, 1:].unsqueeze(-1)
-            ).squeeze(-1).detach(),
         }
+        if logits is not None:
+            intermediate['token_logps'] = F.log_softmax(logits.float() / (getattr(decode_strategy, 'temperature', 1.0) or 1.0), dim=-1).gather(
+                -1, raw_tokens[:, 1:].unsqueeze(-1)
+            ).squeeze(-1).detach()
+        return batch_preds, intermediate
     
     def install_kv_cache_hooks(self, cache: Optional[dict] = None):
         """

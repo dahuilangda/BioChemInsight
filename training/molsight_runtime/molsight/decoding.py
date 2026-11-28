@@ -142,11 +142,15 @@ def top_k_top_p_sampling(
     return next_tokens
 
 class GreedyDecoder(TokenDecoder):
-    def __init__(self, temperature: float, eot: int, top_k: int = 0, top_p: float = 1.0):
+    def __init__(
+        self, temperature: float, eot: int, top_k: int = 0, top_p: float = 1.0,
+        *, return_token_logps: bool = True,
+    ):
         self.temperature = temperature
         self.eot = eot
         self.top_k = top_k
         self.top_p = top_p
+        self.return_token_logps = return_token_logps
 
     def update(
         self, tokens: Tensor, logits: Tensor, sum_logprobs: Tensor
