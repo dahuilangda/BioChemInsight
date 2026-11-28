@@ -992,3 +992,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 复算三个单重复组面板的候选排名。扩展枚举在 IP5 将候选覆盖从 45/156 提至 63/156，但 45 张共同覆盖中有 43 张排名下降；新增候选的正确排名从第 2 到第 122。候选预算为 10 时，旧枚举前十命中 32 张，扩展前十命中 30 张，取两份排序各前五只覆盖 22 张。扩大候选集合后仍需重新排序，同一评分下加宽或合并列表未改善小预算覆盖。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-beam-coverage.json` 与 `repeat-split-beam.json`。
 
 以阶段 MolNexTR `c296442e7f7d` 同一次 CPU 前向的原子分数和一键及两键候选，比较全组内外均值差、按组大小加权的均值差、跨边界相邻原子分数差。局部边界分数在 IP5 将首位从 0/156 提至 4/156、前十从 30/156 提至 36/156；M2S 前十从 8/18 降至 4/18，USPTO 从 3/17 降至 0/17。大小加权也未跨面板改善。该试验只评分单重复组成员，不涉及重复标签、多组或端到端图输出。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-rerank-summary.json`。
+
+将图桥枚举接到重复组重排试验，三套面板共 191 张图，其中 176 张有可评分的预测图和原子分数。在同一次前向生成的图上，逐图枚举集合与穷举完全一致，三种重排的正确边界名次也与原运行一致。176 张的累计枚举时间从 0.332 s 降至 0.061 s。这里只计 CPU 枚举时间。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/fast-rerank-parity.json`。
