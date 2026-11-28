@@ -912,3 +912,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 四域联合短训的两组均通过 2 步 BF16 CUDA 零学习率预检。初始化、抽样和回放哈希一致，字符指标两步逐项相同。对照每步有 0 个方向目标，方向组每步有 2 个，边损失按预期增加。两组模型参数均通过逐张量不变检查。见 `output/molsight-reviewed-joint.hK4LJR/paired-preflight.json`。
 
 将长序列验证移至保存后执行的两组 32 步短训已经保存权重。两组初始检查点、模型配置和抽样哈希一致，方向组实际使用 306 个定向目标，对照组为 0。124 张留出图的 1,642 个定向位置上，两组完整七类别预测均为 0，限制到三个单键类别后均为 821，未见方向分类收益。实验组启动前增加了同目录的评估脚本，因此两份源码清单仅在该未参与训练的文件上不同。见 `output/molsight-reviewed-trainonly.KulRLq/`。
+
+对 32 步权重重算留出集方向 logits。实验组的三类单键条件负对数似然从 1.05867 降至 1.04640，七类从 2.34804 降至 2.33585。两组在三个单键类别中仍把实楔排在首位，覆盖全部 1,642 个定向位置，说明 50% 的条件命中来自固定类别。见 `output/molsight-reviewed-trainonly.KulRLq/control-direction-diagnostics.json` 和 `reviewed-direction-diagnostics.json`。
