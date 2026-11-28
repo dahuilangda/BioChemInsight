@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from rdkit import Chem
+from threadpoolctl import threadpool_limits
 
 from .api import LayoutResult, depict, depict_many, depict_sequence, render_svg
 
@@ -57,6 +58,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--cpu-workers requires --smiles-file and --device cpu")
     if args.width < 1 or args.height < 1:
         parser.error("--width and --height must be positive")
+    with threadpool_limits(limits=1, user_api="blas"):
+        return _run(args, formats)
+
+
+def _run(args: argparse.Namespace, formats: dict[str, str]) -> int:
     canvas = {"width": args.width, "height": args.height}
     args.out.mkdir(parents=True, exist_ok=True)
     try:

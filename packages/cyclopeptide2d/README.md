@@ -106,7 +106,7 @@ Use `depict_many(smiles_list, device="cuda:all")` to draw independent structures
 
 CUDA evaluates batches of contact and bond-crossing scores in direction searches. The search also scores newly formed peptide bonds against nonincident placed bonds so that it can deprioritize crossings before continuous refinement. Small searches, constrained optimization, structure and stereo validation, and drawing remain on the CPU. Reports record the device that performed the search and the number of accelerated layers. Both paths use the same acceptance criteria.
 
-On hosts with many CPU cores, BLAS thread overhead can dominate refinement for individual structures. For OpenBLAS builds, compare `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` against your usual settings using the timings in `report.json`. On one verified crosslinked cyclic peptide, refinement took 30.5 s with the host defaults and 2.0 s with the thread limits. Both runs produced identical SVG and MOL files.
+The CLI and parallel CPU workers use one BLAS thread per process. For direct Python calls on hosts with many CPU cores, compare `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` against your usual settings using the timings in `report.json`. On one verified crosslinked cyclic peptide, refinement took 30.5 s with the host defaults and 2.0 s with the thread limits. Both runs produced identical SVG and MOL files.
 
 `examples/profile_layouts.py --device cuda:all` records acceptance, end-to-end time, and the devices used for a JSON list of fixed inputs.
 

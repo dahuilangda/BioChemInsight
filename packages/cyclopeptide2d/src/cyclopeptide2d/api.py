@@ -14,6 +14,7 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Geometry import Point3D
+from threadpoolctl import threadpool_limits
 
 from .accelerator import SearchScorer
 from .chemistry import stereo_roundtrip_ok
@@ -96,7 +97,10 @@ def depict_many(
         scheduled = _largest_first(molecules)
         inputs = (molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS) for index in scheduled)
         with ProcessPoolExecutor(
-            max_workers=min(cpu_workers, len(molecules)), mp_context=get_context("spawn")
+            max_workers=min(cpu_workers, len(molecules)),
+            mp_context=get_context("spawn"),
+            initializer=threadpool_limits,
+            initargs=(1, "blas"),
         ) as workers:
             ordered = dict(zip(scheduled, workers.map(draw, inputs), strict=True))
         layouts = [
