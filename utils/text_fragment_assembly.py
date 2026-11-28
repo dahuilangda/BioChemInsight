@@ -25,6 +25,15 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
         candidate['ref']: candidate for candidate in candidates
         if candidate.get('ref') and candidate.get('structure_type') == 'markush'
     }
+    drawn_rows = {
+        (candidate.get('page'), str(review.get('compound_id') or '').strip())
+        for candidate in candidates
+        if (review := candidate.get('fragment_visual_review'))
+        and review.get('visual_role') in {'fragment', 'substituent'}
+        and review.get('molnextr_consistent')
+        and review.get('has_attachment_evidence')
+        and review.get('attachment_site_consistent')
+    }
     row_scaffold_refs = {}
     for relationship in relationships:
         ref = relationship.get('scaffold_ref')
@@ -44,6 +53,8 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
             if cid and variable and text:
                 groups.setdefault(cid, {}).setdefault(variable, set()).add(text)
         for cid, assignments in groups.items():
+            if (page, cid) in drawn_rows:
+                continue
             refs_for_row = row_scaffold_refs.get((page, cid), local_refs)
             if len(refs_for_row) != 1:
                 gaps.append({'page': page, 'compound_id': cid, 'reason': 'No unique scaffold in the table scope'})

@@ -1,3 +1,10 @@
+export function artifactEvidencePage(boxPath: unknown, pageImage: unknown): number | null {
+  const box = typeof boxPath === 'string' ? /(?:^|[/\\])highlight_(\d+)_\d+\.json$/.exec(boxPath) : null;
+  const image = typeof pageImage === 'string' ? /(?:^|[/\\])page_(\d+)\.png$/.exec(pageImage) : null;
+  const page = Number(box?.[1] ?? image?.[1]);
+  return Number.isSafeInteger(page) && page > 0 ? page : null;
+}
+
 export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): number[] {
   const pages = new Set<number>();
   const add = (value: unknown) => {
@@ -22,6 +29,11 @@ export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): 
   for (const record of records) {
     add(record.PAGE_NUM ?? record.page_num ?? record.page);
     add(record.source_pages); add(record.MARKUSH_SCAFFOLD_PAGE); add(record.RESULT_SOURCE_PAGES);
+    if (record.STRUCTURE_TYPE === 'markush_assembled') {
+      add(record.MARKUSH_FRAGMENT_PAGE);
+      add(artifactEvidencePage(record.BOX_COORDS_FILE, record.PAGE_IMAGE_FILE));
+      add(artifactEvidencePage(record.MARKUSH_SCAFFOLD_BOX_COORDS_FILE, record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE));
+    }
     for (const [field, value] of Object.entries(record)) {
       if (field.endsWith('__source_page')) add(value);
     }

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Literal, Dict, List, Optional
+from typing import Annotated, Literal, Dict, List, Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, BeforeValidator, Field, validator
 
 try:
     import constants as project_constants
@@ -10,6 +10,11 @@ except ImportError:  # pragma: no cover
     project_constants = None
 
 DEFAULT_OCR_LANG = str(getattr(project_constants, "PADDLEOCR_LANG", "auto") or "auto")
+
+PerceptionProvider = Annotated[
+    Literal["deployment", "agent"],
+    BeforeValidator(lambda value: "deployment" if value == "gemma" else value),
+]
 
 SUPPORTED_STRUCTURE_FILTER_STRICTNESS = {'strict', 'balanced', 'permissive'}
 
@@ -56,8 +61,8 @@ class TaskListResponse(BaseModel):
 
 
 class StructureTaskRequest(BaseModel):
-    perception_provider: Optional[Literal["gemma", "agent"]] = Field(
-        None, description="Who answers perception calls: configured model (gemma) or the connected coding agent")
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
     assemble_markush: bool = False
     pages: Optional[str] = Field(None, description="Page selection string, e.g. '1,3,5-7'")
@@ -120,8 +125,8 @@ class StructuresResultResponse(BaseModel):
 
 
 class AssayTaskRequest(BaseModel):
-    perception_provider: Optional[Literal["gemma", "agent"]] = Field(
-        None, description="Who answers perception calls: configured model (gemma) or the connected coding agent")
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
     assay_names: List[str]
     pages: Optional[str] = Field(None, description="Shared page selection string for all assays")
@@ -148,8 +153,8 @@ class AssayTaskRequest(BaseModel):
 
 
 class AutoDetectTaskRequest(BaseModel):
-    perception_provider: Optional[Literal["gemma", "agent"]] = Field(
-        None, description="Who answers perception calls: configured model (gemma) or the connected coding agent")
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
     assay_names: List[str] = Field(default_factory=list)
     detect_structure_pages: bool = True
@@ -177,8 +182,8 @@ class MergeResultResponse(BaseModel):
 
 
 class FullPipelineRequest(BaseModel):
-    perception_provider: Optional[Literal["gemma", "agent"]] = Field(
-        None, description="Who answers perception calls: configured model (gemma) or the connected coding agent")
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
     assemble_markush: bool = False
     assay_names: Optional[List[str]] = Field(default=None, description="Assay names to extract (overrides auto-detection)")

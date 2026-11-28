@@ -163,7 +163,7 @@ def _anchor_parity_inverted(mol, dummy_idx: int) -> bool:
     bonds = list(mol.GetAtomWithIdx(anchor).GetBonds())
     for pos, bond in enumerate(bonds):
         if bond.GetOtherAtomIdx(anchor) == dummy_idx:
-            return pos != len(bonds) - 1
+            return (len(bonds) - 1 - pos) % 2 == 1
     return False
 
 
@@ -293,12 +293,9 @@ def _combine_single_substituent(scaffold_mol, fragment_mol):
     scaffold_atoms = scaffold_without_dummy.GetNumAtoms()
     combined = Chem.CombineMols(scaffold_without_dummy, fragment_without_dummy)
     rw = Chem.RWMol(combined)
-    bond_type = scaffold_bond or fragment_bond or Chem.BondType.SINGLE
-    if scaffold_bond and fragment_bond and scaffold_bond != fragment_bond:
-        layout_note = (
-            f"{layout_note};attachment_bond_order_conflict:scaffold={scaffold_bond},fragment={fragment_bond}"
-        ).strip(';')
-    rw.AddBond(scaffold_anchor, scaffold_atoms + fragment_anchor, bond_type)
+    if scaffold_bond != fragment_bond:
+        return None, None, f"attachment_bond_order_conflict:scaffold={scaffold_bond},fragment={fragment_bond}", layout_note
+    rw.AddBond(scaffold_anchor, scaffold_atoms + fragment_anchor, scaffold_bond)
     mol = rw.GetMol()
     try:
         Chem.SanitizeMol(mol)
@@ -372,14 +369,9 @@ def _combine_at_site(scaffold_mol, scaffold_dummy: int, fragment_mol):
     scaffold_atoms = scaffold_without_dummy.GetNumAtoms()
     combined = Chem.CombineMols(scaffold_without_dummy, fragment_without_dummy)
     rw = Chem.RWMol(combined)
-    site_note = ''
-    if scaffold_bond and fragment_bond and scaffold_bond != fragment_bond:
-        site_note = f"attachment_bond_order_conflict:scaffold={scaffold_bond},fragment={fragment_bond}"
-    rw.AddBond(
-        scaffold_anchor,
-        scaffold_atoms + fragment_anchor,
-        scaffold_bond or fragment_bond or Chem.BondType.SINGLE,
-    )
+    if scaffold_bond != fragment_bond:
+        return None, f"attachment_bond_order_conflict:scaffold={scaffold_bond},fragment={fragment_bond}", layout_result.note
+    rw.AddBond(scaffold_anchor, scaffold_atoms + fragment_anchor, scaffold_bond)
     mol = rw.GetMol()
     try:
         Chem.SanitizeMol(mol)
@@ -392,8 +384,7 @@ def _combine_at_site(scaffold_mol, scaffold_dummy: int, fragment_mol):
     pose_error = _pose_drift_reason(scaffold_pose, mol, "assembled_scaffold")
     if pose_error:
         return None, pose_error, layout_result.note
-    combined_note = ";".join(part for part in (site_note, layout_result.note) if part)
-    return mol, "", combined_note
+    return mol, "", layout_result.note
 
 
 def _is_default_attachment_number(fragment_label: str, site_labels) -> bool:
@@ -487,6 +478,20 @@ def _candidate_confidence(candidate) -> float | None:
     return value
 
 
+def assembled_graph_matches(smiles: str, molblock: str) -> bool:
+    if Chem is None or not smiles or not molblock:
+        return False
+    product = Chem.MolFromSmiles(smiles)
+    from_block = Chem.MolFromMolBlock(molblock)
+    return (
+        product is not None
+        and from_block is not None
+        and _fragment_count(product) == 1
+        and not _dummy_atoms(product)
+        and Chem.MolToSmiles(from_block) == Chem.MolToSmiles(product)
+    )
+
+
 def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dict]) -> list[dict]:
     candidates_by_ref = {
         _text(candidate.get("ref")): candidate
@@ -545,6 +550,8 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
             blocked_reasons.append("variable_fragment_count_mismatch")
         if len(variable_positions) == 1 and relation_keys.get((compound_id, variable_positions[0]), 0) > 1:
             blocked_reasons.append("ambiguous_compound_variable_mapping")
+        if len(set(fragment_refs)) != len(fragment_refs):
+            blocked_reasons.append("fragment_ref_reused_across_variables")
         if scaffold_ref and any(ref == scaffold_ref for ref in fragment_refs):
             blocked_reasons.append("scaffold_fragment_identical")
         variable_fragment_pairs = list(zip(variable_positions, fragment_refs))
@@ -734,7 +741,12 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                 if error:
                     blocked_reasons.append(error)
                 elif assembled_smiles:
-                    assembly_status = "assembled"
+                    if not assembled_graph_matches(assembled_smiles, assembled_molblock):
+                        blocked_reasons.append("assembled_molblock_smiles_mismatch")
+                        assembled_smiles = ""
+                        assembled_molblock = ""
+                    else:
+                        assembly_status = "assembled"
                 normalization_notes.extend(note for note in layout_notes if note)
 
         assembly_candidates.append({
@@ -766,6 +778,8 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                 "scaffold_pose_preserved",
             ],
             "method": "rdkit_label_mapped_dummy_attachment",
+            **({"table_assignment_evidence": relationship["table_assignment_evidence"]}
+               if relationship.get("table_assignment_evidence") else {}),
             **({"text_default_assignments": filled_defaults} if filled_defaults else {}),
         })
     return assembly_candidates

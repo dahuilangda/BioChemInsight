@@ -28,8 +28,9 @@ def _object_schema(properties):
 _STRING = {"type": "string"}
 _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
-_STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only")
+_STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member")
+_NON_GRAPH_KINDS = {"template_member", "result_row"}
 _COMPOUND_SCHEMA = _object_schema({
     "label_in_page": _STRING,
     "name": _STRING,
@@ -84,12 +85,12 @@ Use null for absent numerical fields and empty strings for absent text fields. R
 
 _PAGE_SCHEMA_INSTRUCTION = """You are the document-level page reader of a chemical SAR harness.
 Read the ENTIRE page image and return STRICT JSON:
-{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member", "evidence": str, "sequence_one_letter": str}],
+{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member", "evidence": str, "sequence_one_letter": str}],
  "sequences": [{"seq_id": str, "sequence_one_letter": str, "sequence_text": str, "cyclic": bool}],
  "has_sequence_table": bool,
  "rgroup_definitions": [{"variable": str, "substituents": [str]}],
  "page_summary": str}
-Transcribe local identifiers and names exactly as printed. Classify HOW each subject appears using evidence_kind. A result row is not a drawn complete molecule; a variable-table member is not a separately drawn structure. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
+Transcribe local identifiers and names exactly as printed. Classify HOW each subject appears using evidence_kind. Use unknown for structure_type when a result row or template member has no separate structure drawing. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
 use uppercase ASCII residue codes without whitespace or modification notation. Use an empty
 sequence_one_letter when the notation is modified or cannot be represented unambiguously;
@@ -160,6 +161,9 @@ def parse_page_entities(response_text: str) -> dict:
         validate_one_letter_sequence(
             compound["sequence_one_letter"], f"{context}.sequence_one_letter"
         )
+        if (compound["structure_type"] in _NON_GRAPH_KINDS
+                and compound["evidence_kind"] in _NON_GRAPH_KINDS):
+            compound["structure_type"] = "unknown"
         if compound["structure_type"] not in _STRUCTURE_TYPES:
             raise ModelContractError(f"{context}.structure_type is invalid")
         if compound["evidence_kind"] not in _EVIDENCE_KINDS:

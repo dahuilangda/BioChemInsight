@@ -19,7 +19,7 @@ import { measurementValues, measurementEdits } from './utils/measurements';
 import ResizableSplit from './components/ResizableSplit';
 import DocumentLoading, { DocumentTransferStatus } from './components/DocumentLoading';
 import { registerLocalPdf } from './utils/pdfSession';
-import { evidencePages } from './utils/pdfEvidence';
+import { artifactEvidencePage, evidencePages } from './utils/pdfEvidence';
 import {
   api,
   undoStructureEdit,
@@ -175,6 +175,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'MARKUSH_ASSEMBLY_STATUS',
   'MARKUSH_SCAFFOLD_REF',
   'MARKUSH_FRAGMENT_REFS',
+  'MARKUSH_FRAGMENT_PAGE',
   'MARKUSH_SCAFFOLD_PAGE',
   'MARKUSH_SCAFFOLD_IMAGE_FILE',
   'MARKUSH_SCAFFOLD_BOX_COORDS_FILE',
@@ -695,6 +696,12 @@ function isAssayMetadataColumn(key: string): boolean {
 }
 
 function getRecordPrimaryPageNumber(record: Record<string, unknown>): number | null {
+  if (String(record.STRUCTURE_TYPE ?? '').trim() === 'markush_assembled') {
+    const artifactPage = artifactEvidencePage(record.BOX_COORDS_FILE, record.PAGE_IMAGE_FILE);
+    if (artifactPage !== null) return artifactPage;
+    const fragmentPage = Number(record.MARKUSH_FRAGMENT_PAGE);
+    if (Number.isSafeInteger(fragmentPage) && fragmentPage > 0) return fragmentPage;
+  }
   const direct = record.PAGE_NUM ?? record.page_num ?? record.page;
   const directNumber = Number(formatCellValue(direct).trim());
   if (Number.isInteger(directNumber) && directNumber > 0) {
@@ -1173,7 +1180,8 @@ const App: React.FC = () => {
         const scaffoldPageParsed =
           typeof scaffoldPageRaw === 'number' ? scaffoldPageRaw : Number(scaffoldPageRaw);
         const scaffoldPageNumber =
-          Number.isFinite(scaffoldPageParsed) && scaffoldPageParsed > 0 ? scaffoldPageParsed : null;
+          artifactEvidencePage(scaffoldBoxCoordsPath, record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE) ??
+          (Number.isSafeInteger(scaffoldPageParsed) && scaffoldPageParsed > 0 ? scaffoldPageParsed : null);
         const scaffoldImageFilePath =
           isMarkushAssembled && typeof record.MARKUSH_SCAFFOLD_IMAGE_FILE === 'string'
             ? record.MARKUSH_SCAFFOLD_IMAGE_FILE
@@ -3846,8 +3854,8 @@ const App: React.FC = () => {
     if (options.expandSource !== false) setDocumentCollapsed(false);
     setDocumentPage(page);
     setPdfTarget({ page, requestId: sequence });
-    const boxPath = source?.boxPath ?? (typeof row.record.BOX_COORDS_FILE === 'string' ? row.record.BOX_COORDS_FILE : '');
-    if (!boxPath) return;
+    const boxPath = source ? source.boxPath : row.record.BOX_COORDS_FILE;
+    if (typeof boxPath !== 'string' || !boxPath) return;
     try {
       const artifact = await fetchBoxArtifact(boxPath);
       if (sequence !== pdfLocateSequenceRef.current) return;
