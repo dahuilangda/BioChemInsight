@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from retired.structure import StructureError, parse_structure
 from PIL import Image
 from rdkit import Chem
 from scipy.optimize import linear_sum_assignment
@@ -29,8 +30,13 @@ def localize(predicted, target, radius):
 
 
 def connectivity(smiles):
-    molecule = Chem.MolFromSmiles(smiles) if smiles else None
-    return Chem.MolToSmiles(molecule, isomericSmiles=False) if molecule is not None else None
+    if not smiles:
+        return None
+    try:
+        molecule = parse_structure(smiles).molecule
+    except StructureError:
+        return None
+    return Chem.MolToSmiles(molecule, isomericSmiles=False)
 
 
 def bond_class(values):
@@ -165,23 +171,23 @@ def diagnose_image(model, meta, row, device, attempts, pixel_wedges=False, **pix
     image_hash = digest(path)
     if image_hash != row["image_sha256"]:
         raise ValueError("Evaluation image changed")
+    gold = parse_structure(row["SMILES"])
     with Image.open(path) as image:
         tensor, _, _ = native_input(image, np.empty((0, 2)), meta["input_size"])
     encoded = model.encode(tensor.unsqueeze(0).to(device))
     peaks, count, baseline, recovered = decode_with_recovery(
         model.head, encoded, meta["input_size"], attempts
     )
-    molecule = Chem.MolFromSmiles(row["SMILES"])
-    if molecule is None:
-        raise ValueError("Invalid reference structure")
-    gold = canonical_smiles(row["SMILES"])
-    gold_graph = connectivity(row["SMILES"])
+    molecule = gold.molecule
+    gold_graph = Chem.MolToSmiles(molecule, isomericSmiles=False)
 
     def exact(result):
-        return (
-            bool(result.get("parse_success"))
-            and canonical_smiles(result["smiles"]) == gold
-        )
+        if not result.get("parse_success"):
+            return False
+        try:
+            return gold.equivalent(parse_structure(result["smiles"]))
+        except StructureError:
+            return False
 
     report = {
         "record_key": row["record_key"],
