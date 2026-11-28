@@ -958,3 +958,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用同一 47 张合成测试图、相同图像哈希和统一的结构等价评分，初始 MolSight `a5138b8d9147` 的字符解码为 12/47，原组装为 5/47，扰动训练版本为 7/47。两组装版本命中的分子均已被字符解码命中。见 `output/molsight-residue-grounding.7ilCl9/assembly-pairs-common-score.json`。
 
 原残基定位拆分只有 13 条非主链训练连接。按 R1/R3、R2/R3、R3/R3 分层，从已验收语料另外导出 257 张训练、63 张验证、56 张测试图，分别对齐 2,749、678、599 个残基。三种连接在测试拆分分别覆盖 10、14、32 张图。核对了渲染哈希、立体分子图及连接端点归属，并确认并入原残基拆分后训练、验证、测试仍无结构分量交叉。见 `output/molsight-residue-grounding.7ilCl9/sidechain-grounding-summary.json`。
+
+冻结 MolSight 编码器，合并两份残基拆分并按结构分量去重，使用 371 张训练图拟合三类侧链连接。按 100 张验证图确定各类阈值，在 98 张合成测试图上仅从预测中心出发，R1/R3 正确 1/10（2 条预测）、R2/R3 正确 6/14（16 条预测）、R3/R3 正确 29/41（34 条预测）。R3/R3 的 F1 为 77.3%，换成参考中心为 85.7%。本试验只评分连接，没有联合解码端口占用或组装完整分子。见 `output/molsight-residue-grounding.7ilCl9/sidechain-head-summary.json`。
