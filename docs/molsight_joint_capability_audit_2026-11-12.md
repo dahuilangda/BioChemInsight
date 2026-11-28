@@ -514,3 +514,7 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 ### USPTO-OCSR-5719 的续训重叠核查
 
 固定 EdisonScientific 公布的自包含评测 Parquet，SHA-256 前缀为 `b24e61e4e49c`。按此前 M2S 核查登记的哈希验证第五轮 MolNexTR 谱系中的 9 份续训清单。343,468 个独立图像路径均可读取，按图像尺寸和解码后的 RGB 像素逐一比较，与公开评测图完全相同的样本为零。206,853 个不同训练 SMILES 字符串中，有 1 个与评测参考的 RDKit 完整异构结构相同，评测 ID 为 `US07314941-20080101-C00013`。这项核查未覆盖缩放、裁切等图像近重复和原始预训练记录。逐项结果见 `output/uspto5719_comparison_20261128/training_overlap.json`。
+
+### USPTO-OCSR-5719 的 MolNexTR 全量基线
+
+第五轮 MolNexTR `7349919320fd` 用原生图像预处理和 512 token 自由解码。全部 5,719 条预测的样本 ID、参考 SMILES 和图像 SHA-256 与冻结 Parquet 一致。对输出应用 Glyph 官方 light 后处理和评分器，全分母下完整立体结构为 3,956/5,719（69.17%），保留四面体手性为 3,967/5,719（69.37%），仅连接图为 4,917/5,719（85.98%）。8 条不可评分参考保留在分母。结果在 `output/uspto5719_comparison_20261128/molnextr_report.json`，两模型配对计数由 `training/molsight_runtime/score_uspto5719.py` 生成。
