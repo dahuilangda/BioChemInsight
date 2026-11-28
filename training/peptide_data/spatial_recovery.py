@@ -1,8 +1,9 @@
 from training.retired_visible.model import decode_visible
 
 
-def decode_with_carbon_hydrogen_recovery(points, states):
-    baseline = decode_visible(points, states)
+def decode_with_carbon_hydrogen_recovery(points, states, *, baseline=None):
+    if baseline is None:
+        baseline = decode_visible(points, states)
     if baseline.get("error_code") != "chemical_validation_failed" or baseline.get("group_expansions"):
         return baseline
     graph = baseline.get("raw_graph", {})
@@ -39,6 +40,30 @@ def decode_with_carbon_hydrogen_recovery(points, states):
     if not recovered.get("parse_success"):
         return baseline
     return {**recovered, "hydrogen_recovery": {"atom": index, "before": hydrogens, "after": hydrogens - 1}}
+
+
+def predict_visible_with_hydrogen_candidate(model, image):
+    encoded = model.encode(image)
+    try:
+        points, scores = model.head.peaks(encoded)
+        if not points.shape[1]:
+            raise ValueError("No predicted visible units")
+        states = model.head.read(encoded, points, image.shape[-1])
+        baseline = decode_visible(points, states)
+        recovered = decode_with_carbon_hydrogen_recovery(points, states, baseline=baseline)
+    except ValueError as error:
+        return {
+            "parse_success": False, "smiles": None, "error": str(error),
+            "predicted_count": getattr(error, "count", None),
+        }, None
+    metadata = {
+        "predicted_count": points.shape[1],
+        "points": points[0].float().cpu().tolist(),
+        "elements": states["elements"][0].argmax(-1).cpu().tolist(),
+        "aliases": states["aliases"][0].argmax(-1).cpu().tolist(),
+        "atom_scores": scores.cpu().tolist(),
+    }
+    return baseline | metadata, recovered | metadata if recovered.get("hydrogen_recovery") else None
 
 
 def recover_visible(head, encoded, peaks, scores, image_size, attempts):

@@ -194,6 +194,7 @@ services:
       RETIRED_WORKER: /app/utils/retired_hybrid_worker.py
       RETIRED_POLICY: peptide_visible
       RETIRED_GRAPH_SIZES: "768 1024 512"
+      RETIRED_RECOVER_CARBON_HYDROGEN: "${RETIRED_RECOVER_CARBON_HYDROGEN:-0}"
       HF_HOME: /data/LLM_Models/huggingface_cache
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"

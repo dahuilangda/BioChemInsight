@@ -1,6 +1,7 @@
 import torch
 
 from training.peptide_data import spatial_recovery
+from training import retired_hybrid
 
 
 class Head:
@@ -47,3 +48,16 @@ def test_carbon_hydrogen_recovery_preserves_bonds_and_requires_one_candidate():
     assert states["hydrogens"].argmax(-1).tolist() == [[4, 3]]
     ambiguous = {**states, "hydrogens": categorical([4, 4], 9)}
     assert not spatial_recovery.decode_with_carbon_hydrogen_recovery(points, ambiguous)["parse_success"]
+
+
+def test_repaired_peptide_requires_connectivity_agreement_with_complete_ar(monkeypatch):
+    monkeypatch.setattr(retired_hybrid, "peptide_graph", lambda _: True)
+    monkeypatch.setattr(retired_hybrid, "complete_ar", lambda text, terminated: text if terminated else None)
+    visual = {"parse_success": True, "smiles": "C[C@H](O)F", "hydrogen_recovery": {"atom": 1}}
+    revised = retired_hybrid.select_prediction("C[C@@H](O)F", True, visual, "peptide_visible")
+    assert revised["smiles"] == visual["smiles"]
+    assert revised["reason"] == "AR_connectivity_matches_recovered_peptide"
+    different = retired_hybrid.select_prediction("CC(O)Cl", True, visual, "peptide_visible")
+    assert different["smiles"] == "CC(O)Cl"
+    preserved = retired_hybrid.select_prediction("C[C@@H](O)F", True, visual, "preserve_ar")
+    assert preserved["branch"] == "retired_ar"
