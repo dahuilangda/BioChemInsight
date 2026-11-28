@@ -298,8 +298,8 @@ class PoseProblem:
         cosine = self.interface_cosines(x, geometry=geometry)
         return np.r_[cosine - self._angle_low, self._angle_high - cosine]
 
-    def angle_slack_jac(self, x: FloatArray) -> FloatArray:
-        _, jac = self.interface_cosines(x, jacobian=True)
+    def angle_slack_jac(self, x: FloatArray, geometry=None) -> FloatArray:
+        _, jac = self.interface_cosines(x, jacobian=True, geometry=geometry)
         return np.vstack((jac, -jac))
 
     def stereo_slack(self, x: FloatArray) -> FloatArray:
@@ -775,10 +775,11 @@ class PoseProblem:
         energy += 0.025 * float(np.sum(err * err))
         pg[:, :2] += 0.05 * err
         if angle_weight:
-            slack = self.angle_slack(x)
-            bad = np.minimum(slack, 0)
-            energy += angle_weight * float(bad @ bad)
-            pg += (2 * angle_weight * (bad @ self.angle_slack_jac(x))).reshape(-1, 3)
+            bad = np.minimum(np.r_[cosine - self._angle_low, self._angle_high - cosine], 0)
+            if np.any(bad):
+                energy += angle_weight * float(bad @ bad)
+                jac = self.angle_slack_jac(x, geometry=(xy, rot))
+                pg += (2 * angle_weight * (bad @ jac)).reshape(-1, 3)
         self.evaluations += 1
         return energy, pg.ravel()
 
