@@ -25,6 +25,7 @@ from molsight.cpu import loader_options
 from molsight.evaluation import aggregate, compare
 from molsight.helm_targets import HelmPreparedDataset, HelmTargets, compare_helm
 from molsight.inference import predict_images
+from annotation_loss import AnnotationCriterion
 from molsight.loss import Criterion, GRPOLoss
 from molsight.model import MolsightModel
 from molsight.metrics import TokenMetrics
@@ -505,6 +506,9 @@ def run(args):
     }
     if args.helm_targets is not None:
         plan["helm_targets_sha256"] = targets.sha256
+    if args.annotation_weight != 1:
+        plan["annotation_weight"] = args.annotation_weight
+        plan["annotation_loss_sha256"] = file_hash(Path(__file__).with_name("annotation_loss.py"))
     if args.helm_specialist:
         plan["helm_specialist"] = True
     validation_limits = {
@@ -535,7 +539,11 @@ def run(args):
         )
     else:
         distributed_model = model
-    criterion = Criterion(configuration, tokenizer).to(device)
+    criterion = (
+        Criterion(configuration, tokenizer)
+        if args.annotation_weight == 1
+        else AnnotationCriterion(configuration, tokenizer, args.annotation_weight)
+    ).to(device)
     policy_criterion = (
         GRPOLoss(args, reference_model=policy_reference)
         if policy_reference is not None
@@ -783,6 +791,7 @@ def main():
     parser.add_argument("--policy-temperature", type=float, default=1.0)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--label-smoothing", type=float, default=0.1)
+    parser.add_argument("--annotation-weight", type=float, default=1.0)
     parser.add_argument("--max-grad-norm", type=float, default=1)
     parser.add_argument("--retention-tolerance", type=float, default=0.03)
     parser.add_argument("--retention-checkpoint", type=Path)
@@ -815,6 +824,10 @@ def main():
         parser.error("Joint training requires complete-molecule validation")
     if args.validation_per_domain is not None and args.validation_per_domain < 1:
         parser.error("--validation-per-domain must be positive")
+    if not math.isfinite(args.annotation_weight) or args.annotation_weight < 1:
+        parser.error("--annotation-weight must be finite and at least 1")
+    if args.annotation_weight != 1 and args.objective != "supervised":
+        parser.error("--annotation-weight requires supervised training")
     if args.objective == "grpo":
         if args.helm_targets is not None:
             parser.error("--helm-targets requires supervised training")
