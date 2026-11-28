@@ -57,3 +57,5 @@ The corpus layout command accepts `--device`. It defaults to CPU with parallel w
 Use `training.peptide_data.export_dense` with a rendered corpus record file, one input size, and the target decoder token budget. The export includes canonical SMILES, image-normalized atom coordinates in SMILES atom order, and directional bond labels recovered from visible wedges. The source drawings remain review candidates. Keep every drawing of a structure in the same data split.
 
 Use the exported CSV as both the input table and the explicit coordinate table for the Dense trainer. The coordinates use image axes. Keep the same token budget in the corpus filter, training labels, validation, and inference.
+
+Use the same monomer library when exporting HELM supervision and training with it. Pass `--library builtin:extended` to `training.peptide_data.export_helm_targets` and `--helm-library builtin:extended` to `training/molsight_runtime/fit.py`. Both flags also accept a PeptideCore snapshot path. The trainer checks the export's library digest before loading targets. All 324 built-in extended symbols round-trip through the checked-in character vocabulary.
