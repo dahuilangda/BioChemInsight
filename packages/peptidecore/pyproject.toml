@@ -14,6 +14,9 @@ dependencies = ["rdkit>=2023.9"]
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.9"]
 
+[project.scripts]
+peptidecore = "peptidecore.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
