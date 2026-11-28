@@ -76,16 +76,21 @@ def _atom_penalty(coordinates, placed, ni, ci, overlap):
         hi = coordinates.max(axis=0) + overlap
         x, y = placed.T
         indices = np.flatnonzero((x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1]))
+        if not len(indices):
+            return 0.0
     else:
         indices = slice(None)
     delta = coordinates[:, None] - placed[indices]
-    distances = np.sqrt(np.einsum("...i,...i->...", delta, delta))
-    gap = np.maximum(overlap - distances, 0)
+    gap = np.einsum("...i,...i->...", delta, delta)
+    np.sqrt(gap, out=gap)
+    np.subtract(overlap, gap, out=gap)
+    np.maximum(gap, 0, out=gap)
     if isinstance(indices, slice):
         gap[ni, ci] = 0
     else:
         gap[ni, indices == ci] = 0
-    return 80 * float(np.sum(gap**2))
+    np.square(gap, out=gap)
+    return 80 * float(gap.sum())
 
 
 def _segment_bounds(segments):
