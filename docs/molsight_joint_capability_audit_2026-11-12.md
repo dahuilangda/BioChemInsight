@@ -1032,3 +1032,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 将同一 16 张验证图按原单张及批量组合重放视觉编码器，16 张的 FP32 特征均有逐元素差异。三张端到端输出变化样本的特征最大绝对差分别为 0.0102、0.0134、0.0143。差异在解码前已经出现，尚需单图编码加批量解码来区分两个阶段对输出的贡献。见 `output/molsight-reviewed-joint.hK4LJR/encoder-batch-divergence.json`。
 
 将完整验证两组的现有权重与同源码 train-only 配对运行逐张量比对。对照组第 16、32 步及人工核验组第 16 步各有 544 个模型张量，均与同组对应 checkpoint 完全一致。人工核验组最终 32 步权重仍待完整验证写出后核对。这将训练权重一致性与运行时解码一致性分别验证。见 `output/molsight-reviewed-joint.hK4LJR/training-run-weight-parity.json`。
+
+在同源码的 32 步训练配对中，人工核验组与对照组的 284 个冻结图像编码器张量逐值相等。其余差异覆盖 255 个解码器张量和 4 个边分类头张量，最大绝对差分别为 0.0000769 和 0.000681。共享图像位置张量也一致。该比较说明监督已改变解码相关权重，指标收益仍以自由解码评估为准。见 `output/molsight-reviewed-trainonly.KulRLq/direction-supervision-weight-deltas.json`。
