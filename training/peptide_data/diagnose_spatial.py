@@ -34,6 +34,9 @@ def bond_class(values):
 @torch.inference_mode()
 def diagnose(model, meta, row, device, attempts=0):
     path = Path(row["file_path"])
+    image_hash = digest(path)
+    if row.get("image_sha256") and row["image_sha256"] != image_hash:
+        raise ValueError("Evaluation image changed")
     molecule = Chem.MolFromSmiles(row["SMILES"])
     coordinates = np.asarray(json.loads(row["node_coords"]), dtype=np.float32)
     if molecule is None or coordinates.shape != (molecule.GetNumAtoms(), 2):
@@ -65,14 +68,27 @@ def diagnose(model, meta, row, device, attempts=0):
     decoded = decode_visible(points.unsqueeze(0), oracle)
     expected = torch.zeros((len(points), len(points)), dtype=torch.long, device=device)
     expected[a, b] = expected[b, a] = bond_class(kinds)
-    predicted = bond_class(oracle["joint_bonds"][0].argmax(-1)).triu(diagonal=1)
+    joint = oracle["joint_bonds"][0].argmax(-1)
+    predicted = bond_class(joint).triu(diagonal=1)
+    wedge = (kinds == 5) | (kinds == 6)
+    wedge_truth = torch.column_stack(
+        (a[wedge], b[wedge], kinds[wedge], joint[a[wedge], b[wedge]])
+    )
+    wedge_errors = wedge_truth[wedge_truth[:, 2] != wedge_truth[:, 3]].cpu().tolist()
     expected = expected.triu(diagonal=1)
     elements = torch.tensor(
         [atom.GetAtomicNum() for atom in molecule.GetAtoms()], device=device
     )
+    indices = (predicted != expected).nonzero()
+    i, j = indices.T
+    bond_errors = (
+        torch.column_stack((indices, expected[i, j], predicted[i, j])).cpu().tolist()
+    )
+    oracle_smiles = decoded.get("smiles") if decoded.get("parse_success") else None
+    oracle_molecule = Chem.MolFromSmiles(oracle_smiles) if oracle_smiles else None
     return {
         "structure_id": row["structure_id"],
-        "image_sha256": digest(path),
+        "image_sha256": image_hash,
         "atoms": len(points),
         "image_peaks": predicted_count,
         "image_location_hits": hits,
@@ -82,14 +98,21 @@ def diagnose(model, meta, row, device, attempts=0):
         "recovered": recovered is not None,
         "recovery_exact": bool(result.get("parse_success"))
         and canonical_smiles(result["smiles"]) == canonical_smiles(row["SMILES"]),
-        "oracle_location_exact": bool(decoded.get("parse_success"))
-        and canonical_smiles(decoded["smiles"]) == canonical_smiles(row["SMILES"]),
+        "oracle_location_exact": oracle_molecule is not None
+        and canonical_smiles(oracle_smiles) == canonical_smiles(row["SMILES"]),
+        "oracle_connectivity_exact": oracle_molecule is not None
+        and Chem.MolToSmiles(oracle_molecule, isomericSmiles=False)
+        == Chem.MolToSmiles(molecule, isomericSmiles=False),
         "oracle_elements_correct": int(
             (oracle["elements"][0].argmax(-1) == elements).sum()
         ),
         "oracle_bonds_correct": int(((predicted == expected) & expected.gt(0)).sum()),
         "oracle_bonds_predicted": int(predicted.gt(0).sum()),
         "oracle_bonds_expected": int(expected.gt(0).sum()),
+        "oracle_bond_errors": bond_errors,
+        "oracle_wedges_expected": len(wedge_truth),
+        "oracle_wedges_correct": len(wedge_truth) - len(wedge_errors),
+        "oracle_wedge_errors": wedge_errors,
     }
 
 
