@@ -1,11 +1,13 @@
 """Residue coordinates and connection geometry."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 import numpy as np
 from rdkit import Chem
 from rdkit.Chem import rdDepictor
+from scipy.optimize import minimize
 
 from .chemistry import (
     _adjacency,
@@ -223,17 +225,48 @@ def peptide_frames(
     return _make_frames(mol, units, order, cuts, ring=ring, use_cycle=use_cycle), order, crosslinks
 
 
+@lru_cache(maxsize=32)
+def _small_cycle_template(n: int) -> np.ndarray:
+    theta = 2 * np.pi * np.arange(n) / n
+    radius = 1.5 / (2 * np.sin(np.pi / n))
+    initial = radius * np.column_stack((np.cos(theta), np.sin(theta)))
+    target = initial * [1.18, 0.85]
+
+    def objective(values):
+        delta = values - target.ravel()
+        return float(delta @ delta), 2 * delta
+
+    def closure(values):
+        xy = values.reshape(n, 2)
+        step = np.roll(xy, -1, axis=0) - xy
+        return np.einsum("ij,ij->i", step, step) - 2.25
+
+    def incidence(values):
+        xy = values.reshape(n, 2)
+        step = 2 * (np.roll(xy, -1, axis=0) - xy)
+        jac = np.zeros((n, n, 2))
+        ids = np.arange(n)
+        jac[ids, ids] = -step
+        jac[ids, (ids + 1) % n] = step
+        return jac.reshape(n, -1)
+
+    fit = minimize(
+        objective,
+        initial.ravel(),
+        jac=True,
+        method="SLSQP",
+        constraints={"type": "eq", "fun": closure, "jac": incidence},
+        options={"ftol": 1e-12, "maxiter": 60},
+    )
+    if np.max(np.abs(closure(fit.x))) > 1e-8:
+        raise ValueError("invalid_small_cycle_template")
+    return fit.x.reshape(n, 2)
+
+
 def _make_frames(mol, units, order, cuts, *, ring, use_cycle):
-    cycle_positions = {}
-    if use_cycle:
-        radius = 1.5 / (2 * np.sin(np.pi / len(order)))
-        cycle_positions = {
-            atom: radius
-            * np.array(
-                [np.cos(2 * np.pi * index / len(order)), np.sin(2 * np.pi * index / len(order))]
-            )
-            for index, atom in enumerate(order)
-        }
+    cycle_positions = (
+        dict(zip(order, _small_cycle_template(len(order)), strict=True)) if use_cycle else {}
+    )
     if cuts:
         cut = Chem.FragmentOnBonds(mol, cuts, addDummies=True)
         mappings = []
