@@ -2,6 +2,7 @@
 
 import argparse
 import gc
+import hashlib
 import ctypes
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from .dataset import get_transforms
 from .components import Encoder, Decoder
 from .chemical import convert_graph_to_smiles
 from .tokenization import get_tokenizer
+from .image_pose import project_atoms, transform_with_pose
 
 
 def _markush_config_enabled(config):
@@ -682,6 +684,7 @@ class molnextr:
         n_best: int = 1,
         expected_structure_types=None,
         attachment_priors=None,
+        return_image_pose=False,
     ):
         device = self.device
         outputs = []
@@ -691,6 +694,10 @@ class molnextr:
             for _expert in self.moe_decoder.experts:
                 _expert.compute_confidence = return_confidence
         internal_batch_size = min(max(1, int(batch_size or 1)), self.max_inference_batch_size)
+        source_images = [
+            (image.shape[:2], hashlib.sha256(np.ascontiguousarray(image)).hexdigest())
+            for image in input_images
+        ] if return_image_pose else []
         input_images = [
             resize_small_image_to_long_edge(image, self.preprocess_long_edge)
             for image in input_images
@@ -708,7 +715,14 @@ class molnextr:
         for idx in range(0, len(input_images), internal_batch_size):
             batch_images = input_images[idx:idx+internal_batch_size]
             batch_expected = expected_structure_types[idx:idx+internal_batch_size]
-            images = [self.transform(image=image, keypoints=[])['image'] for image in batch_images]
+            if return_image_pose:
+                transformed, poses = zip(*(
+                    transform_with_pose(self.transform, image, source_images[idx + j][0])
+                    for j, image in enumerate(batch_images)
+                ))
+                images = [item['image'] for item in transformed]
+            else:
+                images = [self.transform(image=image, keypoints=[])['image'] for image in batch_images]
             images = torch.stack(images, dim=0).to(device)
             with torch.inference_mode():
                 # Expose this batch's detector priors (read by sample index b);
@@ -947,6 +961,12 @@ class molnextr:
                     pred_dict["decode_atom_count"] = pred.get("decode_atom_count")
                     outputs.append(pred_dict)
                     continue
+                if return_image_pose:
+                    pose = poses[item_index]
+                    pred_dict['source_image_pose'] = {
+                        **pose, 'rgb_sha256': source_images[idx + item_index][1],
+                        'atoms': project_atoms(pose, pred['chartok_coords']['coords']),
+                    }
                 if return_atoms_bonds:
                     coords = pred['chartok_coords']['coords']
                     symbols = pred['chartok_coords']['symbols']
@@ -1003,6 +1023,7 @@ class molnextr:
         n_best: int = 1,
         expected_structure_types=None,
         attachment_priors=None,
+        return_image_pose=False,
     ):
         """Predict SMILES and molecular structure from a list of image file
         paths. ``attachment_priors`` optionally supplies per-file detector
@@ -1031,6 +1052,7 @@ class molnextr:
                     n_best=max(1, int(n_best or 1)),
                     expected_structure_types=expected_structure_types[idx:idx + file_batch_size],
                     attachment_priors=attachment_priors[idx:idx + file_batch_size],
+                    return_image_pose=return_image_pose,
                 )
             )
             del input_images
