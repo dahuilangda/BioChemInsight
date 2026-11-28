@@ -1,0 +1,22 @@
+import numpy as np
+import pytest
+
+from cyclopeptide2d.geometry import backbone_contour
+
+
+def test_contour_distinguishes_a_circle_and_irregular_ring():
+    angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    ring = np.stack((10 * np.cos(angles), 10 * np.sin(angles)), axis=1)
+    points = np.concatenate((ring, [[0, 0], [9.9, 0], [12, 0]]))
+
+    circular = backbone_contour(points, range(24), 1.0)
+    irregular = backbone_contour(points * [1.4, 0.6], range(24), 1.0)
+    shifted = backbone_contour(points + [30, -15], range(24), 1.0)
+
+    assert circular["circle_fit_relative_rms"] == pytest.approx(0.0, abs=1e-10)
+    assert irregular["circle_fit_relative_rms"] > 0.15
+    assert shifted["circle_fit_relative_rms"] == pytest.approx(
+        circular["circle_fit_relative_rms"], abs=1e-10
+    )
+    assert circular["deep_interior_atoms"] == [24]
+    assert circular["max_interior_depth_bonds"] > 9

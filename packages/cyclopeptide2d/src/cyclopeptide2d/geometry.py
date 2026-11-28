@@ -186,6 +186,35 @@ def _ring_intrusions(
     return _ring_intrusions_xy(xy, _ring_static(complete, bonded), chord_frac)
 
 
+def backbone_contour(
+    points: np.ndarray, path: Sequence[int], bond_length: float
+) -> dict:
+    indices = np.asarray(path, dtype=int)
+    polygon = points[indices]
+    centred = polygon - polygon.mean(axis=0)
+    centre = np.linalg.lstsq(
+        np.c_[2 * centred, np.ones(len(centred))],
+        np.einsum("ij,ij->i", centred, centred),
+        rcond=None,
+    )[0][:2]
+    radius = np.linalg.norm(centred - centre, axis=1)
+    side_indices = np.setdiff1d(np.arange(len(points)), indices)
+    interior = side_indices[_points_in_polygon(points[side_indices], polygon)]
+    starts = polygon
+    delta = np.roll(polygon, -1, axis=0) - starts
+    offsets = points[interior, None] - starts
+    projection = np.einsum("nki,ki->nk", offsets, delta)
+    lengths = np.einsum("ki,ki->k", delta, delta)
+    fraction = np.clip(projection / np.maximum(lengths, 1e-12), 0, 1)
+    distance = np.linalg.norm(offsets - fraction[..., None] * delta, axis=2).min(axis=1)
+    return {
+        "backbone_atoms": len(indices),
+        "circle_fit_relative_rms": float(radius.std() / max(radius.mean(), 1e-12)),
+        "deep_interior_atoms": interior[distance > bond_length].tolist(),
+        "max_interior_depth_bonds": float(distance.max(initial=0.0) / bond_length),
+    }
+
+
 def _layout_metrics(
     pos: dict[int, tuple[float, float]],
     bonded: list[set[int]],
@@ -225,9 +254,13 @@ def _layout_metrics(
 
     bond_lens = [math.hypot(pos[i][0] - pos[j][0], pos[i][1] - pos[j][1]) for i, j in all_bonds]
     min_bond_ratio = (min(bond_lens) / cfg.bond) if bond_lens else 1.0
-    points = np.zeros((max(pos) + 1, 2), dtype=float)
+    points = np.full((max(pos) + 1, 2), np.nan)
     for atom, (px, py) in pos.items():
         points[atom] = (px, py)
+    contours = [
+        backbone_contour(points, path, cfg.bond)
+        for path, closed in paths if closed and len(path) >= 3
+    ]
     crossings = len(crossing_bonds(np.asarray(all_bonds, dtype=int).reshape(-1, 2), points)[0])
     intrusions = _ring_intrusions(pos, bonded, small_rings)
 
@@ -264,4 +297,5 @@ def _layout_metrics(
         "ring_uniformity": round(ring_uniformity, 3),
         "ring_intrusions": intrusions,
         "n_ring_intrusions": len(intrusions),
+        "closed_backbone_contours": contours,
     }
