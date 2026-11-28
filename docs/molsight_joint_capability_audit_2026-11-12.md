@@ -1052,3 +1052,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 普通单键组的 630 条标注全部重新与已验收图侧车对齐，端点和双向目标数一致。仅楔键对照组的 32 步权重与上一轮同样监督的 544 个张量逐值相等。两条新训练臂的初始化、采样和运行时哈希相同，只有方向标注文件及输出位置不同。见 `output/molsight-reviewed-plain.kPyyKb/drawing-target-sidecar-verification.json` 和 `wedges-control-parity.json`。
 
 仅楔键和增加普通单键的两组均完成同序 32 步，后者实际使用 980 个有向普通单键目标。124 张参考序列留出图上，楔键检出 AUROC 从 0.29538 到 0.29550，三个单键类别条件下楔键实虚正确从 442/821 到 446/821，两组普通单键均为 0/2,056，完整七类选择均为 0/2,877。这个训练预算未解决普通单键分类。自由解码对照另行运行。见 `output/molsight-reviewed-plain.kPyyKb/direction-comparison.log`。
+
+复查普通单键试训的训练样本覆盖。32 张带人工绘图标注的采样图中，仅 3 张含核验普通单键，980 个有向普通单键目标全部来自这 3 张图。带人工标注图的楔键数占正边数的中位数约为 4.7%，绘图损失仍按全部正边归一化。计数集中在少数图，需在匹配对照中提高覆盖，才能评估普通单键监督的潜力。见 `output/molsight-reviewed-plain.kPyyKb/drawing-loss-exposure.json`。
