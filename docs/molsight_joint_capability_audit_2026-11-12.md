@@ -752,3 +752,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 SEQ83 的补氢候选与参考连接图共有 16 个原子同构映射。所有映射均得到同样的手性差异，15 个已标注中心一致，1 个 S 中心遗漏，没有反转。只在对应原子补入正确手性后的诊断重放完整匹配，反向标注不匹配。该重放使用参考定位和判定，验证的是剩余误差范围。见 `molnextr-frozen-native-coords.gPFUHA/visual-node-patent-stereo-alignment.json`。
 
 SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图可见通往带 NH 字标的 107 节点的实楔，尖端位于 117。现有宽度检测在整段采样时漏判，按 0.65–0.80 倍键向量截短后均识别出该楔，其余两键未触发。将方向楔键和已有的显式氢修正一起重放时恢复完整结构，反向楔不匹配。采样范围来自单图诊断。图和重放见 `visual-node-patent-stereo-overlay.png` 和 `visual-node-patent-stereo-pixels.json`。
+
+短段楔键与显式氢补判固定在同一像素模型上，对另一个真实大环候选清单完成配对。15 条候选与开发用的三张专利图无图像哈希重复。9 条参考在当前 RDKit 无法解析，剩余 6 条的完整结构两组均为 0/6，可解析预测均为 1/6。该清单的标签与历史训练暴露仍需核验。逐图结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-real-candidates.jsonl`。
