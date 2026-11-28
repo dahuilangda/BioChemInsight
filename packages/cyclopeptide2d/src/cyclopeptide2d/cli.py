@@ -8,13 +8,24 @@ from pathlib import Path
 
 from rdkit import Chem
 
-from .api import depict, depict_sequence, render_svg
+from .api import LayoutResult, depict, depict_many, depict_sequence, render_svg
+
+
+def _write_result(result: LayoutResult, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "report.json").write_text(
+        json.dumps(result.report, indent=2) + "\n", encoding="utf-8"
+    )
+    if result.accepted:
+        Chem.MolToMolFile(result.molecule, str(destination / "structure.mol"))
+        (destination / "structure.svg").write_text(render_svg(result), encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--smiles")
+    inputs.add_argument("--smiles-file", help="One SMILES per line, or - for stdin")
     inputs.add_argument("--sequence")
     parser.add_argument("--format", choices=("HELM", "BILN", "FASTA", "sequence"))
     parser.add_argument("--library", type=Path)
@@ -28,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Search device (cpu, auto, cuda, cuda:all, or cuda:N[,M...])",
     )
     args = parser.parse_args(argv)
-    if args.smiles is not None and (args.format or args.library):
+    if args.sequence is None and (args.format or args.library):
         parser.error("--format and --library require --sequence")
     args.out.mkdir(parents=True, exist_ok=True)
     try:
@@ -38,6 +49,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             "time_budget": args.time_budget,
             "device": args.device,
         }
+        if args.smiles_file is not None:
+            source = (
+                sys.stdin.read()
+                if args.smiles_file == "-"
+                else Path(args.smiles_file).read_text(encoding="utf-8")
+            )
+            entries = [line.strip() for line in source.splitlines() if line.strip()]
+            if not entries:
+                raise ValueError("SMILES file contains no structures")
+            results = depict_many(entries, **options)
+            for index, item in enumerate(results, start=1):
+                _write_result(item, args.out / str(index))
+            return 0 if all(item.accepted for item in results) else 2
         if args.smiles is not None:
             text = sys.stdin.read().strip() if args.smiles == "-" else args.smiles
             result = depict(text, **options)
@@ -59,11 +83,5 @@ def main(argv: Sequence[str] | None = None) -> int:
             encoding="utf-8",
         )
         return 2
-    (args.out / "report.json").write_text(
-        json.dumps(result.report, indent=2) + "\n", encoding="utf-8"
-    )
-    if not result.accepted:
-        return 2
-    Chem.MolToMolFile(result.molecule, str(args.out / "structure.mol"))
-    (args.out / "structure.svg").write_text(render_svg(result), encoding="utf-8")
-    return 0
+    _write_result(result, args.out)
+    return 0 if result.accepted else 2
