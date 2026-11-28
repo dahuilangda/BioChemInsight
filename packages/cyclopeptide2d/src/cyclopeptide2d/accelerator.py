@@ -144,15 +144,21 @@ def _segment_cost(new, placed, margin):
     def cross(u, v):
         return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
 
-    def distance_squared(p, u, v):
-        projection = ((p - u) * v).sum(dim=-1) / v.square().sum(dim=-1).clamp_min(1e-12)
-        return (p - u - projection.clamp(0, 1)[..., None] * v).square().sum(dim=-1)
+    def distance_squared(offset, direction, squared_length):
+        projection = (offset * direction).sum(dim=-1) / squared_length
+        return (offset - projection.clamp(0, 1)[..., None] * direction).square().sum(dim=-1)
 
-    ab, cd, ac = b - a, d - c, c - a
-    crossing = ((cross(ab, ac) > 0) != (cross(ab, d - a) > 0)) & (
-        (cross(cd, -ac) > 0) != (cross(cd, b - c) > 0)
+    ab, cd = b - a, d - c
+    ac, ad, bc = c - a, d - a, b - c
+    ca = a - c
+    crossing = ((cross(ab, ac) > 0) != (cross(ab, ad) > 0)) & (
+        (cross(cd, ca) > 0) != (cross(cd, bc) > 0)
     )
-    distance = distance_squared(a, c, cd).minimum(distance_squared(b, c, cd))
-    distance = distance.minimum(distance_squared(c, a, ab)).minimum(distance_squared(d, a, ab))
+    ab_length = ab.square().sum(dim=-1).clamp_min(1e-12)
+    cd_length = cd.square().sum(dim=-1).clamp_min(1e-12)
+    distance = distance_squared(ca, cd, cd_length).minimum(distance_squared(bc, cd, cd_length))
+    distance = distance.minimum(distance_squared(ac, ab, ab_length)).minimum(
+        distance_squared(ad, ab, ab_length)
+    )
     gap = (margin - distance.masked_fill(crossing, 0).sqrt()).clamp_min_(0)
     return 500 * gap.square().sum(dim=(1, 2))
