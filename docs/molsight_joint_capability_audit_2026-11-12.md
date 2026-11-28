@@ -776,3 +776,5 @@ SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图�
 在完整 203 条留出清单上比较核心库和 324 条扩展库。7 条原子覆盖增加，没有覆盖下降。第 54、146 条由部分识别变成唯一分解；两条 HELM 均能逐一恢复参考异构 SMILES，各有一个经验证的显式成环键。两条布局均通过质检并导出 SVG/MOL。其余样本的分解状态相同。结果见 `wildcard6-manifest.MzlGnL/legacy-extended-library-panel.json` 与 `legacy-extended-library-exact.json`。
 
 对第六轮已完成的评测按原始参考重算。400 张普通结构的小分子留出图，去立体连接图从 228 到 235（新增 11、丢失 4），完整结构从 151 到 159（新增 10、丢失 2）。IP5 的 878 张图中，有 820 张带可解析的结构标注；USPTO Markush 的 74 张中有 71 张。对这两个带标注子集保留别名、重复组及位置变化后，两轮均无完整命中。IP5 的旧评测分数 384→400 衡量骨架。逐图数据见 `wildcard6-manifest.MzlGnL/evaluation/verified-format-paired.json`。
+
+400 条多肽候选留出图按同一结构标准配对。第六轮连接图从 215 到 218（新增 8、丢失 5），完整立体结构从 76 到 75（新增 3、丢失 4）。60 条满足连续三段 α 肽骨架模式的候选中，连接图从 44 到 45，完整立体结构从 0 到 1。旧 CSV 评分仅报告去立体指标。新评分入口可接收配对基线，运行单模型时复现既有 203 条环肽报告。逐组结果见 `wildcard6-manifest.MzlGnL/evaluation/peptide-format-paired.json`。

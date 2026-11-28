@@ -1,5 +1,6 @@
 import argparse
 import csv
+from collections import Counter
 from hashlib import file_digest
 import json
 from pathlib import Path
@@ -60,12 +61,43 @@ def verified_cycles(audit: Path, references: list[dict]) -> set[int]:
     return confirmed
 
 
-def score(panel: Path, predictions: Path, cyclic_audit: Path | None = None) -> dict:
-    with panel.open(newline="", encoding="utf-8") as stream:
-        references = list(csv.DictReader(stream))
-    rows = json.loads(predictions.read_text(encoding="utf-8"))["pages"]
+def prediction_rows(path: Path, references: list[dict]) -> list[dict]:
+    rows = json.loads(path.read_text(encoding="utf-8"))["pages"]
     if not references or len(references) != len(rows):
         raise ValueError("Prediction coverage differs from the reference panel")
+    for index, (reference, row) in enumerate(zip(references, rows, strict=True)):
+        if row["i"] != index or row["gold"] != reference["SMILES"]:
+            raise ValueError(f"Prediction identity differs at row {index}")
+    return rows
+
+
+def score_prediction(row: dict, stereo: str, graph: str) -> dict[str, bool]:
+    molecule = parse(row["pred"])
+    if molecule is None:
+        return dict.fromkeys(("parsed", "graph_exact", "stereo_exact"), False)
+    stereo_exact = Chem.MolToSmiles(molecule) == stereo
+    Chem.RemoveStereochemistry(molecule)
+    return {
+        "parsed": True,
+        "graph_exact": Chem.MolToSmiles(molecule) == graph,
+        "stereo_exact": stereo_exact,
+    }
+
+
+def score(
+    panel: Path,
+    predictions: Path,
+    cyclic_audit: Path | None = None,
+    *,
+    baseline_predictions: Path | None = None,
+) -> dict:
+    with panel.open(newline="", encoding="utf-8") as stream:
+        references = list(csv.DictReader(stream))
+    rows = prediction_rows(predictions, references)
+    baseline = (
+        prediction_rows(baseline_predictions, references)
+        if baseline_predictions is not None else None
+    )
     groups = ["all", "alpha_backbone", "other"]
     cycle_indices = set()
     if cyclic_audit is not None:
@@ -75,31 +107,38 @@ def score(panel: Path, predictions: Path, cyclic_audit: Path | None = None) -> d
         group: dict.fromkeys(("records", "parsed", "graph_exact", "stereo_exact"), 0)
         for group in groups
     }
+    paired = {
+        group: {metric: Counter() for metric in ("parsed", "graph_exact", "stereo_exact")}
+        for group in groups
+    }
+    outcomes = {
+        (True, True): "both",
+        (False, True): "gained",
+        (True, False): "lost",
+        (False, False): "neither",
+    }
     with rdBase.BlockLogs():
         for index, (reference, row) in enumerate(zip(references, rows, strict=True)):
-            if row["i"] != index or row["gold"] != reference["SMILES"]:
-                raise ValueError(f"Prediction identity differs at row {index}")
             expected = parse(reference["SMILES"])
             if expected is None:
                 raise ValueError(f"Invalid reference structure at row {index}")
-            actual = parse(row["pred"])
             group = "alpha_backbone" if expected.HasSubstructMatch(ALPHA_BACKBONE) else "other"
-            stereo_exact = graph_exact = False
-            if actual is not None:
-                stereo_exact = Chem.MolToSmiles(expected) == Chem.MolToSmiles(actual)
-                Chem.RemoveStereochemistry(expected)
-                Chem.RemoveStereochemistry(actual)
-                graph_exact = Chem.MolToSmiles(expected) == Chem.MolToSmiles(actual)
+            stereo = Chem.MolToSmiles(expected)
+            Chem.RemoveStereochemistry(expected)
+            graph = Chem.MolToSmiles(expected)
+            result = score_prediction(row, stereo, graph)
+            previous = score_prediction(baseline[index], stereo, graph) if baseline is not None else None
             memberships = ["all", group]
             if index in cycle_indices:
                 memberships.append("verified_cyclic")
             for membership in memberships:
                 target = scores[membership]
                 target["records"] += 1
-                target["parsed"] += actual is not None
-                target["graph_exact"] += graph_exact
-                target["stereo_exact"] += stereo_exact
-    return {
+                for metric, matched in result.items():
+                    target[metric] += matched
+                    if previous is not None:
+                        paired[membership][metric][outcomes[previous[metric], matched]] += 1
+    report = {
         "panel_sha256": digest(panel),
         "predictions_sha256": digest(predictions),
         "cyclic_audit_sha256": digest(cyclic_audit) if cyclic_audit is not None else None,
@@ -107,6 +146,10 @@ def score(panel: Path, predictions: Path, cyclic_audit: Path | None = None) -> d
         "alpha_backbone_smarts": Chem.MolToSmarts(ALPHA_BACKBONE),
         "scores": scores,
     }
+    if baseline_predictions is not None:
+        report["baseline_predictions_sha256"] = digest(baseline_predictions)
+        report["paired"] = paired
+    return report
 
 
 def main() -> None:
@@ -116,8 +159,11 @@ def main() -> None:
     parser.add_argument("--panel", type=Path, required=True)
     parser.add_argument("--predictions", type=Path, required=True)
     parser.add_argument("--cyclic-audit", type=Path)
+    parser.add_argument("--baseline-predictions", type=Path)
     args = parser.parse_args()
-    print(json.dumps(score(args.panel, args.predictions, args.cyclic_audit), indent=2))
+    print(json.dumps(score(
+        args.panel, args.predictions, args.cyclic_audit, baseline_predictions=args.baseline_predictions
+    ), indent=2))
 
 
 if __name__ == "__main__":
