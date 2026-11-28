@@ -78,6 +78,9 @@ def score(benchmark: Path, molnextr: Path, ocsrglyph: Path) -> dict:
             raise ValueError(f"OCSRGlyph record differs from benchmark: {reference['id']}")
         local_smiles.append(postprocess_smiles(local["prediction"]))
         glyph_smiles.append(glyph["pred"])
+    tetrahedral = [
+        index for index, label in enumerate(labels) if "@" in (label["smiles"] or "")
+    ]
     return {
         "benchmark_sha256": digest(benchmark),
         "molnextr_predictions_sha256": digest(molnextr),
@@ -86,6 +89,14 @@ def score(benchmark: Path, molnextr: Path, ocsrglyph: Path) -> dict:
         "molnextr": grade_uspto_predictions(labels, local_smiles),
         "ocsrglyph": grade_uspto_predictions(labels, glyph_smiles),
         "paired_full_5719": compare_pairs(labels, local_smiles, glyph_smiles),
+        "paired_reference_atom_stereo": {
+            "records": len(tetrahedral),
+            **compare_pairs(
+                [labels[index] for index in tetrahedral],
+                [local_smiles[index] for index in tetrahedral],
+                [glyph_smiles[index] for index in tetrahedral],
+            ),
+        },
     }
 
 
