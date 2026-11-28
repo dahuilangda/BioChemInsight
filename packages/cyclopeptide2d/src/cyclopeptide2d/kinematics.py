@@ -198,13 +198,13 @@ def port_seeds(
         if deadline is not None and time.monotonic() > deadline:
             break
         candidates = []
-        pending = []
         use_gpu = scorer is not None and scorer.device != "cpu" and len(beam) >= 32
         frame_bonds = frame_bond_rows[k]
         frame = frames[k]
         ni = atom_rows[frame.n_atom]
         ci = atom_offsets[k - 1] + atom_rows[frames[k - 1].c_atom]
         parent_segments = []
+        parent_scores = []
         placed_by_parent = np.asarray([state[4] for state in beam])
         heading = np.asarray([state[2][-1][2] + ports[k - 1, state[3][-1]][1] for state in beam])
         nitrogen = placed_by_parent[:, ci] + np.column_stack((np.cos(heading), np.sin(heading)))
@@ -242,6 +242,9 @@ def port_seeds(
                 score += joining_cost
                 if use_gpu and len(frame_bonds):
                     parent_segments.append(placed_segments)
+            if use_gpu:
+                parent_scores.append((score, contact_score))
+                continue
             for direction, (sign, _) in enumerate(directions):
                 centre = centres[parent, direction]
                 angle = angles[parent, direction]
@@ -249,9 +252,6 @@ def port_seeds(
                 target_cost = target_costs[parent, direction]
                 closure_cost = closure_costs[parent, direction]
                 entry = (parent, centre, angle, sign, coordinates, ci)
-                if use_gpu:
-                    pending.append((score, contact_score, target_cost, closure_cost, entry))
-                    continue
                 atom_cost = _atom_penalty(coordinates, placed, ni, ci, overlap)
                 segment_cost = (
                     _segment_penalties(
@@ -264,28 +264,38 @@ def port_seeds(
                 value += segment_cost
                 value += closure_cost
                 candidates.append((value, contact_score + atom_cost + segment_cost, *entry))
-        if pending:
-            parents, _, _, _, coordinates, linked_atoms = zip(
-                *(item[-1] for item in pending), strict=True
-            )
+        if use_gpu:
+            per_parent = len(directions)
+            parents = np.repeat(np.arange(len(beam)), per_parent)
             costs = scorer.costs(
-                coordinates,
+                all_coordinates.reshape(-1, len(frame.atoms), 2),
                 placed_by_parent,
                 parents,
                 ni,
-                linked_atoms,
+                np.full(len(parents), ci),
                 overlap,
                 frame_bonds,
                 parent_segments or None,
                 crossing_penalty,
-            )
-            for proposal, (atom, segment) in zip(pending, costs, strict=True):
-                score, contacts, target_cost, closure_cost, entry = proposal
-                atom, segment = float(atom), float(segment)
-                value = score + atom + target_cost + 0.015 * (entry[3] == -1)
-                value += segment
-                value += closure_cost
-                candidates.append((value, contacts + atom + segment, *entry))
+            ).reshape(len(beam), per_parent, 2)
+            for parent, (score, contacts) in enumerate(parent_scores):
+                for direction, (sign, _) in enumerate(directions):
+                    atom, segment = map(float, costs[parent, direction])
+                    value = score + atom + target_costs[parent, direction] + 0.015 * (sign == -1)
+                    value += segment
+                    value += closure_costs[parent, direction]
+                    candidates.append(
+                        (
+                            value,
+                            contacts + atom + segment,
+                            parent,
+                            centres[parent, direction],
+                            angles[parent, direction],
+                            sign,
+                            all_coordinates[parent, direction],
+                            ci,
+                        )
+                    )
         candidates.sort(
             key=(lambda state: state[0]) if problem.ring else (lambda state: (state[1], state[0]))
         )
