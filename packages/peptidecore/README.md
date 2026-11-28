@@ -41,6 +41,8 @@ Forward conversion accepts `sequence`, `fasta`, `helm`, and `biln`. Reverse conv
 
 The `monomers` command searches symbols and names and returns the matching definitions with the library digest. Use `--library snapshot.json` on any command to select a validated library snapshot.
 
+Use `--library builtin:extended` or `extended_library()` to include the pentanoyl terminal cap and the three-attachment cyclohexyl amino acid alongside the 322 core entries.
+
 ### BILN
 
 ```python

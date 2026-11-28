@@ -81,6 +81,7 @@ cyclopeptide2d --smiles-file structures.smi --out ./batch --device cuda:all
 ```
 
 Pass `-` to read the selected input from stdin. Use `--library` with a PeptideCore library snapshot to resolve custom monomers.
+Use `--library builtin:extended` to draw sequences using the PeptideCore extended catalogue.
 PeptideCore provides the `to-smiles` and `from-smiles` commands and preserves ring closure in HELM or BILN output.
 
 `python -m cyclopeptide2d` provides the same interface.

@@ -2,12 +2,11 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
-from pathlib import Path
 
 from .biln import from_biln, to_biln
 from .decomposition import decompose_smiles
 from .helm import from_helm, to_helm
-from .library import MonomerLibrary, core_library
+from .library import load_library
 from .sequence import from_fasta, from_sequence, to_sequence
 
 
@@ -25,14 +24,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     catalog = commands.add_parser("monomers")
     catalog.add_argument("query", nargs="?", default="")
     for command in (forward, reverse, catalog):
-        command.add_argument("--library", type=Path, help="PeptideCore library snapshot")
+        command.add_argument("--library", help="Library snapshot path or builtin:extended")
     args = parser.parse_args(argv)
     try:
-        library = (
-            MonomerLibrary.from_json(args.library.read_text(encoding="utf-8"))
-            if args.library
-            else core_library()
-        )
+        library = load_library(args.library)
         if args.command == "monomers":
             query = args.query.casefold()
             matches = [

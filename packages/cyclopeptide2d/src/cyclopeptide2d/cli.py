@@ -34,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     inputs.add_argument("--smiles-file", help="One SMILES per line, or - for stdin")
     inputs.add_argument("--sequence")
     parser.add_argument("--format", choices=("HELM", "BILN", "FASTA", "sequence"))
-    parser.add_argument("--library", type=Path)
+    parser.add_argument("--library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--maxiter", type=int, default=350)
@@ -75,11 +75,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             from peptidecore import MonomerLibrary
 
             text = sys.stdin.read().strip() if args.sequence == "-" else args.sequence
-            library = (
-                MonomerLibrary.from_json(args.library.read_text(encoding="utf-8"))
-                if args.library
-                else None
-            )
+            if args.library == "builtin:extended":
+                from peptidecore import extended_library
+
+                library = extended_library()
+            else:
+                library = (
+                    MonomerLibrary.from_json(Path(args.library).read_text(encoding="utf-8"))
+                    if args.library
+                    else None
+                )
             result = depict_sequence(
                 text, input_format=args.format or "HELM", library=library, **options
             )
