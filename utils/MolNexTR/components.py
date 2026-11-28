@@ -5,6 +5,7 @@ import re
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 import timm
 
@@ -653,7 +654,7 @@ class GraphPredictor(nn.Module):
             )
 
     def forward(self, hidden, indices=None):
-        b, l, _ = hidden.size()
+        b, l, dim = hidden.size()
         if indices is None:
             index = [i for i in range(3, l, 3)]
             hidden = hidden[:, index]
@@ -679,10 +680,16 @@ class GraphPredictor(nn.Module):
         first, second = projection.weight.split(width, dim=1)
         left = F.linear(hidden, first, projection.bias)
         right = F.linear(hidden, second).unsqueeze(1)
+        def classify(block, other):
+            return classifier(activation(block.unsqueeze(2) + other))
+
         if torch.is_grad_enabled():
-            return classifier(activation(left.unsqueeze(2) + right))
-        blocks = [classifier(activation(block.unsqueeze(2) + right))
-                  for block in left.split(64, dim=1)]
+            if atoms <= 128:
+                return classify(left, right)
+            blocks = [checkpoint(classify, block, right, use_reentrant=False)
+                      for block in left.split(64, dim=1)]
+        else:
+            blocks = [classify(block, right) for block in left.split(64, dim=1)]
         return torch.cat(blocks, dim=1)
 
 
