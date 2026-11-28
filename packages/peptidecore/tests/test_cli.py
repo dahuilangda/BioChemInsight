@@ -1,5 +1,6 @@
 import json
 
+from peptidecore import MonomerLibrary, core_library
 from peptidecore.cli import main
 
 
@@ -30,3 +31,20 @@ def test_partial_decomposition_retains_diagnostics(capsys):
     result = capsys.readouterr()
     assert not result.out
     assert json.loads(result.err)["status"] == "partial"
+
+
+def test_monomer_catalog_search(capsys):
+    assert main(["monomers", "d-alanine"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["digest"]
+    assert [row["symbol"] for row in result["monomers"]] == ["dA"]
+
+
+def test_commands_use_selected_snapshot(tmp_path, capsys):
+    library = MonomerLibrary((core_library().get("G"),), name="glycine")
+    snapshot = tmp_path / "library.json"
+    snapshot.write_text(library.to_json(), encoding="utf-8")
+    assert main(["monomers", "--library", str(snapshot)]) == 0
+    assert json.loads(capsys.readouterr().out)["digest"] == library.digest
+    assert main(["to-smiles", "--library", str(snapshot), "AG"]) == 2
+    assert "unknown_monomer" in capsys.readouterr().err

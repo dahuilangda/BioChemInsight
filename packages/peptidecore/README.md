@@ -34,9 +34,12 @@ print(cyclic.as_dict())
 peptidecore to-smiles AGK
 peptidecore to-smiles --format helm 'PEPTIDE1{A.G.K}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0'
 peptidecore to-smiles AGK | peptidecore from-smiles --format sequence -
+peptidecore monomers 'D-alanine'
 ```
 
 Forward conversion accepts `sequence`, `fasta`, `helm`, and `biln`. Reverse conversion defaults to JSON, which includes alternatives, unidentified fragments, and search limits. Use `--format helm` or `--format biln` to retain explicit links and modified residues. Text output requires a unique verified graph. Ambiguous or unresolved inputs return exit code 2 and preserve the JSON result on standard error when text output was requested.
+
+The `monomers` command searches symbols and names and returns the matching definitions with the library digest. Use `--library snapshot.json` on any command to select a validated library snapshot.
 
 ### BILN
 
