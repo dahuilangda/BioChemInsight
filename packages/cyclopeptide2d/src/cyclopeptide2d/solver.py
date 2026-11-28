@@ -167,6 +167,12 @@ class PoseProblem:
         self._ring_static = _ring_static(self._small_rings, adjacency)
         self._owner3 = 3 * self.owner
         self._pose_index = np.concatenate((self._owner3, self._owner3 + 1, self._owner3 + 2))
+        a, b = self.links.T
+        row = np.arange(len(a)) * (3 * self.k)
+        first, second = row + self._owner3[a], row + self._owner3[b]
+        self._closure_columns = np.concatenate(
+            (first, first + 1, first + 2, second, second + 1, second + 2)
+        )
         self._contact_cache = None
         self.bond_frame = np.where(
             self.owner[self.bonds[:, 0]] == self.owner[self.bonds[:, 1]],
@@ -191,6 +197,10 @@ class PoseProblem:
                     self.angles.append((adjacent, end, external[0]))
                     self.angle_targets.append(f.port_cosines[(end, adjacent)])
         self.angles = np.array(self.angles, dtype=int).reshape(-1, 3)
+        self._angle_atoms = self.angles.T.ravel()
+        angle_rows = np.tile(np.arange(len(self.angles)) * (3 * self.k), 3)
+        angle_base = angle_rows + self._owner3[self._angle_atoms]
+        self._angle_columns = np.concatenate((angle_base, angle_base + 1, angle_base + 2))
         self.angle_targets = np.array(self.angle_targets)
         target = np.arccos(np.clip(self.angle_targets, -1, 1))
         self._angle_low = np.cos(np.minimum(np.pi, target + np.radians(18)))
@@ -273,13 +283,10 @@ class PoseProblem:
         xy, rot = self.coordinates(x) if geometry is None else geometry
         a, b = self.links.T
         v = 2 * (xy[a] - xy[b])
-        row = np.arange(len(a)) * (3 * self.k)
-        first, second = row + self._owner3[a], row + self._owner3[b]
-        columns = np.concatenate((first, first + 1, first + 2, second, second + 1, second + 2))
         values = np.concatenate(
             (v[:, 0], v[:, 1], np.sum(v * rot[a], axis=1), -v[:, 0], -v[:, 1], -np.sum(v * rot[b], axis=1))
         )
-        return np.bincount(columns, weights=values, minlength=len(a) * 3 * self.k).reshape(
+        return np.bincount(self._closure_columns, weights=values, minlength=len(a) * 3 * self.k).reshape(
             len(a), 3 * self.k
         )
 
@@ -295,13 +302,11 @@ class PoseProblem:
         du = v / (un * vn)[:, None] - cosine[:, None] * u / un[:, None] ** 2
         dv = u / (un * vn)[:, None] - cosine[:, None] * v / vn[:, None] ** 2
         m = len(ia)
-        atoms = np.concatenate((ia, ib, ic))
         gs = np.concatenate((du, -du - dv, dv), axis=0)
-        base = np.tile(np.arange(m) * (3 * self.k), 3) + self._owner3[atoms]
         return cosine, np.bincount(
-            np.concatenate((base, base + 1, base + 2)),
+            self._angle_columns,
             weights=np.concatenate(
-                (gs[:, 0], gs[:, 1], np.sum(gs * rot[atoms], axis=1))
+                (gs[:, 0], gs[:, 1], np.sum(gs * rot[self._angle_atoms], axis=1))
             ),
             minlength=m * 3 * self.k,
         ).reshape(m, 3 * self.k)
