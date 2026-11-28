@@ -1056,3 +1056,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 复查普通单键试训的训练样本覆盖。32 张带人工绘图标注的采样图中，仅 3 张含核验普通单键，980 个有向普通单键目标全部来自这 3 张图。带人工标注图的楔键数占正边数的中位数约为 4.7%，绘图损失仍按全部正边归一化。计数集中在少数图，需在匹配对照中提高覆盖，才能评估普通单键监督的潜力。见 `output/molsight-reviewed-plain.kPyyKb/drawing-loss-exposure.json`。
 
 新对照将两组 replay 池都限制到 87 张含核验普通单键的训练图（86 个结构分量），其他采样及配置相同。按 32 步重放预计普通单键覆盖从旧试验的 3 张增至 26 张独立结构图，每步至少一张，合计 10,032 个有向普通单键目标。两组均预计接收 2,052 个有向楔键目标。两组和留出评估已排队。见 `output/molsight-drawing-coverage.xPQkKA/expected-exposure.json`。
+
+普通单键试验的仅楔键对照与早前人工楔键组使用逐值相等的权重。在对齐样本 ID、参考结构与输入尺寸的 32 张开发图上，本次确定性 CUDA、禁用 TF32、逐图编码的运行与早前回放相比有 5 条预测文本和 2 条终止状态不同。解析成功、字面精确和结构精确的判定逐图一致。普通单键的结构收益以本次同设置的两组结果为准。见 `output/molsight-reviewed-plain.kPyyKb/wedges-pilot.json` 与 `output/molsight-reviewed-trainonly.KulRLq/reviewed-pilot.json`。
