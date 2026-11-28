@@ -916,3 +916,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 对 32 步权重重算留出集方向 logits。实验组的三类单键条件负对数似然从 1.05867 降至 1.04640，七类从 2.34804 降至 2.33585。两组在三个单键类别中仍把实楔排在首位，覆盖全部 1,642 个定向位置，说明 50% 的条件命中来自固定类别。见 `output/molsight-reviewed-trainonly.KulRLq/control-direction-diagnostics.json` 和 `reviewed-direction-diagnostics.json`。
 
 按实际解码规则将边概率与反向边的倒置类别平均后，32 步对照和方向组在三个单键类别内分别命中 886/1,642 和 884/1,642；两组六类化学键与无键共同竞争时，楔键完整命中仍为 0。未合并时的固定实楔偏差被部分抵消，方向监督仍未显示收益。见 `output/molsight-reviewed-trainonly.KulRLq/reviewed-symmetric-directions.json`。
+
+方向标注对齐现覆盖人工复核或完整渲染标注中的普通单键。630 张训练图中，87 张有完整方向标签，得到 13,303 条有监督的普通单键；其余 543 张只保留已标注楔键。留出的 124 张测试图有 2,056 条已知普通单键和 821 条楔键。三组逐条确认原楔键集合不变，未标注单键不作为负例。见 `output/molsight-direction-join.kNcbFg/direction-class-train-summary.json`。
