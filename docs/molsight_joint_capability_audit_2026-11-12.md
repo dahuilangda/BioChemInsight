@@ -1048,3 +1048,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用同一 21 图验证集为对照权重独立校准楔键分数，也选择取反。124 图测试上，对照 AUROC 0.730、平衡准确率 71.0%，人工核验组为 0.705、67.5%。方向监督组额外检出 28 条楔键，同时多误报 212 条普通单键。这个参考键端点诊断未显示人工核验组优于校准后的对照。见 `output/molsight-reviewed-trainonly.KulRLq/control-validation-calibrated-wedge-detection.json`。
 
 普通单键对照沿用原 630 图 replay 采样，采样哈希一致。预检两步完成，但普通单键首次进入第 7 步，预检只覆盖楔键。按 32 步实际采样表重放，预计两组均接收 306 个有向楔键目标，新增监督组另接收 980 个有向普通单键目标。见 `output/molsight-reviewed-plain.kPyyKb/drawing-training-exposure.json`。
+
+普通单键组的 630 条标注全部重新与已验收图侧车对齐，端点和双向目标数一致。仅楔键对照组的 32 步权重与上一轮同样监督的 544 个张量逐值相等。两条新训练臂的初始化、采样和运行时哈希相同，只有方向标注文件及输出位置不同。见 `output/molsight-reviewed-plain.kPyyKb/drawing-target-sidecar-verification.json` 和 `wedges-control-parity.json`。
