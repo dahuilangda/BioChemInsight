@@ -541,12 +541,10 @@ class PoseProblem:
         midpoint. Actual bond lengths keep this bound valid before ring closure.
         The index is rebuilt on every call because residue coordinates can change."""
         tree = cKDTree(xy)
-        near = tree.sparse_distance_matrix(
-            tree, float(self.aa_rest.max()) + aa_margin + extra, output_type="ndarray"
+        pairs = tree.query_pairs(
+            float(self.aa_rest.max()) + aa_margin + extra, output_type="ndarray"
         )
-        first, second, _ = _sparse_entries(near)
-        closer = first < second
-        rows = self._aa_rows[first[closer], second[closer]]
+        rows = self._aa_rows[pairs[:, 0], pairs[:, 1]]
         aa = np.sort(rows[rows >= 0])
         a, b = xy[self.bonds[:, 0]], xy[self.bonds[:, 1]]
         v = b - a
