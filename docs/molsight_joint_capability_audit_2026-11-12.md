@@ -844,3 +844,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 同一双束候选复跑重现了 10 条 SMILES。记录传入重建器的边分类矩阵，10 个候选均未输出实楔或虚楔类别。对这五张图，方向信息在边分类输出时已缺失。见 `output/cyclic-rerank-aspect.TvQQPs/edge-audit.json`。
 
 在同五张核验环肽上，用主推理入口分别运行 Wildcard 5、长解码权重和原子度数损失权重。三份权重均为 5/5 去立体连接图、0/5 完整结构，逐图键类别计数一致，均无实楔或虚楔输出。见 `output/cyclic-rerank-aspect.TvQQPs/checkpoint-wedges.json`。
+
+独立 MolSight 像素权重 `491c648a203c` 在同五张核验环肽上作图像端到端对照。原始像素图解码未命中连接图或完整结构，启用像素楔键校验、短段采样及显式氢恢复后仍为 0/5 完整命中。该运行未以 MolNexTR 的正确连接图为输入，因此尚未单独测得像素楔键识别能力。见 `output/cyclic-rerank-aspect.TvQQPs/molsight-visible.json`。
