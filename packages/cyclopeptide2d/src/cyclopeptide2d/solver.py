@@ -252,13 +252,13 @@ class PoseProblem:
         )
         return np.bincount(self._pose_index, weights=weights, minlength=3 * self.k)
 
-    def closure(self, x: FloatArray) -> FloatArray:
-        xy, _ = self.coordinates(x)
+    def closure(self, x: FloatArray, geometry=None) -> FloatArray:
+        xy, _ = self.coordinates(x) if geometry is None else geometry
         d = xy[self.links[:, 0]] - xy[self.links[:, 1]]
         return np.sum(d * d, axis=1) - 1.0
 
-    def closure_jac(self, x: FloatArray) -> FloatArray:
-        xy, rot = self.coordinates(x)
+    def closure_jac(self, x: FloatArray, geometry=None) -> FloatArray:
+        xy, rot = self.coordinates(x) if geometry is None else geometry
         a, b = self.links.T
         v = 2 * (xy[a] - xy[b])
         row = np.arange(len(a)) * (3 * self.k)
@@ -812,10 +812,17 @@ class PoseProblem:
             )
             start = warm.x
         self.last = None
+        last_geometry = None
+
+        def geometry_at(x):
+            nonlocal last_geometry
+            if last_geometry is None or not np.array_equal(x, last_geometry[0]):
+                last_geometry = (x.copy(), self.coordinates(x))
+            return last_geometry[1]
 
         def fun(x):
             if self.last is None or not np.array_equal(x, self.last[0]):
-                e, g = self.objective(x)
+                e, g = self.objective(x, geometry=geometry_at(x))
                 self.last = (x.copy(), e, g)
             return self.last[1]
 
@@ -823,11 +830,17 @@ class PoseProblem:
             fun(x)
             return self.last[2]
 
-        constraints = [{"type": "eq", "fun": self.closure, "jac": self.closure_jac}]
+        constraints = [{
+            "type": "eq",
+            "fun": lambda x: self.closure(x, geometry=geometry_at(x)),
+            "jac": lambda x: self.closure_jac(x, geometry=geometry_at(x)),
+        }]
         if angle_constraints:
-            constraints.append(
-                {"type": "ineq", "fun": self.angle_slack, "jac": self.angle_slack_jac}
-            )
+            constraints.append({
+                "type": "ineq",
+                "fun": lambda x: self.angle_slack(x, geometry=geometry_at(x)),
+                "jac": lambda x: self.angle_slack_jac(x, geometry=geometry_at(x)),
+            })
         constraints.extend(self.stereo_constraints())
         radius = max(10.0, sum(f.span + 1 for f in self.frames))
         bounds = [(-radius, radius), (-radius, radius), (None, None)] * self.k
