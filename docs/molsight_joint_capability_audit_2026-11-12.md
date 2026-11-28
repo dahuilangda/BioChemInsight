@@ -1038,3 +1038,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用逐图编码、批量解码重放两个有偏差的批次。6 张中全部复现逐图预测和终止状态，包括先前出现差异的 1 张 512 像素 Markush 图和 2 张 1024 像素多肽图。推理接口提供可选的 `encode_individually`。该样本尚不能证明完整验证集等价。见 `output/molsight-reviewed-joint.hK4LJR/single-encoder-batched-decoder.json`。
 
 完整逐图编码重放中，抽取最先出现的四个历史预测差异，用当前运行时和同一第 32 步对照权重逐张重放。四张的文本与终止状态均和当前逐图编码加批量解码一致，均与历史记录不同。该抽查把这四个差异与批量解码区分开，尚未定位引起历史差异的具体运行条件。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-disagreement-attribution.json`。
+
+独立回放最初沿用默认 CUDA 设置，历史训练验证则启用确定性算法并禁用矩阵乘法和 cuDNN TF32。用同一当前代码与权重恢复训练验证的整组设置后，四张差异样本逐张重解全部与历史输出一致。保留旧回放的部分结果，并在训练设置下重启完整逐图编码、批量解码对照。该试验未单独归因到其中某个开关。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-deterministic-attribution.json`。
