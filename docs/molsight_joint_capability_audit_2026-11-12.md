@@ -716,3 +716,5 @@ Markush 稀疏试训在官方 M2S 103 张图上完成自回归评测。与初始
 用初始 MarkushGlyph 的原始输出重算 103 张的标注有无。逐文件校验归档哈希，逐图复现两项精确匹配。重复组误添从 1 张增至 9 张，其中 8 张是试训新增误添，漏报从 2 张减至 1 张。位置变体从零误添和漏报变为各 1 张。这里衡量组是否出现，组成员和连接信息仍由完整标注评分。逐图变化见 `output/m2s_markush_comparison_20261128/balanced_pilot/baseline_annotation_comparison.json`。
 
 MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 张上完成配对。排除训练暴露后剩 370 张，完整小分子子集从 75/179 降至 1/179，全前缀无新增命中。12 张合成图的边头交叉实验固定参考节点，在阈值 0.5 下，初始特征配初始头和 compact 头分别为 273 真阳性、24 假阳性和 273 真阳性、23 假阳性。换成 compact 特征后，两头分别为 252 真阳性、148 假阳性和 264 真阳性、194 假阳性。这个消融将回退定位到边头输入侧的特征漂移，仍需区分编码器与解码器。当前权重暂不进入发布候选。结果见 `molnextr-compact-pilot.SNRyRC/capability-prefix-408.json` 与 `edge-head-factorial.json`。
+
+在同一 12 张图上固定初始边头，交叉替换图像编码器和坐标解码器，并提供参考 token。阈值 0.5 下，初始编码器配初始或 compact 解码器分别为 273 真阳性、24 假阳性和 271 真阳性、35 假阳性。compact 编码器配两种解码器分别为 178 真阳性、1,375 假阳性和 252 真阳性、148 假阳性。这组结果支持下一轮保留初始编码器，并用自由解码检查小分子能力。独立的 64 图边蒸馏在同一诊断面板把 compact 假阳性从 194 降到 66，真阳性从 264 降到 260，仍需验证自由解码。结果见 `molnextr-compact-pilot.SNRyRC/encoder-decoder-factorial.json` 与 `edge-distillation.json`。
