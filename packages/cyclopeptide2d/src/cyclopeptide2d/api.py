@@ -115,11 +115,22 @@ def render_drawing(
     drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
     options = drawer.drawOptions()
     options.useBWAtomPalette()
+    work = rdMolDraw2D.PrepareMolForDrawing(
+        result.molecule, kekulize=True, addChiralHs=False,
+    )
+    conformer = work.GetConformer()
+    span_x, span_y = (max(axis) - min(axis) for axis in conformer.GetPositions()[:, :2].T)
+    bond_pixels = min(
+        30.0,
+        0.84 * width * 30.0 / max(span_x, 30.0),
+        0.84 * height * 30.0 / max(span_y, 30.0),
+    )
     options.fixedBondLength = 30
-    options.bondLineWidth = 1.6
+    options.fixedFontSize = max(8, round(0.60 * bond_pixels))
+    options.bondLineWidth = max(1.0, min(1.8, 0.065 * bond_pixels))
+    options.additionalAtomLabelPadding = 0.06
+    options.padding = 0.07
     options.prepareMolsBeforeDrawing = False
-    work = Chem.Mol(result.molecule)
-    Chem.WedgeMolBonds(work, work.GetConformer())
     drawer.DrawMolecule(work)
     drawer.FinishDrawing()
     positions = tuple(
