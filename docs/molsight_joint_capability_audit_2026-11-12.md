@@ -732,3 +732,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 冻结编码器试训的 8 张小分子自由解码已经配齐。初始权重的连接图匹配为 5/8，试训后为 0/8，完整立体匹配均为 0/8。余下的 Markush 图触发了另一个超时：冻结版本在 1,024 token 到顶时仍未输出 EOS，原始图包含 1,018 个通配节点和 62,268 条边，最高度数为 399。独立复跑的堆栈停在 RDKit `SanitizeMol`，位于已有无构象防护之前。原始图与配对结果见 `molnextr-frozen-pilot.pvCqOl/blocked-row-raw.json` 和 `small-free-decode-paired.json`。
 
 训练子仓库 `4689354` 增加可选的 EOS 组装要求。开启后，未终止的解码保留原子数、边数和 token 诊断，跳过分子组装。以该口径补齐冻结试训的 17 张图后，初始权重全部正常终止，试训权重 16 张未终止，17 张均无可解析输出。初始权重仍为小分子连接图 5/8，Markush 和多肽连接图均为 0。冻结编码器本身未能保住自由解码。结果见 `molnextr-frozen-pilot.pvCqOl/frozen-free-decode-strict.json`。
+
+后续查明，冻结试训把初始检查点使用的离散坐标 token 改成了连续坐标。固定同一批 8 张小分子及 512 token，对初始和试训两份权重分别切换推理模式。在离散模式下，两者均为 8/8 正常终止、6/8 可解析、5/8 连接图正确；在连续模式下，两者均为 1/8 正常终止、0/8 可解析。这将该面板的回退定位到坐标模式切换，前一次异配置对照不能归因于冻结策略。已启动同模式续训。结果见 `molnextr-frozen-pilot.pvCqOl/coordinate-mode-factorial.json`。
