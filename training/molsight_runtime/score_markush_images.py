@@ -5,7 +5,6 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from glyph.markush.data.pipeline import opt_to_standard_cxsmiles
 from molsight.benchmark_formats import compare
 from molsight.structure import StructureError, parse_structure
 from rdkit import Chem, rdBase
@@ -43,31 +42,56 @@ def indexed(rows, key):
 
 
 def score(panel, native, glyph):
+    from glyph.markush.data.pipeline import opt_to_standard_cxsmiles
+
+    candidates = []
+    for row in glyph:
+        try:
+            prediction = opt_to_standard_cxsmiles(row["prediction_cxsmiles"])
+        except (ValueError, RuntimeError):
+            prediction = ""
+        candidates.append(
+            {
+                "id": row["sample_id"],
+                "image_sha256": file_hash(Path(row["image_path"])),
+                "prediction": prediction,
+            }
+        )
+    return score_pair(panel, native, candidates, "glyph", "native")
+
+
+def score_pair(panel, native, candidate, candidate_name, candidate_format):
     gold = indexed(panel, "id")
     first = indexed(native, "id")
-    second = indexed(glyph, "sample_id")
+    second = indexed(candidate, "id")
     if not gold or gold.keys() != first.keys() or gold.keys() != second.keys():
         raise ValueError("Predictions must cover the same panel")
+    names = ("native", candidate_name)
     rows = []
     for ident, record in gold.items():
         target = record["cxsmiles_standard"]
-        image = Path(second[ident]["image_path"])
-        if file_hash(image) != first[ident]["image_sha256"]:
+        if second[ident]["image_sha256"] != first[ident]["image_sha256"]:
             raise ValueError(f"Input image differs at {ident}")
-        if target != first[ident]["gold"]:
+        if target != first[ident]["gold"] or target != second[ident].get(
+            "gold", target
+        ):
             raise ValueError(f"Native target differs at {ident}")
         try:
             document = parse_structure(target)
             supported = True
         except StructureError:
             supported = False
-        try:
-            decoded = opt_to_standard_cxsmiles(second[ident]["prediction_cxsmiles"])
-        except (ValueError, RuntimeError):
-            decoded = ""
+        repeat_groups = (
+            sum(
+                group.GetProp("TYPE") == "SRU"
+                for group in Chem.GetMolSubstanceGroups(document.molecule)
+            )
+            if supported
+            else None
+        )
         candidates = {
             "native": (first[ident]["prediction"], "bracket-r"),
-            "glyph": (decoded, "native"),
+            candidate_name: (second[ident]["prediction"], candidate_format),
         }
         matches = (
             {
@@ -79,11 +103,11 @@ def score(panel, native, glyph):
         )
         if not supported:
             stratum = "unsupported"
-        elif document.variation_records and "Sg:" in target:
+        elif document.variation_records and (repeat_groups or document.repeat):
             stratum = "position_and_repeat"
         elif document.variation_records:
             stratum = "position"
-        elif "Sg:" in target:
+        elif repeat_groups or document.repeat:
             stratum = "repeat"
         else:
             stratum = "other"
@@ -93,6 +117,7 @@ def score(panel, native, glyph):
                 "id": ident,
                 "gold_supported": supported,
                 "stratum": stratum,
+                "repeat_groups": repeat_groups,
                 "scores": matches,
                 "base_exact": {
                     name: gold_base is not None and base_graph(text) == gold_base
@@ -101,11 +126,13 @@ def score(panel, native, glyph):
             }
         )
     strata = defaultdict(Counter)
+    by_repeat_count = defaultdict(Counter)
     for row in rows:
-        counts = strata[row["stratum"]]
-        counts["records"] += 1
-        for name in ("native", "glyph"):
-            counts[name] += row["scores"].get(name, {}).get("literal_exact", False)
+        for counts in (strata[row["stratum"]], by_repeat_count[row["repeat_groups"]]):
+            counts["records"] += 1
+            for name in names:
+                counts[name] += row["scores"].get(name, {}).get("literal_exact", False)
+                counts[f"{name}_base_exact"] += row["base_exact"][name]
     return {
         "records": len(rows),
         "gold_supported": sum(row["gold_supported"] for row in rows),
@@ -113,11 +140,10 @@ def score(panel, native, glyph):
             name: sum(
                 row["scores"].get(name, {}).get("literal_exact", False) for row in rows
             )
-            for name in ("native", "glyph")
+            for name in names
         },
         "base_exact": {
-            name: sum(row["base_exact"][name] for row in rows)
-            for name in ("native", "glyph")
+            name: sum(row["base_exact"][name] for row in rows) for name in names
         },
         "paired": dict(
             Counter(
@@ -125,40 +151,55 @@ def score(panel, native, glyph):
                 if a and b
                 else "native_only"
                 if a
-                else "glyph_only"
+                else f"{candidate_name}_only"
                 if b
                 else "neither"
                 for row in rows
                 for a, b in [
                     tuple(
                         row["scores"].get(n, {}).get("literal_exact", False)
-                        for n in ("native", "glyph")
+                        for n in names
                     )
                 ]
             )
         ),
         "strata": dict(sorted(strata.items())),
+        "by_repeat_count": {
+            str(key) if key is not None else "unsupported": value
+            for key, value in by_repeat_count.items()
+        },
         "rows": rows,
     }
 
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("panel", "native", "glyph", "out"):
+    for name in ("panel", "native", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    candidate = parser.add_mutually_exclusive_group(required=True)
+    candidate.add_argument("--glyph", type=Path)
+    candidate.add_argument("--molnextr", type=Path)
     args = parser.parse_args()
     panel = [
         json.loads(line) for line in args.panel.read_text().splitlines() if line.strip()
     ]
     native = json.loads(args.native.read_bytes())
-    glyph = json.loads(args.glyph.read_bytes())
     panel_hash = file_hash(args.panel)
     if native["panel_sha256"] != panel_hash:
         raise ValueError("Native predictions use a different panel")
-    report = score(panel, native["rows"], glyph["samples"])
-    report["sources"] = {
-        name: file_hash(getattr(args, name)) for name in ("panel", "native", "glyph")
-    }
+    if args.glyph:
+        glyph = json.loads(args.glyph.read_bytes())
+        report = score(panel, native["rows"], glyph["samples"])
+        inputs = ("panel", "native", "glyph")
+    else:
+        molnextr = json.loads(args.molnextr.read_bytes())
+        if molnextr["panel_sha256"] != panel_hash:
+            raise ValueError("MolNexTR predictions use a different panel")
+        report = score_pair(
+            panel, native["rows"], molnextr["rows"], "molnextr", "bracket-r"
+        )
+        inputs = ("panel", "native", "molnextr")
+    report["sources"] = {name: file_hash(getattr(args, name)) for name in inputs}
     with args.out.open("x") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")

@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("glyph")
 
-from score_markush_images import score
+from score_markush_images import score, score_pair
 
 
 def test_common_markush_score_checks_image_and_label(tmp_path):
@@ -30,3 +30,25 @@ def test_common_markush_score_checks_image_and_label(tmp_path):
     image.write_bytes(b"different image")
     with pytest.raises(ValueError, match="Input image differs"):
         score(panel, native, glyph)
+
+
+def test_repeat_stratum_distinguishes_backbone_from_full_match():
+    gold = "CCCC |Sg:n:1,2:n:ht:::,|"
+    panel = [{"id": 1, "cxsmiles_standard": gold}]
+    shared = {"id": "1", "gold": gold, "image_sha256": "same image"}
+    native = [{**shared, "prediction": gold}]
+    molnextr = [{**shared, "prediction": "CCCC"}]
+    report = score_pair(panel, native, molnextr, "molnextr", "bracket-r")
+
+    assert report["by_repeat_count"]["1"] == {
+        "records": 1,
+        "native": 1,
+        "native_base_exact": 1,
+        "molnextr": 0,
+        "molnextr_base_exact": 1,
+    }
+    assert report["strata"]["repeat"] == report["by_repeat_count"]["1"]
+
+    molnextr[0]["gold"] = "CCCC"
+    with pytest.raises(ValueError, match="target differs"):
+        score_pair(panel, native, molnextr, "molnextr", "bracket-r")
