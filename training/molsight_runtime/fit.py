@@ -435,13 +435,20 @@ def run(args):
         )
     training_metadata = training.metadata(args.peptide_tags)
     excluded_domains = list(args.excluded_domains)
+    markush_selection = None
     if args.markush_cxsmiles_only:
-        excluded_format = "markush_non_cxsmiles"
-        is_cxsmiles = pc.match_substring_regex(training.table["SMILES"], r"^[^ ]+ \|.*\|$")
-        for row, annotated in zip(training_metadata, is_cxsmiles, strict=True):
-            if row["category"] == "markush" and not annotated.as_py():
-                row["category"] = excluded_format
-        excluded_domains.append(excluded_format)
+        markush_selection = pc.match_substring_regex(training.table["SMILES"], r"^[^ ]+ \|.*\|$")
+    if args.markush_source is not None:
+        has_source = pc.equal(training.table["source"], args.markush_source)
+        markush_selection = (
+            has_source if markush_selection is None else pc.and_(has_source, markush_selection)
+        )
+    if markush_selection is not None:
+        filtered_domain = "markush_filtered"
+        for row, selected in zip(training_metadata, markush_selection, strict=True):
+            if row["category"] == "markush" and not selected.as_py():
+                row["category"] = filtered_domain
+        excluded_domains.append(filtered_domain)
     sampler = DomainBatchSampler(
         training_metadata,
         updates=args.updates,
@@ -515,6 +522,8 @@ def run(args):
     }
     if args.helm_targets is not None:
         plan["helm_targets_sha256"] = targets.sha256
+    if args.markush_source is not None:
+        plan["markush_source"] = args.markush_source
     if args.markush_cxsmiles_only:
         plan["markush_cxsmiles_only"] = True
     if args.annotation_weight != 1:
@@ -804,6 +813,7 @@ def main():
     parser.add_argument("--label-smoothing", type=float, default=0.1)
     parser.add_argument("--annotation-weight", type=float, default=1.0)
     parser.add_argument("--markush-cxsmiles-only", action="store_true")
+    parser.add_argument("--markush-source")
     parser.add_argument("--max-grad-norm", type=float, default=1)
     parser.add_argument("--retention-tolerance", type=float, default=0.03)
     parser.add_argument("--retention-checkpoint", type=Path)
@@ -838,8 +848,11 @@ def main():
         parser.error("--validation-per-domain must be positive")
     if not math.isfinite(args.annotation_weight) or args.annotation_weight < 1:
         parser.error("--annotation-weight must be finite and at least 1")
-    if args.markush_cxsmiles_only and "markush" not in json.loads(args.weights):
-        parser.error("--markush-cxsmiles-only requires a Markush sampling weight")
+    if (
+        (args.markush_cxsmiles_only or args.markush_source is not None)
+        and "markush" not in json.loads(args.weights)
+    ):
+        parser.error("Markush filtering requires a Markush sampling weight")
     if args.annotation_weight != 1 and args.objective != "supervised":
         parser.error("--annotation-weight requires supervised training")
     if args.objective == "grpo":
