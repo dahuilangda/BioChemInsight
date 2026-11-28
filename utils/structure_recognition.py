@@ -34,6 +34,7 @@ MOLNEXTR_MODEL_PATH = (
     or os.environ.get("MOLNEXTR_MODEL_PATH")
     or str(getattr(project_constants, "MOLNEXTR_MODEL_PATH", "") or "").strip()
 )
+MOLNEXTR_STEREO_HEAD_PATH = os.environ.get("STRUCTURE_RECOGNITION_STEREO_HEAD", "").strip()
 MOLNEXTR_MOE_CONFIG_PATH = (
     os.environ.get("MOLNEXTR_MOE_CONFIG_PATH")
     or str(getattr(project_constants, "MOLNEXTR_MOE_CONFIG_PATH", "") or "").strip()
@@ -181,6 +182,7 @@ _molnextr_model = None
 _molnextr_model_path: str | None = None
 _molnextr_config_path: str | None = None
 _molnextr_moe_config_path: str | None = None
+_molnextr_stereo_head_path: str | None = None
 _molnextr_device: torch.device | None = None
 _libc = None
 
@@ -581,12 +583,15 @@ def _load_molnextr(
     markush_config_path: str | None = None,
     moe_config_path: str | None = None,
     disable_moe_config: bool = False,
+    stereo_head_path: str | None = None,
 ):
     global _molnextr_model, _molnextr_model_path, _molnextr_config_path, _molnextr_moe_config_path, _molnextr_device
+    global _molnextr_stereo_head_path
 
     resolved_path = model_path or resolve_molnextr_model_path()
     resolved_device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     resolved_config = str(markush_config_path or "")
+    resolved_stereo = str(stereo_head_path or (MOLNEXTR_STEREO_HEAD_PATH if model_path is None else ""))
     resolved_moe = str(
         ""
         if disable_moe_config
@@ -604,6 +609,7 @@ def _load_molnextr(
             and _molnextr_model_path == resolved_path
             and _molnextr_config_path == resolved_config
             and _molnextr_moe_config_path == resolved_moe
+            and _molnextr_stereo_head_path == resolved_stereo
             and _molnextr_device == resolved_device
         ):
             return _molnextr_model
@@ -624,6 +630,7 @@ def _load_molnextr(
                 max_inference_batch_size=MOLNEXTR_MAX_INFERENCE_BATCH_SIZE,
                 markush_config_path=resolved_config or None,
                 moe_config_path=resolved_moe or None,
+                stereo_head_path=resolved_stereo or None,
             )
 
         try:
@@ -642,6 +649,7 @@ def _load_molnextr(
         _molnextr_model_path = resolved_path
         _molnextr_config_path = resolved_config
         _molnextr_moe_config_path = resolved_moe
+        _molnextr_stereo_head_path = resolved_stereo
         _molnextr_device = resolved_device
         return _molnextr_model
 
@@ -662,6 +670,7 @@ class StructureRecognizer:
         fragment_attachment_confidence_temperature: float | None = None,
         fragment_attachment_allow_debug_checkpoint: bool | None = None,
         detection_confidence: float | None = None,
+        stereo_head_path: str | None = None,
     ):
         self._fusion_head = None
         self.detection_confidence = detection_confidence
@@ -670,6 +679,7 @@ class StructureRecognizer:
         self.markush_config_path = str(markush_config_path) if markush_config_path else None
         self.moe_config_path = str(moe_config_path) if moe_config_path else None
         self.disable_moe_config = bool(disable_moe_config)
+        self.stereo_head_path = stereo_head_path
         self._model = None
         self.fragment_attachment_checkpoint_path = (
             str(fragment_attachment_checkpoint_path).strip()
@@ -741,6 +751,7 @@ class StructureRecognizer:
                 markush_config_path=self.markush_config_path,
                 moe_config_path=self.moe_config_path,
                 disable_moe_config=self.disable_moe_config,
+                stereo_head_path=self.stereo_head_path,
             )
         return self._model
 

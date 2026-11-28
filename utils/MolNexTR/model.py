@@ -20,6 +20,7 @@ from .components import Encoder, Decoder
 from .chemical import convert_graph_to_smiles
 from .tokenization import get_tokenizer
 from .image_pose import project_atoms, transform_with_pose
+from .stereo_head import accepts_stereo_extension, load_stereo_head, propose_stereo
 
 
 def _markush_config_enabled(config):
@@ -214,6 +215,7 @@ class molnextr:
         max_inference_batch_size=DEFAULT_MAX_INFERENCE_BATCH_SIZE,
         markush_config_path=None,
         moe_config_path=None,
+        stereo_head_path=None,
     ):
         model_states = torch.load(model_path, map_location=torch.device('cpu'))
         args = self._get_args(model_states['args'])
@@ -236,6 +238,11 @@ class molnextr:
         self._args = args
         self.tokenizer = get_tokenizer(args)
         self.encoder, self.decoder = self._get_model(args, self.tokenizer, self.device, model_states)
+        self.stereo_head = None
+        if stereo_head_path:
+            if self.markush_config_path or self.moe_config_path:
+                raise ValueError('Stereo head requires the base graph decoder')
+            self.stereo_head = load_stereo_head(stereo_head_path, model_path, self.decoder.decoder['edges'])
         self._maybe_load_moe_inference(model_states)
         self.transform = get_transforms(args.input_size, args.input_size, augment=False)
 
@@ -754,7 +761,16 @@ class molnextr:
                         ),
                     )
                 else:
-                    batch_predictions = self.decoder.decode(features, hiddens)
+                    batch_predictions = self.decoder.decode(
+                        features, hiddens, return_atom_hidden=self.stereo_head is not None,
+                    )
+                    if self.stereo_head is not None:
+                        for prediction in batch_predictions:
+                            hidden = prediction.pop('_decoder_atom_hidden', None)
+                            if hidden is not None and not prediction.get('decode_quality_issue'):
+                                proposal = propose_stereo(self.stereo_head, hidden, prediction['edges'])
+                                if proposal is not None:
+                                    prediction['_stereo_proposal'] = proposal
                 # Always clear the per-batch detector priors.
                 if self.moe_decoder is not None:
                     self.moe_decoder._attachment_priors_batch = None
@@ -830,6 +846,29 @@ class molnextr:
                     num_workers=self.postprocess_workers,
                     return_notes=True,
                 )
+                revision_indices = [index for index, (_, pred) in enumerate(valid_items)
+                                    if '_stereo_proposal' in pred and not graph_quality_issues[index]]
+                if revision_indices:
+                    revised, revised_blocks, _, issues, revised_notes = convert_graph_to_smiles(
+                        [node_coords[index] for index in revision_indices],
+                        [node_symbols[index] for index in revision_indices],
+                        [valid_items[index][1]['_stereo_proposal'][0] for index in revision_indices],
+                        images=[valid_images[index] for index in revision_indices],
+                        num_workers=self.postprocess_workers,
+                        return_notes=True,
+                    )
+                    smiles_list, molblock_list = list(smiles_list), list(molblock_list)
+                    graph_quality_notes = list(graph_quality_notes)
+                    for index, smiles, block, issue, notes in zip(
+                        revision_indices, revised, revised_blocks, issues, revised_notes, strict=True,
+                    ):
+                        if not issue and block and accepts_stereo_extension(smiles_list[index], smiles):
+                            smiles_list[index], molblock_list[index] = smiles, block
+                            graph_quality_notes[index] = list(dict.fromkeys((*graph_quality_notes[index], *notes)))
+                            pred = valid_items[index][1]
+                            pred['edges'], scores = pred['_stereo_proposal']
+                            if return_confidence:
+                                pred['edge_scores'].update(scores)
                 for (item_index, _), smiles, molfile, issue, notes in zip(
                     valid_items, smiles_list, molblock_list, graph_quality_issues,
                     graph_quality_notes,
