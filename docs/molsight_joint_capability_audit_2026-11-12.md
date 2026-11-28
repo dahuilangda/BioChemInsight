@@ -976,3 +976,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 完整验证面板的 32 步对照组已完成。与初始化权重逐图配对，完整结构命中从 175/472 降至 170/472（新增 2，丢失 7）；下降来自主要多肽分组的 57/192 至 52/192。小分子保持 90/128，Markush 保持 0/64。含人工核验方向标签的实验组仍在运行。见 `output/molsight-reviewed-joint.hK4LJR/control-retention-paired.json`。
 
 在同一 56 张侧链富集合成图上核对图像哈希和结构参考，初始 MolSight 字符解码命中 22/56，富集训练后的联合端口组装命中 8/56。共同命中 3 张，字符独有 19 张，组装独有 5 张。根据参考答案选取任一路径命中的上限是 27/56，尚未验证可部署的候选选择。见 `output/molsight-residue-grounding.7ilCl9/enriched-decoder-overlap.json`。
+
+只在字符输出无法通过 RDKit 解析时使用组装候选。侧链富集面板上 15/56 张触发，恢复两张组装独有命中，完整结构从 22/56 增至 24/56，无丢失。其余三张组装独有命中的字符输出均可解析。两条路径的测试面板有样本重叠，该规则在真实专利图的收益尚未验证。见 `output/molsight-residue-grounding.7ilCl9/enriched-selector-validity.json` 和 `original-selector-validity.json`。
