@@ -988,3 +988,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 外部 IP5 的 24 张图逐层评分。初始权重的基础图、保留立体但忽略别名的图、保留立体和原子别名的图、完整 Markush 分别命中 15、14、13、7 张；第 32 步分别命中 16、15、14、8 张。两版各有 6 张在带别名的立体图正确后仍因重复组或位置标注而失分。见 `output/m2s_markush_comparison_20261128/external-ip5.KfdyUc/layered-structure-errors.json`。
 
 空 CXSMILES 扩展的等价修复使 IP5 的原子遍历重写对照从 69/72 升至 72/72。对照修复前后的评分器，核对清单、预测及图像 SHA-256，重放 IP5 和 USPTO 各两套 24 图预测，以及 M2S 三套 103 图预测。405 条预测的完整结构评分逐条一致，既有模型比较不受这处修复影响。见 `output/m2s_markush_comparison_20261128/empty-cx-score-replay.json`。
+
+复算三个单重复组面板的候选排名。扩展枚举在 IP5 将候选覆盖从 45/156 提至 63/156，但 45 张共同覆盖中有 43 张排名下降；新增候选的正确排名从第 2 到第 122。候选预算为 10 时，旧枚举前十命中 32 张，扩展前十命中 30 张，取两份排序各前五只覆盖 22 张。扩大候选集合后仍需重新排序，同一评分下加宽或合并列表未改善小预算覆盖。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-beam-coverage.json` 与 `repeat-split-beam.json`。
