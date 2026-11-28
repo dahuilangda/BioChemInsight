@@ -6,14 +6,15 @@ from utils.MolNexTR.components import GraphPredictor
 def test_edge_projection_matches_pairwise_head_and_gradients():
     generator = torch.Generator().manual_seed(42)
     head = GraphPredictor(16).double()
-    hidden = torch.randn(2, 65, 16, generator=generator, dtype=torch.float64, requires_grad=True)
+    hidden = torch.randn(2, 129, 16, generator=generator, dtype=torch.float64, requires_grad=True)
     targets = (hidden, *head.parameters())
     pairs = torch.cat((
-        hidden.unsqueeze(2).expand(-1, -1, 65, -1),
-        hidden.unsqueeze(1).expand(-1, 65, -1, -1),
+        hidden.unsqueeze(2).expand(-1, -1, 129, -1),
+        hidden.unsqueeze(1).expand(-1, 129, -1, -1),
     ), dim=-1)
     reference = head.mlp(pairs)
-    result = head.edge_logits(hidden)
+    indices = torch.arange(128, -1, -1).repeat(2, 1)
+    result = head(hidden.flip(1), indices=indices)['edges'].permute(0, 2, 3, 1)
     torch.testing.assert_close(result, reference)
     cotangent = torch.randn(reference.shape, generator=generator, dtype=reference.dtype)
     expected = torch.autograd.grad(reference, targets, cotangent)
