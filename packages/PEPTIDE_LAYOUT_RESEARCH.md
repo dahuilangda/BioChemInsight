@@ -64,6 +64,8 @@ On a shared machine with GPU 0 at 99% utilization, two alternating six-item batc
 
 Per-phase timing on the same 16-residue ring separated search from the rest of the layout. Over three alternating trials, median search time was 1.85 s on CPU, 0.66 s on the busy GPU and 0.27 s on the less busy GPU. Total times were 2.56, 1.38 and 0.98 s. Each run outside the search phase took about 0.7 s at the median. See `output/peptide_cuda_batch_dispatch/shared_layout_phase_profile.json`.
 
+A device-order comparison rotated three modes over the same six-item batch. Median wall times were 3.94 s for the less busy GPU alone, 4.61 s for `cuda:0,1` and 4.57 s for `cuda:1,0`. All coordinates matched. Under this shared load, adding the busy device did not improve throughput. See `output/peptide_cuda_batch_dispatch/shared_gpu_device_order.json` for per-run load snapshots.
+
 ## Remaining work
 
 - Multiple registered ports on one atom and broader crosslink geometry coverage.
