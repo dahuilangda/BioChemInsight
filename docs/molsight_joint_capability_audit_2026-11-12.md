@@ -1098,3 +1098,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 合并 9 张原生 512 像素大环肽的两组贪心输出与同图 768 像素输出，共有 18 条逐图去重候选，覆盖 6 张有可解析输出的图。即使使用参考答案为每图挑选，去立体连接图和完整结构均为 0/9。另对按 ID 固定选出的 3 张图各以温度 0.3 采样三次，9 条候选全部终止、5 条可解析，去立体连接图与完整结构均为零。现有候选池未提供可由远距分数重排恢复的命中。见 `output/molsight-reviewed-joint.hK4LJR/long-cycle-available-candidate-oracle.json` 与 `output/molsight-ring-free-candidates.RkuvOv/summary.json`。
 
 在同一 9 张原生 512 像素大环肽图上，用人工核验组第 32 步权重跑束宽 5。45 条候选均自然生成 EOS，逐图文本无重复，43 条可解析。至少有一条可解析输出的图由贪心的 5/9 增至 9/9。全部候选的去立体连接图及完整结构仍为 0/45。见 `output/molsight-ring-beam-full.PIxUBu/summary.json`。
+
+固定每域按记录 ID 取前 6 张 512 像素验证图，比较同权重的贪心与束宽 5。小分子完整结构为贪心 5/6、束搜索首位 4/6、任一候选 4/6；发现集多肽为 2/6、1/6、2/6；Markush 完整标注均为 0/6。三组各产生 30 条正常结束的束候选。该开发样本不支持以束搜索直接替换贪心作为通用策略。见 `output/molsight-beam-multidomain.9dHzvY/summary.json`。
