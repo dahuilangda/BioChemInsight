@@ -1267,6 +1267,48 @@ def re_bond_orphan_dummies(symbols, edges, coords):
     return edges
 
 
+def _recover_aromatic_hydrogen(molecule: Chem.Mol) -> Chem.RWMol | None:
+    if any(atom.GetAtomicNum() == 0 for atom in molecule.GetAtoms()):
+        return None
+    candidates = [
+        atom.GetIdx()
+        for atom in molecule.GetAtoms()
+        if atom.GetAtomicNum() == 7
+        and atom.GetIsAromatic()
+        and atom.GetFormalCharge() == 0
+        and atom.GetNumExplicitHs() == 0
+        and atom.GetDegree() == 2
+        and all(bond.GetBondType() == Chem.BondType.AROMATIC for bond in atom.GetBonds())
+    ]
+    if not candidates:
+        return None
+
+    with rdkit.rdBase.BlockLogs():
+        try:
+            Chem.SanitizeMol(Chem.Mol(molecule))
+        except Chem.KekulizeException:
+            pass
+        except ValueError:
+            return None
+        else:
+            return None
+
+        recovered = None
+        for index in candidates:
+            proposal = Chem.RWMol(molecule)
+            nitrogen = proposal.GetAtomWithIdx(index)
+            nitrogen.SetNumExplicitHs(1)
+            nitrogen.SetNoImplicit(True)
+            try:
+                Chem.SanitizeMol(Chem.Mol(proposal))
+            except ValueError:
+                continue
+            if recovered is not None:
+                return None
+            recovered = proposal
+    return recovered
+
+
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                              return_notes=False):
     mol = Chem.RWMol()
@@ -1306,6 +1348,10 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                 mol.AddBond(ids[i], ids[j], Chem.BondType.SINGLE)
                 mol.GetBondBetweenAtoms(ids[i], ids[j]).SetBondDir(Chem.BondDir.BEGINDASH)
 
+    recovered = _recover_aromatic_hydrogen(mol)
+    if recovered is not None:
+        mol = recovered
+
     try:
         pred_smiles = rdkit.Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
     except Exception as e:
@@ -1324,6 +1370,8 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         #print(f"after_chirality_SMILES: {smiles1}")
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug)
+        if recovered is not None:
+            expand_notes.append("aromatic_hydrogen_recovered")
         success = True
     except Exception as e:
         quality_issue = str(e) or e.__class__.__name__
