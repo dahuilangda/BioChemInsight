@@ -1,13 +1,15 @@
 """Public depiction and rendering functions."""
 
-from dataclasses import dataclass
 import math
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
 from rdkit import Chem
 from rdkit.Chem.Draw import rdMolDraw2D
 
+from .accelerator import SearchScorer
 from .solver import residue_pose_layout
 
 if TYPE_CHECKING:
@@ -39,25 +41,50 @@ def validate_input(smiles: str) -> Chem.Mol:
 
 
 def depict(
-    smiles: str, *, seed: int = 0, maxiter: int = 350, time_budget: float | None = None
+    smiles: str,
+    *,
+    seed: int = 0,
+    maxiter: int = 350,
+    time_budget: float | None = None,
+    device: str = "cpu",
 ) -> LayoutResult:
     """Generate a 2D layout and its validation report."""
     return _depict_molecule(
-        validate_input(smiles), seed=seed, maxiter=maxiter, time_budget=time_budget
+        validate_input(smiles), seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
     )
 
 
 def _depict_molecule(
-    molecule: Chem.Mol, *, seed: int, maxiter: int, chemical_record=None, time_budget=None
+    molecule: Chem.Mol,
+    *,
+    seed: int,
+    maxiter: int,
+    chemical_record=None,
+    time_budget=None,
+    device: str = "cpu",
 ) -> LayoutResult:
     if maxiter < 1:
         raise ValueError("maxiter must be positive")
     if time_budget is not None and (not math.isfinite(time_budget) or time_budget <= 0):
         raise ValueError("time_budget must be finite and positive")
     deadline = None if time_budget is None else time.monotonic() + time_budget
-    laid, report = residue_pose_layout(
-        molecule, seed=seed, maxiter=maxiter, chemical_record=chemical_record, deadline=deadline
-    )
+    scorer = SearchScorer(device)
+    try:
+        laid, report = residue_pose_layout(
+            molecule,
+            seed=seed,
+            maxiter=maxiter,
+            chemical_record=chemical_record,
+            deadline=deadline,
+            scorer=scorer,
+        )
+    finally:
+        scorer.close()
+    report["requested_device"] = device
+    devices = [gpu for gpu in scorer.devices if gpu in scorer.used_devices]
+    report["search_device"] = "cuda:" + ",".join(gpu[5:] for gpu in devices) if devices else "cpu"
+    report["search_devices"] = devices
+    report["accelerated_search_layers"] = scorer.gpu_batches
     report.setdefault("qa_pass", False)
     if laid is not None and Chem.MolToSmiles(laid) != Chem.MolToSmiles(molecule):
         raise RuntimeError("layout_changed_molecular_identity")
@@ -66,7 +93,12 @@ def _depict_molecule(
 
 
 def depict_record(
-    record: "ChemicalRecord", *, seed: int = 0, maxiter: int = 350, time_budget: float | None = None
+    record: "ChemicalRecord",
+    *,
+    seed: int = 0,
+    maxiter: int = 350,
+    time_budget: float | None = None,
+    device: str = "cpu",
 ) -> LayoutResult:
     """Draw a peptide from registered monomer and connection boundaries."""
     validate_input(record.smiles)
@@ -74,7 +106,12 @@ def depict_record(
     if Chem.MolToSmiles(molecule) != record.smiles:
         raise ValueError("record_structure_mismatch")
     result = _depict_molecule(
-        molecule, seed=seed, maxiter=maxiter, chemical_record=record, time_budget=time_budget
+        molecule,
+        seed=seed,
+        maxiter=maxiter,
+        chemical_record=record,
+        time_budget=time_budget,
+        device=device,
     )
     result.report["chemical_record"] = record.as_dict()
     return result
@@ -87,6 +124,7 @@ def depict_sequence(
     seed: int = 0,
     maxiter: int = 350,
     time_budget: float | None = None,
+    device: str = "cpu",
 ) -> LayoutResult:
     """Assemble a sequence and draw its registered connection graph."""
     from peptidecore import from_biln, from_fasta, from_helm, from_sequence
@@ -95,7 +133,11 @@ def depict_sequence(
     if input_format not in readers:
         raise ValueError("unsupported_sequence_format")
     return depict_record(
-        readers[input_format](text), seed=seed, maxiter=maxiter, time_budget=time_budget
+        readers[input_format](text),
+        seed=seed,
+        maxiter=maxiter,
+        time_budget=time_budget,
+        device=device,
     )
 
 
@@ -116,10 +158,12 @@ def render_drawing(
     options = drawer.drawOptions()
     options.useBWAtomPalette()
     work = rdMolDraw2D.PrepareMolForDrawing(
-        result.molecule, kekulize=True, addChiralHs=False,
+        result.molecule,
+        kekulize=True,
+        addChiralHs=False,
     )
     conformer = work.GetConformer()
-    span_x, span_y = (max(axis) - min(axis) for axis in conformer.GetPositions()[:, :2].T)
+    span_x, span_y = np.ptp(conformer.GetPositions()[:, :2], axis=0)
     bond_pixels = min(
         30.0,
         0.84 * width * 30.0 / max(span_x, 30.0),
@@ -128,6 +172,8 @@ def render_drawing(
     options.fixedBondLength = 30
     options.fixedFontSize = max(8, round(0.60 * bond_pixels))
     options.bondLineWidth = max(1.0, min(1.8, 0.065 * bond_pixels))
+    options.multipleBondOffset = 0.15
+    options.singleColourWedgeBonds = True
     options.additionalAtomLabelPadding = 0.06
     options.padding = 0.07
     options.prepareMolsBeforeDrawing = False

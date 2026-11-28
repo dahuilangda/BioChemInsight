@@ -375,18 +375,19 @@ class PoseProblem:
                 return maxiter
             return max(40, min(maxiter, int(max(0.0, deadline - time.monotonic()) / 0.05)))
 
-        for round_id in range(rounds):
+        for round_id in range(rounds + 1):
             if deadline is not None and time.monotonic() > deadline:
                 report["error"] = "deadline_exceeded"
                 break
             xy, _ = self.coordinates(x)
             d = np.linalg.norm(xy[self.ai] - xy[self.aj], axis=1)
-            active_aa.update(np.flatnonzero(d < self.aa_rest + 0.7))
+            atom_margin, bond_margin = (0.12, 0.10) if round_id == 0 else (0.7, 0.5)
+            active_aa.update(np.flatnonzero(d < self.aa_rest + atom_margin))
             p, a, b = xy[self.ab_a], xy[self.ab_b], xy[self.ab_c]
             v = b - a
             t = np.clip(np.sum((p - a) * v, axis=1) / np.maximum(np.sum(v * v, axis=1), 1e-9), 0, 1)
             length = np.linalg.norm(p - a - t[:, None] * v, axis=1)
-            active_ab.update(np.flatnonzero(length < self.ab_rest + 0.5))
+            active_ab.update(np.flatnonzero(length < self.ab_rest + bond_margin))
             aa, ab = np.array(sorted(active_aa), dtype=int), np.array(sorted(active_ab), dtype=int)
             constraints = [
                 {"type": "eq", "fun": self.closure, "jac": self.closure_jac},
@@ -437,6 +438,8 @@ class PoseProblem:
                 or stereo_bad
             ):
                 report["error"] = "infeasible_contact_projection"
+                if round_id == 0:
+                    continue
                 break
             x = fit.x
             all_sep = self.separation_constraints(
@@ -1354,6 +1357,7 @@ def residue_pose_layout(
     maxiter: int = 350,
     deadline: float | None = None,
     chemical_record=None,
+    scorer=None,
 ) -> tuple[Chem.Mol | None, Report]:
     work = Chem.Mol(mol)
     graph, seed_poses = None, None
@@ -1458,6 +1462,7 @@ def residue_pose_layout(
                 seed=seed,
                 deadline=rung(0.35),
                 target_poses=problem.initial.reshape(-1, 3),
+                scorer=scorer,
             )
             if constructive["accepted"]:
                 candidate, validation = _finalize_layout(
@@ -1479,7 +1484,14 @@ def residue_pose_layout(
         from .kinematics import port_seeds
 
         beam_deadline = rung(0.40)
-        candidates = port_seeds(problem, deadline=beam_deadline, crossing_penalty=0.25)
+        candidates = phase(
+            "port_search",
+            port_seeds,
+            problem,
+            deadline=beam_deadline,
+            crossing_penalty=0.25,
+            scorer=scorer,
+        )
         native = problem.local.copy()
         best = None
         seed_reports = []

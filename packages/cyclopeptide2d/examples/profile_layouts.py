@@ -12,8 +12,7 @@ import scipy
 from rdkit import rdBase
 
 import cyclopeptide2d
-from cyclopeptide2d import validate_input
-from cyclopeptide2d.solver import residue_pose_layout
+from cyclopeptide2d import depict
 
 
 def main():
@@ -23,6 +22,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--maxiter", type=int, default=350)
     parser.add_argument("--budget", type=float, default=100)
+    parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
     if args.repeats < 1 or args.maxiter < 1 or args.budget <= 0:
         parser.error("Repeats, iterations and budget must be positive")
@@ -45,28 +45,29 @@ def main():
         "source_directory": str(directory),
         "sources": sources,
         "maxiter": args.maxiter,
+        "requested_device": args.device,
         "budget_seconds": args.budget,
         "repeats": args.repeats,
         "records": [],
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     for case in cases:
-        molecule = validate_input(case["smiles"])
         runs = []
         for repeat in range(args.repeats):
             start = time.monotonic()
-            _, report = residue_pose_layout(
-                molecule,
+            layout = depict(
+                case["smiles"],
                 seed=case.get("seed", 0),
                 maxiter=args.maxiter,
-                deadline=start + args.budget,
+                time_budget=args.budget,
+                device=args.device,
             )
             runs.append(
                 {
                     "repeat": repeat,
                     "seconds": time.monotonic() - start,
-                    "accepted": bool(report.get("qa_pass")),
-                    "report": report,
+                    "accepted": layout.accepted,
+                    "report": layout.report,
                 }
             )
         result["records"].append({"case": case, "runs": runs})
