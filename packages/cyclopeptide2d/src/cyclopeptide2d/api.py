@@ -13,7 +13,7 @@ from .accelerator import SearchScorer
 from .solver import residue_pose_layout
 
 if TYPE_CHECKING:
-    from peptidecore import ChemicalRecord
+    from peptidecore import ChemicalRecord, MonomerLibrary
 
 
 @dataclass
@@ -121,6 +121,7 @@ def depict_sequence(
     text: str,
     *,
     input_format: Literal["HELM", "BILN", "FASTA", "sequence"] = "HELM",
+    library: "MonomerLibrary | None" = None,
     seed: int = 0,
     maxiter: int = 350,
     time_budget: float | None = None,
@@ -133,7 +134,7 @@ def depict_sequence(
     if input_format not in readers:
         raise ValueError("unsupported_sequence_format")
     return depict_record(
-        readers[input_format](text),
+        readers[input_format](text, library=library),
         seed=seed,
         maxiter=maxiter,
         time_budget=time_budget,
