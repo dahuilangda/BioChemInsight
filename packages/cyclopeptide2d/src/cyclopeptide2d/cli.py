@@ -40,6 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--maxiter", type=int, default=350)
     parser.add_argument("--time-budget", type=float)
+    parser.add_argument("--cpu-workers", type=int, help="CPU processes for --smiles-file")
     parser.add_argument(
         "--device",
         default="cpu",
@@ -48,6 +49,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.sequence is None and (args.format or args.library):
         parser.error("--format and --library require --sequence")
+    if args.cpu_workers is not None and (args.smiles_file is None or args.device != "cpu"):
+        parser.error("--cpu-workers requires --smiles-file and --device cpu")
     args.out.mkdir(parents=True, exist_ok=True)
     try:
         options = {
@@ -65,7 +68,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             entries = [line.strip() for line in source.splitlines() if line.strip()]
             if not entries:
                 raise ValueError("SMILES file contains no structures")
-            results = depict_many(entries, report_invalid=True, **options)
+            results = depict_many(
+                entries,
+                report_invalid=True,
+                cpu_workers=1 if args.cpu_workers is None else args.cpu_workers,
+                **options,
+            )
             for index, item in enumerate(results, start=1):
                 _write_result(item, args.out / str(index))
             return 0 if all(item.accepted for item in results) else 2

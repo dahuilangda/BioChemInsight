@@ -74,11 +74,12 @@ def test_cli_rejected_rerun_clears_previous_structure(tmp_path, monkeypatch):
     assert not json.loads((numbered / "report.json").read_text())["qa_pass"]
 
 
-def test_cli_batch_draws_valid_entries_around_invalid_input(tmp_path):
+@pytest.mark.parametrize("options", [[], ["--cpu-workers", "2"]])
+def test_cli_batch_draws_valid_entries_around_invalid_input(tmp_path, options):
     source = tmp_path / "input.smi"
     source.write_text(f"{SMILES}\nNCC(=O)*\n{SMILES}\n")
     destination = tmp_path / "drawings"
-    assert main(["--smiles-file", str(source), "--out", str(destination)]) == 2
+    assert main(["--smiles-file", str(source), *options, "--out", str(destination)]) == 2
     assert (destination / "1" / "structure.svg").is_file()
     assert (destination / "3" / "structure.svg").is_file()
     rejected = destination / "2"

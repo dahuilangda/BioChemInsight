@@ -98,6 +98,8 @@ Exit code 0 indicates that all inputs passed validation. Exit code 2 indicates t
 
 CPU is the default and requires no PyTorch installation. Pass `device="cuda"` or `device="cuda:N"` to the Python layout functions, or use `--device` in the CLI. Install the `cuda` extra with a CUDA-enabled PyTorch build. The `auto` setting selects CUDA when available and otherwise uses the CPU.
 
+For CPU batches, pass `--cpu-workers 4` with `--smiles-file`, or use `depict_many(smiles_list, cpu_workers=4)` from an importable Python script with an `if __name__ == "__main__"` guard. Each process lays out independent structures, and results follow input order. Set BLAS thread limits before launching multiple processes if your build uses threaded BLAS.
+
 Use `device="cuda:all"` to use all visible GPUs or `device="cuda:0,1"` to choose a subset. CUDA indices follow `CUDA_VISIBLE_DEVICES`. Large search layers distribute candidate ranges across the selected devices. Reports list the GPUs that actually scored candidates in `search_devices`.
 
 Use `depict_many(smiles_list, device="cuda:all")` to draw independent structures concurrently, with one worker per selected device. Workers take larger molecules first and pick up another molecule as soon as they finish. The resulting list follows the input order, and `time_budget` applies to each structure. From the CLI, use `cyclopeptide2d --smiles-file peptides.smi --device cuda:all --out drawings`. Each nonempty input line gets a numbered output directory, starting at 1. Invalid inputs get an error report while valid entries are still drawn. The command exits with status 2 if any entry is rejected.
