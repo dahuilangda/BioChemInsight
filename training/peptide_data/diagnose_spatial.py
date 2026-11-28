@@ -28,6 +28,11 @@ def localize(predicted, target, radius):
     return int(valid[a, b].sum())
 
 
+def connectivity(smiles):
+    molecule = Chem.MolFromSmiles(smiles) if smiles else None
+    return Chem.MolToSmiles(molecule, isomericSmiles=False) if molecule is not None else None
+
+
 def bond_class(values):
     return torch.where(values >= 5, 1, values)
 
@@ -99,6 +104,8 @@ def diagnose(model, meta, row, device, attempts=0, pixel_wedges=False):
         "atoms": len(points),
         "image_peaks": predicted_count,
         "image_location_hits": hits,
+        "image_connectivity_exact": connectivity(image_prediction.get("smiles"))
+        == connectivity(row["SMILES"]),
         "image_exact": bool(image_prediction.get("parse_success"))
         and canonical_smiles(image_prediction["smiles"])
         == canonical_smiles(row["SMILES"]),
@@ -157,7 +164,11 @@ def diagnose_image(model, meta, row, device, attempts, pixel_wedges=False):
     peaks, count, baseline, recovered = decode_with_recovery(
         model.head, encoded, meta["input_size"], attempts
     )
+    molecule = Chem.MolFromSmiles(row["SMILES"])
+    if molecule is None:
+        raise ValueError("Invalid reference structure")
     gold = canonical_smiles(row["SMILES"])
+    gold_graph = connectivity(row["SMILES"])
 
     def exact(result):
         return (
@@ -168,6 +179,8 @@ def diagnose_image(model, meta, row, device, attempts, pixel_wedges=False):
     report = {
         "record_key": row["record_key"],
         "group": row["panel_group"],
+        "atoms": molecule.GetNumAtoms(),
+        "image_connectivity_exact": connectivity(baseline.get("smiles")) == gold_graph,
         "image_peaks": count,
         "image_exact": exact(baseline),
         "recovered": recovered is not None,

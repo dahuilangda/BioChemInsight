@@ -12,6 +12,43 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def joint_gate(paired, exposed, provenance):
+    groups = {
+        'small_molecule': [],
+        'markush': [],
+        'peptide': [],
+        'linear_peptide': [],
+        'cyclic_peptide': [],
+    }
+    for target, old, new in paired:
+        if target['component'] in exposed:
+            continue
+        name = target['panel_group']
+        if name.startswith(('peptide:', 'discovered_')):
+            groups['peptide'].append((old['resolved_exact'], new['resolved_exact']))
+        if name == 'complete':
+            groups['small_molecule'].append((old['resolved_exact'], new['resolved_exact']))
+        elif name == 'markush':
+            groups['markush'].append((old['literal_exact'], new['literal_exact']))
+        elif name == 'discovered_linear' or name.startswith('peptide:linear_'):
+            groups['linear_peptide'].append((old['resolved_exact'], new['resolved_exact']))
+        elif name == 'discovered_cyclic' or name.startswith((
+            'peptide:head_to_tail_', 'peptide:lactam_', 'peptide:multiple_closures',
+            'peptide:disulfide',
+        )):
+            groups['cyclic_peptide'].append((old['resolved_exact'], new['resolved_exact']))
+
+    checkpoints = [sorted({row['checkpoint_sha256'] for row in provenance[i::2]}) for i in range(2)]
+    results = {name: summarize(rows) if rows else None for name, rows in groups.items()}
+    passed = all(len(items) == 1 for items in checkpoints) and all(
+        result is not None and result['accuracy_change'] > 0 for result in results.values()
+    )
+    return {
+        'passed': passed, 'checkpoints': checkpoints, 'domains': results,
+        'criterion': 'Positive exact-accuracy change in every domain on components outside the exposure registry',
+    }
+
+
 def compare(panel, before, after, exposures=None):
     panel = Path(panel)
     manifest = json.loads((panel / 'report.json').read_text())
@@ -91,6 +128,7 @@ def compare(panel, before, after, exposures=None):
     return {'panel_report_sha256': digest(panel / 'report.json'), 'provenance': provenance,
             'development_exposures_sha256': exposure_hash, 'development_exposed_components': len(exposed),
             'results': results, 'limitations': manifest['limitations'],
+            'joint_gate': joint_gate(paired, exposed, provenance) if exposures is not None else None,
             'interpretation': 'Exploratory group comparisons; intervals are not adjusted for multiple comparisons. No automatic deployment decision.'}
 
 
