@@ -22,7 +22,7 @@ from training.molnextr_markush.src.pose_factory import (
 )
 
 
-GENERATOR_VERSION = "molgrapher_synthetic_pose_convert_v1"
+GENERATOR_VERSION = "molgrapher_synthetic_pose_convert_v2"
 BACKEND_REFERENCES = [
     {
         "name": "MolGrapher-Synthetic-300K",
@@ -62,6 +62,7 @@ def mol_bonds_and_symbols(mol_text: str) -> tuple[list[dict[str, Any]], list[str
     mol = Chem.MolFromMolBlock(mol_text, sanitize=False, removeHs=False)
     if mol is None:
         raise ValueError("invalid mol block")
+    Chem.ReapplyMolBlockWedging(mol)
     symbols = [atom.GetSymbol() for atom in mol.GetAtoms()]
     bonds = []
     for bond in mol.GetBonds():
