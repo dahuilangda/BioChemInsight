@@ -754,3 +754,5 @@ SEQ83 的补氢候选与参考连接图共有 16 个原子同构映射。所有�
 SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图可见通往带 NH 字标的 107 节点的实楔，尖端位于 117。现有宽度检测在整段采样时漏判，按 0.65–0.80 倍键向量截短后均识别出该楔，其余两键未触发。将方向楔键和已有的显式氢修正一起重放时恢复完整结构，反向楔不匹配。采样范围来自单图诊断。图和重放见 `visual-node-patent-stereo-overlay.png` 和 `visual-node-patent-stereo-pixels.json`。
 
 短段楔键与显式氢补判固定在同一像素模型上，对另一个真实大环候选清单完成配对。15 条候选与开发用的三张专利图无图像哈希重复。9 条参考在当前 RDKit 无法解析，剩余 6 条的完整结构两组均为 0/6，可解析预测均为 1/6。该清单的标签与历史训练暴露仍需核验。逐图结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-real-candidates.jsonl`。
+
+复查确认，前一轮被普通 SMILES 解析器拒绝的 9 条参考都带 ESMILES 原子扩展。改用带标注的结构解析后，15 条全部可评，逐图比较保留别名与 R 基。固定氢修正时，旧采样和短段采样均为 2/15 可解析预测、0/15 连接图、0/15 完整标注。诊断命令的 JSON 输入现沿用同一格式感知评分。结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-real-annotated.jsonl` 与 `visual-node-real-annotated-cli.json`。
