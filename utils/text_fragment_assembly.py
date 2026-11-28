@@ -180,7 +180,10 @@ def attach_source_name_candidates(records, pdf_file):
             decoded = Chem.MolFromSmiles(current)
             exact = bool(decoded and Chem.MolToSmiles(decoded, isomericSmiles=True) == proposal)
             row['INDEPENDENT_NAME_REVIEW'] = json.dumps({'status': 'exact_match' if exact else 'conflict', 'source_name': name}, ensure_ascii=False)
-            if exact: continue
+            if exact:
+                if not row.get('COMPOUND_NAME'):
+                    row.update(COMPOUND_NAME=name, SOURCE_NAME_EVIDENCE=name)
+                continue
             row['MODEL_STRUCTURE_CANDIDATE'] = current
             row['SMILES'] = ''
             row['MOLBLOCK'] = ''

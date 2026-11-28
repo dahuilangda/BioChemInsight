@@ -1,24 +1,4 @@
-"""Standalone structure-recognition API: the harness unit operations.
-
-Runs inside the retired_venv (torch + ultralytics + RDKit). Each pipeline
-capability is exposed independently so external clients — and the document
-harness itself — can call them as discrete steps:
-
-    POST /v1/structures/detect       page image   -> boxes (+ optional crops)
-    POST /v1/structures/recognize    crop image   -> SMILES
-    POST /v1/structures/parse        page image   -> boxes + SMILES per box
-    POST /v1/structures/identify-id  page + bbox  -> compound/sequence ID label
-    POST /v1/structures/route        crop+smiles  -> markush vs complete routing
-    POST /v1/ocr                     page image   -> markdown text
-    POST /v1/sequences/extract       OCR text     -> sequence records
-    POST /v1/sequences/to-smiles     sequence     -> peptide SMILES
-    GET  /healthz
-
-Launch:
-    CUDA_VISIBLE_DEVICES=1 RETIRED_GPU=1 \
-        /data/retired_venv/bin/uvicorn structure_api:app \
-        --host 0.0.0.0 --port 8011
-"""
+"""BioChemInsight document, structure and chemistry API."""
 from __future__ import annotations
 
 import asyncio
@@ -279,6 +259,54 @@ def _ocr_image(image: np.ndarray, timeout: float = _OCR_TIMEOUT_SECONDS) -> str:
             raise RuntimeError(f"OCR job failed: {status.get('error')}")
         time.sleep(1.5)
     raise TimeoutError(f"OCR job {job_id} did not finish in {timeout:.0f}s")
+
+
+@app.post("/v1/documents/compound-labels", summary="Read printed compound labels")
+def read_compound_labels(
+    file: UploadFile = File(...),
+    page: int = Form(..., ge=1),
+    boxes: str = Form(...),
+):
+    """Read numbered labels adjacent to structure boxes from the PDF text layer.
+
+    Boxes use normalized page coordinates in left, top, right, bottom order.
+    The response follows the submitted box order. Unresolved labels are null.
+    """
+    import fitz
+    from utils.compound_labels import resolve_compound_labels
+
+    try:
+        regions = json.loads(boxes)
+        if not isinstance(regions, list) or not regions or len(regions) > 512:
+            raise ValueError
+        for region in regions:
+            if not isinstance(region, list) or any(type(value) not in (int, float) for value in region):
+                raise ValueError
+            x0, y0, x1, y1 = region
+            if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+                raise ValueError
+    except (ValueError, TypeError):
+        return JSONResponse(status_code=400, content={"error": "Invalid normalized page boxes"})
+    try:
+        with fitz.open(stream=file.file.read(), filetype="pdf") as document:
+            if page > len(document):
+                return JSONResponse(status_code=400, content={"error": "Page outside document"})
+            source = document[page - 1]
+            width, height = source.rect.width, source.rect.height
+            matches = resolve_compound_labels(source, [
+                (x0 * width, y0 * height, x1 * width, y1 * height)
+                for x0, y0, x1, y1 in regions
+            ])
+    except (ValueError, RuntimeError):
+        return JSONResponse(status_code=400, content={"error": "Unable to read PDF page"})
+    labels = []
+    for index in range(len(regions)):
+        match = matches.get(index)
+        if match:
+            x0, y0, x1, y1 = match["bbox"]
+            match["bbox"] = [x0 / width, y0 / height, x1 / width, y1 / height]
+        labels.append(match)
+    return {"page": page, "labels": labels}
 
 
 @app.post("/v1/structures/identify-id")
