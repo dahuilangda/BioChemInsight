@@ -25,6 +25,7 @@ def test_common_markush_score_checks_image_and_label(tmp_path):
     ]
     result = score(panel, native, glyph)
     assert result["exact"] == {"native": 0, "glyph": 1}
+    assert result["base_exact"] == {"native": 1, "glyph": 1}
     assert result["paired"] == {"glyph_only": 1}
     image.write_bytes(b"different image")
     with pytest.raises(ValueError, match="Input image differs"):

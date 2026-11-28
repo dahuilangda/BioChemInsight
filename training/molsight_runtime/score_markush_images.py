@@ -1,16 +1,35 @@
 import argparse
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from glyph.markush.data.pipeline import opt_to_standard_cxsmiles
 from molsight.benchmark_formats import compare
 from molsight.structure import StructureError, parse_structure
+from rdkit import Chem, rdBase
 
 
 def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def base_graph(text):
+    text = re.sub(r"\[R[0-9]+\]", "*", text.partition("<sep>")[0].partition(" |")[0])
+    options = Chem.SmilesParserParams()
+    options.parseName = False
+    options.allowCXSMILES = False
+    with rdBase.BlockLogs():
+        molecule = Chem.MolFromSmiles(text, options)
+    if molecule is None or not molecule.GetNumAtoms():
+        return None
+    for atom in molecule.GetAtoms():
+        if atom.GetAtomicNum() == 0:
+            atom.SetIsotope(0)
+            atom.SetAtomMapNum(0)
+    Chem.RemoveStereochemistry(molecule)
+    return Chem.MolToSmiles(molecule)
 
 
 def indexed(rows, key):
@@ -68,12 +87,17 @@ def score(panel, native, glyph):
             stratum = "repeat"
         else:
             stratum = "other"
+        gold_base = base_graph(target)
         rows.append(
             {
                 "id": ident,
                 "gold_supported": supported,
                 "stratum": stratum,
                 "scores": matches,
+                "base_exact": {
+                    name: gold_base is not None and base_graph(text) == gold_base
+                    for name, (text, _) in candidates.items()
+                },
             }
         )
     strata = defaultdict(Counter)
@@ -89,6 +113,10 @@ def score(panel, native, glyph):
             name: sum(
                 row["scores"].get(name, {}).get("literal_exact", False) for row in rows
             )
+            for name in ("native", "glyph")
+        },
+        "base_exact": {
+            name: sum(row["base_exact"][name] for row in rows)
             for name in ("native", "glyph")
         },
         "paired": dict(
