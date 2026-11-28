@@ -968,3 +968,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在 56 张侧链富集测试图上固定参考残基中心，以完整立体结构评分。参考身份与参考连接重组为 56/56，仅预测身份为 23/56，仅预测主链与侧链连接为 0/56，两者均预测为 0/56。连接解码已获得真实单体的可用端口，仍未恢复任何完整结构。见 `output/molsight-residue-grounding.7ilCl9/sidechain-oracles-summary.json`。
 
 在 56 张侧链富集图上提供参考中心和单体身份，按带端口的边逐一评分。联合解码恢复 228/537 条主链边（578 条预测）和 38/65 条侧链边（39 条预测）。仅把预测主链换为参考主链，完整结构从 0/56 升至 29/56。仅换成参考侧链则为 1/56。该诊断将主链识别确定为这个面板的首要瓶颈。见 `output/molsight-residue-grounding.7ilCl9/sidechain-link-errors-summary.json`。
+
+用合并去重后的 371 张训练图重训主链头，以 100 张验证图选阈值，固定单体头、侧链头和联合端口匹配。56 张侧链富集测试图在参考中心与身份下，正确主链从 228/537 升至 499/537，完整结构从 0/56 升至 22/56。纯图像推理在同面板从 0/56 升至 2/56，原合成面板从 7/47 降至 6/47，真实专利环肽仍为 0/13。见 `output/molsight-residue-grounding.7ilCl9/enriched-backbone-assembly-summary.json` 和 `enriched-backbone-oracle-summary.json`。
