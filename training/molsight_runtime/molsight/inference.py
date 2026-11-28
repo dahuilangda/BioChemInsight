@@ -9,13 +9,13 @@ from .policy import frozen_forward, policy_mode, sample_completions
 from .tokenizer import EOS_ID, PAD_ID
 
 
-def predict_images(model, images, *, formats=("char",)):
+def predict_images(model, images, *, formats=("char",), image_features=None):
     policy = getattr(model, "module", model)
     with policy_mode(policy, adapters=None), frozen_forward(images.device):
         predictions, intermediate = sample_completions(
             policy,
             images,
-            None,
+            image_features,
             GreedyDecoder(temperature=0, eot=EOS_ID),
             1,
         )
