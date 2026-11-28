@@ -93,9 +93,15 @@ def test_batch_dispatch_starts_largest_layouts_on_separate_devices(monkeypatch):
         atoms = molecule.GetNumAtoms()
         if atoms >= 8:
             start_large.wait(timeout=5)
-        return api.LayoutResult(molecule, {"device": device, "atoms": atoms})
+        return api.LayoutResult(molecule, {"device": device, "atoms": atoms, **kwargs})
 
     monkeypatch.setattr(api, "_depict_molecule", draw)
-    results = api.depict_many(["C" * n for n in (9, 3, 8, 4)], device="cuda:all")
+    results = api.depict_many(
+        ("C" * n for n in (9, 3, 8, 4)), device="cuda:all", seed=17, maxiter=20, time_budget=2
+    )
     assert [item.report["atoms"] for item in results] == [9, 3, 8, 4]
     assert {results[i].report["device"] for i in (0, 2)} == set(devices)
+    assert all(
+        (item.report["seed"], item.report["maxiter"], item.report["time_budget"]) == (17, 20, 2)
+        for item in results
+    )
