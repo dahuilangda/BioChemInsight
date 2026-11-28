@@ -622,3 +622,5 @@ Harness 的可选回退已通过 JSONL worker 验证。未启用时，可解析�
 | MarkushGlyph | 14 | 0 | 1 | 2 | 1 | 4 |
 
 MarkushGlyph 还有 6 张图在这些检查项上均一致，完整评分仍失败，需逐图检查标注落点或成员范围。逐图结果见 `output/m2s_markush_comparison_20261128/annotation_failure_audit.json`。
+
+对 MarkushGlyph 的 6 张同清单但不完全匹配的结果枚举连接图同构映射，最多检查 192 个映射，无截断。四张的重复组成员或跨组键位置错误，一张的位置变化锚点或候选位点错误。第六张在这些落点上匹配；保留 R 基区分时，预测额外指定了一个由不同 R 基形成的四面体中心，删除立体标记后严格结构相等。逐图结果见 `output/m2s_markush_comparison_20261128/matching_inventory_location_audit.json`。
