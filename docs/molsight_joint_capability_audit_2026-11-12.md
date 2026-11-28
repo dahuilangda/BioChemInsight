@@ -998,3 +998,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 将阶段 MolNexTR `c296442e7f7d` 的 M2S 图像推理结果直接流入重复组回放 CLI。18 张单重复组图的记录顺序及前十内正确边界名次逐张复现，首位命中 3 张，前十命中 8 张，另有 1 张保留错误状态。此命令输出候选供重排和诊断。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/m2s-repeat-cli-verification.json`。
 
 用 IP5 中可枚举出正确边界的 62 张图拟合候选排序，训练前按 RGB 像素和标准化基础图比对两套评估集并排除 1 条重叠项。排序仅使用原子成员分数、切边分数差和候选大小。M2S 前五从 3/18 升至 9/18，首位保持 3/18；USPTO 前五从 1/17 升至 5/17，首位从 1/17 升至 2/17。两套评估集此前用于启发式诊断，仍需新的盲测面板。这次只评估候选成员，未生成完整 Markush 输出。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/fitted-repeat-ranker-transfer.json`。
+
+将两种排序的前十重复组候选写回预测分子图，保留能从 Molfile 恢复的别名与立体化学，以固定 `n/HT` 序列化为 CXSMILES。18 张 M2S 单重复组中，17 张至少有一个可解析候选。完整结构首位两种排序均为 0/18，前十从均值差的 3/18 降至拟合排序的 2/18，虽然正确成员覆盖从 8/18 升至 10/18。诊断中仅供给参考重复标签和连接方式未增加命中。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/complete-repeat-replay.json`。
