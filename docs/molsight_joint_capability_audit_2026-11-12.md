@@ -634,3 +634,5 @@ MarkushGlyph 还有 6 张图在这些检查项上均一致，完整评分仍失�
 官方 Glyph 训练索引 `86f8e17d75699` 有 263,158 条记录。按训练目标的 `<r>`、位置变化和 `Sg:n` 标记分组，仅有原子标签的记录中，MG1 合成数据占 57,517 条，MolParser 占 34,156 条，USPTO-MOL-M 为零。这些数字按索引行计数，包含重复来源 ID。MG1 原始图像可从本地 Arrow 分片按来源 ID 找回。MolParser 在本地仅核验了索引，尚未核验对应图像。
 
 从 MG1 取回 384 组仅含原子标签的训练图像和目标。原子标签来自冻结索引，图像来自原始 Arrow 分片。排除索引或分片中重复的来源 ID 后，有 38,618 个可唯一关联的候选。固定排序抽取，排除与 M2S 或子集内其他记录基础图、图像字节或 RGB 像素完全相同的条目。该子集包含合成页面，尚未用于训练。清单 SHA-256 前缀 `d5b60744ae99`，报告见 `output/m2s_markush_comparison_20261128/atomic_verified/glyph_atomic_label_train_report.json`。
+
+两个子集联合核对后保留全部 1,408 条。核对范围包括来源 ID、标准化基础图、图像字节和 RGB 像素，并再次与 103 张 M2S 图比较。联合清单 SHA-256 前缀 `cb50125a64c4`。128 步试训配置已通过 Glyph 的配置和清单加载检查，初始权重使用官方 MarkushGlyph 适配器 `2879b0380c26` 与 Qwen3.5-2B-Base `b1485b2fa6df`。该配置用于观察继续训练的整体表现。由于新增样本来自 MG1，单次试训无法单独量化原子标签覆盖带来的收益。配置见 `output/m2s_markush_comparison_20261128/glyph_markush_balanced_pilot.yaml`。
