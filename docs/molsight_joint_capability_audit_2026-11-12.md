@@ -984,3 +984,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 复查同批专利图的字符输出，5 条未通过 SMILES 语法解析，1 条只在 RDKit 化学净化时失败。其余 7 条虽可解析，但原子数、分子式和去立体连接图均与参考不符。该面板没有可仅靠立体修复恢复的字符候选。见 `output/molsight-residue-grounding.7ilCl9/patent-character-errors.json`。
 
 在外部 IP5 的 24 张无位置变体图上，核对预测与图像哈希后，仅移除预测中的位置变体字段，保留 R 基和重复组。初始 MarkushGlyph 与第 32 步权重各有 6 张产生位置变体误报，但各只恢复 1 张完整结构，分别从 7/24 升至 8/24、8/24 升至 9/24。其余误报图还有其他结构差异。该消融利用了面板的参考标注条件。见 `output/m2s_markush_comparison_20261128/external-ip5.KfdyUc/position-ablation.json`。
+
+外部 IP5 的 24 张图逐层评分。初始权重的基础图、保留立体但忽略别名的图、保留立体和原子别名的图、完整 Markush 分别命中 15、14、13、7 张；第 32 步分别命中 16、15、14、8 张。两版各有 6 张在带别名的立体图正确后仍因重复组或位置标注而失分。见 `output/m2s_markush_comparison_20261128/external-ip5.KfdyUc/layered-structure-errors.json`。
