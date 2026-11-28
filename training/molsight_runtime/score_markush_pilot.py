@@ -1,0 +1,75 @@
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+
+from molsight.benchmark_formats import compare
+from score_markush_images import base_graph, file_hash, indexed
+
+
+def summarize(panel, baseline, predictions, image_root):
+    targets = indexed(panel, "id")
+    references = indexed(baseline, "id")
+    candidates = indexed(predictions, "id")
+    if not targets or targets.keys() != references.keys() or targets.keys() != candidates.keys():
+        raise ValueError("Predictions and baseline must cover the full evaluation panel")
+
+    changes = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    rows = []
+    for ident, target in targets.items():
+        reference = references[ident]
+        prediction = candidates[ident]
+        if file_hash(image_root / target["image"]) != prediction["image_sha256"]:
+            raise ValueError(f"Image hash mismatch at {ident}")
+
+        gold = target["cxsmiles_standard"]
+        text = prediction["prediction"]
+        gold_graph = base_graph(gold)
+        scores = {
+            "base_exact": gold_graph is not None and gold_graph == base_graph(text),
+            "literal_exact": compare(gold, text)["literal_exact"],
+        }
+        stratum = reference["stratum"]
+        previous = reference["models"]["markushglyph"]
+        for metric, correct in scores.items():
+            before = bool(previous[metric])
+            outcome = {
+                (False, False): "both_wrong",
+                (False, True): "gained",
+                (True, False): "lost",
+                (True, True): "both_correct",
+            }[before, correct]
+            for group in ("all", stratum):
+                changes[group][metric][outcome].append(ident)
+        rows.append({"id": ident, "stratum": stratum, "baseline": previous, "pilot": scores})
+    return {"changes": changes, "rows": rows}
+
+
+def read_jsonl(path):
+    with path.open() as stream:
+        return [json.loads(line) for line in stream if line.strip()]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("panel", "baseline", "predictions", "image-root", "out"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    args = parser.parse_args()
+    baseline = json.loads(args.baseline.read_bytes())
+    if baseline["sources"]["panel"] != file_hash(args.panel):
+        raise ValueError("Baseline uses a different evaluation panel")
+    report = summarize(
+        read_jsonl(args.panel), baseline["rows"], read_jsonl(args.predictions), args.image_root
+    )
+    report["sources"] = {
+        "panel": file_hash(args.panel),
+        "baseline": file_hash(args.baseline),
+        "predictions": file_hash(args.predictions),
+    }
+    with args.out.open("x") as stream:
+        json.dump(report, stream, indent=2)
+        stream.write("\n")
+
+
+if __name__ == "__main__":
+    main()
