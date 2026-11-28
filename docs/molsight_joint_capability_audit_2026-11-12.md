@@ -882,3 +882,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 在 USPTO-5719 上另取 24 张含原子手性、第五轮原始输出已命中连接图的小分子，按图像哈希选取并去除重复连接图。原模型完整命中 0/24，全图墨迹拟合加像素楔键后为 10/24，使用文字遮罩为 9/24。两路连接图均为 24/24。该条件样本只用于检查后处理的跨域迁移。见 `output/uspto-wedge-transfer.JkE29R/independent-band-report.json`。
 
 另按原图哈希锁定 USPTO-5719 的 48 张图，两组各 24 张，按参考是否含原子手性标记分层。抽样不看基线结果，后处理也不依赖参考连接图。手性组的完整命中从 0 增至 8（全图）或 7（遮罩）；不含原子手性标记组，两路均保留原有的 22 条完整命中。两组的连接图命中分别保持 21 和 22 条。此面板为等量分层样本，不能据此估算全量准确率。见 `output/uspto-wedge-unfiltered.wTxDmJ/independent-band-report.json`。
+
+第五轮启动脚本实际使用的 `train_wildcard5.csv` 含 216,426 条训练记录和 6,690,209 条键标签。46,066 条 SMILES 带原子手性标记，但整个清单未出现实楔、虚楔的边类别。七个数据来源均无方向边标签。见 `output/uspto-wedge-full.3gtCBO/wildcard5-training-edge-coverage.json`。
