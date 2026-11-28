@@ -650,3 +650,5 @@ MolNexTR 第六轮阶段工件 `c296442e7f7d` 在 44 张 M2S 诊断图上测试�
 按同一参考解析规则，单 SRU 的单跨组键目标在 M2S 为 5/18，在 USPTO-Markush 为 7/17，在 IP5-Markush 为 31/156。IP5-Markush 另有 3/156 个单 SRU 目标包含四条跨组键，超出当前一键和两键枚举范围。已排队用同一次 CPU 前向结果分别运行新旧枚举器，避免两次推理的舍入差影响排序对照。参考分布见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/reference_boundary_inventory.json`。
 
 USPTO-Markush 的 17 张单 SRU 图中有 8 张基础图正确。扩展候选将正确成员覆盖从 4/17 提至 8/17，新增 3 张单跨组键及 1 张多片段双跨组键。新增正确候选排第 13 到 78 位，首位仍为 1/17，前五仍为 2/17。成员阈值 0.50 下两种枚举均为 0/17，43 张无重复组对照均未触发。逐图对照见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/uspto_paired.json`。
+
+对第六轮清单 `db19d7c1c17e` 的 222,507 条训练结构扫描标准化基础图。M2S 和 USPTO-Markush 未检出完全匹配。IP5-Markush 有 2 个评测 ID 的基础图匹配训练清单，两张均无重复组。三个基准的单 SRU 样本均未检出此类重合。检查限于本轮清单及标准化基础图，未覆盖历轮预训练数据、近似结构或图像相似度。逐图报告见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat_benchmark_training_overlap.json`。
