@@ -1,0 +1,79 @@
+import numpy as np
+import pytest
+
+from cyclopeptide2d.accelerator import SearchScorer
+from cyclopeptide2d.kinematics import _atom_penalty, _segment_penalties
+
+
+def test_cpu_device_does_not_require_cuda():
+    scorer = SearchScorer("cpu")
+    assert scorer.device == "cpu"
+    assert scorer.gpu_batches == 0
+
+
+def test_gpu_scores_match_cpu():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    rng = np.random.default_rng(11)
+    new = rng.normal(size=(35, 8, 2))
+    placed = rng.normal(size=(5, 25, 2))
+    parents = np.arange(35) % len(placed)
+    bonds = np.array([[0, 1], [2, 3], [1, 4], [5, 6]])
+    segments = placed[:, np.array([[0, 1], [3, 4], [4, 5], [7, 8], [9, 10]])]
+    ci = np.arange(35) % placed.shape[1]
+    ni = 1
+    scorer = SearchScorer("cuda")
+    actual = scorer.costs(new, placed, parents, ni, ci, 0.88, bonds, segments, 0.25)
+
+    expected = []
+    for i, parent in enumerate(parents):
+        gap = np.maximum(0.88 - np.linalg.norm(new[i, :, None] - placed[parent], axis=-1), 0)
+        gap[ni, ci[i]] = 0
+        expected.append(
+            (
+                80 * np.sum(gap**2),
+                _segment_penalties(
+                    new[i, bonds],
+                    segments[parent],
+                    margin=0.25,
+                ),
+            )
+        )
+    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-5)
+    assert scorer.gpu_batches == 1
+
+
+def test_multi_device_shards_preserve_order_and_parent_mapping(monkeypatch):
+    scorer = SearchScorer("cpu")
+    scorer.devices = ("cuda:1", "cuda:0")
+    parents = np.repeat([2, 0, 3, 1], 40)
+    new = np.broadcast_to(np.arange(len(parents))[:, None, None], (len(parents), 128, 2))
+    placed = np.broadcast_to(np.arange(4)[:, None, None], (4, 128, 2))
+    ci = np.zeros(len(parents), dtype=int)
+    seen = set()
+
+    def score(
+        device, coordinates, placed, parents, ni, ci, overlap, bonds, segments, margin, pairs
+    ):
+        seen.add(device)
+        return np.column_stack((coordinates[:, 0, 0], placed[parents, 0, 0]))
+
+    monkeypatch.setattr(scorer, "_device_costs", score)
+    try:
+        actual = scorer.costs(new, placed, parents, 0, ci, 0.88, [], None, 0)
+    finally:
+        scorer.close()
+    np.testing.assert_array_equal(actual, np.column_stack((np.arange(len(parents)), parents)))
+    assert seen == scorer.used_devices == {"cuda:0", "cuda:1"}
+    assert scorer.gpu_batches == 1
+
+
+def test_atom_broad_phase_matches_exhaustive_contacts():
+    rng = np.random.default_rng(42)
+    new = rng.normal(size=(8, 2))
+    placed = rng.normal(size=(100, 2)) * 5
+    placed[19] = new[0]
+    gap = np.maximum(0.88 - np.linalg.norm(new[:, None] - placed, axis=-1), 0)
+    gap[0, 19] = 0
+    assert _atom_penalty(new, placed, 0, 19, 0.88) == pytest.approx(80 * np.sum(gap**2))

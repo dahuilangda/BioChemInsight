@@ -8,7 +8,7 @@ import numpy as np
 from rdkit.Chem import rdDepictor
 
 
-def open_chain_refine(reference, *, record=None, seed, deadline=None, target_poses=None):
+def open_chain_refine(reference, *, record=None, seed, deadline=None, target_poses=None, scorer=None):
     from .frames import registered_frames
     from .kinematics import port_seeds
     from .solver import PoseProblem
@@ -41,7 +41,7 @@ def open_chain_refine(reference, *, record=None, seed, deadline=None, target_pos
         if deadline is not None and len(targets) > 1 and family == "extended":
             family_deadline = time.monotonic() + 0.65 * (deadline - time.monotonic())
         candidates = port_seeds(problem, width=256, count=6, crossing_penalty=0.3,
-                                deadline=family_deadline)
+                                deadline=family_deadline, scorer=scorer)
         ranked = []
         for candidate in candidates:
             problem.local[:] = native

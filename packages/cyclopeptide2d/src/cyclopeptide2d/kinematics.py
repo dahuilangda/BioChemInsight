@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from .accelerator import SearchScorer
     from .solver import PoseProblem
 
 
@@ -27,22 +28,22 @@ def _rotation(angle: float) -> np.ndarray:
 
 def _ports(problem: PoseProblem, residue: int, sign: int, adjacency):
     frame = problem.frames[residue]
-    local = problem.local * [1, sign]
+    local = problem.local
     ns = [a for a in adjacency[frame.n_atom] if problem.owner[a] == residue]
     cs = [a for a in adjacency[frame.c_atom] if problem.owner[a] == residue]
-    vectors = local[cs] - local[frame.c_atom]
+    vectors = (local[cs] - local[frame.c_atom]) * [1, sign]
     vectors /= np.linalg.norm(vectors, axis=1)[:, None]
     output = -vectors.sum(axis=0)
     outgoing = math.atan2(output[1], output[0])
     if not problem.interface_atoms[frame.n_atom]:
         incoming = ()
     elif len(ns) == 1:
-        ray = local[ns[0]] - local[frame.n_atom]
+        ray = (local[ns[0]] - local[frame.n_atom]) * [1, sign]
         angle = math.acos(np.clip(frame.port_cosines[(frame.n_atom, ns[0])], -1, 1))
         base = math.atan2(ray[1], ray[0])
         incoming = (base + angle, base - angle)
     else:
-        vectors = local[ns] - local[frame.n_atom]
+        vectors = (local[ns] - local[frame.n_atom]) * [1, sign]
         vectors /= np.linalg.norm(vectors, axis=1)[:, None]
         incoming_vector = -vectors.sum(axis=0)
         incoming = (math.atan2(incoming_vector[1], incoming_vector[0]),)
@@ -67,6 +68,24 @@ def _select_diverse(candidates, count):
                 best_index, best_key = index, key
         chosen.append(best_index)
     return [pool[i] for i in chosen]
+
+
+def _atom_penalty(coordinates, placed, ni, ci, overlap):
+    if len(placed) >= 48:
+        lo = coordinates.min(axis=0) - overlap
+        hi = coordinates.max(axis=0) + overlap
+        x, y = placed.T
+        indices = np.flatnonzero((x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1]))
+    else:
+        indices = slice(None)
+    delta = coordinates[:, None] - placed[indices]
+    distances = np.sqrt(np.einsum("...i,...i->...", delta, delta))
+    gap = np.maximum(overlap - distances, 0)
+    if isinstance(indices, slice):
+        gap[ni, ci] = 0
+    else:
+        gap[ni, indices == ci] = 0
+    return 80 * float(np.sum(gap**2))
 
 
 def _segment_penalties(new_segments, placed_segments, margin=0.02, weight=500.0):
@@ -130,6 +149,7 @@ def port_seeds(
     diverse: bool = True,
     deadline: float | None = None,
     crossing_penalty: float = 0.0,
+    scorer: SearchScorer | None = None,
 ) -> list[PortSeed]:
     """Search residue connection directions and propose initial poses.
 
@@ -148,29 +168,22 @@ def port_seeds(
     target = problem.initial.reshape(-1, 3)
     remaining = [sum(f.span + 1 for f in frames[k + 1 :]) for k in range(problem.k)]
 
-    def local_bond_rows(atoms_list):
-        lookup = {atom: row for row, atom in enumerate(map(int, atoms_list))}
-        return np.array(
-            [
-                (lookup[int(b.GetBeginAtomIdx())], lookup[int(b.GetEndAtomIdx())])
-                for b in problem.mol.GetBonds()
-                if int(b.GetBeginAtomIdx()) in lookup and int(b.GetEndAtomIdx()) in lookup
-            ],
-            dtype=int,
-        ).reshape(-1, 2)
-
-    frame_bond_rows = [local_bond_rows(frame.atoms) for frame in frames]
-    frame_bond_counts = [len(rows) for rows in frame_bond_rows]
-    row_offsets = []
-    running = 0
-    for j in range(problem.k):
-        row_offsets.append(running + j)
-        running += frame_bond_counts[j]
-
+    atom_rows = np.empty(problem.n, dtype=np.intp)
+    frame_edges = [[] for _ in frames]
+    for frame in frames:
+        atom_rows[frame.atoms] = np.arange(len(frame.atoms))
+    for a, b in problem.bonds:
+        owner = problem.owner[a]
+        if owner == problem.owner[b]:
+            frame_edges[owner].append((atom_rows[a], atom_rows[b]))
+    frame_bond_rows = [np.asarray(edges, dtype=np.intp).reshape(-1, 2) for edges in frame_edges]
+    atom_offsets = np.cumsum([0, *(len(frame.atoms) for frame in frames)])
+    first_n_row = atom_rows[frames[0].n_atom]
+    reflected = {1: native, -1: native * [1, -1]}
     beam = []
     for sign in (1, -1):
         pose = target[0].copy()
-        placed = (native[frames[0].atoms] * [1, sign]) @ _rotation(pose[2]).T + pose[:2]
+        placed = reflected[sign][frames[0].atoms] @ _rotation(pose[2]).T + pose[:2]
         beam.append(
             (
                 0.0,
@@ -178,7 +191,6 @@ def port_seeds(
                 [pose],
                 [sign],
                 placed,
-                list(frames[0].atoms),
                 frame_bond_rows[0],
             )
         )
@@ -186,65 +198,114 @@ def port_seeds(
         if deadline is not None and time.monotonic() > deadline:
             break
         candidates = []
+        pending = []
+        use_gpu = scorer is not None and scorer.device != "cpu" and len(beam) >= 32
         frame_bonds = frame_bond_rows[k]
-        frame_atoms = list(frames[k].atoms)
-        ni = frame_atoms.index(frames[k].n_atom)
-        for parent, (score, contact_score, poses, signs, placed, ids, bond_rows) in enumerate(beam):
-            previous, pose = frames[k - 1], poses[-1]
-            carbonyl = (native[previous.c_atom] * [1, signs[-1]]) @ _rotation(pose[2]).T + pose[:2]
-            heading = pose[2] + ports[k - 1, signs[-1]][1]
-            nitrogen = carbonyl + [math.cos(heading), math.sin(heading)]
-            first_n = (native[frames[0].n_atom] * [1, signs[0]]) @ _rotation(poses[0][2]).T + poses[
-                0
-            ][:2]
-            ci = ids.index(previous.c_atom)
-            placed_segments = (
-                placed[bond_rows[:row_offsets[k]]]
-                if crossing_penalty > 0.0 and len(frame_bonds) and len(bond_rows)
-                else None
+        frame = frames[k]
+        ni = atom_rows[frame.n_atom]
+        ci = atom_offsets[k - 1] + atom_rows[frames[k - 1].c_atom]
+        parent_segments = []
+        placed_by_parent = np.asarray([state[4] for state in beam])
+        heading = np.asarray([state[2][-1][2] + ports[k - 1, state[3][-1]][1] for state in beam])
+        nitrogen = placed_by_parent[:, ci] + np.column_stack((np.cos(heading), np.sin(heading)))
+        directions = [(sign, incoming) for sign in (1, -1) for incoming in ports[k, sign][0]]
+        if not directions:
+            break
+        incoming_angles = np.asarray([incoming for _, incoming in directions])
+        angles = heading[:, None] + math.pi - incoming_angles
+        cos, sin = np.cos(angles), np.sin(angles)
+        rotations = np.stack((cos, sin, -sin, cos), axis=-1).reshape(*angles.shape, 2, 2)
+        local_frames = np.asarray([reflected[sign][frame.atoms] for sign, _ in directions])
+        rotated = local_frames @ rotations
+        centres = nitrogen[:, None] - rotated[:, :, ni]
+        all_coordinates = rotated + centres[:, :, None]
+        target_costs = 0.10 * np.sum((centres - target[k, :2]) ** 2, axis=-1)
+        closure_costs = np.zeros_like(angles)
+        if problem.ring:
+            exits = angles + np.asarray([ports[k, sign][1] for sign, _ in directions])
+            next_n = all_coordinates[:, :, atom_rows[frame.c_atom]] + np.stack(
+                (np.cos(exits), np.sin(exits)), axis=-1
             )
-            for sign in (1, -1):
-                for incoming in ports[k, sign][0]:
-                    angle = heading + math.pi - incoming
-                    rotation = _rotation(angle)
-                    centre = nitrogen - (native[frames[k].n_atom] * [1, sign]) @ rotation.T
-                    coordinates = (native[frames[k].atoms] * [1, sign]) @ rotation.T + centre
-                    distances = np.linalg.norm(coordinates[:, None] - placed[None], axis=2)
-                    gap = np.maximum(overlap - distances, 0)
-
-                    gap[ni, ci] = 0
-                    target_error = float(np.sum((centre - target[k, :2]) ** 2))
-                    gap_cost = 80 * float(np.sum(gap**2))
-                    contacts = contact_score + gap_cost
-                    value = score + gap_cost + 0.10 * target_error + 0.015 * (sign == -1)
-                    if placed_segments is not None:
-                        segment_cost = _segment_penalties(
-                            coordinates[frame_bonds], placed_segments, margin=crossing_penalty,
-                        )
-                        value += segment_cost
-                        contacts += segment_cost
-                    carbonyl = (native[frames[k].c_atom] * [1, sign]) @ rotation.T + centre
-                    exit_angle = angle + ports[k, sign][1]
-                    next_n = carbonyl + [math.cos(exit_angle), math.sin(exit_angle)]
-                    if problem.ring:
-                        excess = max(0.0, float(np.linalg.norm(next_n - first_n)) - remaining[k])
-                        value += 300 * excess**2
-                    candidates.append((value, contacts, parent, centre, angle, sign, coordinates, ci))
+            reach = np.linalg.norm(next_n - placed_by_parent[:, first_n_row, None], axis=-1)
+            closure_costs = 300 * np.maximum(reach - remaining[k], 0) ** 2
+        joining_mask = (beam[0][-1] != ci).all(axis=1) if crossing_penalty > 0.0 else None
+        for parent, (score, contact_score, _poses, _signs, placed, bond_rows) in enumerate(beam):
+            placed_segments = (
+                placed[bond_rows] if crossing_penalty > 0.0 and len(bond_rows) else None
+            )
+            if placed_segments is not None:
+                joining = np.array([[placed[ci], nitrogen[parent]]])
+                joining_cost = _segment_penalties(
+                    joining, placed_segments[joining_mask], margin=crossing_penalty
+                )
+                contact_score += joining_cost
+                score += joining_cost
+                if use_gpu and len(frame_bonds):
+                    parent_segments.append(placed_segments)
+            for direction, (sign, _) in enumerate(directions):
+                centre = centres[parent, direction]
+                angle = angles[parent, direction]
+                coordinates = all_coordinates[parent, direction]
+                target_cost = target_costs[parent, direction]
+                closure_cost = closure_costs[parent, direction]
+                entry = (parent, centre, angle, sign, coordinates, ci)
+                if use_gpu:
+                    pending.append((score, contact_score, target_cost, closure_cost, entry))
+                    continue
+                atom_cost = _atom_penalty(coordinates, placed, ni, ci, overlap)
+                segment_cost = (
+                    _segment_penalties(
+                        coordinates[frame_bonds], placed_segments, margin=crossing_penalty
+                    )
+                    if placed_segments is not None
+                    else 0.0
+                )
+                value = score + atom_cost + target_cost + 0.015 * (sign == -1)
+                value += segment_cost
+                value += closure_cost
+                candidates.append((value, contact_score + atom_cost + segment_cost, *entry))
+        if pending:
+            parents, _, _, _, coordinates, linked_atoms = zip(
+                *(item[-1] for item in pending), strict=True
+            )
+            costs = scorer.costs(
+                coordinates,
+                placed_by_parent,
+                parents,
+                ni,
+                linked_atoms,
+                overlap,
+                frame_bonds,
+                parent_segments or None,
+                crossing_penalty,
+            )
+            for proposal, (atom, segment) in zip(pending, costs, strict=True):
+                score, contacts, target_cost, closure_cost, entry = proposal
+                atom, segment = float(atom), float(segment)
+                value = score + atom + target_cost + 0.015 * (entry[3] == -1)
+                value += segment
+                value += closure_cost
+                candidates.append((value, contacts + atom + segment, *entry))
         candidates.sort(
             key=(lambda state: state[0]) if problem.ring else (lambda state: (state[1], state[0]))
         )
         next_beam = []
         for value, contacts, parent, centre, angle, sign, coordinates, ci in candidates[:width]:
-            _, _, poses, signs, placed, ids, bond_rows = beam[parent]
-            next_beam.append((
-                value, contacts, poses + [np.r_[centre, angle]], signs + [sign],
-                np.vstack([placed, coordinates]), ids + frame_atoms,
-                np.vstack((bond_rows, [[ci, len(placed) + ni]], frame_bonds + len(placed))),
-            ))
+            _, _, poses, signs, placed, bond_rows = beam[parent]
+            next_beam.append(
+                (
+                    value,
+                    contacts,
+                    poses + [np.r_[centre, angle]],
+                    signs + [sign],
+                    np.vstack([placed, coordinates]),
+                    np.vstack((bond_rows, [[ci, len(placed) + ni]], frame_bonds + len(placed))),
+                )
+            )
         beam = next_beam
     ranked = []
     target = problem.initial.reshape(-1, 3)
-    for score, _contacts, poses, signs, _placed, _ids, _bond_rows in beam[: max(count * 4, 16)]:
+    for score, _contacts, poses, signs, _placed, _bond_rows in beam[: max(count * 4, 16)]:
         poses_arr = np.array(poses)
         if poses_arr.shape[0] < problem.k:
             poses_arr = np.vstack([poses_arr, target[poses_arr.shape[0] :]])

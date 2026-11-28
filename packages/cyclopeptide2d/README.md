@@ -76,6 +76,16 @@ cyclopeptide2d \
 
 Exit code 0 indicates acceptance. Exit code 2 indicates invalid input, unsupported structure, or failed validation. Rejected layouts produce a report only. Use a separate output directory for each run; files from previous runs are not removed.
 
+## CPU and CUDA
+
+CPU is the default and requires no PyTorch installation. Pass `device="cuda"` or `device="cuda:N"` to the Python layout functions, or use `--device` in the CLI. Install the `cuda` extra with a CUDA-enabled PyTorch build. The `auto` setting selects CUDA when available and otherwise uses the CPU.
+
+Use `device="cuda:all"` to use all visible GPUs or `device="cuda:0,1"` to choose a subset. CUDA indices follow `CUDA_VISIBLE_DEVICES`. Large search layers distribute candidate ranges across the selected devices. Reports list the GPUs that actually scored candidates in `search_devices`.
+
+CUDA evaluates batches of contact and bond-crossing scores in direction searches. The search also scores newly formed peptide bonds against nonincident placed bonds so that it can deprioritize crossings before continuous refinement. Small searches, constrained optimization, structure and stereo validation, and drawing remain on the CPU. Reports record the device that performed the search and the number of accelerated layers. Both paths use the same acceptance criteria.
+
+`examples/profile_layouts.py --device cuda:all` records acceptance, end-to-end time, and the devices used for a JSON list of fixed inputs.
+
 ## Method
 
 The molecular graph is cut at peptide connections to form complete residues. Each residue receives local coordinates and a pose with two translation variables and one rotation variable; small rings remain part of their residue. Initialization places the residues on an asymmetric polygon, or searches connection directions and complete-residue reflections for larger rings.

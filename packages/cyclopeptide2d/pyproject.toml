@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.24", "scipy>=1.11", "rdkit>=2023.9"]
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.9"]
 sequence = ["peptidecore>=0.1.0"]
+cuda = ["torch>=2"]
 
 [project.scripts]
 cyclopeptide2d = "cyclopeptide2d.cli:main"
