@@ -51,7 +51,7 @@ COPY training/molsight_proposals /app/training/molsight_proposals
 COPY training/fusion /app/training/fusion
 COPY training/molsight_hybrid.py training/molsight_multiscale.py /app/training/
 
-ENV PYTHONPATH=/app \
+ENV PYTHONPATH=/app:/app/packages/peptidecore/src \
     MOLSIGHT_VENV_PYTHON=/opt/venv/bin/python \
     MOLSIGHT_GPU=0 \
     MOLSIGHT_DEVICE=cuda:0 \
