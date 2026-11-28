@@ -450,3 +450,5 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 核查这 24 张验证图的 Arrow 标志，全部使用原始图像，512 路径与上游示例同样执行裁白、等比例缩放、填白和灰度归一化。使用本地运行时的位置网格插值分别复评 512、768、1024 输入，固定 512 token 上限。官方初始权重的可解析数为 0、1、4；768 步权重为 0、4、1。两套权重在三个尺寸的基础图及完整标注均为 0/24。1024 输入时，768 步权重有 3 张未终止。高分辨率是本地运行时实验，超出上游示例的固定 512 设置。逐图报告为 `output/m2s_markush_comparison_20261128/annotation_official_preproc_dev24.json`。
 
 用 `score_markush_shards.py` 合并第五个固定分片，覆盖官方 M2S 前 60 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图分别为 36/60、30/60、14/60，完整标注分别为 31/60、0/60、0/60。MarkushGlyph 在仅可变位置为 6/14、仅重复组 4/10、两者并存 0/3。报告校验完整面板哈希与已覆盖图像哈希，列出其余 43 个未评估 ID。产物为 `output/m2s_markush_comparison_20261128/three_models_60_verified.json`。
+
+复核了固定分片的 SHA-256、样本 ID 顺序与原始 Parquet 切片。第六分片完成后，官方 M2S 同图对照覆盖前 72 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配为 45/72、37/72、19/72，完整标注为 36/72、0/72、0/72。以公开 DS4SD 评分与 RDKit 2024.03.5 复评，这 72 张中 MarkushGlyph 为 40/72；两套本地模型各在全 103 张上为 0/103。两种评分的等价条件不同。逐图产物为 `three_models_72_verified.json`、`glyph_72_ds4sd_scores.json`、`wildcard5_ds4sd_scores.json`。MarkushGlyph 尚余 31 张。
