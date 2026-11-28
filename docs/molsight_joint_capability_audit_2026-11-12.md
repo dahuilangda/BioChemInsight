@@ -986,3 +986,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在外部 IP5 的 24 张无位置变体图上，核对预测与图像哈希后，仅移除预测中的位置变体字段，保留 R 基和重复组。初始 MarkushGlyph 与第 32 步权重各有 6 张产生位置变体误报，但各只恢复 1 张完整结构，分别从 7/24 升至 8/24、8/24 升至 9/24。其余误报图还有其他结构差异。该消融利用了面板的参考标注条件。见 `output/m2s_markush_comparison_20261128/external-ip5.KfdyUc/position-ablation.json`。
 
 外部 IP5 的 24 张图逐层评分。初始权重的基础图、保留立体但忽略别名的图、保留立体和原子别名的图、完整 Markush 分别命中 15、14、13、7 张；第 32 步分别命中 16、15、14、8 张。两版各有 6 张在带别名的立体图正确后仍因重复组或位置标注而失分。见 `output/m2s_markush_comparison_20261128/external-ip5.KfdyUc/layered-structure-errors.json`。
+
+空 CXSMILES 扩展的等价修复使 IP5 的原子遍历重写对照从 69/72 升至 72/72。对照修复前后的评分器，核对清单、预测及图像 SHA-256，重放 IP5 和 USPTO 各两套 24 图预测，以及 M2S 三套 103 图预测。405 条预测的完整结构评分逐条一致，既有模型比较不受这处修复影响。见 `output/m2s_markush_comparison_20261128/empty-cx-score-replay.json`。
