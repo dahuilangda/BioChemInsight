@@ -113,8 +113,9 @@ def _segment_penalties(
     b = new_segments[:, 1]
     c = placed_segments[:, 0]
     d = placed_segments[:, 1]
-    new_lo = np.minimum(a, b).min(axis=0) - margin
-    new_hi = np.maximum(a, b).max(axis=0) + margin
+    first_lo = np.minimum(a, b) - margin
+    first_hi = np.maximum(a, b) + margin
+    new_lo, new_hi = first_lo.min(axis=0), first_hi.max(axis=0)
     placed_lo, placed_hi = (
         _segment_bounds(placed_segments) if placed_bounds is None else placed_bounds
     )
@@ -127,8 +128,18 @@ def _segment_penalties(
     if not near.any():
         return 0.0
     c, d = c[near], d[near]
-    a, b = a[:, None, :], b[:, None, :]
-    c, d = c[None, :, :], d[None, :, :]
+    second_lo, second_hi = placed_lo[near], placed_hi[near]
+    possible = (
+        (first_lo[:, None, 0] <= second_hi[None, :, 0])
+        & (first_lo[:, None, 1] <= second_hi[None, :, 1])
+        & (first_hi[:, None, 0] >= second_lo[None, :, 0])
+        & (first_hi[:, None, 1] >= second_lo[None, :, 1])
+    )
+    first, second = np.nonzero(possible)
+    if not len(first):
+        return 0.0
+    a, b = a[first], b[first]
+    c, d = c[second], d[second]
 
     def cross(v, w):
         return v[..., 0] * w[..., 1] - v[..., 1] * w[..., 0]
@@ -159,7 +170,9 @@ def _segment_penalties(
     distance = np.minimum(np.minimum(d_a, d_b), np.minimum(d_c, d_d))
     distance = np.sqrt(np.where(crossing, 0.0, distance))
     gap = np.maximum(margin - distance, 0)
-    return weight * float(np.sum(gap**2))
+    penalties = np.zeros(possible.shape, dtype=gap.dtype)
+    penalties[first, second] = gap**2
+    return weight * float(np.sum(penalties))
 
 
 def port_seeds(
