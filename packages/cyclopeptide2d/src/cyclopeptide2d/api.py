@@ -3,8 +3,10 @@
 import math
 import time
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
+from multiprocessing import get_context
 from queue import Empty, SimpleQueue
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -19,6 +21,10 @@ from .solver import residue_pose_layout
 
 if TYPE_CHECKING:
     from peptidecore import ChemicalRecord, MonomerLibrary
+
+_MOLECULE_PICKLE_FLAGS = (
+    Chem.PropertyPickleOptions.AllProps | Chem.PropertyPickleOptions.CoordsAsDouble
+)
 
 
 @dataclass
@@ -67,8 +73,11 @@ def depict_many(
     time_budget: float | None = None,
     device: str = "cpu",
     report_invalid: bool = False,
+    cpu_workers: int = 1,
 ) -> list[LayoutResult]:
     """Generate ordered layouts, optionally reporting input errors per entry."""
+    if cpu_workers < 1 or (cpu_workers > 1 and device != "cpu"):
+        raise ValueError("cpu_workers must be positive and requires device='cpu' above one")
     molecules = []
     valid_indices = []
     results = {}
@@ -82,11 +91,31 @@ def depict_many(
         else:
             molecules.append(molecule)
             valid_indices.append(index)
-    layouts = _depict_many_molecules(
-        molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
-    )
+    if cpu_workers > 1 and len(molecules) > 1:
+        draw = partial(_depict_binary, seed=seed, maxiter=maxiter, time_budget=time_budget)
+        inputs = (molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) for molecule in molecules)
+        with ProcessPoolExecutor(
+            max_workers=min(cpu_workers, len(molecules)), mp_context=get_context("spawn")
+        ) as workers:
+            layouts = [
+                LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
+                for payload, report in workers.map(draw, inputs)
+            ]
+    else:
+        layouts = _depict_many_molecules(
+            molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
+        )
     results.update(zip(valid_indices, layouts, strict=True))
     return [results[index] for index in range(len(results))]
+
+
+def _depict_binary(payload: bytes, **options) -> tuple[bytes | None, dict[str, Any]]:
+    result = _depict_molecule(Chem.Mol(payload), **options)
+    molecule = result.molecule
+    return (
+        molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) if molecule is not None else None,
+        result.report,
+    )
 
 
 def _depict_many_molecules(
