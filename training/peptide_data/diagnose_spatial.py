@@ -16,7 +16,7 @@ from training.retired_visible.model import decode_visible
 from training.ocsr_reboot.protocol import canonical_smiles
 
 from .artifacts import digest
-from .spatial_recovery import decode_with_recovery
+from .spatial_recovery import decode_with_carbon_hydrogen_recovery, decode_with_recovery
 from .wedge_pixels import apply_wedge_pixels
 
 
@@ -37,14 +37,21 @@ def bond_class(values):
     return torch.where(values >= 5, 1, values)
 
 
-def pixel_decode(tensor, points, states):
+def pixel_decode(tensor, points, states, *, shorten_labelled_end=False, recover_carbon_hydrogen=False):
     ink = 1 - (tensor[0].numpy() * 0.229 + 0.485)
-    adapted = apply_wedge_pixels(ink, points[0].cpu().numpy(), states)
-    return decode_visible(points, adapted), adapted
+    adapted = apply_wedge_pixels(
+        ink, points[0].cpu().numpy(), states, shorten_labelled_end=shorten_labelled_end
+    )
+    prediction = (
+        decode_with_carbon_hydrogen_recovery(points, adapted)
+        if recover_carbon_hydrogen
+        else decode_visible(points, adapted)
+    )
+    return prediction, adapted
 
 
 @torch.inference_mode()
-def diagnose(model, meta, row, device, attempts=0, pixel_wedges=False):
+def diagnose(model, meta, row, device, attempts=0, pixel_wedges=False, **pixel_options):
     path = Path(row["file_path"])
     image_hash = digest(path)
     if row.get("image_sha256") and row["image_sha256"] != image_hash:
@@ -130,7 +137,7 @@ def diagnose(model, meta, row, device, attempts=0, pixel_wedges=False):
     }
 
     if pixel_wedges:
-        prediction, adapted = pixel_decode(tensor, points.unsqueeze(0), oracle)
+        prediction, adapted = pixel_decode(tensor, points.unsqueeze(0), oracle, **pixel_options)
         adapted_joint = adapted["joint_bonds"][0].argmax(-1)
         report["pixel_wedges_correct"] = int(
             (adapted_joint[a[wedge], b[wedge]] == kinds[wedge]).sum()
@@ -143,7 +150,7 @@ def diagnose(model, meta, row, device, attempts=0, pixel_wedges=False):
         ) and canonical_smiles(prediction["smiles"]) == canonical_smiles(row["SMILES"])
         if peaks is not None and peaks.shape[1]:
             states = model.head.read(encoded, peaks, meta["input_size"])
-            alternative, _ = pixel_decode(tensor, peaks, states)
+            alternative, _ = pixel_decode(tensor, peaks, states, **pixel_options)
             report["pixel_wedges_image_exact"] = bool(
                 alternative.get("parse_success")
             ) and canonical_smiles(alternative["smiles"]) == canonical_smiles(
@@ -153,7 +160,7 @@ def diagnose(model, meta, row, device, attempts=0, pixel_wedges=False):
 
 
 @torch.inference_mode()
-def diagnose_image(model, meta, row, device, attempts, pixel_wedges=False):
+def diagnose_image(model, meta, row, device, attempts, pixel_wedges=False, **pixel_options):
     path = Path(row["file_path"])
     image_hash = digest(path)
     if image_hash != row["image_sha256"]:
@@ -190,7 +197,7 @@ def diagnose_image(model, meta, row, device, attempts, pixel_wedges=False):
         alternative = {}
         if peaks is not None and count:
             states = model.head.read(encoded, peaks, meta["input_size"])
-            alternative, _ = pixel_decode(tensor, peaks, states)
+            alternative, _ = pixel_decode(tensor, peaks, states, **pixel_options)
         report["pixel_wedges_image_exact"] = exact(alternative)
     return report
 
@@ -202,9 +209,16 @@ def main():
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--recovery-attempts", type=int, default=0)
     parser.add_argument("--pixel-wedges", action="store_true")
+    parser.add_argument("--shorten-labelled-wedges", action="store_true")
+    parser.add_argument("--recover-carbon-hydrogen", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.recovery_attempts <= 8:
         parser.error("--recovery-attempts must be between zero and eight")
+    pixel_options = {
+        "shorten_labelled_end": args.shorten_labelled_wedges,
+        "recover_carbon_hydrogen": args.recover_carbon_hydrogen,
+    }
+    pixel_wedges = args.pixel_wedges or any(pixel_options.values())
     torch.set_num_threads(2)
     model, meta = load_artifact(args.artifact, args.device)
     if meta["preprocessing"] != "retired_native" or "aliases" not in model.head.states:
@@ -212,7 +226,7 @@ def main():
     if args.pairs.suffix == ".json":
         rows = [
             diagnose_image(
-                model, meta, row, args.device, args.recovery_attempts, args.pixel_wedges
+                model, meta, row, args.device, args.recovery_attempts, pixel_wedges, **pixel_options
             )
             for row in json.loads(args.pairs.read_bytes())
         ]
@@ -225,7 +239,8 @@ def main():
                     row,
                     args.device,
                     args.recovery_attempts,
-                    args.pixel_wedges,
+                    pixel_wedges,
+                    **pixel_options,
                 )
                 for row in csv.DictReader(stream)
             ]
@@ -241,7 +256,8 @@ def main():
         "pairs_sha256": digest(args.pairs),
         "scope": "Image peaks and exact use only image input. Oracle metrics supply gold atom locations.",
         "recovery_attempts": args.recovery_attempts,
-        "pixel_wedges": args.pixel_wedges,
+        "pixel_wedges": pixel_wedges,
+        **pixel_options,
         "totals": dict(totals),
         "records": rows,
     }
