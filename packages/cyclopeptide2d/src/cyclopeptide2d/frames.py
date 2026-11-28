@@ -230,7 +230,9 @@ def _small_cycle_template(n: int) -> np.ndarray:
     theta = 2 * np.pi * np.arange(n) / n
     radius = 1.5 / (2 * np.sin(np.pi / n))
     initial = radius * np.column_stack((np.cos(theta), np.sin(theta)))
-    target = initial * [1.18, 0.85]
+    unit = initial / radius
+    rounded_polygon = unit / np.linalg.norm(unit, ord=3, axis=1, keepdims=True)
+    target = radius * rounded_polygon * [1.18, 0.85]
 
     def objective(values):
         delta = values - target.ravel()
