@@ -738,3 +738,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 同模式冻结续训完成 32 步。训练允许最长 2,048 个离散坐标 token，留出评测仍统一用 1,024。检查点 `c8f1e0ed0aa5` 明确保存离散坐标模式，351 个编码器张量逐项相等。17 张图上，试训与初始权重的小分子连接图同为 5/8，Markush 和多肽仍无连接图命中。试训正常终止 13/17，初始为 17/17。该版本保住了小分子诊断面的连接图命中数，多肽解码仍有回退。结果见 `molnextr-frozen-native-coords.gPFUHA/frozen-free-decode-strict.json`。
 
 对同模式续训中四张触及 1,024 token 上限的多肽图复跑 2,048 token。四张均输出 EOS，实际生成 1,027–1,209 token；参考结构在相同词表下只需 751–843 token。试训多报 66–72 个原子（其中 11–48 个与已有原子使用相同网格坐标），最大原子度数为 9–12。四张仍无可解析图。提高上限能让序列结束，当前失配主要需要在原子重复、额外节点和边上继续定位。结果见 `molnextr-frozen-native-coords.gPFUHA/peptide-budget-replay.jsonl` 和 `peptide-budget-raw-summary.json`。
+
+对四张失败多肽渲染图合并同坐标、同元素的预测节点，并保留其外连边。合并后仍各多出 38–68 个节点，最大度数 8–10，四张均无法解析。另以参考键长中位数的一半为距离门槛进行一对一坐标匹配，离散坐标找回 273/728 个位置、136/760 条参考边。单独用姿态头坐标重做匹配，只找回 174 个位置和 2 条参考边。这里统计图对齐，未要求节点元素相同。局部去重未能补回缺失的空间位置或连接。结果见 `molnextr-frozen-native-coords.gPFUHA/peptide-dedup-replay.json` 与 `peptide-node-edge-alignment.json`。
