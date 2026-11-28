@@ -524,3 +524,5 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 上述 950 张缺失四面体手性的样本均有可读取的公开参考 Molfile，且每份参考 Molfile 至少有一条方向键。按 V2000 的 1 与 6 类记录合计 2,272 条实楔或虚楔。该统计核验了相应参考结构确实含方向标注，仍需逐图核对这些标注与可见笔画的对应。逐图计数见 `output/uspto5719_comparison_20261128/molnextr_missing_center_reference_wedges.json`。
 
 现有真实 USPTO 补标分片 `real_uspto_complete/data.parquet`（SHA-256 前缀 `5ba6078a6fa3`）包含 301,711 行，其中 84,835 行共有 264,478 条方向键。样本图 ID 和专利文档 ID 与 USPTO-5719 均无直接交集。带方向键的行没有图像坐标或已验证姿态字段，现有抽检用原始 Molfile 坐标重放方向后，300 行中有 258 行完整结构一致。这批数据可用于候选训练集。对依赖图像坐标的训练入口，还需验证 Molfile 坐标到图像像素的对应，保留独立图像与结构去重。逐项统计见 `output/uspto5719_comparison_20261128/real_uspto_training_shard_audit.json`。
+
+用固定种子从带方向键的真实 USPTO 分片抽取 64 张图。配准只使用普通单键中段到图像墨迹的距离，实楔和虚楔留作验证。由墨迹边界初始化后，逐级缩小平移与缩放搜索，普通单键采样点的图级中位残差从全范围 Powell 优化的 6.26 像素降至 0.57 像素。在留出的 240 条方向键上，笔画检测与 Molfile 一致 123 条，未判定 113 条，不一致 4 条。64 张中有 29 张的所有方向键均一致，原方法为 13 张。该抽样只验证配准可行性，未逐原子标注位置，也未将结果纳入训练。脚本和逐图结果为 `output/uspto5719_comparison_20261128/probe_real_uspto_pose_local.py` 与 `real_uspto_pose_probe_local.json`。
