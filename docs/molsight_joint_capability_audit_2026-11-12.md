@@ -692,3 +692,5 @@ IP5-Markush 同次前向对照覆盖全部 156 张单 SRU 图及 44 张无 SRU �
 在冻结的 31 张原始解码图上，以仓库 MolNexTR 组装器比较唯一解芳香补氢前后。基础图从 22/31 增至 23/31，完整结构保持 12/31。唯一变化是第 199 张的基础图恢复。该比较固定节点和边预测，衡量组装修订对这一面板的影响。报告见 `output/m2s_markush_comparison_20261128/cyclic_aromatic_full_panel_replay.json`。
 
 稀疏试训完成 128 步，最终适配器 SHA-256 前缀为 `01404e285228`。同一清单与种子的训练日志中，第 20 步前已分配显存峰值由密集版 9.01 GB 降至稀疏版 7.69 GB。稀疏版全程记录到的最高值为 8.33 GB，顺利越过密集版溢出的第 26 步。两次运行还使用了不同的 CUDA 分配器设置，因此整步时间与预留显存不能单独归因于稀疏投影。报告见 `output/m2s_markush_comparison_20261128/balanced_pilot/training_memory_comparison.json`。
+
+在预留的 32 条内部样本上，以相同输入和答案掩码比较初始适配器和最终适配器。按 4,228 个答案 token 加权，损失从 0.03139 升至 0.03196。13 条单样本损失降低，19 条升高。该结果衡量给定正确前缀时的 token 损失，完整结构仍以 M2S 自回归评估为准。逐条结果见 `output/m2s_markush_comparison_20261128/balanced_pilot/validation_loss.json`。
