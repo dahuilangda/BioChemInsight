@@ -35,6 +35,19 @@ from peptide_data.design import STRATA, build_design  # noqa: E402
 from training.retired_runtime.retired.cpu import available_cpus  # noqa: E402
 
 
+MIN_MACROCYCLE_ATOMS = 18
+MIN_CIRCLE_DEVIATION = 0.03
+
+
+def has_near_circular_backbone(report: dict) -> bool:
+    contours = report["metrics"]["closed_backbone_contours"]
+    return any(
+        contour["backbone_atoms"] >= MIN_MACROCYCLE_ATOMS
+        and contour["circle_fit_relative_rms"] < MIN_CIRCLE_DEVIATION
+        for contour in contours
+    )
+
+
 def source_hashes():
     paths = [*Path(__file__).parent.glob("*.py"), *Path(__file__).parent.glob("*.json")]
     for package in ("peptidecore", "cyclopeptide2d"):
@@ -70,6 +83,10 @@ def _worker(job, *, device: str = "cpu"):
         record["engine_report"] = report
         if not result.accepted:
             record["reason"] = report.get("error") or "qa_failed"
+            record["seconds"] = round(time.monotonic() - started, 2)
+            return record
+        if has_near_circular_backbone(report):
+            record["reason"] = "near_circular_backbone"
             record["seconds"] = round(time.monotonic() - started, 2)
             return record
         svg, atom_positions = render_drawing(result, width=1024, height=1024)
@@ -181,6 +198,10 @@ def build_corpus(
         ),
         "seed": seed,
         "training_admitted": False,
+        "backbone_contour_screen": {
+            "minimum_atoms": MIN_MACROCYCLE_ATOMS,
+            "minimum_circle_fit_relative_rms": MIN_CIRCLE_DEVIATION,
+        },
         "quality_scope": "Engine geometry only; final rendered-input review is required.",
         "strata": list(strata),
         "designed": len(jobs),
