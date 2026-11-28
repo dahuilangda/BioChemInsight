@@ -8,7 +8,7 @@ from molsight_multitask.edges import chemical_edge_sums
 
 
 class GraphCriterion(nn.Module):
-    def __init__(self, args, tokenizer, *, edge_weight=0.1):
+    def __init__(self, args, tokenizer, *, edge_weight=0.1, reviewed_plain_weight=1.0):
         super().__init__()
         if not math.isfinite(edge_weight) or edge_weight < 0:
             raise ValueError('Chemical edge weight must be finite and nonnegative')
@@ -16,6 +16,7 @@ class GraphCriterion(nn.Module):
         configuration['formats'] = ['char']
         self.character = Criterion(SimpleNamespace(**configuration), tokenizer)
         self.edge_weight = edge_weight
+        self.reviewed_plain_weight = reviewed_plain_weight
 
     def normalizers(self, batch):
         result = self.character.normalizers(batch)
@@ -36,7 +37,9 @@ class GraphCriterion(nn.Module):
         else:
             if edge_pred is None:
                 raise ValueError('Annotated chemical edges require an active edge head')
-            total = chemical_edge_sums(edge_pred, chemical_edges)['loss_sum']
+            total = chemical_edge_sums(
+                edge_pred, chemical_edges, reviewed_plain_weight=self.reviewed_plain_weight
+            )['loss_sum']
             losses['chemical_edges'] = (total * self.edge_weight * world_size
                                         / normalizers['chemical_edges'].clamp_min(1))
         return losses

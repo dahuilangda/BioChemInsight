@@ -50,7 +50,7 @@ def apply_reviewed_directions(targets, wedges, *, ordinary_singles=()):
     return targets
 
 
-def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
+def chemical_edge_sums(logits, targets, *, positive_weight=0.5, reviewed_plain_weight=1.0):
     """Return a differentiable sum and valid-image denominator for DDP.
 
     MolSight's seven classes use 1,5,6 for ordinary/depicted stereo single
@@ -65,6 +65,8 @@ def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
         raise ValueError('Edge matrices must be square')
     if not 0 < positive_weight < 1:
         raise ValueError('Positive weight must be between zero and one')
+    if not 0 < reviewed_plain_weight <= 1:
+        raise ValueError('Reviewed plain weight must be in (0, 1]')
     if targets.dtype != torch.long or ((targets != -100) & ((targets < 0) | (targets > REVIEWED_PLAIN_SINGLE))).any():
         raise ValueError('Edge labels must be 0..7 or -100')
     value = logits.float()
@@ -76,11 +78,14 @@ def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
                              ignore_index=-100, reduction='none').reshape(targets.shape)
     direction_logits = value[directional]
     direction_targets = targets[directional]
-    direction_targets = direction_targets.masked_fill(direction_targets.eq(REVIEWED_PLAIN_SINGLE), 1)
+    reviewed_plain = direction_targets.eq(REVIEWED_PLAIN_SINGLE)
+    direction_targets = direction_targets.masked_fill(reviewed_plain, 1)
     direction_loss = direction_logits[:, [1, 5, 6]].logsumexp(-1) - direction_logits.gather(
         1, direction_targets.unsqueeze(-1)
     ).squeeze(-1)
-    losses = losses.masked_scatter(directional, losses[directional] + direction_loss)
+    losses = losses.masked_scatter(directional, losses[directional] + torch.where(
+        reviewed_plain, direction_loss * reviewed_plain_weight, direction_loss
+    ))
     positive, negative = targets.gt(0), targets.eq(0)
     positive_counts = positive.sum((1, 2))
     negative_counts = negative.sum((1, 2))

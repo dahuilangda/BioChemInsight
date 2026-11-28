@@ -45,11 +45,16 @@ def validate_configuration(config):
                 'retention_weight', 'retention_supervised_weight', 'retention_temperature',
                 'retention_batch_size', 'retention_tolerance', 'retention_domains', 'excluded_domains'}
     missing = required - config.keys()
-    extra = config.keys() - required - {'reviewed_directions', 'direction_replay', 'eval_encode_individually'}
+    extra = config.keys() - required - {
+        'reviewed_directions', 'direction_replay', 'eval_encode_individually', 'reviewed_plain_weight',
+    }
     if missing or extra:
         raise ValueError(f'Configuration fields differ: missing={missing}, extra={extra}')
     if type(config.get('eval_encode_individually', False)) is not bool:
         raise ValueError('eval_encode_individually must be a boolean')
+    plain_weight = config.get('reviewed_plain_weight', 1.0)
+    if type(plain_weight) not in (int, float) or not 0 < plain_weight <= 1:
+        raise ValueError('Reviewed plain weight must be in (0, 1]')
     for name in ('updates', 'batch_size', 'accumulation', 'eval_every', 'save_every',
                  'eval_batch_size', 'max_len', 'retention_batch_size'):
         if type(config[name]) is not int or config[name] < 1:
@@ -219,7 +224,10 @@ def run(args):
         baseline = restart['baseline']
     distributed = DistributedDataParallel(student, device_ids=[local], broadcast_buffers=False) if world > 1 else student
     snapshot = {key: value.detach().cpu().clone() for key, value in student.state_dict().items()} if args.preflight else None
-    criterion = GraphCriterion(SimpleNamespace(**configuration), tokenizer, edge_weight=config['edge_weight']).to(device)
+    criterion = GraphCriterion(
+        SimpleNamespace(**configuration), tokenizer, edge_weight=config['edge_weight'],
+        reviewed_plain_weight=config.get('reviewed_plain_weight', 1.0),
+    ).to(device)
     loader = DataLoader(training, batch_sampler=sampler, collate_fn=collate_graphs,
         generator=torch.Generator().manual_seed(config['seed'] + rank), **loader_options(config['workers']))
     anchor_loaders = {domain: DataLoader(anchor_data, batch_sampler=sampler, collate_fn=collate_characters,
