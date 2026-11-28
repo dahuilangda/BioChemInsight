@@ -51,6 +51,7 @@ app = FastAPI(
 
 STRUCTURE_RECOGNITION_URL = os.environ.get("STRUCTURE_RECOGNITION_URL", "")
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://localhost:8010")
+PEPTIDE_LAYOUT_DEVICE = os.environ.get("PEPTIDE_LAYOUT_DEVICE", "cpu")
 _OCR_TIMEOUT_SECONDS = 180.0
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", os.environ.get("RETIRED_GPU", "0"))
@@ -971,7 +972,7 @@ def depict_peptide(payload: PeptideDepictionRequest):
     from peptidecore import to_helm
 
     record = _assemble_peptide_record(payload)
-    layout = depict_record(record, time_budget=30)
+    layout = depict_record(record, time_budget=30, device=PEPTIDE_LAYOUT_DEVICE)
     if not layout.accepted:
         raise HTTPException(status_code=422, detail="layout_failed_geometry_qa")
     return {

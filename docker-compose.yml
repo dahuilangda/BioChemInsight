@@ -188,7 +188,7 @@ services:
     expose:
       - "8011"
     environment:
-      PYTHONPATH: /app
+      PEPTIDE_LAYOUT_DEVICE: "${PEPTIDE_LAYOUT_DEVICE:-cpu}"
       RETIRED_CHECKPOINT: /models/retired/model.pth
       RETIRED_ARTIFACT: /models/retired
       RETIRED_WORKER: /app/utils/retired_hybrid_worker.py
