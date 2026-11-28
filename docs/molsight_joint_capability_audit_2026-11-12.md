@@ -842,3 +842,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 对五条连接图可命中的核验环肽，复跑第五轮权重的双束候选。每个候选复用同一解码的原子、边和坐标，分别用归一坐标和原图宽高比重建。10 个候选的输出逐一相同，两侧完整匹配均为 0/5。该实验只覆盖这五条和双束预算。见 `output/cyclic-rerank-aspect.TvQQPs/rows.jsonl`。
 
 同一双束候选复跑重现了 10 条 SMILES。记录传入重建器的边分类矩阵，10 个候选均未输出实楔或虚楔类别。对这五张图，方向信息在边分类输出时已缺失。见 `output/cyclic-rerank-aspect.TvQQPs/edge-audit.json`。
+
+在同五张核验环肽上，用主推理入口分别运行 Wildcard 5、长解码权重和原子度数损失权重。三份权重均为 5/5 去立体连接图、0/5 完整结构，逐图键类别计数一致，均无实楔或虚楔输出。见 `output/cyclic-rerank-aspect.TvQQPs/checkpoint-wedges.json`。
