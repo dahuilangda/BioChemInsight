@@ -902,3 +902,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 正式 MolNexTR 入口以 Wildcard 6 单图推理完成同一冻结多肽面板。330 张中完整命中从 2 增至 25，231 张环肽从 1 增至 8，85 张线性肽从 1 增至 14，均无丢失。132 次更新全部通过 Molfile 回读与逐原子坐标核验。对比离线实现的 28 个命中，运行时新增 5 个、少 8 个，其中 3 个的运行时基础图与参考不同，另 5 个的运行时恢复结果立体不同。此次运行锁定 `0516366` 的恢复实现，先于非手性标记过滤修订。见 `output/peptide-runtime-stereo.d3ZK5d/summary.json` 及 `runtime-vs-offline.json`。
 
 联合图训练使用的已验收 Arrow 与化学图 sidecar 仍只有连接监督。把现有楔键训练表按原图 SHA-256 与 Arrow 连接，在 train、validation、test 分别匹配 679、24、150 个哈希，train 与其余两组无共享图像哈希。仅处理 train 中的匹配记录，经完整异构结构相等、标注边与来源分子图对齐、单键类型及同构映射核验，630 张可转移 3,995 条方向键，49 张因同构匹配失败或达到枚举上限而排除。只生成训练 sidecar 候选，未写入已验收的图 sidecar 或启动训练。见 `output/molsight-direction-join.kNcbFg/alignment-summary.json`。
+
+方向键留出测试包含 124 张图、15 个结构连通分量、821 条楔键。训练回放、方向验证和方向测试之间没有共享原图哈希或结构连通分量。给定参考字符序列和原子位置索引，旧联合图检查点 `9208dbd01d26` 在 1,642 个定向位置均把普通单键排在两种楔键之前，验证集 844 个位置也无正确方向。评测同时保留逐位置和按结构连通分量平均的口径，避免重复构件主导结果。见 `output/molsight-reviewed-joint.hK4LJR/historical-test-directions.json`。
