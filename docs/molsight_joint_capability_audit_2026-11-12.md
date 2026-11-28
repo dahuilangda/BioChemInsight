@@ -900,3 +900,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 统一用原始 RDKit 评分，把字符候选、既有立体键头和 OCSRGlyph 的 USPTO-5719 预测逐图配对。1,162 条带原子手性的图上，严格字符选择命中 641，立体键头命中 726，OCSRGlyph 命中 974。当立体键头输出没有 `@` 且字符通过对该输出的立体扩展校验时采用字符，在 26 张图触发，新增 10 条完整命中、无丢失，达到 736/1,162。其余 4,557 条未触发。此为保存预测的回放，仍需用同一运行时复核。见 `output/uspto-chartok-full.peKj0o/learned-comparison.json`。
 
 正式 MolNexTR 入口以 Wildcard 6 单图推理完成同一冻结多肽面板。330 张中完整命中从 2 增至 25，231 张环肽从 1 增至 8，85 张线性肽从 1 增至 14，均无丢失。132 次更新全部通过 Molfile 回读与逐原子坐标核验。对比离线实现的 28 个命中，运行时新增 5 个、少 8 个，其中 3 个的运行时基础图与参考不同，另 5 个的运行时恢复结果立体不同。此次运行锁定 `0516366` 的恢复实现，先于非手性标记过滤修订。见 `output/peptide-runtime-stereo.d3ZK5d/summary.json` 及 `runtime-vs-offline.json`。
+
+联合图训练使用的已验收 Arrow 与化学图 sidecar 仍只有连接监督。把现有楔键训练表按原图 SHA-256 与 Arrow 连接，在 train、validation、test 分别匹配 679、24、150 个哈希，train 与其余两组无共享图像哈希。仅处理 train 中的匹配记录，经完整异构结构相等、标注边与来源分子图对齐、单键类型及同构映射核验，630 张可转移 3,995 条方向键，49 张因同构匹配失败或达到枚举上限而排除。只生成训练 sidecar 候选，未写入已验收的图 sidecar 或启动训练。见 `output/molsight-direction-join.kNcbFg/alignment-summary.json`。
