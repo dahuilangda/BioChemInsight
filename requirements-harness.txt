@@ -31,6 +31,7 @@ psycopg2-binary==2.9.13
 
 # --- numerics / imaging ---
 numpy==2.5.2
+scipy==1.18.1
 pandas==3.1.0
 opencv-python==5.0.0.93
 opencv-python-headless==5.0.0.93
