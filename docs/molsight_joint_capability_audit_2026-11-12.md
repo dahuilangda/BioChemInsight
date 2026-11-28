@@ -950,3 +950,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 把已训练的中心、单体身份和主链连接头串联，仅用图像预测残基数、身份及有向端口连接，再用单体库重组分子。47 张独立合成测试图均生成可组装结构，5 张完整异构匹配、5 张去立体连接图匹配。当前组装允许断开的片段，且只预测 R2→R1，不恢复其他端口连接。该结果验证端到端路径可执行，未验证真实专利图或同面板模型对照。见 `output/molsight-residue-grounding.7ilCl9/image-assembly-summary.json`。
 
 将这三个合成图训练头原样用于 13 张独立专利头尾环肽图，逐图核对图像哈希。13 张均可组装，去立体连接图和完整立体结构均为 0/13。8 张预测残基数落在参考 SMILES 的库内等价分解结果中，另外 5 张比任何返回的参考分解少 1–3 个残基。参考分解仅用于诊断，未用于推理。见 `output/molsight-residue-grounding.7ilCl9/patent-image-assembly-summary.json` 和 `patent-assembly-count-diagnostic.json`。
+
+在同一 47 张合成图上固定参考残基中心，逐项替换单体身份和连接。参考身份与参考连接重组为 47/47 完整匹配，仅预测身份为 11/47，仅预测 R2→R1 连接为 20/47，两者均预测为 6/47。与纯图像的 5/47 对照，单独修正中心只增加 1 个命中。连接试验包含模型未预测的侧链连接造成的损失。见 `output/molsight-residue-grounding.7ilCl9/assembly-oracles-summary.json`。
