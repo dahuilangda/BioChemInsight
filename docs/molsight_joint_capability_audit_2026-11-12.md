@@ -573,3 +573,7 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 仓库内 MolNexTR 运行时支持可选的绑定权重包。默认识别器可用 `STRUCTURE_RECOGNITION_STEREO_HEAD` 指定，或通过 `StructureRecognizer(stereo_head_path=...)` 显式传入。加载时校验主干权重哈希，基础图解码路径可用，Markush 和 MoE 路径维持原配置。以本地原生运行时和 CUDA 对 16 张有四面体手性的图做对照，完整结构由 0/16 提至 9/16，16 条连接图逐一一致。报告见 `wedge-supervision.c9BSQF/single_pass/native_runtime_smoke.json`。该结果为本地验证，未切换生产服务。
 
 使用修订后的 `Dockerfile.harness` 构建独立镜像 `biocheminsight-harness:peptide-fixed-index`。无网络容器通过含 D-丙氨酸环肽的组装、SVG 绘制和分解往返。使用一张 GPU 的无网络容器对另一张环肽完成绘制，布局报告记录 15 层搜索在 CUDA 上执行。
+
+带绑定权重包的稀疏边预测头完成 USPTO-5719 全量复跑，5,719 条预测与稠密版本逐字节一致，配对评分报告也逐字节一致。结果见 `wedge-supervision.c9BSQF/single_pass_sparse/uspto5719_paired_report.json`。
+
+另取 3 张人工复核的真实专利环肽，以及 8 张在原数据和当前目录均标为测试集的真实候选。先检查新边预测头的混合训练表，7 张候选与其去立体分子图完全重叠，逐一剔除，11 张均无图像字节重叠。剩余 4 张的预测在开启边预测头前后完全相同，连接图和完整结构均为 0/4。3 张人工复核图来自同一专利，历史训练家族独立性尚未建立。这次诊断把剩余难点指向真实专利环肽的连接图识别；单键方向补全无法修复漏识别的连接图。逐图结果见 `wedge-supervision.c9BSQF/single_pass/real_ring_evaluation.json`。
