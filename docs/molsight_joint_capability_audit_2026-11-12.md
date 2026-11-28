@@ -656,3 +656,5 @@ USPTO-Markush 的 17 张单 SRU 图中有 8 张基础图正确。扩展候选将
 IP5-Markush 同次前向对照覆盖全部 156 张单 SRU 图及 44 张无 SRU 对照。扩展枚举将正确候选覆盖从 45/156 提至 63/156，新增 18 张均为单跨组键，且没有丢失可枚举的正确候选。统一使用成员分数均值差排序时，首位由 1/156 降至 0/156，前五由 21/156 降至 14/156。前五新增 1 张单键目标，丢失 8 张双键目标。固定阈值下成员命中为零，无 SRU 对照也未触发。该结果支持将边界枚举与排序分别评估。逐图汇总见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/ip5_stratified_comparison.json`。
 
 24 张固定抽样的 M2S 同权重对照中，MarkushGlyph 贪心解码和四次采样投票均命中 16/24 张完整结构和 20/24 张基础图。两项指标没有逐图新增或丢失命中，5 张的输出字符串变化。该样本未显示四次采样的准确率收益。样本 ID 和逐图结果见 `output/m2s_markush_comparison_20261128/voting.PK6RkG/`。
+
+可选训练入口 `training/molsight_runtime/train_glyph_sparse.py` 通过 Qwen3.5 的 `logits_to_keep` 只投影至少一个样本有监督的因果位置。训练损失按微批均值与梯度累积步数归一化。验证保留完整 logits。小型 Qwen3.5 图文 PEFT 实验中，微批损失和梯度与密集投影一致。Trainer CPU 检查确认了梯度累积后的参数更新及原验证路径。该入口未用于已启动的对照实验，尚需实测完整模型的 GPU 吞吐和峰值显存。
