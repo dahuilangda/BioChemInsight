@@ -66,8 +66,37 @@ def depict_many(
     maxiter: int = 350,
     time_budget: float | None = None,
     device: str = "cpu",
+    report_invalid: bool = False,
 ) -> list[LayoutResult]:
-    molecules = [validate_input(text) for text in smiles]
+    """Generate ordered layouts, optionally reporting input errors per entry."""
+    molecules = []
+    valid_indices = []
+    results = {}
+    for index, text in enumerate(smiles):
+        try:
+            molecule = validate_input(text)
+        except ValueError as error:
+            if not report_invalid:
+                raise
+            results[index] = LayoutResult(None, {"qa_pass": False, "error": str(error)})
+        else:
+            molecules.append(molecule)
+            valid_indices.append(index)
+    layouts = _depict_many_molecules(
+        molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
+    )
+    results.update(zip(valid_indices, layouts, strict=True))
+    return [results[index] for index in range(len(results))]
+
+
+def _depict_many_molecules(
+    molecules: list[Chem.Mol],
+    *,
+    seed: int,
+    maxiter: int,
+    time_budget: float | None,
+    device: str,
+) -> list[LayoutResult]:
     if not molecules:
         return []
     devices = SearchScorer(device).devices
