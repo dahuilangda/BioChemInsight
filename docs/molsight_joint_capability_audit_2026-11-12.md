@@ -774,3 +774,5 @@ SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图�
 对戊酰扩展后仍不完整的两条记录，补充了一个带 R1、R2、R3 的本地环己基氨基酸定义。第 146 条覆盖率从 87.8% 到 100%，获得唯一的 HELM 分解，回组装的异构 SMILES 与参考完全一致，并核验了 R3–R3 成环键。第 35 条仍是部分分解。该定义为局部结构验证用例，随 324 条扩展库可选加载。结果见 `wildcard6-manifest.MzlGnL/legacy-cyclohexyl-overlay.json` 和 `cyclohexyl-library.json`。
 
 在完整 203 条留出清单上比较核心库和 324 条扩展库。7 条原子覆盖增加，没有覆盖下降。第 54、146 条由部分识别变成唯一分解；两条 HELM 均能逐一恢复参考异构 SMILES，各有一个经验证的显式成环键。两条布局均通过质检并导出 SVG/MOL。其余样本的分解状态相同。结果见 `wildcard6-manifest.MzlGnL/legacy-extended-library-panel.json` 与 `legacy-extended-library-exact.json`。
+
+对第六轮已完成的评测按原始参考重算。400 张普通结构的小分子留出图，去立体连接图从 228 到 235（新增 11、丢失 4），完整结构从 151 到 159（新增 10、丢失 2）。IP5 的 878 张图中，有 820 张带可解析的结构标注；USPTO Markush 的 74 张中有 71 张。对这两个带标注子集保留别名、重复组及位置变化后，两轮均无完整命中。IP5 的旧评测分数 384→400 衡量骨架。逐图数据见 `wildcard6-manifest.MzlGnL/evaluation/verified-format-paired.json`。
