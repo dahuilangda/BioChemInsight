@@ -864,3 +864,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 逐原子比较同五条结构的 32 个参考 CIP 中心。墨迹拟合前，像素规则恢复 1 个正确中心，31 个未标。拟合后，13 个正确、18 个未标、1 个反转，无新增参考外中心。全部对称映射得到相同计数。见 `output/cyclic-rerank-aspect.TvQQPs/fitted-wedge-cip.json`。
 
 第 153 条的唯一候选落在结构上方的序列说明文字上。原像素裁剪中，两端落在 `Trp-Lys` 字符，上述构型反转来自文字误报。该处不能作为化学键方向的识别样本。见 `output/cyclic-rerank-aspect.TvQQPs/center153-candidate.png`。
+
+按空白横带切分原图，只保留墨迹最多的图带用于坐标拟合和楔键采样。第 153 条的文字误报消失，候选总数从 16 降至 15，其余四张候选数未变，完整结构仍为 0/5。该规则在这五张诊断图上验证，尚无独立留出结果。见 `output/cyclic-rerank-aspect.TvQQPs/structure-band.json`。
