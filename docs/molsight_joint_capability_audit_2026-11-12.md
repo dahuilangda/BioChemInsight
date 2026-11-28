@@ -1042,3 +1042,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 独立回放最初沿用默认 CUDA 设置，历史训练验证则启用确定性算法并禁用矩阵乘法和 cuDNN TF32。用同一当前代码与权重恢复训练验证的整组设置后，四张差异样本逐张重解全部与历史输出一致。保留旧回放的部分结果，并在训练设置下重启完整逐图编码、批量解码对照。该试验未单独归因到其中某个开关。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-deterministic-attribution.json`。
 
 四张历史输出差异样本逐张复跑时，只将 `torch.backends.cudnn.allow_tf32` 设为 false，保留其他默认 CUDA 设置，也全部复现历史文本和终止状态。关闭 cuDNN TF32 对这四张已足够。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-cudnn-tf32-attribution.json`。
+
+对人工方向权重的楔键活动分数，在 21 张独立验证图上选定分数取反和单一阈值。在 124 张测试图的参考键上，AUROC 为 0.705，恢复楔键 682/821，正确排除普通单键 1,068/2,056，平衡准确率 67.5%。这说明当前边分数含有可校准的反向信号，但近一半普通单键会被误判。该诊断使用参考序列与键端点，未预测楔键实虚或完整结构。见 `output/molsight-reviewed-trainonly.KulRLq/validation-calibrated-wedge-detection.json`。
