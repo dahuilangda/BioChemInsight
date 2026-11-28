@@ -866,3 +866,5 @@ USPTO 唯一丢失的完整命中（ID 前缀 `4a44dc153642`）保留相同的�
 第 153 条的唯一候选落在结构上方的序列说明文字上。原像素裁剪中，两端落在 `Trp-Lys` 字符，上述构型反转来自文字误报。该处不能作为化学键方向的识别样本。见 `output/cyclic-rerank-aspect.TvQQPs/center153-candidate.png`。
 
 按空白横带切分原图，只保留墨迹最多的图带用于坐标拟合和楔键采样。第 153 条的文字误报消失，候选总数从 16 降至 15，其余四张候选数未变，完整结构仍为 0/5。该规则在这五张诊断图上验证，尚无独立留出结果。见 `output/cyclic-rerank-aspect.TvQQPs/structure-band.json`。
+
+在未用于调试的 12 张冻结环肽候选图上，固定第五轮 MolNexTR 的预测图，配对复测文字遮罩。入选条件为参考含手性且原模型命中去立体连接图。原模型完整命中 0/12，拟合后全图和遮罩各为 1/12，命中同一张。两路均保留 12/12 连接图，楔键候选数为 32 和 31，两张输出异构 SMILES 发生变化。该条件子集未逐条核验显式闭环。见 `output/cyclic-rerank-aspect.TvQQPs/independent-band-report.json`。
