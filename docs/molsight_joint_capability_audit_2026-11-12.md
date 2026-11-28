@@ -610,3 +610,15 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 当图组装因化学价态失败、且预测图只有一个非芳香中性无自由基的碳带五价和正的预测氢数时，尝试将该碳的氢数减一，保留预测的原子、键和立体方向，再运行严格组装。通过配准的真实保留图用纯图像推理原本无法组装，回退后得到与参考一致的完整立体结构，未使用参考坐标或结构。53 张训练复核图上的复跑均未触发此回退，连接图匹配保持 12/53，完整匹配 1/53。当前只证明了一张保留图获益，尚未部署。结果见 `wedge-supervision.c9BSQF/single_pass/carbon_hydrogen_holdout.json` 和 `carbon_hydrogen_train_53.json`。
 
 Harness 的可选回退已通过 JSONL worker 验证。未启用时，可解析的自回归结果连接图正确、完整立体错误。开启后，三种原始图像分辨率均未严格组装，唯一的修复候选与自回归连接图一致，worker 选用图像分支并返回完整正确的立体结构，`chemical_repair_applied=true`。另外 4 张小分子和 2 张 M2S 对照的分支和 SMILES 逐条一致。按标准 Dockerfile 构建的 `biocheminsight-harness:peptide-carbon-recovery` 在无网络、只挂载模型与输入图片的容器中复现了回退结果，未改动生产服务。逐图记录见 `wedge-supervision.c9BSQF/single_pass/worker_carbon_container.jsonl`。
+
+### M2S 标注失分分解
+
+在 103 张同图样本中，只检查基础图正确而完整标注错误的输出，并逐份核验输入预测文件哈希。四类诊断可以重叠，原子标签和 SGroup 比较标注多重集，位置变化只比较每个记录的候选位点数，不验证其落点。
+
+| 模型 | 基础图对且完整错 | 标注无法解析 | 原子标签差异 | 重复标签或连接模式差异 | 位置候选数差异 | 去标注立体图差异 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MolSight 联合 | 30 | 13 | 14 | 5 | 4 | 1 |
+| MolNexTR 第五轮 | 61 | 0 | 58 | 16 | 13 | 3 |
+| MarkushGlyph | 14 | 0 | 1 | 2 | 1 | 4 |
+
+MarkushGlyph 还有 6 张图在这些检查项上均一致，完整评分仍失败，需逐图检查标注落点或成员范围。逐图结果见 `output/m2s_markush_comparison_20261128/annotation_failure_audit.json`。
