@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -30,6 +30,16 @@ def _sparse_entries(sparse: np.ndarray) -> tuple[IndexArray, IndexArray, FloatAr
     if sparse.dtype.names is not None:
         return sparse["i"], sparse["j"], sparse["v"]
     return sparse[:, 0].astype(int), sparse[:, 1].astype(int), sparse[:, 2]
+
+
+class _ContactCache(NamedTuple):
+    coordinates: FloatArray
+    margins: tuple[float, float]
+    atom_rows: IndexArray
+    bond_rows: IndexArray
+    atom_indices: tuple[IndexArray, IndexArray]
+    bond_indices: tuple[IndexArray, IndexArray, IndexArray]
+    atom_limit: float
 
 
 class PoseProblem:
@@ -570,27 +580,30 @@ class PoseProblem:
         cache = self._contact_cache
         if (
             cache is None
-            or cache[2] != margins
-            or 3.0 * float(np.max(np.abs(xy - cache[0]))) * 1.4142135623730951 > extra
+            or cache.margins != margins
+            or 3.0 * float(np.max(np.abs(xy - cache.coordinates))) * 1.4142135623730951 > extra
         ):
-            cache = (xy.copy(), self._contact_query(xy, aa_margin, ab_margin, extra), margins)
-            self._contact_cache = cache
-        rows_aa, rows_ab = cache[1]
-        aa = rows_aa
-        if len(rows_aa):
-            d = xy[self.ai[rows_aa]] - xy[self.aj[rows_aa]]
-            near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= np.nextafter(
-                self._aa_max_rest + aa_margin, np.inf
+            aa, ab = self._contact_query(xy, aa_margin, ab_margin, extra)
+            cache = _ContactCache(
+                xy.copy(), margins, aa, ab, (self.ai[aa], self.aj[aa]),
+                (self.ab_a[ab], self.ab_b[ab], self.ab_c[ab]),
+                float(np.nextafter(self._aa_max_rest + aa_margin, np.inf)),
             )
-            aa = rows_aa[near]
-        ab = rows_ab
-        if len(rows_ab):
-            a, b = xy[self.ab_b[rows_ab]], xy[self.ab_c[rows_ab]]
+            self._contact_cache = cache
+        aa, ab = cache.atom_rows, cache.bond_rows
+        if len(aa):
+            i, j = cache.atom_indices
+            d = xy[i] - xy[j]
+            near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= cache.atom_limit
+            aa = aa[near]
+        if len(ab):
+            point, i, j = cache.bond_indices
+            a, b = xy[i], xy[j]
             v = b - a
-            d = xy[self.ab_a[rows_ab]] - (a + b) * 0.5
+            d = xy[point] - (a + b) * 0.5
             reach = 0.5 * np.sqrt(np.einsum("ij,ij->i", v, v)) + self._ab_max_rest + ab_margin
             near = np.sqrt(np.einsum("ij,ij->i", d, d)) <= np.nextafter(reach, np.inf)
-            ab = rows_ab[near]
+            ab = ab[near]
         return aa, ab
 
     def segment_candidates(
