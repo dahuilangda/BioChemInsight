@@ -1130,3 +1130,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用普通损失组第 256 步原始权重，在同一 15 张真实专利大环候选图上改变推理分辨率。512、768 和 1024 像素均为 0/15 可解析、0/15 完整命中。改变输入尺度未解决这组真实图的组装失败。见 `output/molsight-spatial-consistency.ylUYrR/real-resolution-failure-summary.json`。
 
 已准入的 268 张专利风格大环训练图来自 67 个不同结构分量，每个结构有四种视图。普通损失组的三段训练中，实际参与图读取损失的该类样本共 135 次，覆盖 57/67 个训练分量。9 张同类验证图来自 9 个独立分量，与训练分量无重叠。后续扩充时以结构数和实际暴露计量。见 `output/molsight-large-ring-identity-coverage.FW8mJ6/summary.json`。
+
+复核已有专利风格大环渲染池。在 500 个候选结构中，492 个至少有一张通过 768 像素输入质量检查的图。按去立体连接图排除当前像素训练及验证清单的环肽后，剩 479 个独立候选。渲染及审查清单的训练准入标志为 false，因此这些图尚未计入训练。见 `output/molsight-rendered-ring-pool.CnOgRD/summary.json`。
