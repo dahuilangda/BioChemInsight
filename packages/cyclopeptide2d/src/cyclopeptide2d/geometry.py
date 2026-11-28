@@ -224,6 +224,7 @@ def _layout_metrics(
     small_rings: Sequence[Sequence[int]] = (),
     close_ring: bool = True,
     backbone_paths: Sequence[tuple[Sequence[int], bool]] | None = None,
+    macrocycles: Sequence[Sequence[int]] = (),
 ) -> dict:
     paths = [(ring_atoms, close_ring)] if backbone_paths is None else backbone_paths
     backbone_bond_lens, angles = [], []
@@ -257,10 +258,13 @@ def _layout_metrics(
     points = np.full((max(pos) + 1, 2), np.nan)
     for atom, (px, py) in pos.items():
         points[atom] = (px, py)
-    contours = [
-        backbone_contour(points, path, cfg.bond)
-        for path, closed in paths if closed and len(path) >= 3
-    ]
+    closed_paths = {frozenset(path): path for path, closed in paths if closed and len(path) >= 3}
+    backbone_atoms = set().union(*(set(path) for path, _ in paths))
+    for cycle in macrocycles:
+        members = frozenset(cycle)
+        if len(members & backbone_atoms) * 2 > len(cycle):
+            closed_paths.setdefault(members, cycle)
+    contours = [backbone_contour(points, path, cfg.bond) for path in closed_paths.values()]
     crossings = len(crossing_bonds(np.asarray(all_bonds, dtype=int).reshape(-1, 2), points)[0])
     intrusions = _ring_intrusions(pos, bonded, small_rings)
 
