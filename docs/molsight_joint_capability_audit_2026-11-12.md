@@ -492,3 +492,9 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 复算入口为 `training/molsight_runtime/score_legacy_structure_panel.py --panel <reference.csv> --predictions <evaluate_csv.json>`。JSON 输出记录两个输入文件的 SHA-256、RDKit 版本及各子集的分母、可解析数、图匹配数和立体匹配数。
 
 可加 `--cyclic-audit output/real_peptide_spatial_review_20261128/molnextr_heldcyclic_audit.json`。该模式需要安装 `peptidecore`。评分器按行重建审计中的 HELM，核对完整异构结构，并确认至少两个肽残基及至少一个落在环上的残基间连接。该审计只确认可用现有单体库重建的样本，未确认的候选不作为阴性。
+
+### Wildcard 第五轮的方向键覆盖
+
+启动日志 `molnextr_wildcard5_v1/train_261128-1357.log` 指向 `uspto54k_molscribe/train_wildcard5.csv`。现存训练表 SHA-256 前缀为 `a6c4da62d2c6`。扫描全部 216,426 行的 6,690,209 条边，边类型只有普通单键、双键、三键和芳香键，实楔和虚楔标签均为零。训练表中有 45,979 行的参考 SMILES 指定了四面体手性，其中 5,610 行还命中上述肽主链筛选。验证表的 1,098 行中有 122 行指定四面体手性，方向键标签同样为零。203 张环肽候选的原始边标签也没有方向键。
+
+这一结果将问题定位到第五轮实际读取的全量清单。未知方向的边可以继续监督键存在，但恢复方向类别需要带有可验证方向键的图像监督。该清单核查不推断早期 checkpoint 或更上游语料的方向键覆盖。
