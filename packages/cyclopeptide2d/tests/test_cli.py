@@ -69,3 +69,18 @@ def test_cli_rejected_rerun_clears_previous_structure(tmp_path, monkeypatch):
     assert not (numbered / "structure.svg").exists()
     assert not (numbered / "structure.mol").exists()
     assert not json.loads((numbered / "report.json").read_text())["qa_pass"]
+
+
+def test_cli_batch_draws_valid_entries_around_invalid_input(tmp_path):
+    source = tmp_path / "input.smi"
+    source.write_text(f"{SMILES}\nNCC(=O)*\n{SMILES}\n")
+    destination = tmp_path / "drawings"
+    assert main(["--smiles-file", str(source), "--out", str(destination)]) == 2
+    assert (destination / "1" / "structure.svg").is_file()
+    assert (destination / "3" / "structure.svg").is_file()
+    rejected = destination / "2"
+    assert not (rejected / "structure.svg").exists()
+    assert json.loads((rejected / "report.json").read_text()) == {
+        "qa_pass": False,
+        "error": "input_contains_unresolved_atoms",
+    }

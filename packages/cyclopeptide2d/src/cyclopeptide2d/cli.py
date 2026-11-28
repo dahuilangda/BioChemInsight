@@ -64,7 +64,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             entries = [line.strip() for line in source.splitlines() if line.strip()]
             if not entries:
                 raise ValueError("SMILES file contains no structures")
-            results = depict_many(entries, **options)
+            results = depict_many(entries, report_invalid=True, **options)
             for index, item in enumerate(results, start=1):
                 _write_result(item, args.out / str(index))
             return 0 if all(item.accepted for item in results) else 2
