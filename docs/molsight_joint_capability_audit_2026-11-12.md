@@ -576,6 +576,8 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 
 带绑定权重包的稀疏边预测头完成 USPTO-5719 全量复跑，5,719 条预测与稠密版本逐字节一致，配对评分报告也逐字节一致。结果见 `wedge-supervision.c9BSQF/single_pass_sparse/uspto5719_paired_report.json`。
 
+在同一批 USPTO-5719 图像上，立体键增强版 MolNexTR 与 OCSRGlyph 的完整结构有 4,621 张同时正确，49 张仅 MolNexTR 正确，741 张仅 OCSRGlyph 正确，308 张均未命中。若事先知道每张图的正确输出，合并两者最多可达到 5,411/5,719（94.61%），比单用 OCSRGlyph 多 49 张。其中有 167 张共同错误的参考分子标注了四面体立体化学。配对汇总见 `output/uspto5719_comparison_20261128/stereo_head_vs_ocsrglyph_report.json`，分层及逐图结果见同目录的 `stereo_head_vs_ocsrglyph_paired.json`。
+
 另取 3 张人工复核的真实专利环肽，以及 8 张在原数据和当前目录均标为测试集的真实候选。先检查新边预测头的混合训练表，7 张候选与其去立体分子图完全重叠，逐一剔除，11 张均无图像字节重叠。剩余 4 张的预测在开启边预测头前后完全相同，连接图和完整结构均为 0/4。3 张人工复核图来自同一专利，历史训练家族独立性尚未建立。这次诊断把剩余难点指向真实专利环肽的连接图识别；单键方向补全无法修复漏识别的连接图。逐图结果见 `wedge-supervision.c9BSQF/single_pass/real_ring_evaluation.json`。
 
 对剩余 4 张图将解码预算由 512 增至 1,024 token，并对比 384、512、768 像素输入。三种输入分别得到 1、0、2 张可解析输出，连接图和完整结构均为 0/4。该组没有观察到增大解码预算或输入尺寸带来的结构恢复。逐图记录为 `wedge-supervision.c9BSQF/single_pass/real_ring_resolution.json`。
