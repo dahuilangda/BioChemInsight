@@ -930,3 +930,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 对训练拆分中被自动标为环肽候选的真实 USPTO 图扩大筛选，2,020 张来自 177 个连通分量，按分量和异构 SMILES 去重后为 1,978 条。使用扩展单体库及每条 2 秒预算，6 条（4 个分量）有精确头尾闭环 HELM，49 条有精确的其他拓扑表达，1,912 条只获得部分分解，11 条达到搜索上限。每分量只测一张的前一轮只找到 2 条。候选标签未并入已验收训练表，评测拆分未作发掘。见 `output/molsight-compact-helm.5CRkyq/real-helm-train-outcomes.json`。
 
 128 步全版 HELM 模型在 12 张验证图上从未自由生成 `PEPTIDE` 前缀。复测为所有图固定提供相同 `PEPTIDE1{` 起始字符，后续自由生成上限为 256 token。6 条输出正常结束，仍无可重组 HELM 或精确结构，输出包含原子 SMILES 片段、重复残基和未登录的单体名。固定格式起始字符未解决该模型的正文问题。见 `output/molsight-compact-helm.5CRkyq/forced-prefix-summary.json`。
+
+对紧凑 HELM 第 64 步权重做已知头尾拓扑诊断。在 12 张验证图中，8 张参考可用紧凑闭环编码。只允许已登记且具 R1/R2 的单体、闭环标记与终止符时，8 张均可正常结束并重组，但完整结构仍为 0/8。预测多为同一残基长串重复。语法约束解决了输出合法性，这批结果没有显示图像到残基身份的恢复。见 `output/molsight-compact-helm.5CRkyq/grammar-summary.json`。
