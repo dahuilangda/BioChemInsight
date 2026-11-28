@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from peptidecore import core_library, from_helm, to_helm
+from peptidecore import MonomerLibrary, core_library, extended_library, from_helm, to_helm
 from pyarrow import ipc
 
 from training.ocsr_reboot.protocol import canonical_smiles
@@ -14,14 +14,17 @@ from training.ocsr_reboot.protocol import canonical_smiles
 from .artifacts import digest
 
 
-def export(manifest: Path, catalog: Path) -> dict:
+def export(
+    manifest: Path, catalog: Path, *, library: MonomerLibrary | None = None
+) -> dict:
     manifest_hash, catalog_hash = digest(manifest), digest(catalog)
     release = json.loads(manifest.read_text())
     if release["training_release_approved"] is not True:
         raise ValueError("Expected an admitted recognition release")
 
     targets = {}
-    library = core_library()
+    if library is None:
+        library = core_library()
     with catalog.open() as stream:
         for line in stream:
             row = json.loads(line)
@@ -88,8 +91,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("manifest", "catalog", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--library", help="PeptideCore library snapshot path or builtin:extended")
     args = parser.parse_args()
-    targets = export(args.manifest, args.catalog)
+    library = None
+    if args.library == "builtin:extended":
+        library = extended_library()
+    elif args.library:
+        library = MonomerLibrary.from_json(Path(args.library).read_text(encoding="utf-8"))
+    targets = export(args.manifest, args.catalog, library=library)
     with args.out.open("x") as stream:
         json.dump(targets, stream, separators=(",", ":"))
         stream.write("\n")
