@@ -569,3 +569,7 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 单次解码的稠密边预测头完成 USPTO-5719 全量复跑。完整结构 4,670/5,719（81.66%），保留四面体手性 4,682/5,719（81.87%），连接图 4,917/5,719（85.98%）。原模型与新方案的 ID、参考和图像 SHA-256 全部相同。1,080 条输出 SMILES 发生变化，且所有输出的去立体分子图逐条一致。官方 OCSRGlyph 完整结构仍为 5,362/5,719。结果见 `wedge-supervision.c9BSQF/single_pass/uspto5719_paired_report.json` 与 `uspto5719_graph_preservation.json`。
 
 用于部署验证的新权重包 SHA-256 前缀为 `20c52354cdb0`，大小约 523 KiB，并绑定第五轮 MolNexTR 权重文件。打包逐项验证冻结的编码器和坐标解码器张量，加载器已实测拒绝不匹配的主干。在 RTX 4070 Ti SUPER 上以批大小 16 对 32 张图进行预热和交错计时，原模型与稀疏边预测头版本各测四次，中位耗时分别为 79.87 和 76.65 毫秒/图。两组测量区间重叠，本次只能确认没有观测到明显延迟增加，不能据此推断加速。计时见 `wedge-supervision.c9BSQF/single_pass/latency.json`。
+
+仓库内 MolNexTR 运行时支持可选的绑定权重包。默认识别器可用 `STRUCTURE_RECOGNITION_STEREO_HEAD` 指定，或通过 `StructureRecognizer(stereo_head_path=...)` 显式传入。加载时校验主干权重哈希，基础图解码路径可用，Markush 和 MoE 路径维持原配置。以本地原生运行时和 CUDA 对 16 张有四面体手性的图做对照，完整结构由 0/16 提至 9/16，16 条连接图逐一一致。报告见 `wedge-supervision.c9BSQF/single_pass/native_runtime_smoke.json`。该结果为本地验证，未切换生产服务。
+
+使用修订后的 `Dockerfile.harness` 构建独立镜像 `biocheminsight-harness:peptide-fixed-index`。无网络容器通过含 D-丙氨酸环肽的组装、SVG 绘制和分解往返。使用一张 GPU 的无网络容器对另一张环肽完成绘制，布局报告记录 15 层搜索在 CUDA 上执行。
