@@ -758,3 +758,5 @@ SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图�
 复查确认，前一轮被普通 SMILES 解析器拒绝的 9 条参考都带 ESMILES 原子扩展。改用带标注的结构解析后，15 条全部可评，逐图比较保留别名与 R 基。固定氢修正时，旧采样和短段采样均为 2/15 可解析预测、0/15 连接图、0/15 完整标注。诊断命令的 JSON 输入现沿用同一格式感知评分。结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-real-annotated.jsonl` 与 `visual-node-real-annotated-cli.json`。
 
 短段楔键选项的 194 张合成开发图回归已跑完。两组固定使用显式氢修正，完整结构均为 112/194，逐图没有新增命中或丢失命中。三张开发用专利原图仍只有 SEQ83 新增命中，另一批 15 张真实候选没有新增命中。短段采样保留为显式诊断选项。逐域结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-paired-summary.json`。
+
+第六轮已保存最终检查点 `9cb706aec5a1`，记录 6,956 次优化更新。将最终检查点的 15 张短评逐图与第五轮初始权重配对，两者使用 480 token，样本均不在当前暴露登记内。完整命中在两侧逐图一致，小分子 2/3、线性肽 1/3，普通环肽、长环肽和 Markush 均为 0/3。第六轮新增一个可组装环肽输出和一个正常结束的线性肽输出，但未新增完整命中；三张长环肽两侧都触及上限。报告见 `wildcard6-manifest.MzlGnL/final-first-15-paired.json`，完整评测另行运行。
