@@ -89,6 +89,19 @@ class MolsightService:
             if not isinstance(message, dict) or message.get("event") != "ready":
                 raise RuntimeError(f"MolSight worker failed to start: {line[:200]}")
 
+    _request_size = 1
+
+    def _exchange(self, payload: dict) -> dict:
+        self._process.stdin.write(json.dumps(payload) + "\n")
+        self._process.stdin.flush()
+        result = json.loads(self._read_reply(self._prediction_timeout))
+        if not isinstance(result, dict):
+            raise RuntimeError("Worker returned a non-object response")
+        return result
+
+    def _predict_group(self, paths: list[str]) -> list[dict]:
+        return [self._exchange({"image_path": paths[0]})]
+
     def predict_many(self, image_paths: list[str], max_retries: int = 1) -> list[dict]:
         """Return ordered predictions and retry only unfinished inputs."""
         if not image_paths:
@@ -100,15 +113,11 @@ class MolsightService:
                 try:
                     self._ensure_started()
                     outstanding = [i for i, r in enumerate(results) if r is None]
-                    for i in outstanding:
-                        self._process.stdin.write(
-                            json.dumps({"image_path": image_paths[i]}) + "\n")
-                        self._process.stdin.flush()
-                        line = self._read_reply(self._prediction_timeout)
-                        result = json.loads(line)
-                        if not isinstance(result, dict):
-                            raise RuntimeError("MolSight worker returned a non-object response")
-                        results[i] = result
+                    for start in range(0, len(outstanding), self._request_size):
+                        indices = outstanding[start:start + self._request_size]
+                        replies = self._predict_group([image_paths[i] for i in indices])
+                        for i, result in zip(indices, replies, strict=True):
+                            results[i] = result
                     break
                 except (RuntimeError, json.JSONDecodeError, OSError) as exc:
                     last_error = f"{type(exc).__name__}: {exc}"[:200]

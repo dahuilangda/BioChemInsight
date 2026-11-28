@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Literal
 
@@ -179,6 +180,28 @@ def recognize_markush(file: UploadFile = File(...)):
         image.write(contents)
         image.flush()
         return service.predict(image.name)
+
+
+@app.post("/v1/structures/recognize-markush-batch")
+def recognize_markush_batch(files: list[UploadFile] = File(...)):
+    from utils.markushglyph_service import markushglyph_service
+
+    service = markushglyph_service()
+    if not service.enabled:
+        raise HTTPException(status_code=503, detail="markush_recognition_unavailable")
+    with ExitStack() as stack:
+        paths = []
+        for index, file in enumerate(files):
+            contents = file.file.read()
+            try:
+                _decode_upload(contents)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail={"index": index, "error": str(exc)}) from exc
+            image = stack.enter_context(tempfile.NamedTemporaryFile(suffix=".png"))
+            image.write(contents)
+            image.flush()
+            paths.append(image.name)
+        return {"results": service.predict_many(paths)}
 
 
 @app.post("/v1/structures/parse")
