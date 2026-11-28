@@ -1126,3 +1126,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 同一 15 张真实候选中，最终第 768 步原始权重有 13 张因价态被拒绝、1 张因芳香状态冲突、1 张因单端口组度数错误。该权重用作下一对 256 步实验的共同起点，比较普通损失与权重 0.2 的原子度数、价态和芳香一致性损失。见 `output/molsight-spatial-coordinate-pilot.M17ZxO/real-assembly-errors.json`。
 
 同一权重、训练样本与顺序下追加 256 步。加入权重 0.2 的度数、价态和芳香一致性损失后，原始权重完整命中由 63/194 降至 56/194。小分子增加 1 张，线性肽新增 6、丢失 11，环肽新增 4、丢失 7。两组 EMA 均为 54/194，两种权重下的 9 张合成大环均未命中。另将两组原始权重逐图复跑 15 张真实专利候选，均为 0/15 可解析。见 `output/molsight-spatial-consistency.ylUYrR/paired-validation.json` 与 `raw-gains.json`。
+
+用普通损失组第 256 步原始权重，在同一 15 张真实专利大环候选图上改变推理分辨率。512、768 和 1024 像素均为 0/15 可解析、0/15 完整命中。改变输入尺度未解决这组真实图的组装失败。见 `output/molsight-spatial-consistency.ylUYrR/real-resolution-failure-summary.json`。
