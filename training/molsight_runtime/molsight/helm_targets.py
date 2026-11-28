@@ -1,0 +1,68 @@
+import hashlib
+import json
+
+from .evaluation import compare
+
+
+class HelmTargets:
+    def __init__(self, path, manifest_sha256, tokenizer, max_len):
+        from peptidecore import core_library
+
+        payload = path.read_bytes()
+        self.sha256 = hashlib.sha256(payload).hexdigest()
+        source = json.loads(payload)
+        if (
+            source["schema_version"] != 1
+            or source["manifest_sha256"] != manifest_sha256
+            or source["library_digest"] != core_library().digest
+        ):
+            raise ValueError(
+                "HELM targets do not match the admitted dataset and monomer library"
+            )
+        self.rows = {}
+        for row in source["records"]:
+            key = row["record_key"]
+            if key in self.rows:
+                raise ValueError(f"Repeated HELM target: {key}")
+            tokens, _ = tokenizer.smiles_to_sequence(
+                row["helm"], charwise_tokenizer=True
+            )
+            if len(tokens) > max_len:
+                raise ValueError(f"HELM target exceeds the token budget: {key}")
+            self.rows[key] = (row["split"], row["image_sha256"], row["helm"], tokens)
+
+    def text_for(self, key):
+        target = self.rows.get(key)
+        return target[2] if target is not None else None
+
+    def lookup(self, row, split):
+        if row["category"] != "peptide":
+            return None, row["token_ids"]
+        target = self.rows.get(row["record_key"])
+        if target is None or target[:2] != (split, row["image_sha256"]):
+            raise ValueError(f"Missing or mismatched HELM target: {row['record_key']}")
+        return target[2:]
+
+
+def compare_helm(gold, prediction, target_helm):
+    from peptidecore import PeptideError, from_helm, to_helm
+
+    if not prediction.startswith("PEPTIDE"):
+        return {
+            **compare(gold, prediction),
+            "helm_parse_success": False,
+            "helm_text_exact": False,
+        }
+    try:
+        result = from_helm(prediction)
+    except PeptideError:
+        return {
+            **compare(gold, prediction),
+            "helm_parse_success": False,
+            "helm_text_exact": False,
+        }
+    return {
+        **compare(gold, result.smiles),
+        "helm_parse_success": True,
+        "helm_text_exact": to_helm(result.graph) == target_helm,
+    }

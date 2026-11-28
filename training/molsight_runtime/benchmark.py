@@ -12,6 +12,7 @@ import torch
 from molsight.abbreviations import REGISTRY_SHA256
 from molsight.checkpoint import load_parameters, model_configuration, model_state
 from molsight.cpu import loader_options
+from molsight.helm_targets import compare_helm
 from molsight.inference import predict_images
 from molsight.evaluation import aggregate, compare
 from molsight.model import MolsightModel
@@ -111,19 +112,24 @@ def run(args):
             timings.append(time.monotonic() - begin)
             for offset, index in enumerate(indices.tolist()):
                 pair = pairs[index]
+                prediction = predictions["smiles"][offset]
+                if args.allow_helm and prediction.startswith("PEPTIDE"):
+                    scores = compare_helm(pair["SMILES"], prediction, pair.get("helm"))
+                else:
+                    scores = compare(
+                        pair["SMILES"],
+                        prediction,
+                        prediction_format=args.prediction_format,
+                    )
                 row = {
                     "index": index,
                     "record_key": pair.get("record_key"),
                     "category": pair["category"],
                     "gold": pair["SMILES"],
-                    "prediction": predictions["smiles"][offset],
+                    "prediction": prediction,
                     "tokens": len(predictions["tokens"][offset]),
                     "terminated": predictions["terminated"][offset],
-                    **compare(
-                        pair["SMILES"],
-                        predictions["smiles"][offset],
-                        prediction_format=args.prediction_format,
-                    ),
+                    **scores,
                 }
                 rows.append(row)
                 stream.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -152,6 +158,7 @@ def run(args):
         "optimizer_updates": 0,
         "precision": args.precision,
         "prediction_format": args.prediction_format,
+        "allow_helm": args.allow_helm,
         "deterministic": True,
         "allow_tf32": False,
         "auxiliary_formats_loaded": configuration.formats,
@@ -165,7 +172,10 @@ def main():
     for name in ("checkpoint", "source-vocab", "vocab", "pairs", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--heads", type=int, required=True)
-    parser.add_argument("--prediction-format", choices=("native", "bracket-r"), default="native")
+    parser.add_argument("--allow-helm", action="store_true")
+    parser.add_argument(
+        "--prediction-format", choices=("native", "bracket-r"), default="native"
+    )
     parser.add_argument("--input-size", type=int, default=1024)
     parser.add_argument("--max-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=4)

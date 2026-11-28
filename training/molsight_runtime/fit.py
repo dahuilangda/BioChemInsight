@@ -23,6 +23,7 @@ from molsight.checkpoint import (
 )
 from molsight.cpu import loader_options
 from molsight.evaluation import aggregate, compare
+from molsight.helm_targets import HelmTargets, compare_helm
 from molsight.inference import predict_images
 from molsight.loss import Criterion, GRPOLoss
 from molsight.model import MolsightModel
@@ -159,10 +160,20 @@ def evaluate(
             predictions = predict_images(model, batch["image"].to(device))
         for offset, index in enumerate(batch["idx"].tolist()):
             prediction = predictions["smiles"][offset]
+            gold = batch["smiles"][offset]
+            record_key = metadata[index]["record_key"]
+            target = (
+                dataset.helm_targets.text_for(record_key) if dataset.helm_targets else None
+            )
+            scores = (
+                compare(gold, prediction)
+                if target is None
+                else compare_helm(gold, prediction, target)
+            )
             rows.append(
                 {
                     "index": index,
-                    "record_key": metadata[index]["record_key"],
+                    "record_key": record_key,
                     "category": metadata[index].get(
                         "evaluation_category", metadata[index]["category"]
                     ),
@@ -172,7 +183,7 @@ def evaluate(
                     "gold": batch["smiles"][offset],
                     "prediction": prediction,
                     "terminated": predictions["terminated"][offset],
-                    **compare(batch["smiles"][offset], prediction),
+                    **scores,
                 }
             )
     if world_size > 1:
@@ -264,6 +275,9 @@ def run(args):
     tokenizer = CharTokenizer(vocabulary)
     training = PreparedDataset(args.manifest, "train", max_len=args.max_len)
     validation = PreparedDataset(args.manifest, "validation", max_len=args.max_len)
+    if args.helm_targets is not None:
+        targets = HelmTargets(args.helm_targets, training.manifest_sha256, tokenizer, args.max_len)
+        training.helm_targets = validation.helm_targets = targets
     checkpoint = torch.load(
         args.checkpoint, map_location="cpu", mmap=True, weights_only=False
     )
@@ -486,6 +500,8 @@ def run(args):
         if args.resume
         else file_hash(args.checkpoint),
     }
+    if args.helm_targets is not None:
+        plan["helm_targets_sha256"] = targets.sha256
     validation_limits = {
         domain: 128 if domain == "complete" else 192 if domain == "peptide" else 64
         for domain in json.loads(args.weights)
@@ -733,6 +749,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--heads", type=int, required=True)
     parser.add_argument("--peptide-tags", type=Path)
+    parser.add_argument("--helm-targets", type=Path)
     parser.add_argument("--excluded-domains", nargs="*", default=[])
     parser.add_argument("--peptide-group-weights")
     parser.add_argument("--stratum-weights")
@@ -783,6 +800,8 @@ def main():
     if args.validation_per_domain is not None and args.validation_per_domain < 1:
         parser.error("--validation-per-domain must be positive")
     if args.objective == "grpo":
+        if args.helm_targets is not None:
+            parser.error("--helm-targets requires supervised training")
         if not math.isfinite(args.policy_temperature) or args.policy_temperature <= 0:
             parser.error("Policy temperature must be finite and positive")
         if args.policy_reference is None or args.retention_checkpoint is not None:
