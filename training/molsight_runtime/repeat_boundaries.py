@@ -1,3 +1,7 @@
+from collections.abc import Sequence
+from heapq import nlargest
+
+import numpy as np
 from rdkit import Chem
 
 
@@ -57,3 +61,26 @@ def repeat_cut_candidates(mol: Chem.Mol) -> set[frozenset[int]]:
                             if (begin in candidate) != (end in candidate):
                                 candidates.add(candidate)
     return candidates
+
+
+def rank_repeat_cut_candidates(
+    mol: Chem.Mol, atom_scores: Sequence[float], *, limit: int | None = None
+) -> list[tuple[float, tuple[int, ...]]]:
+    scores = np.asarray(atom_scores, dtype=float)
+    if scores.shape != (mol.GetNumAtoms(),) or not np.isfinite(scores).all():
+        raise ValueError("Expected one finite repeat membership score per atom")
+    if limit is not None and limit < 0:
+        raise ValueError("Candidate limit must be nonnegative")
+    if limit == 0:
+        return []
+
+    atoms = set(range(len(scores)))
+    ranked = []
+    for cut in repeat_cut_candidates(mol):
+        indices = tuple(sorted(cut))
+        outside = sorted(atoms - cut)
+        contrast = float(scores[list(indices)].mean() - scores[outside].mean())
+        ranked.append((contrast, indices))
+    if limit is not None:
+        return nlargest(limit, ranked)
+    return sorted(ranked, reverse=True)
