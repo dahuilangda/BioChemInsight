@@ -25,7 +25,9 @@ def test_sparse_projection_matches_dense_loss_and_gradients(denominator):
     expected = F.cross_entropy(logits, labels[:, 1:].flatten(), reduction=reduction)
     if denominator is not None:
         expected = expected / denominator
-    loss = sparse_causal_loss(model, {"hidden": hidden, "labels": labels}, num_items_in_batch=denominator)
+    loss = sparse_causal_loss(
+        model, {"hidden": hidden, "labels": labels}, num_items_in_batch=denominator
+    )
     assert model.projected_positions == [0, 2, 3, 4]
     torch.testing.assert_close(loss, expected)
     for actual, wanted in zip(
@@ -34,3 +36,18 @@ def test_sparse_projection_matches_dense_loss_and_gradients(denominator):
         strict=True,
     ):
         torch.testing.assert_close(actual, wanted)
+
+
+@pytest.mark.parametrize("denominator", [None, 0, 9])
+def test_fully_masked_batch_has_zero_loss_and_gradients(denominator):
+    model = Model(5, 11, bias=False)
+    hidden = torch.randn(2, 6, 5, requires_grad=True)
+    labels = torch.full((2, 6), -100, dtype=torch.long)
+    labels[:, 0] = 3
+    loss = sparse_causal_loss(
+        model, {"hidden": hidden, "labels": labels}, num_items_in_batch=denominator
+    )
+    assert model.projected_positions == []
+    assert loss.item() == 0
+    for gradient in torch.autograd.grad(loss, (hidden, model.weight)):
+        assert not gradient.any()

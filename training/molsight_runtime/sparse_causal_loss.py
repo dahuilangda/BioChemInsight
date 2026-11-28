@@ -18,6 +18,8 @@ def sparse_causal_loss(
     model_inputs = {key: value for key, value in inputs.items() if key != "labels"}
     output = model(**model_inputs, logits_to_keep=positions)
     logits = output.logits.float().flatten(0, 1)
+    if positions.numel() == 0:
+        return logits.sum()
     targets = targets.index_select(1, positions).reshape(-1).to(logits.device)
     if num_items_in_batch is None:
         return F.cross_entropy(logits, targets)
