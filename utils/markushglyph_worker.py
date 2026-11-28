@@ -19,14 +19,34 @@ def reply(record):
     print(json.dumps(record, ensure_ascii=False), flush=True)
 
 
-def recognize(request, predictor, parser):
+def image_path(value: object) -> Path:
+    if not isinstance(value, str) or not Path(value).is_file():
+        raise ValueError("Image not found")
+    return Path(value).resolve()
+
+
+def recognize(request, predictor, parser, *, batch_size=2):
     if not isinstance(request, dict):
         raise TypeError("Expected a JSON object")
-    file = request.get("image_path")
-    if not isinstance(file, str) or not Path(file).is_file():
-        raise ValueError("Image not found")
+    if "image_paths" not in request:
+        path = image_path(request.get("image_path"))
+        with redirect_stdout(sys.stderr):
+            prediction = predictor.predict(path)
+        return format_prediction(prediction, parser)
+    files = request["image_paths"]
+    if "image_path" in request or not isinstance(files, list) or not files:
+        raise ValueError("Expected a nonempty image_paths list or one image_path")
+    paths = [image_path(value) for value in files]
     with redirect_stdout(sys.stderr):
-        prediction = predictor.predict(Path(file).resolve())
+        predictions = predictor.predict_many(paths, batch_size=batch_size)
+    results = [
+        {"image_path": file, **format_prediction(prediction, parser)}
+        for file, prediction in zip(files, predictions, strict=True)
+    ]
+    return {"ok": all(row["ok"] for row in results), "results": results}
+
+
+def format_prediction(prediction, parser):
     try:
         document = parser(prediction.cxsmiles)
     except ValueError:
@@ -55,6 +75,7 @@ def main():
     parser.add_argument("--base-model", required=True, type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--max-new-tokens", type=int, default=1024)
+    parser.add_argument("--batch-size", type=int, default=2)
     args = parser.parse_args()
     adapter = args.adapter.resolve()
     base = args.base_model.resolve()
@@ -63,8 +84,8 @@ def main():
     base_config = base / "config.json"
     if not all(path.is_file() for path in (weights, adapter_config, base_config)):
         parser.error("Expected local adapter and base-model directories")
-    if args.max_new_tokens < 1:
-        parser.error("--max-new-tokens must be positive")
+    if min(args.max_new_tokens, args.batch_size) < 1:
+        parser.error("--max-new-tokens and --batch-size must be positive")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     runtime = Path(__file__).resolve().parents[1] / "training" / "molsight_runtime"
@@ -90,11 +111,14 @@ def main():
             "base_model": str(base),
             "device": args.device,
             "max_new_tokens": args.max_new_tokens,
+            "batch_size": args.batch_size,
         }
     )
     for line in sys.stdin:
         try:
-            result = recognize(json.loads(line), predictor, parse_structure)
+            result = recognize(
+                json.loads(line), predictor, parse_structure, batch_size=args.batch_size
+            )
         except (ValueError, TypeError, OSError, RuntimeError) as exc:
             result = {"ok": False, "error": str(exc)}
         reply(result)
