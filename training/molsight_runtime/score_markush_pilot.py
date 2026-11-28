@@ -1,10 +1,20 @@
 import argparse
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
 from molsight.benchmark_formats import compare
 from score_markush_images import base_graph, file_hash, indexed
+
+
+def atom_label_only(target):
+    optimized = target.get("cxsmiles_opt") or ""
+    return (
+        "<r>" in optimized
+        and "Sg:n:" not in optimized
+        and re.search(r"<(?:a|rc)>|[|,]m:[0-9]", optimized) is None
+    )
 
 
 def summarize(panel, baseline, predictions, image_root):
@@ -30,6 +40,10 @@ def summarize(panel, baseline, predictions, image_root):
             "literal_exact": compare(gold, text)["literal_exact"],
         }
         stratum = reference["stratum"]
+        groups = ["all", stratum]
+        label_only = atom_label_only(target)
+        if label_only:
+            groups.append("atom_label_only")
         previous = reference["models"]["markushglyph"]
         for metric, correct in scores.items():
             before = bool(previous[metric])
@@ -39,9 +53,17 @@ def summarize(panel, baseline, predictions, image_root):
                 (True, False): "lost",
                 (True, True): "both_correct",
             }[before, correct]
-            for group in ("all", stratum):
+            for group in groups:
                 changes[group][metric][outcome].append(ident)
-        rows.append({"id": ident, "stratum": stratum, "baseline": previous, "pilot": scores})
+        rows.append(
+            {
+                "id": ident,
+                "stratum": stratum,
+                "atom_label_only": label_only,
+                "baseline": previous,
+                "pilot": scores,
+            }
+        )
     return {"changes": changes, "rows": rows}
 
 
