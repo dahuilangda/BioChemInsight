@@ -391,3 +391,14 @@ dev 肽集 130 例 + macro15 全量评估：组合路由（visual-first-peptide 
 独立的 `evaluate_end_to_end.py` 日志给出 M2S 60/103 → 62/103、IP5 Markush 385/878 → 384/878、USPTO Markush 42/74 → 42/74。该脚本的主匹配使用去掉 CXSMILES 扩展的参考结构，因此这些分数应与前节保留完整 Markush 标注的严格指标分别引用。留出集仍需要独立的训练重叠核查。
 
 在官方 M2S 的同一批 103 张图上重跑第五轮 MolNexTR 末轮权重（SHA-256 前缀 `7349919320fd`）。逐图核对了样本 ID、图像 SHA-256 和完整参考 CXSMILES。与联合 MolSight 使用同一评分函数时，基础分子图命中为 MolNexTR 61/103、MolSight 30/103，完整标注精确匹配均为 0/103。MolNexTR 的 103 条输出均非空，97 条可解析，全部使用普通 SMILES，未输出 CXSMILES 扩展、ESMILES 或括号 R 基标记。逐图预测保存在 `output/m2s_markush_comparison_20261128/wildcard5_predictions.json`。第五轮的训练重叠尚待核查。
+
+按参考 CXSMILES 中的 SRU 和可变位置分层，基础图结果如下。26 张 SRU 图里，18 张含一个重复组，6 张含两个，2 张含三个。
+
+| M2S 标注 | 样本 | MolNexTR 第五轮 | 联合 MolSight |
+| --- | ---: | ---: | ---: |
+| SRU，无可变位置 | 18 | 13 | 4 |
+| 可变位置，无 SRU | 21 | 10 | 5 |
+| SRU 和可变位置 | 8 | 3 | 1 |
+| 无这两类标注 | 56 | 35 | 20 |
+
+把现有单重复组识别头（SHA-256 前缀 `4270ed509d91`）接到第五轮 MolNexTR，使用 `evaluate_repeat_perception.py` 复评 M2S。18 个可评分的单重复组中，重复范围与标签联合匹配 0/18，包含连接方式的精确匹配也是 0/18；77 张无重复组的图里误报 2 张。该评估沿用脚本自己的主图匹配规则，得到 62/103。逐图报告位于 `output/m2s_markush_comparison_20261128/wildcard5_repeat_head.json`。同一识别头此前与发布的 MolNexTR 联合评估时，合成留出集完整重复组匹配 107/382，真实 M2S 为 0/18。
