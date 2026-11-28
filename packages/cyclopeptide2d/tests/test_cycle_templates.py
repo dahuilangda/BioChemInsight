@@ -47,6 +47,16 @@ def test_cycle_template_angles_follow_ring_geometry(residues):
         )
 
 
+def test_tetrapeptide_template_has_flatter_sides_between_corners():
+    points = _small_cycle_template(12)
+    edges = np.roll(points, -1, axis=0) - points
+    following = np.roll(edges, -1, axis=0)
+    turns = np.rad2deg(np.arccos(np.clip(np.sum(edges * following, axis=1) / 2.25, -1, 1)))
+
+    assert np.count_nonzero(turns < 15) == 2
+    assert np.count_nonzero(turns > 40) == 4
+
+
 def test_native_template_and_larger_cycle_policy_remain_available():
     small = Chem.MolFromSmiles("O=C1NCC(=O)NCC(=O)NCC1")
     frames, _, _ = peptide_frames(small, backbone_template="residue")
