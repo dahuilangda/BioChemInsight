@@ -726,3 +726,5 @@ MolNexTR compact 检查点 `98cdabfaea73` 在能力面板固定顺序的前 408 
 第一版 compact 检查点的 882 张能力面板已完成与初始检查点的配对。按暴露登记过滤后，小分子完整匹配从 142/365 降至 2/365（增加 1、丢失 141），Markush 为 0/75，多肽从 1/330 降至 0/330，环肽子集两者均为 0/231。已核对两套逐图 ID 顺序和 compact 检查点哈希。该版本未通过联合能力门槛。报告见 `molnextr-compact-pilot.SNRyRC/first-arm-vs-warm-start.json`。
 
 联合蒸馏从 compact 权重出发，在 CPU 完成 64 次更新，涵盖小分子、Markush、线性肽和长环肽。保存的编码器与 compact 逐项相等，解码器有实际更新。16 次长环肽监督的紧凑目标合计 8,388 token，旧表示合计 15,640 token，减少 46.4%。同一批 3 张源图核验环肽在蒸馏后仍无可解析输出，有 2 张触及 1,024 token 上限。目标表示缩短尚未转化为自由解码收益。检查点 `b4329768c1b4`，产物见 `molnextr-compact-pilot.SNRyRC/joint-distillation-pilot/`。
+
+共享编码器原型让旧版和紧凑解码器复用同一份图像特征。5 张冒烟图只做了一次编码前向，旧版分支输出与独立运行逐条一致，紧凑分支均返回姿态结果。这组检查只验证接口和特征复用。另在按初始正确性平衡选出的 24 张小分子编码器替换诊断中，两侧完整命中均为 12/24；进一步规范化确认有 3 张输出的连接图实际不同。报告见 `molnextr-compact-pilot.SNRyRC/shared-decoder-smoke.json` 与 `encoder-retention-canonical.json`。
