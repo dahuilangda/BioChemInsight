@@ -61,9 +61,9 @@ def assemble(
                     caps.append(cap)
                 atom.SetAtomMapNum(label)
             molecules.append(molecule)
-    combined = Chem.Mol()
+    combined = Chem.RWMol()
     for molecule in (*molecules, *caps):
-        combined = Chem.CombineMols(combined, molecule)
+        combined.InsertMol(molecule)
     try:
         molecule = Chem.RemoveHs(Chem.molzip(combined))
         Chem.SanitizeMol(molecule)
