@@ -105,3 +105,28 @@ def test_batch_dispatch_starts_largest_layouts_on_separate_devices(monkeypatch):
         (item.report["seed"], item.report["maxiter"], item.report["time_budget"]) == (17, 20, 2)
         for item in results
     )
+
+
+def test_cpu_batch_preserves_input_slots_after_size_ordering():
+    from rdkit import Chem
+
+    from cyclopeptide2d import depict_many
+
+    short = "NCC(=O)NCC(=O)O"
+    long = "NCC(=O)NCC(=O)NCC(=O)NCC(=O)O"
+    inputs = [short, "*", long]
+    serial = depict_many(inputs, report_invalid=True)
+    parallel = depict_many(iter(inputs), cpu_workers=2, report_invalid=True)
+
+    assert parallel[1].report == serial[1].report == {
+        "qa_pass": False,
+        "error": "input_contains_unresolved_atoms",
+    }
+    for index in (0, 2):
+        expected, actual = serial[index], parallel[index]
+        assert expected.accepted and actual.accepted
+        assert Chem.MolToSmiles(actual.molecule) == Chem.MolToSmiles(expected.molecule)
+        np.testing.assert_array_equal(
+            actual.molecule.GetConformer().GetPositions(),
+            expected.molecule.GetConformer().GetPositions(),
+        )
