@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 import requests
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from services.document_ledger import (Contradiction, DocumentLedger,
@@ -925,6 +926,46 @@ async def smiles_to_sequence_endpoint(
     codes, ok, detail = smiles_to_sequence(smi)
     return {"residues": codes, "ok": ok, "detail": detail,
             "count": len(codes)}
+
+
+class PeptideNotationRequest(BaseModel):
+    notation: str
+    format: Literal["sequence", "fasta", "helm", "biln"] = "helm"
+
+
+class PeptideDecompositionRequest(BaseModel):
+    smiles: str
+
+
+@app.post("/v1/peptides/assemble")
+def assemble_peptide(payload: PeptideNotationRequest):
+    from peptidecore import PeptideError, from_biln, from_fasta, from_helm, from_sequence, to_helm
+
+    reader = {
+        "sequence": from_sequence,
+        "fasta": from_fasta,
+        "helm": from_helm,
+        "biln": from_biln,
+    }[payload.format]
+    try:
+        record = reader(payload.notation)
+    except PeptideError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return record.as_dict() | {"helm": to_helm(record.graph)}
+
+
+@app.post("/v1/peptides/decompose")
+def decompose_peptide(payload: PeptideDecompositionRequest):
+    from peptidecore import PeptideError, decompose_smiles, to_helm
+
+    try:
+        result = decompose_smiles(payload.smiles)
+    except PeptideError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    response = result.as_dict()
+    for record, serialized in zip(result.records, response["records"], strict=True):
+        serialized["helm"] = to_helm(record.graph)
+    return response
 
 
 @app.post("/v1/peptides/cross-validate")
