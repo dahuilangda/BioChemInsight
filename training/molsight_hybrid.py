@@ -46,15 +46,27 @@ def peptide_graph(text):
     return len({carbonyl for nitrogen,alpha,carbonyl,oxygen,next_n in units})>=2 or cyclic_peptide_graph(text)
 
 
+def graph_identity(text):
+    molecule=Chem.MolFromSmiles(text)
+    Chem.RemoveStereochemistry(molecule)
+    return Chem.MolToSmiles(molecule)
+
+
 def select_prediction(ar_text,terminated,visual=None,policy='preserve_ar'):
     if policy not in ['preserve_ar','cyclic_visible','peptide_visible']:raise ValueError('Unknown branch policy')
+    repaired_peptide=None
     if policy in ['cyclic_visible','peptide_visible'] and visual and visual.get('parse_success'):
         try:
             text=canonical_smiles(visual['smiles'])
             recognized=peptide_graph(text) if policy=='peptide_visible' else cyclic_peptide_graph(text)
-            if recognized:return {'branch':'visible_graph','smiles':text,'parse_success':True,'reason':'complete_visible_peptide_specialist'}
+            if recognized and not visual.get('hydrogen_recovery'):
+                return {'branch':'visible_graph','smiles':text,'parse_success':True,'reason':'complete_visible_peptide_specialist'}
+            if recognized:
+                repaired_peptide=text
         except ValueError:pass
     ar=complete_ar(ar_text,terminated)
+    if ar is not None and repaired_peptide is not None and graph_identity(ar)==graph_identity(repaired_peptide):
+        return {'branch':'visible_graph','smiles':repaired_peptide,'parse_success':True,'reason':'AR_connectivity_matches_recovered_peptide'}
     if ar is not None:return {'branch':'molsight_ar','smiles':ar,'parse_success':True,'reason':'complete_AR_preserved'}
     if visual and visual.get('parse_success'):
         try:text=canonical_smiles(visual['smiles'])
@@ -64,7 +76,7 @@ def select_prediction(ar_text,terminated,visual=None,policy='preserve_ar'):
 
 
 @torch.no_grad()
-def predict_file(model,metadata,path,policy='preserve_ar',graph_sizes=None):
+def predict_file(model,metadata,path,policy='preserve_ar',graph_sizes=None,*,recover_carbon_hydrogen=False):
     from molsight.dataset import get_transforms
     from molsight.inference import predict_images
     from training.molsight_dense.inputs import native_input
@@ -72,12 +84,32 @@ def predict_file(model,metadata,path,policy='preserve_ar',graph_sizes=None):
     path=Path(path);encoded=path.read_bytes();device=next(model.parameters()).device
     image=Image.open(io.BytesIO(encoded)).convert('RGB')
     def predict_visual():
+        candidates={}
+
+        def spatial_predictor(tensor):
+            if not recover_carbon_hydrogen:
+                return model.predict_image(tensor)
+            from training.peptide_data.spatial_recovery import predict_visible_with_hydrogen_candidate
+
+            baseline,recovered=predict_visible_with_hydrogen_candidate(model,tensor)
+            if recovered and peptide_graph(recovered['smiles']):
+                recovered['input_resolution']=tensor.shape[-1]
+                candidates.setdefault(canonical_smiles(recovered['smiles']),recovered)
+            return baseline
+
         if graph_sizes is not None:
             from training.molsight_multiscale import predict_file as predict_scales
-            return predict_scales(model,metadata,path,graph_sizes)
-        prepare=native_input if metadata.get('preprocessing')=='molsight_native' else transform
-        tensor,_,_=prepare(image,np.empty((0,2)),metadata['input_size'],augment=False)
-        return model.predict_image(tensor.unsqueeze(0).to(device))
+            baseline=predict_scales(model,metadata,path,graph_sizes,spatial_predictor=spatial_predictor)
+        else:
+            prepare=native_input if metadata.get('preprocessing')=='molsight_native' else transform
+            tensor,_,_=prepare(image,np.empty((0,2)),metadata['input_size'],augment=False)
+            baseline=spatial_predictor(tensor.unsqueeze(0).to(device))
+        if baseline.get('parse_success') or len(candidates)!=1:
+            return baseline
+        recovered=next(iter(candidates.values()))
+        if 'resolution_attempts' in baseline:
+            recovered['resolution_attempts']=baseline['resolution_attempts']
+        return recovered
     visual=None
     if policy in ['cyclic_visible','peptide_visible']:
         # Visual failures must never take down a request whose AR branch would

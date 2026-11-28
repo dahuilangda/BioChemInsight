@@ -23,6 +23,7 @@ def main():
     from training.molsight_hybrid import predict_file
     artifact = Path(os.environ['MOLSIGHT_ARTIFACT'])
     branch_policy = os.environ.get('MOLSIGHT_POLICY', 'peptide_visible')
+    recover_carbon_hydrogen = os.environ.get('MOLSIGHT_RECOVER_CARBON_HYDROGEN') == '1'
     if branch_policy not in ('preserve_ar', 'cyclic_visible', 'peptide_visible'):
         raise ValueError(f'Unknown MOLSIGHT_POLICY: {branch_policy}')
     try:
@@ -40,6 +41,8 @@ def main():
             raise ValueError('Policy/artifact mismatch')
         threshold_override = policy['threshold']
     model, metadata = load_artifact(artifact, args.device)
+    if recover_carbon_hydrogen and 'aliases' not in model.head.states:
+        raise ValueError('Carbon hydrogen recovery requires the visible graph model')
     if threshold_override is not None:
         model.head.config = replace(model.head.config, peak_threshold=threshold_override)
     print(json.dumps({'event': 'ready', 'model_sha256': metadata['model_sha256'],
@@ -49,10 +52,12 @@ def main():
         try:
             request = json.loads(line)
             result = predict_file(model, metadata, request['image_path'], policy=branch_policy,
-                                  graph_sizes=graph_sizes if len(graph_sizes) > 1 else None)
+                                  graph_sizes=graph_sizes if len(graph_sizes) > 1 else None,
+                                  recover_carbon_hydrogen=recover_carbon_hydrogen)
+            visual = result.get('visual_prediction') or {}
             result.update(model_sha256=metadata.get('model_sha256'), artifact=str(artifact),
                           ok=result['parse_success'], raw=result['ar_prediction'],
-                          chemical_repair_applied=False)
+                          chemical_repair_applied=result['branch'] == 'visible_graph' and bool(visual.get('hydrogen_recovery')))
         except Exception as error:
             result = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
         print(json.dumps(result), flush=True)

@@ -30,16 +30,17 @@ def first_valid(primary,alternatives):
 
 
 @torch.inference_mode()
-def predict_file(model,metadata,path,sizes=(768,1024,512),primary=None):
+def predict_file(model,metadata,path,sizes=(768,1024,512),primary=None,*,spatial_predictor=None):
     if sizes[0]!=metadata['input_size'] or len(set(sizes))!=len(sizes) or any(n<128 or n%32 for n in sizes):
         raise ValueError('Primary resolution must match artifact; alternatives must be distinct multiples of 32')
     model.eval();device=next(model.parameters()).device;attempts=[]
+    predictor=model.predict_image if spatial_predictor is None else spatial_predictor
     with Image.open(path) as original:
         image=original.convert('RGB')
         def predict(size):
             prep=native_input if metadata.get('preprocessing')=='molsight_native' else transform
             pixels,_,_=prep(image,np.empty((0,2)),size,augment=False)
-            result=model.predict_image(pixels.unsqueeze(0).to(device));result={**result,'input_resolution':size}
+            result=predictor(pixels.unsqueeze(0).to(device));result={**result,'input_resolution':size}
             attempts.append({'size':size,'parse_success':bool(result.get('parse_success')),'error':result.get('error')})
             return result
         if primary is None:

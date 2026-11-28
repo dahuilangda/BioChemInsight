@@ -52,6 +52,7 @@ COPY training/ocsr_reboot /app/training/ocsr_reboot
 COPY training/molsight_dense /app/training/molsight_dense
 COPY training/molsight_visible /app/training/molsight_visible
 COPY training/molsight_proposals /app/training/molsight_proposals
+COPY training/peptide_data/spatial_recovery.py /app/training/peptide_data/spatial_recovery.py
 COPY training/fusion /app/training/fusion
 COPY training/molsight_hybrid.py training/molsight_multiscale.py /app/training/
 

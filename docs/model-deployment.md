@@ -19,6 +19,8 @@ python -m unittest discover -s frontend/tests -p deployment_test.py
 
 The API response's `model` field reports the actual model digest, artifact path, recognition branch and input digest. `/healthz` reports process readiness and configured checkpoint location; it does not establish recognition accuracy.
 
+Set `MOLSIGHT_RECOVER_CARBON_HYDROGEN=1` to enable the optional visible-peptide recovery in Harness. The worker tries the declared resolutions first and uses a repaired candidate only if they yield no strictly assembled graph. Under the peptide routing policy, a complete autoregressive result must agree with the repaired candidate's connectivity before the worker can select the visible result. Selected repairs are reported as `chemical_repair_applied`.
+
 Historical experiment reports retain their original artifact names and paths for traceability. They are not deployment settings.
 
 ## Vision proxy

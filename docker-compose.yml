@@ -194,6 +194,7 @@ services:
       MOLSIGHT_WORKER: /app/utils/molsight_hybrid_worker.py
       MOLSIGHT_POLICY: peptide_visible
       MOLSIGHT_GRAPH_SIZES: "768 1024 512"
+      MOLSIGHT_RECOVER_CARBON_HYDROGEN: "${MOLSIGHT_RECOVER_CARBON_HYDROGEN:-0}"
       HF_HOME: /data/LLM_Models/huggingface_cache
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
