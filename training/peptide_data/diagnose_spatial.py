@@ -1,0 +1,172 @@
+import argparse
+import csv
+import json
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+from rdkit import Chem
+from scipy.optimize import linear_sum_assignment
+
+from training.retired_dense.artifact import load_artifact
+from training.retired_dense.inputs import native_input
+from training.retired_visible.model import decode_visible
+from training.ocsr_reboot.protocol import canonical_smiles
+
+from .artifacts import digest
+from .spatial_recovery import decode_with_recovery
+
+
+def localize(predicted, target, radius):
+    distances = torch.cdist(predicted.float().cpu(), target.float().cpu()).numpy()
+    valid = distances <= radius
+    penalty = 1 + (min(distances.shape) + 1) * distances.max(initial=0)
+    a, b = linear_sum_assignment(distances + ~valid * penalty)
+    return int(valid[a, b].sum())
+
+
+def bond_class(values):
+    return torch.where(values >= 5, 1, values)
+
+
+@torch.inference_mode()
+def diagnose(model, meta, row, device, attempts=0):
+    path = Path(row["file_path"])
+    molecule = Chem.MolFromSmiles(row["SMILES"])
+    coordinates = np.asarray(json.loads(row["node_coords"]), dtype=np.float32)
+    if molecule is None or coordinates.shape != (molecule.GetNumAtoms(), 2):
+        raise ValueError("Invalid spatial target")
+    if (
+        not np.isfinite(coordinates).all()
+        or (coordinates < 0).any()
+        or (coordinates > 1).any()
+    ):
+        raise ValueError("Coordinates are outside normalized image bounds")
+    edges = json.loads(row["edges"])
+    with Image.open(path) as image:
+        tensor, points, _ = native_input(
+            image, coordinates * image.size, meta["input_size"]
+        )
+    image = tensor.unsqueeze(0).to(device)
+    points = torch.as_tensor(points, device=device, dtype=torch.float32)
+    if not edges:
+        raise ValueError("Peptide annotation has no bonds")
+    a, b, kinds = torch.as_tensor(edges, device=device).T
+    encoded = model.encode(image)
+    peaks, predicted_count, image_prediction, recovered = decode_with_recovery(
+        model.head, encoded, meta["input_size"], attempts
+    )
+    result = recovered or image_prediction
+    radius = float((points[a] - points[b]).norm(dim=1).median()) * 0.3
+    hits = localize(peaks[0], points, radius) if peaks is not None else 0
+    oracle = model.head.read(encoded, points.unsqueeze(0), meta["input_size"])
+    decoded = decode_visible(points.unsqueeze(0), oracle)
+    expected = torch.zeros((len(points), len(points)), dtype=torch.long, device=device)
+    expected[a, b] = expected[b, a] = bond_class(kinds)
+    predicted = bond_class(oracle["joint_bonds"][0].argmax(-1)).triu(diagonal=1)
+    expected = expected.triu(diagonal=1)
+    elements = torch.tensor(
+        [atom.GetAtomicNum() for atom in molecule.GetAtoms()], device=device
+    )
+    return {
+        "structure_id": row["structure_id"],
+        "image_sha256": digest(path),
+        "atoms": len(points),
+        "image_peaks": predicted_count,
+        "image_location_hits": hits,
+        "image_exact": bool(image_prediction.get("parse_success"))
+        and canonical_smiles(image_prediction["smiles"])
+        == canonical_smiles(row["SMILES"]),
+        "recovered": recovered is not None,
+        "recovery_exact": bool(result.get("parse_success"))
+        and canonical_smiles(result["smiles"]) == canonical_smiles(row["SMILES"]),
+        "oracle_location_exact": bool(decoded.get("parse_success"))
+        and canonical_smiles(decoded["smiles"]) == canonical_smiles(row["SMILES"]),
+        "oracle_elements_correct": int(
+            (oracle["elements"][0].argmax(-1) == elements).sum()
+        ),
+        "oracle_bonds_correct": int(((predicted == expected) & expected.gt(0)).sum()),
+        "oracle_bonds_predicted": int(predicted.gt(0).sum()),
+        "oracle_bonds_expected": int(expected.gt(0).sum()),
+    }
+
+
+@torch.inference_mode()
+def diagnose_image(model, meta, row, device, attempts):
+    path = Path(row["file_path"])
+    image_hash = digest(path)
+    if image_hash != row["image_sha256"]:
+        raise ValueError("Evaluation image changed")
+    with Image.open(path) as image:
+        tensor, _, _ = native_input(image, np.empty((0, 2)), meta["input_size"])
+    encoded = model.encode(tensor.unsqueeze(0).to(device))
+    _, count, baseline, recovered = decode_with_recovery(
+        model.head, encoded, meta["input_size"], attempts
+    )
+    gold = canonical_smiles(row["SMILES"])
+
+    def exact(result):
+        return (
+            bool(result.get("parse_success"))
+            and canonical_smiles(result["smiles"]) == gold
+        )
+
+    return {
+        "record_key": row["record_key"],
+        "group": row["panel_group"],
+        "image_peaks": count,
+        "image_exact": exact(baseline),
+        "recovered": recovered is not None,
+        "recovery_exact": exact(recovered or baseline),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("artifact", "pairs", "out"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--recovery-attempts", type=int, default=0)
+    args = parser.parse_args()
+    if not 0 <= args.recovery_attempts <= 8:
+        parser.error("--recovery-attempts must be between zero and eight")
+    torch.set_num_threads(2)
+    model, meta = load_artifact(args.artifact, args.device)
+    if meta["preprocessing"] != "retired_native" or "aliases" not in model.head.states:
+        raise ValueError("Expected a native-preprocessing visible graph artifact")
+    if args.pairs.suffix == ".json":
+        rows = [
+            diagnose_image(model, meta, row, args.device, args.recovery_attempts)
+            for row in json.loads(args.pairs.read_bytes())
+        ]
+    else:
+        with args.pairs.open(newline="") as stream:
+            rows = [
+                diagnose(model, meta, row, args.device, args.recovery_attempts)
+                for row in csv.DictReader(stream)
+            ]
+    if not rows:
+        raise ValueError("No spatial examples")
+    totals = Counter()
+    for row in rows:
+        for name, value in row.items():
+            if isinstance(value, (int, bool)):
+                totals[name] += value
+    report = {
+        "artifact_sha256": digest(args.artifact / "artifact.json"),
+        "pairs_sha256": digest(args.pairs),
+        "scope": "Image peaks and exact use only image input. Oracle metrics supply gold atom locations.",
+        "recovery_attempts": args.recovery_attempts,
+        "totals": dict(totals),
+        "records": rows,
+    }
+    with args.out.open("x") as stream:
+        json.dump(report, stream, indent=2)
+        stream.write("\n")
+    print(json.dumps(totals))
+
+
+if __name__ == "__main__":
+    main()
