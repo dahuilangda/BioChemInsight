@@ -2,7 +2,7 @@
 
 Peptide monomer definitions, explicit connections, molecular assembly, and structure decomposition. Requires Python 3.10+ and RDKit.
 
-The bundled library contains 322 peptide monomers from HELMCoreLibrary. It includes standard and modified residues, D residues, and terminal groups. Custom libraries can add peptide monomers and chemical linkers.
+The bundled HELMCoreLibrary snapshot contains 270 backbone entries and 52 terminal entries. The backbone entries include the 22 proteinogenic residues, D residues, and other modified residues. Custom libraries can add peptide monomers and chemical linkers.
 
 ## Installation
 
@@ -27,6 +27,16 @@ print(cyclic.as_dict())
 ```
 
 `from_sequence` accepts the 22 unambiguous proteinogenic amino-acid codes, ignores whitespace, and converts lowercase letters to uppercase. `U` maps to `seC` and `O` to `Pyl` in HELMCoreLibrary. Residues use the structures and stereochemistry in the bundled library. `from_fasta` accepts one FASTA record. Ambiguous symbols, gaps, and stop symbols are rejected.
+
+### Command line
+
+```sh
+peptidecore to-smiles AGK
+peptidecore to-smiles --format helm 'PEPTIDE1{A.G.K}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0'
+peptidecore to-smiles AGK | peptidecore from-smiles --format sequence -
+```
+
+Forward conversion accepts `sequence`, `fasta`, `helm`, and `biln`. Reverse conversion defaults to JSON, which includes alternatives, unidentified fragments, and search limits. Use `--format helm` or `--format biln` to retain explicit links and modified residues. Text output requires a unique verified graph. Ambiguous or unresolved inputs return exit code 2 and preserve the JSON result on standard error when text output was requested.
 
 ### BILN
 
