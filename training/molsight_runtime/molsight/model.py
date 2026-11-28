@@ -720,12 +720,10 @@ class MolsightModel(nn.Module):
             assert image_features.shape[0] == n_img, f"Image features batch size {image_features.shape[0]} does not match input image batch size {n_img}"
         else:
             image_features: Tensor = self.get_image_features(image)
-        tokens: Tensor = torch.tensor([self.initial_tokens]).repeat(n_img, 1)   # [n_img, 1]
-
-        # repeat text tensors by the group size, for beam search or best-of-n sampling
-        image_features = image_features.repeat_interleave(n_samples, dim=0)  # [n_img * n_group, C, H, W]
+        if n_samples != 1:
+            image_features = image_features.repeat_interleave(n_samples, dim=0)
         image_features = image_features.flatten(2).transpose(1, 2)
-        tokens = tokens.repeat_interleave(n_samples, dim=0).to(image_features.device)    # [n_img * n_group, 1]
+        tokens = torch.tensor([self.initial_tokens], device=image_features.device).repeat(n_img * n_samples, 1)
 
         def _main_loop(image_features: Tensor, tokens: Tensor, kv_cache: dict, decode_strategy: TokenDecoder):
             all_hidden_states = []
