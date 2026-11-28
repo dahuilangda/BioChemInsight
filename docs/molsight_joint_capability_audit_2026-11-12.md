@@ -1028,3 +1028,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在同一验证权重上以 24-token 上限比较 FP32 与 BF16。512 输入的两张图均出现 token 或终止状态差异，768 输入的两张图均一致。BF16 的增量峰值显存在 512 输入从约 201 MiB 降到 109 MiB，在 768 输入从 451 MiB 降到 244 MiB。共享 GPU 上的 1024 输入比较因显存不足结束。BF16 未用于这次完整精度验证。见 `output/molsight-reviewed-joint.hK4LJR/validation-bf16-diagnostic.log`。
 
 以控制组第 32 步权重配对验证 16 张图。512、768、1024 三档的逐张与四张批量耗时为 62.1/10.5、206.2/82.7、376.4/129.3 秒，运行在共享 GPU 上。13 张文本与终止状态完全一致；差异为 1 张 Markush、2 张多肽，其中 1 张改变终止状态。两种批量大小的完整结构命中均为 1/16。另按两个训练计划的源码哈希重建推理模块，用同一权重在 CPU 上回放 8 张 512 图（上限 48 token），输出和终止状态一致。见 `output/molsight-reviewed-joint.hK4LJR/batch-decode-score-parity.json` 和 `runtime-parity-checked.df8kHa/parity.json`。
+
+将同一 16 张验证图按原单张及批量组合重放视觉编码器，16 张的 FP32 特征均有逐元素差异。三张端到端输出变化样本的特征最大绝对差分别为 0.0102、0.0134、0.0143。差异在解码前已经出现，尚需单图编码加批量解码来区分两个阶段对输出的贡献。见 `output/molsight-reviewed-joint.hK4LJR/encoder-batch-divergence.json`。
