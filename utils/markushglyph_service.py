@@ -94,3 +94,9 @@ def markushglyph_service() -> MarkushGlyphService:
         if _SERVICE is None:
             _SERVICE = MarkushGlyphService()
         return _SERVICE
+
+
+def shutdown_markushglyph_service() -> None:
+    with _SERVICE_LOCK:
+        if _SERVICE is not None:
+            _SERVICE.shutdown()
