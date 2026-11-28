@@ -1,5 +1,6 @@
 import hashlib
 import json
+from pathlib import Path
 
 import torch
 
@@ -7,11 +8,19 @@ from .evaluation import compare
 from .prepared import PreparedDataset
 
 
+def load_helm_library(source):
+    from peptidecore import MonomerLibrary, core_library, extended_library
+
+    if source is None:
+        return core_library()
+    if source == "builtin:extended":
+        return extended_library()
+    return MonomerLibrary.from_json(Path(source).read_text(encoding="utf-8"))
+
+
 class HelmTargets:
     def __init__(self, path, manifest_sha256, tokenizer, max_len, *, library=None):
-        from peptidecore import core_library
-
-        self.library = core_library() if library is None else library
+        self.library = load_helm_library(None) if library is None else library
         payload = path.read_bytes()
         self.sha256 = hashlib.sha256(payload).hexdigest()
         source = json.loads(payload)

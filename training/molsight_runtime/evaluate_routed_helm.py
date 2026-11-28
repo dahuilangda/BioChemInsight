@@ -6,6 +6,7 @@ from pathlib import Path
 import torch
 from fit_peptide_router import load_encoder
 from molsight.benchmark_formats import compare
+from molsight.helm_targets import load_helm_library
 from molsight.inference import predict_images
 from molsight.prepared import ImageReader, file_hash
 from molsight.routed_helm import RoutedHelm
@@ -21,7 +22,8 @@ def run(args):
     general = load_encoder(args.general, args.vocab, args.device)
     specialist = load_encoder(args.specialist, args.vocab, args.device)
     specialist.max_len = args.max_helm_len
-    recognizer = RoutedHelm(general, specialist, router)
+    library = load_helm_library(args.helm_library)
+    recognizer = RoutedHelm(general, specialist, router, library=library)
     reader = ImageReader()
     rows = []
     groups = defaultdict(Counter)
@@ -64,6 +66,7 @@ def run(args):
         "input_sha256": {str(path): file_hash(path) for path in args.pairs},
         "threshold": router["threshold"],
         "max_helm_len": args.max_helm_len,
+        "helm_library_digest": library.digest,
         "groups": groups,
         "records": rows,
     }
@@ -80,6 +83,7 @@ def main():
     parser.add_argument("--pairs", type=Path, nargs="+", required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--max-helm-len", type=int, default=256)
+    parser.add_argument("--helm-library", help="PeptideCore library snapshot path or builtin:extended")
     args = parser.parse_args()
     if args.max_helm_len < 2:
         parser.error("HELM decode length must include termination")

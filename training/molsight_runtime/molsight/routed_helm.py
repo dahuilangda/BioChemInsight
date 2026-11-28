@@ -24,7 +24,7 @@ def pool_features(model, grid):
 
 
 class RoutedHelm:
-    def __init__(self, general, specialist, router):
+    def __init__(self, general, specialist, router, *, library=None):
         first, second = general.state_dict(), specialist.state_dict()
         encoder_keys = {name for name in first if not name.startswith("decoder.")}
         if encoder_keys != {
@@ -38,6 +38,7 @@ class RoutedHelm:
             raise ValueError("Decoder or router vocabulary mismatch")
         self.general = general
         self.specialist = specialist
+        self.library = library
         self.specialist.image_encoder = general.image_encoder
         device = general.image_pos_embed.device
         self.mean = router["mean"].to(device)
@@ -73,7 +74,7 @@ class RoutedHelm:
                 if not terminated or not helm.startswith("PEPTIDE"):
                     continue
                 try:
-                    peptide = from_helm(helm)
+                    peptide = from_helm(helm, library=self.library)
                 except PeptideError:
                     continue
                 result[index].update(

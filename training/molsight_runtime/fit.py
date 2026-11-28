@@ -25,7 +25,7 @@ from molsight.checkpoint import (
 )
 from molsight.cpu import loader_options
 from molsight.evaluation import aggregate, compare
-from molsight.helm_targets import HelmPreparedDataset, HelmTargets, compare_helm
+from molsight.helm_targets import HelmPreparedDataset, HelmTargets, compare_helm, load_helm_library
 from molsight.inference import predict_images
 from molsight.loss import Criterion, GRPOLoss
 from molsight.model import MolsightModel
@@ -280,15 +280,9 @@ def run(args):
         training = PreparedDataset(args.manifest, "train", max_len=args.max_len)
         validation = PreparedDataset(args.manifest, "validation", max_len=args.max_len)
     else:
-        from peptidecore import MonomerLibrary, extended_library
-
-        library = None
-        if args.helm_library == "builtin:extended":
-            library = extended_library()
-        elif args.helm_library:
-            library = MonomerLibrary.from_json(Path(args.helm_library).read_text(encoding="utf-8"))
         targets = HelmTargets(
-            args.helm_targets, file_hash(args.manifest), tokenizer, args.max_len, library=library
+            args.helm_targets, file_hash(args.manifest), tokenizer, args.max_len,
+            library=load_helm_library(args.helm_library),
         )
         training = HelmPreparedDataset(args.manifest, "train", targets, max_len=args.max_len)
         validation = HelmPreparedDataset(args.manifest, "validation", targets, max_len=args.max_len)
