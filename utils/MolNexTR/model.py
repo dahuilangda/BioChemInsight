@@ -963,8 +963,9 @@ class molnextr:
                     continue
                 if return_image_pose:
                     pose = poses[item_index]
-                    pred_dict['source_image_pose'] = {
-                        **pose, 'rgb_sha256': source_images[idx + item_index][1],
+                    pred_dict['input_pixel_projection'] = {
+                        **pose, 'coordinate_alignment_verified': False,
+                        'rgb_sha256': source_images[idx + item_index][1],
                         'atoms': project_atoms(pose, pred['chartok_coords']['coords']),
                     }
                 if return_atoms_bonds:
