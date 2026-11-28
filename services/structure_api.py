@@ -1112,7 +1112,7 @@ def link_activity(
                         .replace("{ids_json}", json.dumps(candidate_ids, ensure_ascii=False))
                         .replace("{table_text}", table_text[:12000]))
     return {"links": payload.get("links", []),
-            "llm_error": payload.get("error"),
+            "linkage_error": payload.get("error"),
             "candidate_ids": candidate_ids,
             "structures": structures,
             "table_text": table_text}
@@ -1199,7 +1199,7 @@ def harness_parse_page(
                 item["smiles"] = recognition.get("smiles", "")
                 item["recognize_ok"] = recognition.get("ok")
                 item["smiles_valid"] = bool(
-                    recognition.get("smiles") and _rdkit_ok(recognition["smiles"]))
+                    recognition.get("smiles") and _valid_smiles(recognition["smiles"]))
                 item["route"] = _route_crop(tmp.name, recognition.get("smiles", ""))
             else:
                 item["smiles"] = ""
@@ -1256,10 +1256,7 @@ def harness_parse_page(
     }
 
 
-def _rdkit_ok(smiles: str) -> bool:
-    """RDKit parseability of one SMILES. An rdkit import failure is an
-    environment fault: it propagates as ImportError (surfaces as 5xx),
-    it is never folded into a per-SMILES False."""
+def _valid_smiles(smiles: str) -> bool:
     from rdkit import Chem, RDLogger
     RDLogger.DisableLog("rdApp.*")
     return Chem.MolFromSmiles(smiles) is not None
@@ -1304,7 +1301,7 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
     """Independent-signal verification of a decoded structure.
 
     Every signal answers a different question and none trusts another:
-      RDKit      — is the decode chemically parseable at all
+      graph      — is the candidate chemically parseable
       formula    — does the atom inventory match the declared formula
       MW         — does the molecular weight match the declared value
       sequence   — does a deterministic rebuild from the sequence text
@@ -1547,7 +1544,12 @@ async def resolve_figure(
 def _route_decision(decision) -> dict:
     """RouteDecision -> response dict; the single mapping for both callers
     (the /v1/structures/route endpoint and parse-page)."""
-    return {"kind": decision.kind, "backend": decision.backend,
+    action = {
+        "keeper": "retain_candidate",
+        "glyph": "resolve_variable_structure",
+        "retired": "recognize_complete_structure",
+    }[decision.backend]
+    return {"kind": decision.kind, "action": action,
             "reason": decision.reason, "signals": decision.signals}
 
 

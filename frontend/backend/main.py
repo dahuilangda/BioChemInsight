@@ -97,6 +97,7 @@ from .schemas import (
     AssayResultResponse,
     AssayTaskRequest,
     FullPipelineRequest,
+    PerceptionProvider,
     MergeResultResponse,
     MergeTaskRequest,
     StructureTaskRequest,
@@ -251,12 +252,12 @@ class RenderSmilesResponse(BaseModel):
     image: str
 
 
-class JsmeMolblockRequest(BaseModel):
+class NormalizeMolblockRequest(BaseModel):
     molblock: str
     smiles: str = ""
 
 
-class JsmeMolblockResponse(BaseModel):
+class NormalizeMolblockResponse(BaseModel):
     molblock: str
     changed: bool = False
 
@@ -516,7 +517,7 @@ def _prepare_mol_for_render(mol: Chem.Mol) -> Chem.Mol:
     return Chem.Mol(mol)
 
 
-def prepare_molblock_for_jsme(molblock: str, smiles: str = "") -> tuple[str, bool]:
+def normalize_molblock(molblock: str, smiles: str = "") -> tuple[str, bool]:
     normalized_molblock = (molblock or "").strip()
     if not normalized_molblock and not smiles:
         return "", False
@@ -546,7 +547,7 @@ def prepare_molblock_for_jsme(molblock: str, smiles: str = "") -> tuple[str, boo
 
 def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, molblock: str | None = None) -> str:
     if Chem is None or Draw is None:
-        raise HTTPException(status_code=503, detail="RDKit 未安装，无法生成结构图像")
+        raise HTTPException(status_code=503, detail="结构图像生成服务不可用")
 
     normalized_smiles = (smiles or "").strip()
     normalized_molblock = (molblock or "").strip()
@@ -601,7 +602,7 @@ def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, mol
 
 def smiles_to_graph(smiles: str) -> MoleculeGraph:
     if Chem is None:
-        raise HTTPException(status_code=503, detail="RDKit 未安装，无法解析结构")
+        raise HTTPException(status_code=503, detail="结构解析服务不可用")
 
     normalized = (smiles or "").strip()
     if not normalized:
@@ -643,7 +644,7 @@ def smiles_to_graph(smiles: str) -> MoleculeGraph:
 
 def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
     if Chem is None or rdchem is None or AllChem is None:
-        raise HTTPException(status_code=503, detail="RDKit 未安装，无法构建结构")
+        raise HTTPException(status_code=503, detail="结构构建服务不可用")
 
     if not graph.atoms:
         raise HTTPException(status_code=400, detail="请至少提供一个原子")
@@ -685,7 +686,7 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
     for atom_data in graph.atoms:
         idx = id_map[atom_data.id]
         if Point3D is None:
-            raise HTTPException(status_code=503, detail="RDKit 缺少坐标支持")
+            raise HTTPException(status_code=503, detail="结构坐标生成功能不可用")
         conf.SetAtomPosition(idx, Point3D(float(atom_data.x), float(atom_data.y), 0.0))
 
     mol.RemoveAllConformers()
@@ -700,10 +701,10 @@ async def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesRe
     return RenderSmilesResponse(smiles=payload.smiles.strip(), image=image)
 
 
-@app.post("/api/chem/jsme-molblock", response_model=JsmeMolblockResponse)
-async def jsme_molblock_endpoint(payload: JsmeMolblockRequest) -> JsmeMolblockResponse:
-    molblock, changed = prepare_molblock_for_jsme(payload.molblock, payload.smiles)
-    return JsmeMolblockResponse(molblock=molblock, changed=changed)
+@app.post("/api/chem/normalize-molblock", response_model=NormalizeMolblockResponse)
+async def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
+    molblock, changed = normalize_molblock(payload.molblock, payload.smiles)
+    return NormalizeMolblockResponse(molblock=molblock, changed=changed)
 
 
 @app.post("/api/chem/parse", response_model=ParseSmilesResponse)
@@ -838,6 +839,7 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
         "REJECTED_ORIG_SMILES",
         "REJECTED_ORIG_MOLBLOCK",
         "MOLNEXTR_RAW_MOLBLOCK",
+        "ROUTER_BACKEND",
     }
     records: List[dict] = []
     for record_index, item in enumerate(records_raw):
@@ -3394,6 +3396,7 @@ async def undo_last_structure_edit(task_id: str, payload: dict = Body(default={}
 
 class SARRecoveryRequest(BaseModel):
     max_actions: int = 8
+    perception_provider: PerceptionProvider | None = None
 
 
 @app.post("/api/tasks/{task_id}/sar/recover", response_model=TaskStatusResponse)
@@ -3403,8 +3406,14 @@ async def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest, request:
         raise HTTPException(status_code=409, detail="Open a completed structure task before recovery")
     if not 1 <= payload.max_actions <= 16:
         raise HTTPException(status_code=422, detail="Recovery budget must be between 1 and 16 actions")
-    task = task_manager.create("structure_extraction", pdf_id=source.pdf_id,
-        params={"source_task_id": task_id, "goal": "SAR evidence recovery", "max_actions": payload.max_actions, "assemble_markush": bool((source.params or {}).get("assemble_markush", True))})
+    source_params = source.params or {}
+    task = task_manager.create("structure_extraction", pdf_id=source.pdf_id, params={
+        "source_task_id": task_id,
+        "goal": "SAR evidence recovery",
+        "max_actions": payload.max_actions,
+        "assemble_markush": bool(source_params.get("assemble_markush", True)),
+        "perception_provider": payload.perception_provider or source_params.get("perception_provider") or "deployment",
+    })
     output = TASK_OUTPUT_ROOT / task.id
     output.mkdir(parents=True, exist_ok=True)
     (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))

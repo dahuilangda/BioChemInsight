@@ -314,7 +314,7 @@ export async function renderSmiles(
 export async function prepareJSMEMolblock(molblock: string, smiles = ''): Promise<string> {
   const normalized = (molblock || '').trimEnd();
   if (!normalized && !smiles.trim()) return '';
-  const response = await api.post<{ molblock: string; changed: boolean }>('/chem/jsme-molblock', {
+  const response = await api.post<{ molblock: string; changed: boolean }>('/chem/normalize-molblock', {
     molblock: normalized, smiles,
   });
   return response.data.molblock || normalized;

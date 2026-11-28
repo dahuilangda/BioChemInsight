@@ -1,13 +1,4 @@
-"""Perception provider switch for the pipeline's vision calls.
-
-``gemma`` (default) keeps the standalone behavior: vision calls go to
-the configured model. ``agent`` reroutes them through a file protocol:
-each call checks an answers directory first; on a miss the request
-(prompt + rendered sheet) is written to a requests directory and the
-call blocks until the answering agent writes the answer file. It gives
-up, raising ``PerceptionPromptNeeded``, only once the agent has stopped
-asking about the task for ``PERCEPTION_WAIT_SECONDS``.
-"""
+"""Dispatch perception to the calling agent or configured deployment."""
 from __future__ import annotations
 
 import json
@@ -51,17 +42,11 @@ _PROVIDER_LOCK = threading.Lock()
 
 
 def set_provider(mode: str) -> None:
-    """Declare who answers perception calls: the coding agent ('agent')
-    or the configured vision model ('gemma'). The caller that owns the
-    run is the only party that knows; nothing is sniffed. A module
-    global is the right scope: one child process runs exactly one task,
-    and plain globals propagate into worker threads where contextvars
-    do not."""
     global _DECLARED_PROVIDER
     mode = str(mode or "").strip().lower()
-    if mode == "deployment":
-        mode = "gemma"
-    if mode not in {"agent", "gemma", ""}:
+    if mode == "gemma":
+        mode = "deployment"
+    if mode not in {"agent", "deployment", ""}:
         raise ValueError(f"unknown perception provider: {mode!r}")
     with _PROVIDER_LOCK:
         _DECLARED_PROVIDER = mode
@@ -105,12 +90,12 @@ def current_task_id() -> str:
 
 def provider() -> str:
     declared = _DECLARED_PROVIDER.strip().lower()
-    if declared in {"agent", "gemma"}:
+    if declared in {"agent", "deployment"}:
         return declared
     env = os.environ.get("PERCEPTION_PROVIDER", "").strip().lower()
     if env == "agent":
         return env
-    return "gemma"
+    return "deployment"
 
 
 def resampling_enabled() -> bool:
@@ -219,11 +204,11 @@ def _file_sha256(path: str) -> str:
 
 
 def visual_call(image_path: str | None, prompt: str, task_name: str,
-                gemma_callable, context: dict | None = None,
+                deployment_call, context: dict | None = None,
                 image_paths: list | None = None,
                 response_schema=None, about: dict | None = None):
     """Route one model call. agent mode answers from files or records the
-    request; gemma mode delegates unchanged. With an image the request
+    request; deployment mode delegates unchanged. With an image the request
     carries the sheet; without one it is a text question whose prompt is
     the whole request. ``context`` is part of the request's identity;
     ``about`` only tells the answering agent where the call comes from
@@ -232,7 +217,7 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
     primary sheet); schema-bound calls carry ``response_schema`` in the
     request file."""
     if provider() != "agent":
-        return gemma_callable()
+        return deployment_call()
     base = request_dir()
     requests_dir = os.path.join(base, "requests")
     answers_dir = os.path.join(base, "answers")
