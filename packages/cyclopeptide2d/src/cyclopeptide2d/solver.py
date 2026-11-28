@@ -720,10 +720,12 @@ class PoseProblem:
             forces(b, -force)
         if len(keep):
             a, b, c = self.ab_a[keep], self.ab_b[keep], self.ab_c[keep]
-            v = xy[c] - xy[b]
+            origin = xy[b]
+            v = xy[c] - origin
+            offset = xy[a] - origin
             vv = np.maximum(np.sum(v * v, axis=1), 1e-10)
-            t = np.clip(np.sum((xy[a] - xy[b]) * v, axis=1) / vv, 0, 1)
-            delta = xy[a] - xy[b] - t[:, None] * v
+            t = np.clip(np.sum(offset * v, axis=1) / vv, 0, 1)
+            delta = offset - t[:, None] * v
             dist = np.maximum(np.linalg.norm(delta, axis=1), 1e-10)
             gap = np.maximum(self.ab_rest[keep] - dist, 0)
             energy += 25.0 * float(gap @ gap)
