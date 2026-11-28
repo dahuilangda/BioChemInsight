@@ -26,7 +26,7 @@ def wedge_class(ink, start, end):
     return 0
 
 
-def apply_wedge_pixels(ink, points, states):
+def apply_wedge_pixels(ink, points, states, *, shorten_labelled_end: bool = False):
     points = np.asarray(points, dtype=np.float32) * ink.shape[::-1]
     logits = states["joint_bonds"].clone()
     choices = logits[0].argmax(-1).cpu().numpy()
@@ -46,6 +46,18 @@ def apply_wedge_pixels(ink, points, states):
     candidates = {}
     for row, column in zip(rows, columns, strict=True):
         kind = wedge_class(ink, points[row], points[column])
+        if not kind and shorten_labelled_end:
+            for start, end, direction in ((row, column, 5), (column, row, 7)):
+                if not eligible[start] or elements[end] in (0, 1, 6):
+                    continue
+                origin = points[start]
+                delta = points[end] - origin
+                if all(
+                    wedge_class(ink, origin, origin + fraction * delta) == 5
+                    for fraction in (0.70, 0.80)
+                ):
+                    kind = direction
+                    break
         apex = row if kind in (5, 6) else column
         if kind and eligible[apex]:
             candidates.setdefault(apex, []).append((row, column, kind))
