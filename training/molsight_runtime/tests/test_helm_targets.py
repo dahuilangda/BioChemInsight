@@ -1,4 +1,5 @@
 import json
+import pickle
 
 import pytest
 
@@ -30,6 +31,9 @@ def test_helm_targets_and_image_only_scoring(tmp_path):
     tokenizer = CharTokenizer(vocab)
     targets = HelmTargets(path, "manifest", tokenizer, 100)
     value, encoded = targets.lookup({**row, "category": "peptide"}, "train")
+    restored = pickle.loads(pickle.dumps(targets))
+    assert restored.library.digest == targets.library.digest
+    assert restored.lookup({**row, "category": "peptide"}, "train") == (value, encoded)
     assert tokenizer.sequence_to_smiles(encoded[1:])["smiles"] == value == helm
     with pytest.raises(ValueError, match="mismatched HELM"):
         targets.lookup({**row, "category": "peptide", "image_sha256": "other"}, "train")

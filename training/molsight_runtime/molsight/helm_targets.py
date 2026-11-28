@@ -74,6 +74,15 @@ class HelmTargets:
                 raise ValueError(f"HELM target exceeds the token budget: {key}")
             self.rows[key] = (row["split"], row["image_sha256"], row["helm"], tokens)
 
+    def __getstate__(self):
+        return {**self.__dict__, "library": self.library.to_json()}
+
+    def __setstate__(self, state):
+        from peptidecore import MonomerLibrary
+
+        self.__dict__.update(state)
+        self.library = MonomerLibrary.from_json(state["library"])
+
     def text_for(self, key):
         target = self.rows.get(key)
         return target[2] if target is not None else None
