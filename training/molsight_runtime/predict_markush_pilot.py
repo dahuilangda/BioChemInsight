@@ -46,12 +46,6 @@ def predict_panel(
             entry.write("\n")
             entry.flush()
 
-        if completed_path.exists():
-            finished = {**sources, "predictions": _digest(output)}
-            if json.loads(completed_path.read_bytes()) != finished:
-                raise ValueError("Completed prediction data changed")
-            return
-
         content = output.read_bytes() if output.exists() else b""
         last_newline = content.rfind(b"\n") + 1
         saved = [json.loads(line) for line in content[:last_newline].splitlines()]
@@ -63,6 +57,13 @@ def predict_panel(
                 or prediction["image_sha256"] != _digest(image_root / row["image"])
             ):
                 raise ValueError("Saved predictions do not match the evaluation prefix")
+        if completed_path.exists():
+            if len(saved) != len(rows) or last_newline != len(content):
+                raise ValueError("Completed predictions do not cover the evaluation panel")
+            finished = {**sources, "predictions": _digest(output)}
+            if json.loads(completed_path.read_bytes()) != finished:
+                raise ValueError("Completed prediction data changed")
+            return
         if last_newline != len(content):
             with output.open("r+b") as stream:
                 stream.truncate(last_newline)
