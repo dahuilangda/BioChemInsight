@@ -756,3 +756,5 @@ SEQ83 漏标的手性中心在像素原子图中唯一对应节点 117。原图�
 短段楔键与显式氢补判固定在同一像素模型上，对另一个真实大环候选清单完成配对。15 条候选与开发用的三张专利图无图像哈希重复。9 条参考在当前 RDKit 无法解析，剩余 6 条的完整结构两组均为 0/6，可解析预测均为 1/6。该清单的标签与历史训练暴露仍需核验。逐图结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-real-candidates.jsonl`。
 
 复查确认，前一轮被普通 SMILES 解析器拒绝的 9 条参考都带 ESMILES 原子扩展。改用带标注的结构解析后，15 条全部可评，逐图比较保留别名与 R 基。固定氢修正时，旧采样和短段采样均为 2/15 可解析预测、0/15 连接图、0/15 完整标注。诊断命令的 JSON 输入现沿用同一格式感知评分。结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-real-annotated.jsonl` 与 `visual-node-real-annotated-cli.json`。
+
+短段楔键选项的 194 张合成开发图回归已跑完。两组固定使用显式氢修正，完整结构均为 112/194，逐图没有新增命中或丢失命中。三张开发用专利原图仍只有 SEQ83 新增命中，另一批 15 张真实候选没有新增命中。短段采样保留为显式诊断选项。逐域结果见 `molnextr-frozen-native-coords.gPFUHA/wedge-label-paired-summary.json`。
