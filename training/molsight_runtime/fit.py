@@ -838,6 +838,8 @@ def main():
     parser.add_argument("--allow-nondeterministic", action="store_true")
     parser.add_argument("--compile-layers", action="store_true")
     args = parser.parse_args()
+    if args.helm_library is not None and args.helm_targets is None:
+        parser.error("--helm-library requires --helm-targets")
     if args.helm_specialist and (
         args.helm_targets is None
         or args.encoder_lr != 0
