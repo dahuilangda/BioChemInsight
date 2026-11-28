@@ -2,6 +2,7 @@ import argparse
 import json
 import re
 from collections import defaultdict
+from math import comb
 from pathlib import Path
 
 from molsight.benchmark_formats import compare
@@ -15,6 +16,21 @@ def atom_label_only(target):
         and "Sg:n:" not in optimized
         and re.search(r"<(?:a|rc)>|[|,]m:[0-9]", optimized) is None
     )
+
+
+def paired_statistics(outcomes, gained="gained", lost="lost"):
+    count = sum(map(len, outcomes.values()))
+    wins = len(outcomes.get(gained, ()))
+    losses = len(outcomes.get(lost, ()))
+    discordant = wins + losses
+    tail = sum(comb(discordant, k) for k in range(min(wins, losses) + 1))
+    return {
+        "records": count,
+        "gained": wins,
+        "lost": losses,
+        "net_percentage_points": 100 * (wins - losses) / count if count else None,
+        "mcnemar_exact_p": min(1.0, 2 * tail / (1 << discordant)),
+    }
 
 
 def summarize(panel, baseline, predictions, image_root):
@@ -64,7 +80,11 @@ def summarize(panel, baseline, predictions, image_root):
                 "pilot": scores,
             }
         )
-    return {"changes": changes, "rows": rows}
+    statistics = {
+        group: {metric: paired_statistics(outcomes) for metric, outcomes in metrics.items()}
+        for group, metrics in changes.items()
+    }
+    return {"changes": changes, "statistics": statistics, "rows": rows}
 
 
 def read_jsonl(path):
