@@ -3,6 +3,9 @@ import torch
 import torch.nn.functional as F
 
 
+REVIEWED_PLAIN_SINGLE = 7
+
+
 CHEMICAL_TYPES = {'SINGLE': 1, 'DOUBLE': 2, 'TRIPLE': 3, 'AROMATIC': 4}
 
 
@@ -27,7 +30,7 @@ def chemical_targets(annotation):
     return targets
 
 
-def apply_reviewed_directions(targets, wedges):
+def apply_reviewed_directions(targets, wedges, *, ordinary_singles=()):
     for start, end, kind in wedges:
         if (
             type(start) is not int or type(end) is not int or type(kind) is not int
@@ -36,6 +39,14 @@ def apply_reviewed_directions(targets, wedges):
         ):
             raise ValueError('Reviewed wedge must identify a distinct single bond')
         targets[start, end], targets[end, start] = kind, 11 - kind
+    for first, second in ordinary_singles:
+        if (
+            type(first) is not int or type(second) is not int
+            or not 0 <= first < len(targets) or not 0 <= second < len(targets)
+            or targets[first, second] != 1 or targets[second, first] != 1
+        ):
+            raise ValueError('Reviewed plain mark must identify a distinct single bond')
+        targets[first, second] = targets[second, first] = REVIEWED_PLAIN_SINGLE
     return targets
 
 
@@ -54,8 +65,8 @@ def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
         raise ValueError('Edge matrices must be square')
     if not 0 < positive_weight < 1:
         raise ValueError('Positive weight must be between zero and one')
-    if targets.dtype != torch.long or ((targets != -100) & ((targets < 0) | (targets > 6))).any():
-        raise ValueError('Edge labels must be 0..6 or -100')
+    if targets.dtype != torch.long or ((targets != -100) & ((targets < 0) | (targets > REVIEWED_PLAIN_SINGLE))).any():
+        raise ValueError('Edge labels must be 0..7 or -100')
     value = logits.float()
     grouped = torch.stack((value[..., 0], torch.logsumexp(value[..., [1, 5, 6]], dim=-1),
                            value[..., 2], value[..., 3], value[..., 4]), dim=-1)
@@ -64,8 +75,10 @@ def chemical_edge_sums(logits, targets, *, positive_weight=0.5):
     losses = F.cross_entropy(grouped.reshape(-1, 5), topology.reshape(-1),
                              ignore_index=-100, reduction='none').reshape(targets.shape)
     direction_logits = value[directional]
+    direction_targets = targets[directional]
+    direction_targets = direction_targets.masked_fill(direction_targets.eq(REVIEWED_PLAIN_SINGLE), 1)
     direction_loss = direction_logits[:, [1, 5, 6]].logsumexp(-1) - direction_logits.gather(
-        1, targets[directional].unsqueeze(-1)
+        1, direction_targets.unsqueeze(-1)
     ).squeeze(-1)
     losses = losses.masked_scatter(directional, losses[directional] + direction_loss)
     positive, negative = targets.gt(0), targets.eq(0)

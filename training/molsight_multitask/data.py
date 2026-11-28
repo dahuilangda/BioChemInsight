@@ -75,8 +75,8 @@ def load_reviewed_directions(path):
         for line in source:
             row = json.loads(line)
             record = row['record_key']
-            if record in entries or not row['wedges']:
-                raise ValueError('Duplicate direction record or missing wedge annotations')
+            if record in entries or not (row.get('wedges') or row.get('ordinary_singles')):
+                raise ValueError('Duplicate direction record or missing drawing annotations')
             entries[record] = row
     if not entries:
         raise ValueError('Reviewed direction file is empty')
@@ -108,7 +108,11 @@ class GraphDataset(PreparedDataset):
         else:
             sample['atom_indices'] = torch.tensor(graph['atom_indices'], dtype=torch.long)
             edges = chemical_targets(graph)
-            sample['chemical_edges'] = apply_reviewed_directions(edges, reviewed['wedges']) if reviewed else edges
+            if reviewed:
+                edges = apply_reviewed_directions(
+                    edges, reviewed.get('wedges', ()), ordinary_singles=reviewed.get('ordinary_singles', ()),
+                )
+            sample['chemical_edges'] = edges
         return sample
 
 

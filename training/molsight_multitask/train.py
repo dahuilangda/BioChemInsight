@@ -31,6 +31,7 @@ from molsight.sampling import DomainBatchSampler
 from molsight.tokenizer import CharTokenizer
 from molsight_multitask.data import GraphDataset, GraphStore, collate_graphs, load_reviewed_directions
 from molsight_multitask.direction_replay import DirectionReplay
+from molsight_multitask.edges import REVIEWED_PLAIN_SINGLE
 from molsight_multitask.objective import GraphCriterion
 from molsight_multitask.update import multitask_update
 
@@ -254,15 +255,19 @@ def run(args):
         if not stepped:
             raise RuntimeError('BF16 optimizer update did not commit')
         graph_images = torch.tensor(sum(int(batch['chemical_edges'].ge(0).any(dim=(1, 2)).sum()) for batch in batches), device=device)
-        directional = torch.tensor(sum(int(batch['chemical_edges'].ge(5).sum()) for batch in batches), device=device)
+        drawing_counts = torch.stack([
+            torch.stack((edges.eq(5).sum() + edges.eq(6).sum(), edges.eq(REVIEWED_PLAIN_SINGLE).sum()))
+            for edges in (batch['chemical_edges'] for batch in batches)
+        ]).sum(0).to(device)
         if world > 1:
             dist.all_reduce(graph_images)
-            dist.all_reduce(directional)
+            dist.all_reduce(drawing_counts)
         record = {'update': update + 1, 'losses': losses, 'gradient_norm': float(norm),
             'metrics': observer.compute(), 'edge_weight': criterion.edge_weight,
             'learning_rates': {group['name']: group['lr'] for group in optimizer.param_groups},
             'domain': sampler.domain_for_update(update), 'graph_supervised_images': int(graph_images),
-            'reviewed_direction_targets': int(directional),
+            'reviewed_direction_targets': int(drawing_counts[0]),
+            'reviewed_plain_single_targets': int(drawing_counts[1]),
             'global_images': sum(len(batch['idx']) for batch in batches) * world,
             'replay_images': config['retention_batch_size'] * world * len(anchors),
             'input_resolutions': sorted({batch['image'].shape[-1] for batch in batches}),
