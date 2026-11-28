@@ -1016,3 +1016,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在相同专利拆分上，给结构路由加入原图尺寸、前景占比、包围框填充、连通块及其与预测大小差的交互项。校验了整份基准与预测哈希及逐图图像哈希。启用图像路由的最佳验证阈值新增 1 张、丢失 2 张，639/728 降至 638/728。冻结的验证选择仍只在解析失败时回退，测试为 2,198/2,372。此结果只约束这些低维图像统计。见 `output/uspto5719_comparison_20261128/small-molecule-image-selector-holdout.json`。
 
 在完整 472 图验证面板上，含人工核验方向标签组与对照组的初始化预测逐条一致，包含预测字符串、终止状态和评分。两组使用同一初始权重和验证顺序。人工核验组已完成 32 次更新，最终验证尚在运行。见 `output/molsight-reviewed-joint.hK4LJR/paired-baseline-parity.json`。
+
+完整验证实验的训练日志确认两组各完成 32 次更新，逐步的领域、图像数、图监督图像数、replay 数、分辨率和学习率一致。两组各累计 84 张图监督训练图和 18,281 个 teacher-forced token。实验组记录 306 条人工核验方向监督，按多肽、小分子、Markush、附件分别为 62、108、104、32，对照为零。按 token 加权的训练 NLL 为 0.23361 与 0.23366，最终自由解码分数尚在计算。见 `output/molsight-reviewed-joint.hK4LJR/reviewed-update-exposure-paired.json`。
