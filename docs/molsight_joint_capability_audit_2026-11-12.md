@@ -1036,3 +1036,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在同源码的 32 步训练配对中，人工核验组与对照组的 284 个冻结图像编码器张量逐值相等。其余差异覆盖 255 个解码器张量和 4 个边分类头张量，最大绝对差分别为 0.0000769 和 0.000681。共享图像位置张量也一致。该比较说明监督已改变解码相关权重，指标收益仍以自由解码评估为准。见 `output/molsight-reviewed-trainonly.KulRLq/direction-supervision-weight-deltas.json`。
 
 用逐图编码、批量解码重放两个有偏差的批次。6 张中全部复现逐图预测和终止状态，包括先前出现差异的 1 张 512 像素 Markush 图和 2 张 1024 像素多肽图。推理接口提供可选的 `encode_individually`。该样本尚不能证明完整验证集等价。见 `output/molsight-reviewed-joint.hK4LJR/single-encoder-batched-decoder.json`。
+
+完整逐图编码重放中，抽取最先出现的四个历史预测差异，用当前运行时和同一第 32 步对照权重逐张重放。四张的文本与终止状态均和当前逐图编码加批量解码一致，均与历史记录不同。该抽查把这四个差异与批量解码区分开，尚未定位引起历史差异的具体运行条件。见 `output/molsight-reviewed-joint.hK4LJR/hybrid-disagreement-attribution.json`。
