@@ -990,3 +990,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 空 CXSMILES 扩展的等价修复使 IP5 的原子遍历重写对照从 69/72 升至 72/72。对照修复前后的评分器，核对清单、预测及图像 SHA-256，重放 IP5 和 USPTO 各两套 24 图预测，以及 M2S 三套 103 图预测。405 条预测的完整结构评分逐条一致，既有模型比较不受这处修复影响。见 `output/m2s_markush_comparison_20261128/empty-cx-score-replay.json`。
 
 复算三个单重复组面板的候选排名。扩展枚举在 IP5 将候选覆盖从 45/156 提至 63/156，但 45 张共同覆盖中有 43 张排名下降；新增候选的正确排名从第 2 到第 122。候选预算为 10 时，旧枚举前十命中 32 张，扩展前十命中 30 张，取两份排序各前五只覆盖 22 张。扩大候选集合后仍需重新排序，同一评分下加宽或合并列表未改善小预算覆盖。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-beam-coverage.json` 与 `repeat-split-beam.json`。
+
+以阶段 MolNexTR `c296442e7f7d` 同一次 CPU 前向的原子分数和一键及两键候选，比较全组内外均值差、按组大小加权的均值差、跨边界相邻原子分数差。局部边界分数在 IP5 将首位从 0/156 提至 4/156、前十从 30/156 提至 36/156；M2S 前十从 8/18 降至 4/18，USPTO 从 3/17 降至 0/17。大小加权也未跨面板改善。该试验只评分单重复组成员，不涉及重复标签、多组或端到端图输出。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/repeat-rerank-summary.json`。
