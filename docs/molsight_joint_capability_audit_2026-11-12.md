@@ -982,3 +982,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在同一 13 张真实专利头尾环肽图上重放 RDKit 解析失败回退。初始 MolSight 字符解码全部正常终止，6 张触发回退。字符、组装和回退后的完整结构均为 0/13。见 `output/molsight-residue-grounding.7ilCl9/patent-selector-validity.json`。
 
 复查同批专利图的字符输出，5 条未通过 SMILES 语法解析，1 条只在 RDKit 化学净化时失败。其余 7 条虽可解析，但原子数、分子式和去立体连接图均与参考不符。该面板没有可仅靠立体修复恢复的字符候选。见 `output/molsight-residue-grounding.7ilCl9/patent-character-errors.json`。
+
+在外部 IP5 的 24 张无位置变体图上，核对预测与图像哈希后，仅移除预测中的位置变体字段，保留 R 基和重复组。初始 MarkushGlyph 与第 32 步权重各有 6 张产生位置变体误报，但各只恢复 1 张完整结构，分别从 7/24 升至 8/24、8/24 升至 9/24。其余误报图还有其他结构差异。该消融利用了面板的参考标注条件。见 `output/m2s_markush_comparison_20261128/external-ip5.KfdyUc/position-ablation.json`。
