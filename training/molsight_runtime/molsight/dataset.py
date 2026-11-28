@@ -14,7 +14,6 @@ from torch.utils.data import DataLoader, Dataset
 from torch.nn.utils.rnn import pad_sequence, pack_padded_sequence
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
-from datasets import load_dataset
 from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 from SmilesPE.pretokenizer import atomwise_tokenizer
 
@@ -22,6 +21,7 @@ from .indigo import Indigo
 from .indigo.renderer import IndigoRenderer
 
 from .augment import CropWhite
+from .bond_targets import SINGLE_DIRECTION_UNKNOWN
 from .utils import normalize_nodes
 from .constants import RGROUP_SYMBOLS, SUBSTITUTIONS, ELEMENTS, COLORS
 from .tokenizer import PAD_ID
@@ -421,6 +421,13 @@ class PubchemDataset(Dataset):
                         else:
                             edges[u, v] = t
                             edges[v, u] = 11 - t
+                if 'edge_stereo_known' in self.df.columns:
+                    coverage = self.df.loc[idx, 'edge_stereo_known']
+                    if not pd.isna(coverage):
+                        if coverage in (0, "0"):
+                            edges.masked_fill_(edges.eq(1), SINGLE_DIRECTION_UNKNOWN)
+                        elif coverage not in (1, "1"):
+                            raise ValueError(f'Invalid edge_stereo_known at sample {idx}')
                 ref['edges'] = edges
             else:
                 ref['edges'] = torch.ones(len(indices), len(indices), dtype=torch.long) * (-100)

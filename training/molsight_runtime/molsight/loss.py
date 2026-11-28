@@ -4,6 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .bond_targets import SINGLE_DIRECTION_UNKNOWN
 from .decoding import GreedyDecoder
 from .policy import (
     completion_mask,
@@ -102,12 +103,18 @@ class EdgeLoss(nn.Module):
         preds = preds.reshape(-1, preds.size(-1)).float()
         targets = targets.reshape(-1)
         valid = targets.ge(0)
-        loss = F.cross_entropy(
-            preds[valid], targets[valid], weight=self.weight.float(), reduction="sum"
-        )
+        unknown = targets.eq(SINGLE_DIRECTION_UNKNOWN)
+        exact = valid & ~unknown
+        weights = self.weight.float()
+        loss = F.cross_entropy(preds[exact], targets[exact], weight=weights, reduction="sum")
+        uncertain = preds[unknown]
+        loss = loss + (
+            uncertain.logsumexp(dim=-1) - uncertain[:, (1, 5, 6)].logsumexp(dim=-1)
+        ).sum()
         if self.reduction == "sum":
             return loss
-        return loss / self.weight[targets[valid]].sum().clamp_min(1e-12)
+        total = weights[targets[exact]].sum() + unknown.sum()
+        return loss / total.clamp_min(1e-12)
 
 
 def coordinate_mask(targets):
