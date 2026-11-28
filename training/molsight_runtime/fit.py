@@ -77,7 +77,7 @@ def runtime_signature():
     }
 
 
-def validation_indices(dataset, limits, peptide_tags=None):
+def validation_indices(dataset, limits, peptide_tags=None, *, discovery_limit=32):
     dataset._open()
     rows = dataset.table.select(
         ["record_key", "component", "category", "input_size", "peptide_stratum"]
@@ -113,7 +113,7 @@ def validation_indices(dataset, limits, peptide_tags=None):
             if row.get("cyclic_peptide_candidate")
             else "discovered_linear"
         )
-        if row["component"] in groups or discovery_counts[kind] >= 32:
+        if row["component"] in groups or discovery_counts[kind] >= discovery_limit:
             continue
         selected.append(index)
         groups.add(row["component"])
@@ -486,19 +486,19 @@ def run(args):
         if args.resume
         else file_hash(args.checkpoint),
     }
+    validation_limits = {
+        domain: 128 if domain == "complete" else 192 if domain == "peptide" else 64
+        for domain in json.loads(args.weights)
+    }
+    selection_limit = args.validation_per_domain
+    if selection_limit is not None:
+        validation_limits = {domain: selection_limit for domain in validation_limits}
+        plan["validation_per_domain"] = selection_limit
     selected, metadata = validation_indices(
         validation,
-        {
-            domain: (
-                128
-                if domain == "complete"
-                else 192
-                if domain == "peptide"
-                else 64
-            )
-            for domain in json.loads(args.weights)
-        },
+        validation_limits,
         args.peptide_tags,
+        discovery_limit=32 if selection_limit is None else selection_limit,
     )
     baseline = None
     if args.resume:
@@ -740,6 +740,9 @@ def main():
     parser.add_argument("--warmup", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--eval-batch-size", type=int, default=4)
+    parser.add_argument(
+        "--validation-per-domain", type=int, help="Cap development evaluation for short runs"
+    )
     parser.add_argument("--eval-precision", choices=("fp32", "bf16"), default="fp32")
     parser.add_argument("--accumulation", type=int, default=4)
     parser.add_argument("--max-len", type=int, default=2048)
@@ -777,6 +780,8 @@ def main():
     parser.add_argument("--allow-nondeterministic", action="store_true")
     parser.add_argument("--compile-layers", action="store_true")
     args = parser.parse_args()
+    if args.validation_per_domain is not None and args.validation_per_domain < 1:
+        parser.error("--validation-per-domain must be positive")
     if args.objective == "grpo":
         if not math.isfinite(args.policy_temperature) or args.policy_temperature <= 0:
             parser.error("Policy temperature must be finite and positive")
