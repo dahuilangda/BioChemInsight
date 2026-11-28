@@ -32,3 +32,12 @@ def test_chartok_stereo_rejects_backbone_and_double_bond_changes():
     assert chartok_stereo_extension(baseline, molfile, "F/C=C(/Cl)[C@H](O)Br") is not None
 
     assert chartok_stereo_extension(baseline, molfile, "F/C=C(\\Cl)[C@H](O)Br") is None
+
+
+
+def test_chartok_stereo_ignores_tags_on_achiral_atoms():
+    baseline = "CC(C)O"
+    source = Chem.MolFromSmiles(baseline)
+    rdDepictor.Compute2DCoords(source)
+
+    assert chartok_stereo_extension(baseline, Chem.MolToMolBlock(source), "C[C@H](C)O") is None

@@ -72,6 +72,8 @@ def chartok_stereo_extension(baseline: str, molblock: str, decoded: str) -> tupl
     candidate = Chem.MolFromSmiles(proposal)
     if source is None or candidate is None or not source.GetNumConformers():
         return None
+    if not any(atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for atom in candidate.GetAtoms()):
+        return None
     if source.GetNumAtoms() != candidate.GetNumAtoms() or source.GetNumBonds() != candidate.GetNumBonds():
         return None
     if Chem.GetMolSubstanceGroups(source) or any(
