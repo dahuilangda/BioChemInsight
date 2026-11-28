@@ -45,3 +45,23 @@ def test_missing_configured_checkpoint_fails_explicitly(tmp_path, monkeypatch):
 
     with pytest.raises(FileNotFoundError, match="Structure recognition checkpoint not found"):
         structure_recognition.resolve_molnextr_model_path()
+
+
+def test_visual_review_supplied_by_caller_skips_deployed_perception(tmp_path, monkeypatch):
+    from utils import model_arbiter
+
+    def unexpected_review():
+        raise AssertionError("Deployed perception was invoked")
+
+    monkeypatch.setattr(model_arbiter, "model_arbiter", unexpected_review)
+    from PIL import Image
+
+    crop = tmp_path / "crop.png"
+    Image.new("RGB", (64, 64), "white").save(crop)
+    matching = structure_api._verify_structure_impl(str(crop), "CCO", None, None, None, "matches")
+    uncertain = structure_api._verify_structure_impl(None, "CCO", None, None, None, "uncertain")
+    different = structure_api._verify_structure_impl(None, "CCO", None, None, None, "differs")
+
+    assert matching["verdict"] == "verified"
+    assert uncertain["verdict"] == "unverified"
+    assert different["verdict"] == "contradiction"
