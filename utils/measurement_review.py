@@ -6,6 +6,7 @@ import json
 import math
 import time
 from copy import deepcopy
+from threading import Lock
 
 from utils.measurement_contract import (
     REFERENCE_SCHEMA,
@@ -148,6 +149,7 @@ class MeasurementReviewSession:
         self._answers: list[Any] = []
         self._calls: list[dict] = []
         self.result: dict | None = None
+        self._lock = Lock()
 
     def _invoke(self) -> dict:
         answers = list(self._answers)
@@ -179,8 +181,18 @@ class MeasurementReviewSession:
         return None
 
     def submit(self, answer: Any) -> dict | None:
-        self._answers.append(answer)
-        return self.next_prompt()
+        with self._lock:
+            if self.result is not None:
+                return None
+            self._answers.append(answer)
+            try:
+                return self.next_prompt()
+            except ModelContractError:
+                self._answers.pop()
+                raise
+            except (ModelSourceAmbiguityError, ModelDownstreamVerificationError) as exc:
+                self.result = {"ok": False, "status": exc.error_type, "reason": str(exc), "details": exc.details}
+                return None
 
 
 def review_measurements(

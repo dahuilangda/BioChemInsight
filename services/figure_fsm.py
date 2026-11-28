@@ -168,7 +168,7 @@ class FigureFSM:
         ranked = sorted(candidates.values(),
                         key=lambda c: (not c["valid"], -len(c["preparations"])))
         for cand in ranked[:MAX_ATTEMPTS]:
-            method = f"retired[{'+'.join(cand['preparations'])}]"
+            method = f"structure_recognition[{'+'.join(cand['preparations'])}]"
             g.attempts.append(Attempt(
                 skill=method, input_ref=g.crop_path,
                 output_digest=cand["smiles"][:80], success=cand["valid"],
@@ -248,7 +248,7 @@ class FigureFSM:
         key, _ = self._canonical_key(smiles)
         for a in self.goal.attempts:
             if a.smiles is None or a.verify is None \
-                    or not a.skill.startswith("retired["):
+                    or not a.skill.startswith("structure_recognition["):
                 continue
             if self._canonical_key(a.smiles)[0] == key:
                 return a

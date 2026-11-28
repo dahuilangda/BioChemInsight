@@ -25,3 +25,5 @@ array when no compound-level results are extractable. Structure captions with as
 results may be represented as records. Do not invent identifiers for unlabeled structures.
 
 Repeated side-by-side blocks with identical endpoint headers are continuations, not different assays. Recover every subject once across all blocks. Preserve categorical symbols and untested labels exactly; do not invent numeric point estimates from categories.
+
+Only create columns with a source-established scientific endpoint. Preserve grouped headings and use preceding source context for verified continuations. A numeric cell, unit, subject ID, uncertainty term or rank cannot serve as a header. Record the missing header in gaps and omit unresolved columns.

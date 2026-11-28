@@ -11,8 +11,8 @@ def _name(payload):
     return name.strip()
 
 
-@register('pubchem_lookup', 'external', 'Resolve a source-supported chemical name through cached, globally throttled PubChem PUG-REST. Returns ambiguity/cooldown explicitly; does not choose an attachment site.')
-async def pubchem_lookup(payload):
+@register('lookup_compound_by_name', 'external', 'Look up a source-supported chemical name in a compound database. Report matches, ambiguity and availability.')
+async def lookup_compound_by_name(payload):
     from utils.pubchem_client import pubchem_lookup_name_details
     try: name = _name(payload)
     except ValueError as exc: return {'ok': False, 'status': 'invalid', 'error': str(exc)}
@@ -20,12 +20,12 @@ async def pubchem_lookup(payload):
     if not evidence:
         return {'ok': False, 'status': 'blocked', 'error': 'Source-name evidence required before external lookup'}
     result = await asyncio.to_thread(pubchem_lookup_name_details, name)
-    return {'ok': result['status'] == 'found', **result, 'operation': 'pubchem_lookup',
+    return {'ok': result['status'] == 'found', **result, 'operation': 'lookup_compound_by_name',
             'input_evidence': evidence, 'purpose': str(payload.get('purpose') or 'identity_resolution')}
 
 
-@register('opsin_resolve', 'chemistry', 'Parse a source-supported chemical name locally. intent=fragment yields an explicit attachment dummy; intent=compound requires a closed molecule. No network lookup.')
-async def opsin_resolve(payload):
+@register('resolve_chemical_name', 'chemistry', 'Parse a source-supported chemical name locally. intent=fragment yields an explicit attachment dummy; intent=compound requires a closed molecule. No network lookup.')
+async def resolve_chemical_name(payload):
     from rdkit import Chem
     from utils.series_member_synthesis import _opsin_attachment_smiles, parse_attachment_fragment_smiles, parse_full_molecule_smiles
     try: name = _name(payload)
@@ -42,14 +42,14 @@ async def opsin_resolve(payload):
                 molecule = parse_full_molecule_smiles(py2opsin(name))
             except Exception: molecule = None
         if molecule is None:
-            return {'ok': False, 'status': 'unresolved', 'operation': 'opsin_resolve', 'name': name, 'intent': intent}
-        return {'ok': True, 'status': 'resolved', 'operation': 'opsin_resolve', 'name': name, 'intent': intent,
-                'smiles': Chem.MolToSmiles(molecule), 'source': 'local_opsin',
+            return {'ok': False, 'status': 'unresolved', 'operation': 'resolve_chemical_name', 'name': name, 'intent': intent}
+        return {'ok': True, 'status': 'resolved', 'operation': 'resolve_chemical_name', 'name': name, 'intent': intent,
+                'smiles': Chem.MolToSmiles(molecule), 'source': 'local_name_resolution',
                 'attachment_sites': sum(atom.GetAtomicNum() == 0 for atom in molecule.GetAtoms())}
     return await asyncio.to_thread(run)
 
 
-@register('peptide_graph_validate', 'chemistry', 'Decompose a peptide atomic graph into typed monomers and connections, reassemble exactly, retain unknown modifications and ambiguity. Does not replace Retired output or flatten to a one-letter sequence.')
+@register('peptide_graph_validate', 'chemistry', 'Decompose a peptide atomic graph into typed monomers and connections, reassemble exactly, retain unknown modifications and ambiguity. Preserve the atomic graph and connection sites.')
 async def peptide_graph_validate(payload):
     def run():
         import sys
@@ -70,9 +70,9 @@ async def peptide_graph_validate(payload):
     return await asyncio.to_thread(run)
 
 from skills.registry import get as _get_skill
-_get_skill('pubchem_lookup').input_schema = {'type': 'object', 'required': ['name', 'evidence'], 'properties': {
+_get_skill('lookup_compound_by_name').input_schema = {'type': 'object', 'required': ['name', 'evidence'], 'properties': {
     'name': {'type': 'string', 'minLength': 1}, 'evidence': {'type': 'string', 'minLength': 1}, 'purpose': {'type': 'string'}}}
-_get_skill('opsin_resolve').input_schema = {'type': 'object', 'required': ['name'], 'properties': {
+_get_skill('resolve_chemical_name').input_schema = {'type': 'object', 'required': ['name'], 'properties': {
     'name': {'type': 'string', 'minLength': 1}, 'intent': {'enum': ['compound', 'fragment']}}}
 _get_skill('peptide_graph_validate').input_schema = {'type': 'object', 'required': ['smiles'], 'properties': {
     'smiles': {'type': 'string', 'minLength': 1}, 'timeout': {'type': 'number', 'minimum': .1, 'maximum': 5}}}

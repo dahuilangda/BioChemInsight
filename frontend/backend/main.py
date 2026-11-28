@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import shutil
 import base64
 import hashlib
@@ -1016,11 +1017,14 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
         assigned_assay,
         assay_source_columns,
         condition_measurement_values,
+        is_result_label,
     )
 
     record_map: Dict[str, Dict[str, object]] = {}
     metadata_by_column: Dict[str, Dict[str, str]] = {}
     for assay_name, assay_data in (assay_results or {}).items():
+        if not is_result_label(assay_name):
+            continue
         if isinstance(assay_data, dict) and "records" in assay_data:
             for record in assay_data.get("records") or []:
                 if isinstance(record, dict):
@@ -1029,7 +1033,7 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                         continue
                     merged_record = record_map.setdefault(compound_key, {"COMPOUND_ID": compound_key})
                     for key, value in record.items():
-                        if key != "COMPOUND_ID":
+                        if key != "COMPOUND_ID" and is_result_label(key):
                             merged_record[key] = _stringify(value)
             continue
         for compound_id, value in (assay_data or {}).items():
@@ -1041,6 +1045,8 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 continue
             value_text, metadata = _flatten_assay_value(str(assay_name), value)
             assigned = assigned_assay(value)
+            if metadata.get("endpoint") and not is_result_label(metadata["endpoint"]):
+                continue
             if metadata.get("endpoint") and not assigned:
                 from utils.measurement_evidence import measurement_column
                 column_name = measurement_column(metadata)
@@ -1048,6 +1054,8 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 column_name = _assay_column_name(str(assigned), str(metadata.get("unit") or ""))
             else:
                 column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
+            if not is_result_label(column_name):
+                continue
             record[column_name] = value_text
             record.update(assay_source_columns(column_name, value))
             if metadata.get("source_kind"):
@@ -1065,7 +1073,7 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 "method": str(metadata.get("method") or ""),
                 "description": str(metadata.get("description") or ""),
             })
-    return list(record_map.values()), metadata_by_column
+    return [row for row in record_map.values() if len(row) > 1], metadata_by_column
 
 
 def _write_assay_metadata(metadata: Dict[str, Dict[str, str]], output_path: Path) -> None:
@@ -1416,7 +1424,7 @@ async def launch_auto_detect_task(
                             assay_pages=detected_assay_pages if detected_assay_pages else None,
                         ),
                     )
-                if len(detected_assay_names) > 1 and detected_assay_pages:
+                if detected_assay_names and detected_assay_pages:
                     raw_detected_assay_names = list(detected_assay_names)
                     task_manager.update(task_id, progress=0.88, message="Verifying assay names")
                     detected_assay_names = await _run_interruptible_step(
@@ -1726,7 +1734,7 @@ async def launch_assay_task(
                     ),
                 )
 
-            if len(selected_assay_names) > 1 and selected_pages:
+            if selected_assay_names and selected_pages:
                 _raise_if_task_canceled(task_id)
                 raw_assay_names = list(selected_assay_names)
                 task_manager.update(task_id, progress=0.09, message="Verifying assay names")
@@ -1792,8 +1800,6 @@ async def launch_assay_task(
                 )
                 return results
 
-            if not selected_assay_names:
-                raise ValueError("No assay names available for extraction. Provide assay names or enable auto detection.")
             raw_results = await _run_interruptible_step(
                 task_id,
                 "Extracting bioactivity data",
@@ -2287,7 +2293,7 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
             "STRUCTURE_POSE_SOURCE": "source_image_coordinate_graph_mapping" if pose_block else "source_coordinates_unavailable", "page_num": payload.page,
             "source_pages": str(payload.page), "SEGMENT_FILE": str(segment),
             "BOX_COORDS_FILE": str(box_file), "SOURCE": "manual",
-            "REVIEW_STATUS": "pending", "STRUCTURE_MODEL": "retired",
+            "REVIEW_STATUS": "pending", "STRUCTURE_MODEL": "structure_recognition",
             "STRUCTURE_MODEL_BRANCH": str((result.get("model") or {}).get("branch") or ""),
             "STRUCTURE_MODEL_POLICY": str((result.get("model") or {}).get("policy") or ""),
             "STRUCTURE_MODEL_SHA256": str((result.get("model") or {}).get("model_sha256") or "")}
@@ -2543,7 +2549,7 @@ async def launch_full_pipeline_task(
                         "Detecting assay names",
                         lambda: auto_detect_assay_names(str(pdf_doc.stored_path), assay_pages=detected_assay_pages),
                     )
-                if len(raw_names) <= 1 or not detected_assay_pages:
+                if not raw_names or not detected_assay_pages:
                     return raw_names, raw_names
                 try:
                     page_markdowns = await _run_interruptible_step(
@@ -2587,6 +2593,7 @@ async def launch_full_pipeline_task(
                     progress_callback=structure_progress_callback,
                     audit_path=str(output_dir / "model_calls.jsonl"),
                     check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    include_table_measurements=False,
                 )
 
             (raw_detected_assay_names, detected_assay_names), structures_df = await _run_parallel_steps(
@@ -2638,7 +2645,7 @@ async def launch_full_pipeline_task(
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, progress=0.56, message="Extracting bioactivity data")
 
-            if not detected_assay_pages:
+            if not detected_assay_pages and detected_assay_names:
                 total_pages = len(fitz.open(str(pdf_doc.stored_path)))
                 detected_assay_pages = list(range(1, total_pages + 1))
 
@@ -3140,12 +3147,14 @@ async def get_task_structures(task_id: str) -> StructuresResultResponse:
     else:
         records = _normalize_records(list(task.data or []), output_dir)
         filtered_records = _load_csv_records(_get_filtered_structures_csv_path(task), output_dir)
-    records = _normalize_records(records, output_dir, with_record_ids=True)
+    from utils.measurement_evidence import structure_result_fields
+
+    records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
-        filtered_records=filtered_records,
+        filtered_records=[structure_result_fields(row) for row in filtered_records],
         markush_relationships=markush_relationships,
     )
 
@@ -3164,7 +3173,12 @@ async def get_task_assays(task_id: str) -> AssayResultResponse:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
     else:
         records = task.data or []
-    return AssayResultResponse(task=_task_status_response(task, compact_params=task.type == "full_pipeline"), records=records or [])
+    from utils.measurement_evidence import result_fields
+
+    return AssayResultResponse(
+        task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
+        records=[result_fields(row) for row in records or []],
+    )
 
 
 @app.get("/api/tasks/{task_id}/merged", response_model=MergeResultResponse)
@@ -3175,7 +3189,12 @@ async def get_task_merged(task_id: str) -> MergeResultResponse:
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
     records = task.data or []
-    return MergeResultResponse(task=TaskStatusResponse(**task.to_dict()), records=records)
+    from utils.measurement_evidence import structure_result_fields
+
+    return MergeResultResponse(
+        task=TaskStatusResponse(**task.to_dict()),
+        records=[structure_result_fields(row) for row in records],
+    )
 
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
@@ -3202,8 +3221,9 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     if not isinstance(records, list):
         raise HTTPException(status_code=400, detail="Records must be a list")
 
-    from utils.measurement_evidence import observation_values, user_measurement_edits
-    records = [{**row, **observation_values(row), **user_measurement_edits(row)} for row in records]
+    from utils.measurement_evidence import observation_values, structure_result_fields, user_measurement_edits
+
+    records = [structure_result_fields({**row, **observation_values(row), **user_measurement_edits(row)}) for row in records]
     csv_path = Path(task.result_path or (TASK_OUTPUT_ROOT / task_id / "structures.csv"))
     filtered_csv_path = _get_filtered_structures_csv_path(task)
     import uuid
@@ -3299,8 +3319,18 @@ def _write_sar_review_report(task, records):
 @app.get("/api/tasks/{task_id}/sar")
 def get_sar_review_report(task_id: str):
     task = _get_task_or_404(task_id)
-    records = _structure_records_for_task(task)
-    return _write_sar_review_report(task, records)
+    from skills.registry import canonical_skill_name
+    from utils.measurement_evidence import structure_result_fields
+
+    records = [structure_result_fields(row) for row in _structure_records_for_task(task)]
+    report = _write_sar_review_report(task, records)
+    for key in ("attempts", "next_actions"):
+        report[key] = [
+            {**entry, "operation": canonical_skill_name(entry["operation"])}
+            for entry in report.get(key, ())
+        ]
+    report["operations"] = {canonical_skill_name(name): details for name, details in report.get("operations", {}).items()}
+    return report
 
 
 def _structure_records_for_task(task):
@@ -3412,10 +3442,12 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             result_pages = (source.params or {}).get("detected_assay_pages")
             if result_pages is not None: result_pages = list(result_pages)
             task_manager.update(task_id, status="running", progress=.05, message="Inspecting document-wide SAR evidence gaps")
+            from skills.registry import canonical_skill_name
             from utils.sar_harness import recover_sar_rows
+
             def progress(current, total, action):
                 _raise_if_task_canceled(task_id)
-                task_manager.update(task_id, progress=min(.95, .05 + .85*current/max(1,total)), message=f"Recovering evidence: {action['operation']}")
+                task_manager.update(task_id, progress=min(.95, .05 + .85*current/max(1,total)), message=f"Recovering evidence: {canonical_skill_name(action['operation'])}")
             updated, report = await _run_interruptible_step(task_id, "Recovering SAR evidence",
                 lambda: recover_sar_rows(records, str(pdf.stored_path), str(folder), page_entities=coverage.get("page_entities"),
                     result_pages=result_pages, max_actions=max_actions, audit_path=str(folder / "model_calls.jsonl"), progress=progress))
@@ -3743,7 +3775,9 @@ def merge_structure_activity_records(
     if assay_only_rows:
         merged_df = pd.concat([merged_df, pd.DataFrame(assay_only_rows)], ignore_index=True)
 
-    from utils.measurement_evidence import observation_values, user_measurement_edits
+    from utils.measurement_evidence import observation_values, result_fields, user_measurement_edits
+
+    merged_df = merged_df[list(result_fields(dict.fromkeys(merged_df.columns)))].copy()
     for index, row in merged_df.iterrows():
         for column, value in {**observation_values(row), **user_measurement_edits(row)}.items():
             merged_df.at[index, column] = value
@@ -3838,8 +3872,27 @@ def _full_pipeline_zip_key(task: Task, directory: Path) -> bytes:
         except OSError:
             return b''
         artifacts.append((str(path.relative_to(directory)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    payload = json.dumps((6, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
+    payload = json.dumps((7, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest().encode('ascii')
+
+
+def _export_result_table(path: Path) -> bytes | None:
+    from utils.measurement_evidence import result_fields, structure_result_fields
+
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        if not reader.fieldnames:
+            return None
+        fields = list(result_fields(dict.fromkeys(reader.fieldnames)))
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        changed = fields != reader.fieldnames
+        for row in reader:
+            result = structure_result_fields(row)
+            changed |= result != row
+            writer.writerow(result)
+    return output.getvalue().encode("utf-8-sig") if changed else None
 
 
 def _build_results_zip(
@@ -3866,7 +3919,12 @@ def _build_results_zip(
                     return
                 if arcname in written_arcnames:
                     return
-                archive.write(path, arcname)
+                result_tables = {"structures.csv", "filtered_structures.csv", "bioactivity.csv", "merged_results.csv"}
+                contents = _export_result_table(path) if arcname in result_tables else None
+                if contents is None:
+                    archive.write(path, arcname)
+                else:
+                    archive.writestr(arcname, contents)
                 written_arcnames.add(arcname)
 
             source_structures = task_output_dir / "structures.csv"

@@ -19,6 +19,48 @@ KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
 
 
+def is_result_label(value: object) -> bool:
+    label = unicodedata.normalize('NFKC', str(value or '')).strip().split('__', 1)[0]
+    parts = [part.strip() for part in label.split(' · ')]
+    parts = [part for part in parts if part.casefold() not in KINDS]
+    if not parts:
+        return False
+    for part in parts[:2]:
+        endpoint = re.sub(r'\s*\([^()]*\)\s*$', '', part).strip()
+        if not endpoint or re.fullmatch(r'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*(?:[pnmuµμ]?M|[µμmunp]?g/mL))?', endpoint):
+            return False
+        if re.fullmatch(r'(?:(?i:s\.?[de]\.?m?\.?)|[pnmuµμ]?M|[µμmunp]?g/mL)', endpoint):
+            return False
+        if re.search(
+            r'\b(?:chemical shifts?|elemental analysis)\b|^(?:[\d ]*[a-z]\s+)?n\s*m\s*r$',
+            endpoint,
+            re.IGNORECASE,
+        ):
+            return False
+    return True
+
+
+def result_fields(record: dict) -> dict:
+    return {key: value for key, value in record.items() if is_result_label(key)}
+
+
+def structure_result_fields(record: dict) -> dict:
+    result = result_fields(record)
+    try:
+        observations = json.loads(str(record.get('BIOACTIVITY_OBSERVATIONS') or '[]'))
+    except (ValueError, TypeError):
+        return result
+    if isinstance(observations, list):
+        valid = [
+            item for item in observations
+            if isinstance(item, dict) and is_result_label(item.get('column'))
+            and is_result_label(item.get('endpoint', item.get('column')))
+        ]
+        if len(valid) != len(observations):
+            result['BIOACTIVITY_OBSERVATIONS'] = json.dumps(valid, ensure_ascii=False)
+    return result
+
+
 def normalize_unit(value):
     return str(value or '').strip().replace('μ', 'µ').replace('uM', 'µM')
 
@@ -44,13 +86,13 @@ def assay_column_with_unit(name, unit):
 
 def measurement_column(observation):
     endpoint = unicodedata.normalize('NFKC', str(observation.get('endpoint') or '').strip())
-    if not endpoint:
-        raise ValueError('Measurement endpoint missing')
+    if not is_result_label(endpoint):
+        raise ValueError('Invalid scientific result endpoint')
     unit = normalize_unit(observation.get('unit'))
     header_unit = re.search(r'\(([^()]*)\)$', endpoint)
     if unit and header_unit and normalize_unit(header_unit[1]) == unit:
         endpoint = endpoint[:header_unit.start()].rstrip()
-    endpoint = re.sub(r'\s*(?:±|\+/-)\s*(?:SD|SEM|SE|standard deviation|standard error)\s*$', '', endpoint, flags=re.IGNORECASE).strip()
+    endpoint = re.sub(r'\s*(?:±|\+/-)\s*(?:S\.?D\.?|S\.?E\.?(?:M\.?)?|standard deviation|standard error)\s*$', '', endpoint, flags=re.IGNORECASE).strip()
     target = str(observation.get('target') or '').strip()
     target_in_endpoint = bool(target and re.search(r'(?<!\w)' + re.escape(target) + r'(?!\w)', endpoint, re.IGNORECASE))
     name = f'{target} · {endpoint}' if target and not target_in_endpoint else endpoint
@@ -83,7 +125,7 @@ def parse_local_evidence(text):
                 raise ValueError(f'Observation missing {key}')
         if item['source_kind'] not in KINDS:
             raise ValueError('Unknown measurement provenance')
-        if not subject or item['subject_id'].strip() != subject or not item['endpoint'].strip() or not item['value'].strip() or not item['evidence'].strip():
+        if not subject or item['subject_id'].strip() != subject or not is_result_label(item['endpoint']) or not item['value'].strip() or not item['evidence'].strip():
             rejected.append(item)
             continue
         item['column'] = measurement_column(item)
@@ -106,48 +148,65 @@ def parse_page_evidence(text):
         if item['source_kind'] not in KINDS:
             raise ValueError('Unknown endpoint provenance')
         item['column'] = measurement_column(item)
-    if payload['has_result_records'] and (not payload['endpoints'] or not payload['evidence'].strip()):
-        raise ValueError('Positive discovery requires result evidence and endpoints')
+    if payload['has_result_records'] and (
+        not payload['evidence'].strip() or not (payload['endpoints'] or payload.get('gap'))
+    ):
+        raise ValueError('Positive discovery requires evidence and endpoints or a coverage gap')
     if not payload['has_result_records'] and payload['endpoints']:
         raise ValueError('Negative discovery cannot contain result endpoints')
     return payload
 
 
-def read_evidence(image_file, task, *, audit_path=None, metadata=None):
+def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding_text='', preceding_image=None):
     from utils.llm_utils import run_vision_json_task
     from utils.skill_prompt_loader import render_skill_reference
     local = task == 'local_structure_evidence'
     reference = 'local_structure_evidence_prompt.md' if local else 'discover_measurement_page_prompt.md'
-    return run_vision_json_task(task_name=task, image_file=str(image_file),
-        prompt=render_skill_reference('biocheminsight-vision-models', f'references/{reference}', {}),
-        parser=parse_local_evidence if local else parse_page_evidence, audit_path=audit_path, metadata=metadata)
+    prompt = render_skill_reference('biocheminsight-vision-models', f'references/{reference}', {})
+    if preceding_text:
+        prompt += '\n' + continuation_context(preceding_text)
+    images = source_images(image_file, preceding_image)
+    if preceding_image:
+        prompt += '\nPanel 2 is the preceding page; read result rows only from panel 1.'
+    return run_vision_json_task(task_name=task, **images, prompt=prompt,
+        parser=parse_local_evidence if local else parse_page_evidence, audit_path=audit_path, metadata=metadata,
+        context={'contract': 'source_result_columns'})
 
 
 def apply_local_evidence(record, evidence):
-    """Commit ownership as a unit; never retain observations from a previous subject."""
-    record['LOCAL_EVIDENCE_STATUS'] = 'verified' if evidence['confidence'] == 'high' and not evidence['gap'] and evidence['compound_id'].strip() else 'needs_review'
-    record['LOCAL_EVIDENCE_JSON'] = json.dumps(evidence, ensure_ascii=False)
-    if record['LOCAL_EVIDENCE_STATUS'] != 'verified':
-        record['PREVIOUS_ANNOTATION_TEXT'] = record.get('ANNOTATION_TEXT', '')
-        record['ANNOTATION_TEXT'] = ''
-        record['BIOACTIVITY_OBSERVATIONS'] = '[]'
-        return
     previous = str(record.get('COMPOUND_ID') or '')
     subject = evidence['compound_id'].strip()
-    if subject:
+    verified = evidence['confidence'] == 'high' and not evidence['gap'] and bool(subject)
+    record['LOCAL_EVIDENCE_STATUS'] = 'verified' if verified else 'needs_review'
+    record['LOCAL_EVIDENCE_JSON'] = json.dumps(evidence, ensure_ascii=False)
+    record['PREVIOUS_ANNOTATION_TEXT'] = record.get('ANNOTATION_TEXT', '')
+    record['ANNOTATION_TEXT'] = evidence['annotation_text'] if verified else ''
+
+    try:
+        current = json.loads(str(structure_result_fields(record).get('BIOACTIVITY_OBSERVATIONS') or '[]'))
+    except (ValueError, TypeError):
+        current = []
+    observations = []
+    if isinstance(current, list):
+        for item in current:
+            if item.get('table_index') is not None and item.get('subject_id') == (subject if verified else previous):
+                observations.append(item)
+            else:
+                column = item['column']
+                record.pop(column, None)
+                record.pop(f'{column}__source_kind', None)
+    if verified:
         if previous and previous != subject:
             record['PREVIOUS_COMPOUND_ID'] = previous
             record['OWNERSHIP_CORRECTION'] = 'local region evidence conflicts with previous assignment'
         record['COMPOUND_ID'] = subject
         record['ID_SOURCE'] = 'local_region_evidence'
         record['ID_CONFIDENCE'] = evidence['confidence']
-    record['PREVIOUS_ANNOTATION_TEXT'] = record.get('ANNOTATION_TEXT', '')
-    record['ANNOTATION_TEXT'] = evidence['annotation_text']
-    record['BIOACTIVITY_OBSERVATIONS'] = json.dumps(evidence['observations'], ensure_ascii=False)
-    for observation in evidence['observations']:
-        column = observation['column']
-        record[column] = observation['value']
-        record[f'{column}__source_kind'] = observation['source_kind']
+        observations.extend(evidence['observations'])
+        for item in evidence['observations']:
+            record[f"{item['column']}__source_kind"] = item['source_kind']
+    record['BIOACTIVITY_OBSERVATIONS'] = json.dumps(observations, ensure_ascii=False)
+    record.update(observation_values(record))
 
 
 _CROP_RANK = {2: 0, 1: 1, 0: 2}
@@ -247,14 +306,15 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
     retry_pages = []
 
     def read(page_number):
-        with fitz.open(pdf_file) as document:
+        with tempfile.TemporaryDirectory(prefix='bci-measurement-page-') as temporary, fitz.open(pdf_file) as document:
             page = document[page_number - 1]
-            pixmap = page.get_pixmap(dpi=MEASUREMENT_DISCOVERY_DPI, alpha=False)
+            image = Path(temporary) / 'page.png'
+            page.get_pixmap(dpi=MEASUREMENT_DISCOVERY_DPI, alpha=False).save(image)
             text = page.get_text()
-        with tempfile.TemporaryDirectory(prefix='bci-measurement-page-') as temporary:
-            image = Path(temporary) / 'page.png'; pixmap.save(image)
+            preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
             result = read_evidence(image, 'discover_measurement_page', audit_path=audit_path,
-                metadata={'page': page_number, 'scope': 'measurement_page_discovery'})
+                metadata={'page': page_number, 'scope': 'measurement_page_discovery'},
+                preceding_text=preceding_text, preceding_image=preceding_image)
         endpoints = result['endpoints']
         return {
             'has_assay_data': result['has_result_records'],
@@ -387,6 +447,8 @@ def parse_measurement_table(text):
             if 'assay' in column and not isinstance(column['assay'], str):
                 raise ValueError('Invalid endpoint assignment')
             label = measurement_column(column)
+            if not is_result_label(header):
+                raise ValueError('Source header does not establish an endpoint')
             if label in labels:
                 raise ValueError('Indistinguishable result columns require better header context')
             labels.add(label)
@@ -437,6 +499,32 @@ def _detected_endpoints_instruction(assay_names):
     )
 
 
+def preceding_page_context(document, page_number: int, directory: Path) -> tuple[str, Path | None]:
+    if page_number == 1:
+        return '', None
+    page = document[page_number - 2]
+    text = page.get_text(sort=True).strip()
+    if len(text) > 6000:
+        text = text[:3000] + '\n[…]\n' + text[-3000:]
+    image = directory / 'preceding.png'
+    page.get_pixmap(dpi=125, alpha=False).save(image)
+    return text, image
+
+
+def source_images(image, preceding_image) -> dict:
+    if preceding_image:
+        return {'image_files': [str(image), str(preceding_image)]}
+    return {'image_file': str(image)}
+
+
+def continuation_context(text: str) -> str:
+    return (
+        'Preceding PDF page (context only). Use its headings only when the current table '
+        'explicitly continues the same table or its layout and caption establish continuity. '
+        'Never import its rows.\n' + text
+    )
+
+
 def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None):
     import fitz
     import tempfile
@@ -455,6 +543,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             page.get_pixmap(dpi=180,alpha=False).save(image)
             windows=table_windows(page,image,Path(temporary)/'windows')
             source_notes=nearby_result_notes(document,page_number)
+            preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
         selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
         prompt=render_skill_reference('biocheminsight-vision-models','references/read_measurement_table_prompt.md',{})
         prompt+=_detected_endpoints_instruction(assay_names)
@@ -463,14 +552,23 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             instruction = prompt
             if windows:
                 instruction+='\nThis image is a host-selected table window with its original header. Read only the visible subject rows. Page captions/footnotes (context only; do not import result rows):\n'+selection['context']
+            images = [selection['image']]
+            if windows:
+                images.append(str(image))
+                instruction += '\nPanel 2 shows the complete current page for grouped headers. Read result rows only from panel 1.'
+            if preceding_image:
+                images.append(str(preceding_image))
+                instruction += f'\nPanel {len(images)} is the preceding page. Read result rows only from panel 1.'
+            if preceding_text:
+                instruction += '\n' + continuation_context(preceding_text)
             if source_notes: instruction+='\nPrinted source notes (use only when they apply to this table; preserve category symbols in cells):\n'+'\n'.join(source_notes)
             try:
                 return run_vision_json_task(
-                    task_name='read_measurement_table', image_file=selection['image'], prompt=instruction,
+                    task_name='read_measurement_table', image_files=images, prompt=instruction,
                     parser=parse_measurement_table, audit_path=audit_path,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
-                    context={'assay_names': detected_names},
+                    context={'assay_names': detected_names, 'contract': 'source_result_columns'},
                 )
             except Exception as exc:
                 return exc
@@ -519,6 +617,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                         'page':page_number,'table_index':table_index,'table_caption':table.get('caption',''),
                         **({'source_region':selection['source_region'],'source_bbox':selection['bbox']} if windows else {})}
                         for column,value in zip(table['columns'],row['values']) if value is not None]
+                    if not cells:
+                        continue
                     observations.append({'compound_id':row['compound_id'],'page':page_number,'table_index':table_index,'observations':cells,'notes':table.get('notes') or []})
     if len(window_errors) == len(selections):
         raise last_error
@@ -608,7 +708,8 @@ def condition_measurement_values(item):
         return {}
     by_column = {}
     for cell in item.get('condition_observations') or ():
-        by_column.setdefault(cell['column'], []).append(cell)
+        if is_result_label(cell.get('column')):
+            by_column.setdefault(cell['column'], []).append(cell)
     values = {}
     for column, cells in by_column.items():
         distinct_values = {cell['value'] for cell in cells}
@@ -632,6 +733,8 @@ def condition_measurement_values(item):
 def flatten_assay_records(assay_name, values):
     """Convert rich observations into scientific columns without dropping units."""
     records = {}
+    if not is_result_label(assay_name):
+        return records
     for subject, item in (values or {}).items():
         qualified = condition_measurement_values(item)
         if qualified:
@@ -641,6 +744,8 @@ def flatten_assay_records(assay_name, values):
             raw = item.get('value', item.get('VALUE', ''))
             unit = str(item.get('unit') or item.get('UNIT') or '').strip()
             if item.get('endpoint'):
+                if not is_result_label(item['endpoint']):
+                    continue
                 column = measurement_column(item)
             else:
                 column = assay_column_with_unit(str(assay_name), unit)
@@ -662,7 +767,7 @@ def observation_values(record):
     groups = {}
     subject = str(record.get('COMPOUND_ID') or '')
     for item in observations:
-        if isinstance(item, dict) and item.get('association_status') != 'needs_review' and item.get('subject_id') == subject and isinstance(item.get('column'), str) and isinstance(item.get('value'), str):
+        if isinstance(item, dict) and item.get('association_status') != 'needs_review' and item.get('subject_id') == subject and isinstance(item.get('column'), str) and is_result_label(item['column']) and isinstance(item.get('value'), str):
             groups.setdefault(item['column'], []).append(item)
     result = {}
     for column, items in groups.items():

@@ -1540,6 +1540,8 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
     {assay: {subject: value}}. None when the page shows no compound-level
     result table; a failed read also returns None, after recording why."""
     from utils.measurement_evidence import read_measurement_page, visual_measurement_reason
+
+    requested = set(assay_names or ())
     try:
         report = read_measurement_page(pdf_file, page_number, audit_path=audit_path,
                                        assay_names=list(assay_names or []))
@@ -1552,13 +1554,19 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                              'error_type': classify_exception(exc), 'error': str(exc)})
         return None
     if warnings is not None:
-        warnings.extend({'scope': 'assay_table_review', 'page': page_number, **error}
-                        for error in report.get('window_errors', ()))
+        errors = report.get('window_errors', ())
+        warnings.extend({'scope': 'assay_table_review', 'page': page_number, **error} for error in errors)
+        failed_regions = {f"Table region {item['source_region']}: {item['error']}" for item in errors}
+        warnings.extend(
+            {'scope': 'assay_table_review', 'page': page_number, 'error_type': 'source_gap', 'error': gap}
+            for gap in report.get('gaps', ()) if gap not in failed_regions
+        )
     results = {}
     for record in report['records']:
         subject = record['compound_id']
         for cell in record['observations']:
-            assay_name = str(cell.get('assay') or '').strip() or cell['column']
+            assigned = cell.get('assay')
+            assay_name = assigned if assigned in requested and not cell.get('conditions') else cell['column']
             header = cell.get('header_evidence') or ''
             match = {
                 'compound_id_verified_by': 'read_measurement_table',
@@ -1595,7 +1603,7 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                 'assay_match': match,
             }, assay_name)
             current['reason'] = visual_measurement_reason(cell)
-            results.setdefault(assay_name, {})[subject] = current
+            merge_assay_results(results.setdefault(assay_name, {}), {subject: current})
     return results or None
 
 
@@ -2039,8 +2047,7 @@ def extract_activity_data_multi(
 
     assay_names = unique_assay_names(str(name).strip() for name in (assay_names or []) if str(name).strip())
     artifact_stems = assay_artifact_stems(assay_names)
-    if not assay_names:
-        return {}
+    by_page = not assay_names or ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}
 
     total_pages = assay_page_end - assay_page_start + 1
     assay_dicts: Dict[str, Dict[str, str]] = {assay_name: {} for assay_name in assay_names}
@@ -2069,7 +2076,7 @@ def extract_activity_data_multi(
     _write_assay_page_contents_snapshot(output_dir, assay_page_start, content_list)
 
     chunk_count = (len(content_list) + pages_per_chunk - 1) // max(1, pages_per_chunk)
-    if ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}:
+    if by_page:
         report_progress(0, total_pages, f"Extracting {len(assay_names)} assays across {total_pages} pages")
         print(f"Processing {len(content_list)} pages with assay-scoped model calls for {len(assay_names)} assays.")
     else:
@@ -2077,7 +2084,7 @@ def extract_activity_data_multi(
         print(f"Total {chunk_count} shared chunks to process for {len(assay_names)} assays.")
     model_audit_path = os.path.join(output_dir, 'model_calls.jsonl')
 
-    if ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}:
+    if by_page:
         page_content_chunks = [
             _split_assay_content_for_model(page_content)
             for page_content in content_list
@@ -2325,7 +2332,7 @@ def extract_activity_data_multi(
 
             chunks = list(enumerate(chunks_for_page, 1))
             report_progress(page_offset, total_pages, f"Extracting assays from page {page_number}")
-            if not perception_provider.resampling_enabled():
+            if not assay_names or not perception_provider.resampling_enabled():
                 table_results = _read_page_tables(
                     pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
                 if table_results is not None:
@@ -2333,6 +2340,8 @@ def extract_activity_data_multi(
                                       list(compound_id_list or []), flag_unlinked=True)
                     report_progress(page_offset + 1, total_pages, f"Read result tables on page {page_number}")
                     continue
+            if not assay_names:
+                continue
             if len(chunks) > 1 and chunk_workers > 1:
                 with ThreadPoolExecutor(max_workers=min(len(chunks), chunk_workers)) as executor:
                     chunk_outputs = list(executor.map(extract_chunk, chunks))

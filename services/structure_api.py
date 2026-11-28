@@ -5,11 +5,11 @@ capability is exposed independently so external clients — and the document
 harness itself — can call them as discrete steps:
 
     POST /v1/structures/detect       page image   -> boxes (+ optional crops)
-    POST /v1/structures/recognize    crop image   -> SMILES (Retired)
+    POST /v1/structures/recognize    crop image   -> SMILES
     POST /v1/structures/parse        page image   -> boxes + SMILES per box
     POST /v1/structures/identify-id  page + bbox  -> compound/sequence ID label
     POST /v1/structures/route        crop+smiles  -> markush vs complete routing
-    POST /v1/ocr                     page image   -> markdown text (PaddleOCR-VL)
+    POST /v1/ocr                     page image   -> markdown text
     POST /v1/sequences/extract       OCR text     -> sequence records
     POST /v1/sequences/to-smiles     sequence     -> peptide SMILES
     GET  /healthz
@@ -50,9 +50,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 app = FastAPI(
     title="BioChemInsight Structure API",
-    description="Unit operations of the structure pipeline: box detection, "
-                "Retired recognition, compound-ID identification, markush "
-                "routing, OCR and peptide-sequence handling.",
+    description="Structure detection, recognition and verification, compound identity, "
+                "document text extraction and sequence interpretation.",
     version="1.1",
 )
 
@@ -119,8 +118,6 @@ def _recognize_file(image_path: str) -> dict:
         "smiles": result.get("smiles") if result.get("ok") else "",
         "ok": bool(result.get("ok")),
         "error": result.get("error") or (None if result.get("ok") else result.get("reason", "recognition_failed")),
-        "raw": result.get("raw"),
-        "model": {key: result.get(key) for key in ("branch", "policy", "model_sha256", "artifact", "input_sha256")},
     }
 
 
@@ -128,9 +125,7 @@ def _recognize_file(image_path: str) -> dict:
 def healthz() -> dict:
     return {
         "status": "ok",
-        "detector": "page_detector",
-        "recognizer": "retired",
-        "checkpoint": os.environ.get("RETIRED_CHECKPOINT", "UNSET"),
+        "capabilities": ["structure_detection", "structure_recognition"],
     }
 
 
@@ -156,7 +151,7 @@ def detect_structures(
 
 @app.post("/v1/structures/recognize")
 def recognize_structure(file: UploadFile = File(...)):
-    """Recognize a single cropped structure image with Retired."""
+    """Recognize a structure in a cropped image."""
     contents = file.file.read()
     try:
         image = _decode_upload(contents)
@@ -177,7 +172,7 @@ def parse_page(
     conf: float = Query(0.25, ge=0.05, le=0.95),
     include_crops: bool = Query(False, alias="include_crops"),
 ):
-    """Full page -> detected boxes -> Retired SMILES per box."""
+    """Detect and recognize structures on a page."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -263,7 +258,7 @@ def _label_bands(page: np.ndarray, bbox: list[int]) -> list[dict]:
 
 
 def _ocr_image(image: np.ndarray, timeout: float = _OCR_TIMEOUT_SECONDS) -> str:
-    """Send one image through the PaddleOCR-VL service; return its markdown."""
+    """Read document text from one image."""
     ok, buf = cv2.imencode(".png", image)
     if not ok:
         raise RuntimeError("band encode failed")
@@ -398,6 +393,15 @@ def _measurement_session_store(session_id: str, session: Any) -> None:
     _MEASUREMENT_SESSIONS[session_id] = (session, now)
 
 
+def _measurement_review_response(session_id: str, session, prompt: dict | None) -> dict:
+    return {
+        "session_id": session_id,
+        "done": prompt is None,
+        "result": session.result,
+        "prompt": {key: prompt[key] for key in ("task_name", "prompt", "response_schema")} if prompt else None,
+    }
+
+
 @app.post("/v1/harness/measurement-review/start")
 def harness_measurement_review_start(payload: dict = Body(...)):
     import uuid
@@ -409,13 +413,13 @@ def harness_measurement_review_start(payload: dict = Body(...)):
         return JSONResponse(status_code=400, content={"error": "source is empty"})
     session_id = uuid.uuid4().hex
     session = MeasurementReviewSession(
-        source, max_revisions=int(payload.get("max_revisions") or 1))
+        source, max_revisions=payload.get("max_revisions", 1))
+    try:
+        prompt = session.next_prompt()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     _measurement_session_store(session_id, session)
-    prompt = session.next_prompt()
-    return {"session_id": session_id,
-            "done": prompt is None,
-            "result": session.result,
-            "prompt": prompt}
+    return _measurement_review_response(session_id, session, prompt)
 
 
 @app.post("/v1/harness/measurement-review/{session_id}/submit")
@@ -427,10 +431,14 @@ def harness_measurement_review_submit(session_id: str, payload: dict = Body(...)
     answer = payload.get("answer")
     if answer is None:
         return JSONResponse(status_code=400, content={"error": "answer is empty"})
-    prompt = session.submit(str(answer))
+    from utils.model_harness import ModelContractError
+
+    try:
+        prompt = session.submit(str(answer))
+    except ModelContractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     _measurement_session_store(session_id, session)
-    return {"done": prompt is None, "result": session.result,
-            "prompt": prompt}
+    return _measurement_review_response(session_id, session, prompt)
 
 
 _HARNESS_ROWS: dict[str, list] = {}
@@ -729,7 +737,7 @@ def _ion_measurement(payload: dict) -> tuple[float | None, int | None]:
 
 @app.post("/v1/ocr")
 def ocr_page(file: UploadFile = File(...)):
-    """Page image -> markdown text via the PaddleOCR-VL service.
+    """Extract Markdown text from a page image.
 
     sync endpoint: the OCR call can take minutes; FastAPI's worker thread
     pool keeps the event loop (including /healthz) responsive."""
@@ -1121,7 +1129,7 @@ def harness_parse_page(
     """One patent page in -> the complete structured record out.
 
     Runs every harness capability in document context: box detection,
-    Retired recognition per figure, VLM spatial label assignment (IDs,
+    Structure recognition per figure, spatial label assignment (IDs,
     names, SEQ references — one model call for the whole page, not one OCR
     per label band), routing with the arbiter, sequence extraction from the
     page text, and the activity join when the page carries a table.
@@ -1285,10 +1293,10 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
     contradictions: list[str] = []
 
     if not smiles or not smiles.strip():
-        return {"verdict": "rejected", "signals": {"rdkit_valid": False},
+        return {"verdict": "rejected", "signals": {"smiles_valid": False},
                 "contradictions": ["empty SMILES"], "confidence": "high"}
     mol = Chem.MolFromSmiles(smiles)
-    signals["rdkit_valid"] = mol is not None
+    signals["smiles_valid"] = mol is not None
     if mol is None:
         return {"verdict": "rejected", "signals": signals,
                 "contradictions": ["decode does not parse"],
@@ -1381,7 +1389,7 @@ async def verify_structure(
 ):
     """Multi-signal verification: does this decode deserve trust?
 
-    RDKit validity, declared-formula match, declared-MW match, sequence-text
+    SMILES validity, formula and mass agreement, sequence-text
     rebuild agreement, and VLM ring comparison are independent witnesses;
     the verdict names every contradiction instead of picking a winner."""
     contents = await file.read()
@@ -1482,7 +1490,7 @@ async def resolve_figure(
                     for a in goal.attempts if a.smiles is not None]
         selected = None
         if goal.smiles:
-            selected = {"method": goal.source or "retired",
+            selected = {"method": goal.source or "structure_recognition",
                         "smiles": goal.smiles,
                         "verdict": (goal.verification or {}).get("verdict"),
                         "confidence": (goal.verification or {}).get("confidence")}

@@ -133,7 +133,7 @@ def _validate_units(parsed: dict) -> tuple[list[dict], list[str]]:
             failures.append(
                 f"unit '{code}': fragment_smiles "
                 f"'{u.get('fragment_smiles', '')[:60]}' does not parse in "
-                "RDKit or does not start at the backbone amine N — rewrite "
+                "chemical graph validation or does not start at the backbone amine N — rewrite "
                 "it as N...C(=O)O (N(C) when N-methyl)")
             continue
         entry = {"fragment_smiles": frag,
@@ -412,10 +412,10 @@ def read_and_build(notation: str, declared_mass: float | None = None,
             continue
         smiles, chemistry_error, notes = _assemble(units, parsed)
         if not smiles:
-            record["failure"] = "assembly rejected by RDKit"
+            record["failure"] = "assembled graph failed chemical validation"
             record["detail"] = ([chemistry_error] if chemistry_error else []) + notes
             attempts.append(record)
-            feedback = (f"Assembly failed RDKit chemistry: {chemistry_error}. "
+            feedback = (f"Assembly failed chemical validation: {chemistry_error}. "
                         "Each unit fragment must be the free amino acid "
                         "ending at its alpha carboxyl — no stray terminal "
                         "OH/NH2 that would bond in-chain.")
