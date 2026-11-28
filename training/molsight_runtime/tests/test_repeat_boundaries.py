@@ -62,3 +62,16 @@ def test_rank_prediction_stream_keeps_rejected_records():
     assert result[0]["candidates"][0]["atoms"] == (0, 1)
     assert result[1]["error"] == "missing_molfile"
     assert result[2]["error"] == "Expected one finite repeat membership score per atom"
+
+
+def test_fitted_ranking_can_change_candidate_order():
+    from repeat_boundaries import RepeatBoundaryRanker
+
+    molecule = Chem.MolFromSmiles("CCC")
+    scores = [0.9, 0.8, 0.1]
+    ranker = RepeatBoundaryRanker.from_parameters(
+        {"weights": [0, 0, 0, -1, 0, 0, 0, 0, 0], "mean": [0] * 9, "scale": [1] * 9}
+    )
+
+    assert rank_repeat_cut_candidates(molecule, scores, limit=1)[0][1] == (0, 1)
+    assert len(rank_repeat_cut_candidates(molecule, scores, limit=1, ranker=ranker)[0][1]) == 1

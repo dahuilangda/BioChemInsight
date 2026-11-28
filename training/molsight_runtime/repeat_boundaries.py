@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from heapq import nlargest
 
 import numpy as np
@@ -63,8 +64,32 @@ def repeat_cut_candidates(mol: Chem.Mol) -> set[frozenset[int]]:
     return candidates
 
 
+@dataclass(frozen=True)
+class RepeatBoundaryRanker:
+    weights: np.ndarray
+    mean: np.ndarray
+    scale: np.ndarray
+
+    @classmethod
+    def from_parameters(cls, parameters: dict) -> "RepeatBoundaryRanker":
+        arrays = tuple(np.asarray(parameters[key], dtype=float) for key in ("weights", "mean", "scale"))
+        if any(a.shape != (9,) or not np.isfinite(a).all() for a in arrays) or (arrays[2] <= 0).any():
+            raise ValueError("Invalid repeat boundary ranker parameters")
+        return cls(*arrays)
+
+    def score(self, inside, outside, boundary) -> float:
+        gap = inside.mean() - outside.mean()
+        total = len(inside) + len(outside)
+        features = np.array([
+            gap, gap * np.sqrt(len(inside) * len(outside) / total), np.mean(boundary),
+            len(inside) / total, len(boundary), inside.mean(), inside.max(), inside.min(), inside.std(),
+        ])
+        return float(((features - self.mean) / self.scale) @ self.weights)
+
+
 def rank_repeat_cut_candidates(
-    mol: Chem.Mol, atom_scores: Sequence[float], *, limit: int | None = None
+    mol: Chem.Mol, atom_scores: Sequence[float], *, limit: int | None = None,
+    ranker: RepeatBoundaryRanker | None = None
 ) -> list[tuple[float, tuple[int, ...]]]:
     scores = np.asarray(atom_scores, dtype=float)
     if scores.shape != (mol.GetNumAtoms(),) or not np.isfinite(scores).all():
@@ -75,11 +100,17 @@ def rank_repeat_cut_candidates(
         return []
 
     atoms = set(range(len(scores)))
+    bonds = [(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()) for bond in mol.GetBonds()] if ranker else []
     ranked = []
     for cut in repeat_cut_candidates(mol):
         indices = tuple(sorted(cut))
-        outside = sorted(atoms - cut)
-        contrast = float(scores[list(indices)].mean() - scores[outside].mean())
+        inside, outside = scores[list(indices)], scores[sorted(atoms - cut)]
+        if ranker is None:
+            contrast = float(inside.mean() - outside.mean())
+        else:
+            boundary = [scores[a] - scores[b] if a in cut else scores[b] - scores[a]
+                        for a, b in bonds if (a in cut) != (b in cut)]
+            contrast = ranker.score(inside, outside, boundary)
         ranked.append((contrast, indices))
     if limit is not None:
         return nlargest(limit, ranked)
