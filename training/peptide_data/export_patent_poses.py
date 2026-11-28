@@ -27,7 +27,7 @@ def identity(smiles: str | None, stereo: bool) -> str | None:
     return Chem.MolToSmiles(molecule, isomericSmiles=stereo)
 
 
-def export_row(path: Path, smiles: str, max_error: float) -> dict | str:
+def export_row(path: Path, smiles: str, max_error: float, *, allow_unresolved_wedges: bool = False) -> dict | str:
     mol_path = path.with_suffix(".MOL")
     if not path.is_file() or not mol_path.is_file():
         return "missing_source"
@@ -44,16 +44,23 @@ def export_row(path: Path, smiles: str, max_error: float) -> dict | str:
     with Image.open(path) as image:
         size = image.size
         ink = 1 - np.asarray(image.convert("L"), dtype=np.float32) / 255
-    pose = register_patent_pose(molecule, ink)
+    pose = register_patent_pose(molecule, ink, holdout_plain_bonds=allow_unresolved_wedges)
     if pose is None or pose.bond_ink_error_px > max_error:
         return "pose_unresolved"
-    if any(wedge.observed != wedge.expected for wedge in pose.wedges):
+    if allow_unresolved_wedges and (
+        pose.heldout_bond_ink_error_px is None or pose.heldout_bond_ink_error_px > max_error
+    ):
+        return "heldout_pose_unresolved"
+    if any(
+        wedge.observed != wedge.expected and (not allow_unresolved_wedges or wedge.observed != 0)
+        for wedge in pose.wedges
+    ):
         return "wedge_unresolved"
     coordinates = pose.pixel_coordinates[atom_order] / size
     if not ((coordinates >= 0) & (coordinates <= 1)).all():
         return "coordinates_outside_image"
     output_index = {atom: index for index, atom in enumerate(atom_order)}
-    wedges = {(wedge.start, wedge.end): wedge.expected for wedge in pose.wedges}
+    wedges = {(wedge.start, wedge.end): wedge.expected for wedge in pose.wedges if wedge.observed == wedge.expected}
     edges = []
     for bond in molecule.GetBonds():
         first, second = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
