@@ -1122,3 +1122,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在 9 张合成大环上向第 768 步原始权重提供参考可见原子坐标。元素正确 2,866/2,870；3,008 条参考边中找回 3,003 条，其中 2,945 条键类别完全正确。共预测 3,017 条边，9 张仍无可解析结构。即使原子点位给定，少量边和状态误差仍足以破坏整图。见 `output/molsight-spatial-coordinate-pilot.M17ZxO/oracle-locations-768.json`。
 
 在相同 9 张合成大环的参考坐标上单独替换监督。只替换原子状态（含元素、氢数、芳香性和可见组）后可解析 1/9、完整命中 0/9。只替换参考边及双键立体标注后仍为 0/9。两类同时替换恢复 9/9 完整结构，验证了组装路径在正确监督下可用。见 `output/molsight-spatial-coordinate-pilot.M17ZxO/oracle-factorial-768.json`。
+
+同一 15 张真实候选中，最终第 768 步原始权重有 13 张因价态被拒绝、1 张因芳香状态冲突、1 张因单端口组度数错误。该权重用作下一对 256 步实验的共同起点，比较普通损失与权重 0.2 的原子度数、价态和芳香一致性损失。见 `output/molsight-spatial-coordinate-pilot.M17ZxO/real-assembly-errors.json`。
