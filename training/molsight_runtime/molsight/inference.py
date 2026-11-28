@@ -4,12 +4,13 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from .decoding import GreedyDecoder
+from .direction import predict_bond_directions
 from .model import get_edge_prediction
 from .policy import frozen_forward, policy_mode, sample_completions
 from .tokenizer import EOS_ID, PAD_ID
 
 
-def predict_images(model, images, *, formats=("char",)):
+def predict_images(model, images, *, formats=("char",), direction_head=None):
     policy = getattr(model, "module", model)
     with policy_mode(policy, adapters=None), frozen_forward(images.device):
         predictions, intermediate = sample_completions(
@@ -23,6 +24,17 @@ def predict_images(model, images, *, formats=("char",)):
             intermediate["raw_tokens"].eq(EOS_ID).any(dim=1).tolist()
         )
         predictions.update(edges=None, edge_scores=None, coords=None)
+        if direction_head is not None:
+            offset = policy.sample_begin - 1
+            predictions["bond_directions"] = [
+                predict_bond_directions(direction_head, hidden,
+                                        [position + offset for position in indices], smiles)
+                if ended else []
+                for hidden, indices, smiles, ended in zip(
+                    intermediate["hidden_states"], predictions["indices"],
+                    predictions["smiles"], predictions["terminated"], strict=True
+                )
+            ]
         if not set(formats) & {"edges", "coords"}:
             return predictions
         lengths = [len(indices) for indices in predictions["indices"]]
