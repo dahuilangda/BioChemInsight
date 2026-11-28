@@ -88,7 +88,14 @@ def _atom_penalty(coordinates, placed, ni, ci, overlap):
     return 80 * float(np.sum(gap**2))
 
 
-def _segment_penalties(new_segments, placed_segments, margin=0.02, weight=500.0):
+def _segment_bounds(segments):
+    a, b = segments[:, 0], segments[:, 1]
+    return np.minimum(a, b), np.maximum(a, b)
+
+
+def _segment_penalties(
+    new_segments, placed_segments, margin=0.02, weight=500.0, *, placed_bounds=None
+):
     """Crossing and clearance cost of new bonds against placed bonds.
 
     The seed loop's atom-overlap term cannot see an X crossing: two bonds
@@ -103,9 +110,15 @@ def _segment_penalties(new_segments, placed_segments, margin=0.02, weight=500.0)
     d = placed_segments[:, 1]
     new_lo = np.minimum(a, b).min(axis=0) - margin
     new_hi = np.maximum(a, b).max(axis=0) + margin
-    placed_lo = np.minimum(c, d)
-    placed_hi = np.maximum(c, d)
-    near = (placed_lo <= new_hi).all(axis=1) & (placed_hi >= new_lo).all(axis=1)
+    placed_lo, placed_hi = (
+        _segment_bounds(placed_segments) if placed_bounds is None else placed_bounds
+    )
+    near = (
+        (placed_lo[:, 0] <= new_hi[0])
+        & (placed_lo[:, 1] <= new_hi[1])
+        & (placed_hi[:, 0] >= new_lo[0])
+        & (placed_hi[:, 1] >= new_lo[1])
+    )
     if not near.any():
         return 0.0
     c, d = c[near], d[near]
@@ -249,6 +262,7 @@ def port_seeds(
             if use_gpu:
                 parent_scores.append((score, contact_score))
                 continue
+            placed_bounds = None if placed_segments is None else _segment_bounds(placed_segments)
             for direction, (sign, _) in enumerate(directions):
                 centre = centres[parent, direction]
                 angle = angles[parent, direction]
@@ -259,7 +273,10 @@ def port_seeds(
                 atom_cost = _atom_penalty(coordinates, placed, ni, ci, overlap)
                 segment_cost = (
                     _segment_penalties(
-                        coordinates[frame_bonds], placed_segments, margin=crossing_penalty
+                        coordinates[frame_bonds],
+                        placed_segments,
+                        margin=crossing_penalty,
+                        placed_bounds=placed_bounds,
                     )
                     if placed_segments is not None
                     else 0.0
