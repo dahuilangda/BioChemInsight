@@ -93,14 +93,16 @@ def depict_many(
             valid_indices.append(index)
     if cpu_workers > 1 and len(molecules) > 1:
         draw = partial(_depict_binary, seed=seed, maxiter=maxiter, time_budget=time_budget)
-        inputs = (molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) for molecule in molecules)
+        scheduled = _largest_first(molecules)
+        inputs = (molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS) for index in scheduled)
         with ProcessPoolExecutor(
             max_workers=min(cpu_workers, len(molecules)), mp_context=get_context("spawn")
         ) as workers:
-            layouts = [
-                LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
-                for payload, report in workers.map(draw, inputs)
-            ]
+            ordered = dict(zip(scheduled, workers.map(draw, inputs), strict=True))
+        layouts = [
+            LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
+            for payload, report in (ordered[index] for index in range(len(molecules)))
+        ]
     else:
         layouts = _depict_many_molecules(
             molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
@@ -116,6 +118,10 @@ def _depict_binary(payload: bytes, **options) -> tuple[bytes | None, dict[str, A
         molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) if molecule is not None else None,
         result.report,
     )
+
+
+def _largest_first(molecules: list[Chem.Mol]) -> list[int]:
+    return sorted(range(len(molecules)), key=lambda index: -molecules[index].GetNumAtoms())
 
 
 def _depict_many_molecules(
@@ -139,7 +145,7 @@ def _depict_many_molecules(
 
     count = min(len(devices), len(molecules))
     pending: SimpleQueue[int] = SimpleQueue()
-    for index in sorted(range(len(molecules)), key=lambda i: -molecules[i].GetNumAtoms()):
+    for index in _largest_first(molecules):
         pending.put(index)
 
     def draw_on_device(selected: str) -> list[tuple[int, LayoutResult]]:
