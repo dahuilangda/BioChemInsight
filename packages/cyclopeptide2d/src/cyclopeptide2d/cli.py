@@ -11,12 +11,14 @@ from rdkit import Chem
 from .api import LayoutResult, depict, depict_many, depict_sequence, render_svg
 
 
-def _write_result(result: LayoutResult, destination: Path) -> None:
+def _write_result(
+    result: LayoutResult, destination: Path, *, width: int, height: int
+) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     mol_path = destination / "structure.mol"
     svg_path = destination / "structure.svg"
     if result.accepted:
-        svg = render_svg(result)
+        svg = render_svg(result, width=width, height=height)
         Chem.MolToMolFile(result.molecule, str(mol_path))
         svg_path.write_text(svg, encoding="utf-8")
     elif (destination / "report.json").is_file():
@@ -37,6 +39,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--format", type=str.lower, choices=formats)
     parser.add_argument("--library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--width", type=int, default=1000, help="SVG canvas width in pixels")
+    parser.add_argument("--height", type=int, default=1000, help="SVG canvas height in pixels")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--maxiter", type=int, default=350)
     parser.add_argument("--time-budget", type=float)
@@ -51,6 +55,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--format and --library require --sequence")
     if args.cpu_workers is not None and (args.smiles_file is None or args.device != "cpu"):
         parser.error("--cpu-workers requires --smiles-file and --device cpu")
+    if args.width < 1 or args.height < 1:
+        parser.error("--width and --height must be positive")
+    canvas = {"width": args.width, "height": args.height}
     args.out.mkdir(parents=True, exist_ok=True)
     try:
         options = {
@@ -75,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 **options,
             )
             for index, item in enumerate(results, start=1):
-                _write_result(item, args.out / str(index))
+                _write_result(item, args.out / str(index), **canvas)
             return 0 if all(item.accepted for item in results) else 2
         if args.smiles is not None:
             text = sys.stdin.read().strip() if args.smiles == "-" else args.smiles
@@ -98,7 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 text, input_format=formats[args.format or "helm"], library=library, **options
             )
     except (ImportError, OSError, ValueError) as error:
-        _write_result(LayoutResult(None, {"qa_pass": False, "error": str(error)}), args.out)
+        _write_result(LayoutResult(None, {"qa_pass": False, "error": str(error)}), args.out, **canvas)
         return 2
-    _write_result(result, args.out)
+    _write_result(result, args.out, **canvas)
     return 0 if result.accepted else 2
