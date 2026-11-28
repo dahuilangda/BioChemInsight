@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -18,8 +19,38 @@ def load_helm_library(source):
     return MonomerLibrary.from_json(Path(source).read_text(encoding="utf-8"))
 
 
+def compact_helm(text: str) -> str:
+    from peptidecore import parse_helm, to_helm
+
+    graph = parse_helm(text)
+    if len(graph.chains) != 1 or len(graph.connections) != 1:
+        return text
+    chain, = graph.chains
+    link, = graph.connections
+    if chain.identifier != "PEPTIDE1" or chain.polymer_type != "PEPTIDE":
+        return text
+    endpoints = {(p.chain, p.position, p.attachment) for p in (link.source, link.target)}
+    if endpoints != {("PEPTIDE1", 1, "R1"), ("PEPTIDE1", len(chain.monomers), "R2")}:
+        return text
+    linear = to_helm(replace(graph, connections=()))
+    return linear.removesuffix("$$$$V2.0") + "!"
+
+
+def expand_compact_helm(text: str) -> str:
+    from peptidecore import parse_helm
+
+    if not text.startswith("PEPTIDE1{") or not text.endswith("}!"):
+        return text
+    body = text[:-1]
+    graph = parse_helm(body + "$$$$V2.0")
+    if len(graph.chains) != 1:
+        return text
+    size = len(graph.chains[0].monomers)
+    return body + f"$PEPTIDE1,PEPTIDE1,1:R1-{size}:R2$$$V2.0"
+
+
 class HelmTargets:
-    def __init__(self, path, manifest_sha256, tokenizer, max_len, *, library=None):
+    def __init__(self, path, manifest_sha256, tokenizer, max_len, *, library=None, compact_head_to_tail=False):
         self.library = load_helm_library(None) if library is None else library
         payload = path.read_bytes()
         self.sha256 = hashlib.sha256(payload).hexdigest()
@@ -37,9 +68,8 @@ class HelmTargets:
             key = row["record_key"]
             if key in self.rows:
                 raise ValueError(f"Repeated HELM target: {key}")
-            tokens, _ = tokenizer.smiles_to_sequence(
-                row["helm"], charwise_tokenizer=True
-            )
+            text = compact_helm(row["helm"]) if compact_head_to_tail else row["helm"]
+            tokens, _ = tokenizer.smiles_to_sequence(text, charwise_tokenizer=True)
             if len(tokens) > max_len:
                 raise ValueError(f"HELM target exceeds the token budget: {key}")
             self.rows[key] = (row["split"], row["image_sha256"], row["helm"], tokens)
@@ -81,7 +111,8 @@ def compare_helm(gold, prediction, target_helm, *, library=None):
             "helm_text_exact": False,
         }
     try:
-        result = from_helm(prediction, library=library)
+        expanded = expand_compact_helm(prediction)
+        result = from_helm(expanded, library=library)
     except PeptideError:
         return {
             **compare(gold, prediction),
@@ -91,5 +122,6 @@ def compare_helm(gold, prediction, target_helm, *, library=None):
     return {
         **compare(gold, result.smiles),
         "helm_parse_success": True,
-        "helm_text_exact": to_helm(result.graph) == target_helm,
+        "helm_text_exact": (compact_helm(target_helm) == prediction if expanded != prediction
+                            else to_helm(result.graph) == target_helm),
     }

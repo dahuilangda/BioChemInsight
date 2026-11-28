@@ -1,6 +1,7 @@
 import torch
 
 from .decoding import GreedyDecoder
+from .helm_targets import expand_compact_helm
 from .policy import frozen_forward, policy_mode, sample_completions
 from .tokenizer import EOS_ID
 
@@ -74,6 +75,7 @@ class RoutedHelm:
                 if not terminated or not helm.startswith("PEPTIDE"):
                     continue
                 try:
+                    helm = expand_compact_helm(helm)
                     peptide = from_helm(helm, library=self.library)
                 except PeptideError:
                     continue

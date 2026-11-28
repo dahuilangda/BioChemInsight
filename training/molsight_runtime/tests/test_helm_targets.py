@@ -38,3 +38,17 @@ def test_helm_targets_and_image_only_scoring(tmp_path):
     linear = "PEPTIDE1{A.G.K}$$$$V2.0"
     assert compare_helm(record.smiles, linear, helm)["helm_parse_success"]
     assert not compare_helm(record.smiles, linear, helm)["resolved_exact"]
+
+
+def test_compact_head_to_tail_reconstructs_exact_stereochemistry():
+    from molsight.helm_targets import compact_helm, compare_helm, expand_compact_helm
+    from peptidecore import from_helm
+
+    full = "PEPTIDE1{G.[dA].K}$PEPTIDE1,PEPTIDE1,3:R2-1:R1$$$V2.0"
+    compact = compact_helm(full)
+    assert compact == "PEPTIDE1{G.[dA].K}!"
+    assert from_helm(expand_compact_helm(compact)).smiles == from_helm(full).smiles
+    assert compare_helm(from_helm(full).smiles, compact, full)["helm_text_exact"]
+
+    sidechain = "PEPTIDE1{C.A.C}$PEPTIDE1,PEPTIDE1,1:R3-3:R3$$$V2.0"
+    assert compact_helm(sidechain) == sidechain

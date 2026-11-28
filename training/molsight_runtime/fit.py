@@ -283,6 +283,7 @@ def run(args):
         targets = HelmTargets(
             args.helm_targets, file_hash(args.manifest), tokenizer, args.max_len,
             library=load_helm_library(args.helm_library),
+            compact_head_to_tail=getattr(args, "compact_head_to_tail", False),
         )
         training = HelmPreparedDataset(args.manifest, "train", targets, max_len=args.max_len)
         validation = HelmPreparedDataset(args.manifest, "validation", targets, max_len=args.max_len)
@@ -534,6 +535,8 @@ def run(args):
         plan["annotation_loss_sha256"] = file_hash(Path(__file__).with_name("annotation_loss.py"))
     if args.helm_specialist:
         plan["helm_specialist"] = True
+    if getattr(args, "compact_head_to_tail", False):
+        plan["compact_head_to_tail"] = True
     validation_limits = {
         domain: 128 if domain == "complete" else 192 if domain == "peptide" else 64
         for domain in json.loads(args.weights)
@@ -788,6 +791,7 @@ def main():
     parser.add_argument("--helm-targets", type=Path)
     parser.add_argument("--helm-library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--helm-specialist", action="store_true")
+    parser.add_argument("--compact-head-to-tail", action="store_true")
     parser.add_argument("--excluded-domains", nargs="*", default=[])
     parser.add_argument("--peptide-group-weights")
     parser.add_argument("--stratum-weights")
@@ -838,6 +842,8 @@ def main():
     parser.add_argument("--allow-nondeterministic", action="store_true")
     parser.add_argument("--compile-layers", action="store_true")
     args = parser.parse_args()
+    if args.compact_head_to_tail and args.helm_targets is None:
+        parser.error("--compact-head-to-tail requires --helm-targets")
     if args.helm_library is not None and args.helm_targets is None:
         parser.error("--helm-library requires --helm-targets")
     if args.helm_specialist and (
