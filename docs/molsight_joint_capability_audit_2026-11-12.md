@@ -452,3 +452,5 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 用 `score_markush_shards.py` 合并第五个固定分片，覆盖官方 M2S 前 60 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图分别为 36/60、30/60、14/60，完整标注分别为 31/60、0/60、0/60。MarkushGlyph 在仅可变位置为 6/14、仅重复组 4/10、两者并存 0/3。报告校验完整面板哈希与已覆盖图像哈希，列出其余 43 个未评估 ID。产物为 `output/m2s_markush_comparison_20261128/three_models_60_verified.json`。
 
 复核了固定分片的 SHA-256、样本 ID 顺序与原始 Parquet 切片。第六分片完成后，官方 M2S 同图对照覆盖前 72 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图匹配为 45/72、37/72、19/72，完整标注为 36/72、0/72、0/72。以公开 DS4SD 评分与 RDKit 2024.03.5 复评，这 72 张中 MarkushGlyph 为 40/72；两套本地模型各在全 103 张上为 0/103。两种评分的等价条件不同。逐图产物为 `three_models_72_verified.json`、`glyph_72_ds4sd_scores.json`、`wildcard5_ds4sd_scores.json`。MarkushGlyph 尚余 31 张。
+
+第七分片完成后，官方 M2S 同图对照覆盖前 84 张。MarkushGlyph、第五轮 MolNexTR、联合 MolSight 的基础图为 56/84、46/84、21/84，完整标注为 44/84、0/84、0/84。DS4SD 复评同 84 张的 MarkushGlyph 完整匹配为 50/84。前 72 张中两套评分判定一致 66 张，分歧包括 ID 46、66 的双键立体标记缺失，公开评分配置忽略立体化学。本轮逐图产物为 `three_models_84_verified.json` 与 `glyph_84_ds4sd_scores.json`，尚余 19 张。
