@@ -139,6 +139,8 @@ def evaluate(
     precision,
     encode_individually=False,
     progress=None,
+    completed=(),
+    on_batch=None,
 ):
     buckets = defaultdict(list)
     for index in selected:
@@ -150,22 +152,37 @@ def evaluate(
             local[start : start + batch_size]
             for start in range(0, len(local), batch_size)
         )
+    rows = list(completed)
+    prefix = [index for batch in batches for index in batch][:len(rows)]
+    if [row["index"] for row in rows] != prefix or any(
+        row["record_key"] != metadata[row["index"]]["record_key"] for row in rows
+    ):
+        raise ValueError("Saved validation records differ from the selected cohort")
+    skipped = 0
+    completed_batches = 0
+    for batch in batches:
+        if skipped >= len(rows):
+            break
+        skipped += len(batch)
+        completed_batches += 1
+    if skipped != len(rows):
+        raise ValueError("Saved validation records must end on a batch boundary")
+    local_total = sum(map(len, batches))
     generator = torch.Generator().manual_seed(0)
     loader = DataLoader(
         dataset,
-        batch_sampler=batches,
+        batch_sampler=batches[completed_batches:],
         collate_fn=collate_characters,
         num_workers=0,
         generator=generator,
     )
-    local_total = sum(map(len, batches))
-    rows = []
     helm_targets = getattr(dataset, "helm_targets", None)
     for batch in loader:
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=precision == "bf16"):
             predictions = predict_images(
                 model, batch["image"].to(device), encode_individually=encode_individually,
             )
+        batch_start = len(rows)
         for offset, index in enumerate(batch["idx"].tolist()):
             prediction = predictions["smiles"][offset]
             gold = batch["smiles"][offset]
@@ -194,6 +211,8 @@ def evaluate(
                     **scores,
                 }
             )
+        if on_batch is not None:
+            on_batch(rows[batch_start:])
         if progress is not None:
             progress(len(rows), local_total)
     if world_size > 1:

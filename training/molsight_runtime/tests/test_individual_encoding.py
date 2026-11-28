@@ -30,3 +30,38 @@ def test_individual_encoding_keeps_decoder_batch(monkeypatch):
     assert result["smiles"] == ["CC", "C"]
     assert result["terminated"] == [True, False]
     assert model.training
+
+
+def test_validation_resume_preserves_batches(monkeypatch):
+    from fit import evaluate
+    import pytest
+
+    selected = [0, 1, 2, 3, 4]
+    metadata = {
+        index: dict(input_size=16 if index < 3 else 32, record_key=str(index),
+                    category="complete", peptide_stratum=None)
+        for index in selected
+    }
+    batches = []
+    monkeypatch.setattr("fit.collate_characters", lambda batch: {
+        "idx": torch.tensor(batch), "image": torch.tensor(batch), "smiles": ["C"] * len(batch),
+    })
+
+    def predict(model, images, **kwargs):
+        batches.append(images.tolist())
+        return {"smiles": ["C"] * len(images), "terminated": [True] * len(images)}
+
+    monkeypatch.setattr("fit.predict_images", predict)
+
+    def run(**kwargs):
+        return evaluate(None, selected, selected, metadata, device=torch.device("cpu"),
+                        rank=0, world_size=1, batch_size=2, precision="fp32", **kwargs)
+
+    journal = []
+    expected = run(on_batch=journal.append)
+    assert batches == [[0, 1], [2], [3, 4]]
+    batches.clear()
+    assert run(completed=journal[0] + journal[1]) == expected
+    assert batches == [[3, 4]]
+    with pytest.raises(ValueError, match="batch boundary"):
+        run(completed=journal[0][:1])

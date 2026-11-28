@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+from tempfile import NamedTemporaryFile
 from time import perf_counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from molsight.tokenizer import CharTokenizer
 
 
 def replay_validation(
-    checkpoint_path: Path, peptide_tags: Path, device: torch.device, *, progress=None,
+    checkpoint_path: Path, peptide_tags: Path, device: torch.device, *, progress=None, journal: Path | None = None,
 ) -> dict:
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.use_deterministic_algorithms(True)
@@ -55,11 +56,47 @@ def replay_validation(
     model.requires_grad_(False).eval().to(device)
     batch_size = config["eval_batch_size"]
     encode_individually = config.get("eval_encode_individually", False)
+    runtime = runtime_signature()
+    checkpoint_sha256 = file_hash(checkpoint_path)
+    completed = []
+    on_batch = None
+    if journal is not None:
+        provenance = {
+            "checkpoint_sha256": checkpoint_sha256,
+            "runtime": runtime,
+            "replay_sha256": file_hash(Path(__file__)),
+            "cublas_workspace": os.environ["CUBLAS_WORKSPACE_CONFIG"],
+            "device": str(device),
+            "batch_size": batch_size,
+            "encode_individually": encode_individually,
+        }
+        if device.type == "cuda":
+            provenance["gpu"] = torch.cuda.get_device_name(device)
+        if journal.exists():
+            saved = json.loads(journal.read_text(encoding="utf-8"))
+            if saved["provenance"] != provenance:
+                raise ValueError("Validation journal provenance differs")
+            completed = saved["records"]
+
+        def save_batch(rows):
+            completed.extend(rows)
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=journal.parent, delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                try:
+                    json.dump({"provenance": provenance, "records": completed}, stream)
+                    stream.close()
+                    temporary.replace(journal)
+                finally:
+                    temporary.unlink(missing_ok=True)
+
+        on_batch = save_batch
     started = perf_counter()
     metrics, rows = evaluate(
         model, dataset, selected, metadata, device=device, rank=0, world_size=1,
         batch_size=batch_size, precision="fp32", encode_individually=encode_individually,
-        progress=progress,
+        progress=progress, completed=completed, on_batch=on_batch,
     )
     baseline = checkpoint["baseline"]
     regression = None
@@ -69,7 +106,6 @@ def replay_validation(
             < baseline[domain]["resolved_exact"] - config["retention_tolerance"]
             for domain in config["retention_domains"]
         )
-    runtime = runtime_signature()
     expected_sources = plan["runtime"]["sources"]
     actual_sources = runtime["sources"]
     source_differences = sorted(
@@ -77,7 +113,7 @@ def replay_validation(
         if expected_sources.get(key) != actual_sources.get(key)
     )
     return {
-        "checkpoint_sha256": file_hash(checkpoint_path),
+        "checkpoint_sha256": checkpoint_sha256,
         "update": checkpoint["update"],
         "runtime": runtime,
         "runtime_source_differences": source_differences,
@@ -102,9 +138,12 @@ def main() -> int:
     parser.add_argument("--peptide-tags", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--device", type=torch.device, default=torch.device("cuda:0"))
+    parser.add_argument("--journal", type=Path)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("Report path already exists")
+    if args.journal is not None and args.journal.resolve() == args.out.resolve():
+        parser.error("Journal and report paths must differ")
     next_report = 32
 
     def progress(done, total):
@@ -113,7 +152,7 @@ def main() -> int:
             print(json.dumps({"evaluated": done, "total": total}), file=sys.stderr, flush=True)
             next_report = done + 32
 
-    report = replay_validation(args.checkpoint, args.peptide_tags, args.device, progress=progress)
+    report = replay_validation(args.checkpoint, args.peptide_tags, args.device, progress=progress, journal=args.journal)
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
