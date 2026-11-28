@@ -121,10 +121,10 @@ class SearchScorer:
                 stop = start + chunk
                 parent = parent_indices[start:stop]
                 new = coordinates[start:stop]
-                difference = new[:, :, None] - placed[parent, None]
-                gap = (overlap - difference.square().sum(dim=-1).sqrt()).clamp_min_(0)
+                distances = (new[:, :, None] - placed[parent, None]).square_().sum(dim=-1).sqrt_()
+                gap = (overlap - distances).clamp_min_(0)
                 gap[torch.arange(len(new), device=device), ni, ci[start:stop]] = 0
-                atoms = 80 * gap.square().sum(dim=(1, 2))
+                atoms = 80 * gap.square_().sum(dim=(1, 2))
                 crossings = (
                     _segment_cost(new[:, bond_rows], segments[parent], margin)
                     if segments is not None
