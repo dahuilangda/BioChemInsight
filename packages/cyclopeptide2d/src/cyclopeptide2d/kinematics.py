@@ -124,16 +124,20 @@ def _segment_penalties(new_segments, placed_segments, margin=0.02, weight=500.0)
     c4 = cross(cd, b - c)
     crossing = ((c1 > 0) != (c2 > 0)) & ((c3 > 0) != (c4 > 0))
 
-    def point_segment(p, u, v):
-        vv = np.sum(v * v, axis=-1)
-        t = np.clip(np.sum((p - u) * v, axis=-1) / np.maximum(vv, 1e-12), 0, 1)
-        delta = p - (u + t[..., None] * v)
-        return np.sum(delta * delta, axis=-1)
+    def point_segment(p, u, v, scale):
+        vx, vy = v[..., 0], v[..., 1]
+        px, py = p[..., 0], p[..., 1]
+        ux, uy = u[..., 0], u[..., 1]
+        t = np.clip(((px - ux) * vx + (py - uy) * vy) / scale, 0, 1)
+        dx, dy = px - (ux + t * vx), py - (uy + t * vy)
+        return dx * dx + dy * dy
 
-    d_a = point_segment(a, c, cd)
-    d_b = point_segment(b, c, cd)
-    d_c = point_segment(c, a, ab)
-    d_d = point_segment(d, a, ab)
+    ab_scale = np.maximum(ab[..., 0] ** 2 + ab[..., 1] ** 2, 1e-12)
+    cd_scale = np.maximum(cd[..., 0] ** 2 + cd[..., 1] ** 2, 1e-12)
+    d_a = point_segment(a, c, cd, cd_scale)
+    d_b = point_segment(b, c, cd, cd_scale)
+    d_c = point_segment(c, a, ab, ab_scale)
+    d_d = point_segment(d, a, ab, ab_scale)
     distance = np.minimum(np.minimum(d_a, d_b), np.minimum(d_c, d_d))
     distance = np.sqrt(np.where(crossing, 0.0, distance))
     gap = np.maximum(margin - distance, 0)
