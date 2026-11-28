@@ -699,9 +699,12 @@ def flexible_refine(problem, x, *, seed=0, deadline=None):
                 fixed = set(range(problem.n)) - moving
         else:
             reference, fixed = geometry.embedding(method, seed)
-        attempt_seconds = (
-            12.0 if initial_rank[0] and method in ("coordgen", "rdkit", "sampled") else 6.0
-        )
+        if method == "theta":
+            attempt_seconds = 24.0
+        elif initial_rank[0] and method in ("coordgen", "rdkit", "sampled"):
+            attempt_seconds = 12.0
+        else:
+            attempt_seconds = 6.0
         limit = (
             min(deadline, time.monotonic() + attempt_seconds)
             if deadline is not None
