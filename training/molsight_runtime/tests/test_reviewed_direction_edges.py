@@ -26,3 +26,23 @@ def test_review_requires_existing_single_bond_and_unique_annotation():
         apply_reviewed_directions(targets.clone(), [(0, 2, 5)])
     with pytest.raises(ValueError, match="distinct single bond"):
         apply_reviewed_directions(targets.clone(), [(0, 1, 5), (1, 0, 6)])
+
+
+def test_direction_replay_keeps_rank_separation_and_resume_order():
+    from molsight.sampling import DomainBatchSampler
+    from molsight_multitask.direction_replay import DirectionReplay
+
+    metadata = [dict(category="complete", input_size=512, peptide_stratum=None)] * 32
+    options = dict(updates=6, accumulation=3, batch_size=2, weights={"complete": 1}, world_size=2)
+    first = DomainBatchSampler(metadata, rank=0, **options)
+    second = DomainBatchSampler(metadata, rank=1, **options)
+    resumed = DomainBatchSampler(metadata, rank=0, start_update=2, **options)
+
+    rank_zero, rank_one, after_resume = (
+        list(DirectionReplay(sampler, range(10))) for sampler in (first, second, resumed)
+    )
+    assert rank_zero[6:] == after_resume
+    assert all(not set(left).intersection(right) for left, right in zip(rank_zero[::3], rank_one[::3]))
+    original = list(first)
+    assert rank_zero[1::3] == original[1::3]
+    assert rank_zero[2::3] == original[2::3]

@@ -29,7 +29,8 @@ from molsight.retention import RetentionObjective
 from molsight_multitask.replay import DomainReplaySampler
 from molsight.sampling import DomainBatchSampler
 from molsight.tokenizer import CharTokenizer
-from molsight_multitask.data import GraphDataset, GraphStore, collate_graphs
+from molsight_multitask.data import GraphDataset, GraphStore, collate_graphs, load_reviewed_directions
+from molsight_multitask.direction_replay import DirectionReplay
 from molsight_multitask.objective import GraphCriterion
 from molsight_multitask.update import multitask_update
 
@@ -43,7 +44,7 @@ def validate_configuration(config):
                 'retention_weight', 'retention_supervised_weight', 'retention_temperature',
                 'retention_batch_size', 'retention_tolerance', 'retention_domains', 'excluded_domains'}
     missing = required - config.keys()
-    extra = config.keys() - required - {'reviewed_directions'}
+    extra = config.keys() - required - {'reviewed_directions', 'direction_replay'}
     if missing or extra:
         raise ValueError(f'Configuration fields differ: missing={missing}, extra={extra}')
     for name in ('updates', 'batch_size', 'accumulation', 'eval_every', 'save_every',
@@ -174,6 +175,14 @@ def run(args):
         batch_size=config['batch_size'], weights=config['weights'], rank=rank, world_size=world,
         seed=config['seed'], start_update=start, peptide_group_weights=config['peptide_group_weights'],
         stratum_weights=config['stratum_weights'], excluded_domains=config['excluded_domains'])
+    replay_path = config.get('direction_replay')
+    if replay_path:
+        replay = load_reviewed_directions(replay_path)
+        keys = training.table['record_key'].to_pylist()
+        indices = [index for index, key in enumerate(keys) if key in replay]
+        if len(indices) != len(replay):
+            raise ValueError('Direction replay must match the admitted training split')
+        sampler = DirectionReplay(sampler, indices)
     anchors = {domain: DomainReplaySampler(anchor_data, domain, vocabulary_size=len(tokenizer), updates=config['updates'],
         batch_size=config['retention_batch_size'], rank=rank, world_size=world, seed=config['seed'], start_update=start)
         for domain in sorted(config['retention_domains'])}
@@ -194,6 +203,8 @@ def run(args):
         'evaluation_precision': 'fp32', 'chemical_head_inference': 'auxiliary_only_no_drawing_stereo_claim'}
     if directions:
         plan['reviewed_directions_sha256'] = file_hash(directions)
+    if replay_path:
+        plan['direction_replay_sha256'] = file_hash(replay_path)
     baseline = None
     if restart:
         if restart['plan'] != plan or restart['validation_indices'] != selected:
@@ -239,12 +250,15 @@ def run(args):
         if not stepped:
             raise RuntimeError('BF16 optimizer update did not commit')
         graph_images = torch.tensor(sum(int(batch['chemical_edges'].ge(0).any(dim=(1, 2)).sum()) for batch in batches), device=device)
+        directional = torch.tensor(sum(int(batch['chemical_edges'].ge(5).sum()) for batch in batches), device=device)
         if world > 1:
             dist.all_reduce(graph_images)
+            dist.all_reduce(directional)
         record = {'update': update + 1, 'losses': losses, 'gradient_norm': float(norm),
             'metrics': observer.compute(), 'edge_weight': criterion.edge_weight,
             'learning_rates': {group['name']: group['lr'] for group in optimizer.param_groups},
             'domain': sampler.domain_for_update(update), 'graph_supervised_images': int(graph_images),
+            'reviewed_direction_targets': int(directional),
             'global_images': sum(len(batch['idx']) for batch in batches) * world,
             'replay_images': config['retention_batch_size'] * world * len(anchors),
             'input_resolutions': sorted({batch['image'].shape[-1] for batch in batches}),
