@@ -1006,3 +1006,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用基础图同构将 MolNexTR 的重复边界投影到归档 MarkushGlyph 的带别名图，只保留所有同构映射对成员集合一致的候选。18 张 M2S 单重复组图中，9 张可生成投影候选。原 MarkushGlyph 完整命中 10/18，两种排序投影后首个候选均为 1/18、前十内均为 5/18，且命中均已被原 MarkushGlyph 覆盖。这一组合没有增加完整结构覆盖。见 `output/m2s_markush_comparison_20261128/oriented_repeat_cuts/glyph-repeat-projection.json`。
 
 按两路预测的规范化结果分层回放 USPTO-5719，核对清单与预测哈希并逐图对齐。OCSRGlyph 有 22 张不可解析，回退到 MolNexTR 只增加 1 张完整立体命中（5,362 → 5,363），无损失。两路完整立体结构一致的 3,984 张中，3,927 张正确；连接图一致但立体结构不同的 977 张中，Glyph 正确 865 张，MolNexTR 正确 3 张。连接图不同的 429 张中，Glyph 正确 305 张，MolNexTR 正确 25 张。见 `output/uspto5719_comparison_20261128/glyph-molnextr-consensus.json`。
+
+分层复算 OCSRGlyph 在 USPTO-5719 的 357 个未命中：8 张参考不可评分，16 张是参考可评分但预测不可解析，196 张连接图错误，127 张连接图正确但四面体手性不符，10 张只在其他立体信息上不同。196 张连接图错误中 121 张元素组成不符，115 张重原子数不符，71 张片段数不符，三个属性可重叠。完整命中保持 5,362/5,719。见 `output/uspto5719_comparison_20261128/glyph-residual-errors.json`。
