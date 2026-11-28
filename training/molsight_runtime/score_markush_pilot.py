@@ -88,6 +88,14 @@ def main():
         "baseline": file_hash(args.baseline),
         "predictions": file_hash(args.predictions),
     }
+    provenance = args.predictions.with_suffix(".sources.json")
+    if provenance.exists():
+        sources = json.loads(provenance.read_bytes())
+        for key in ("panel", "predictions"):
+            if sources[key] != report["sources"][key]:
+                raise ValueError(f"Prediction provenance mismatch for {key}")
+        report["sources"]["adapter"] = sources["adapter"]
+        report["sources"]["base_weights"] = sources["base_weights"]
     with args.out.open("x") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
