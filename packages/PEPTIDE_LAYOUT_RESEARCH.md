@@ -58,6 +58,8 @@ A head-to-side thioether reference exposed an important decomposition distinctio
 
 A 16-residue synthetic head-to-tail ring exercised 13 CUDA search layers per layout under PyTorch 2.9.1 with CUDA 12.8. Three alternating CPU and single-GPU trials produced the same isomeric molecular identity and passed layout QA. Median wall time was 2.81 s on CPU and 1.12 s with the GPU. The three shorter reviewed references ran on CPU even when CUDA was requested and had identical coordinates in both modes. This benchmark covers one GPU and one ring that enters the beam search. Results are in `output/peptide_cuda_batch_dispatch/single_gpu_long_cycle_repeated.json` and `single_gpu_reviewed_layouts.json`.
 
+A three-item batch with two 16-residue rings and one short peptide exercised both RTX 4070 Ti SUPER devices. The two rings each used 13 CUDA search layers, preserved input order and produced identical coordinates. PyTorch reserved 28 MiB per device, excluding CUDA context overhead. The test ran on shared GPUs and checked correctness only. See `output/peptide_cuda_batch_dispatch/two_gpu_layout_smoke.json`.
+
 ## Remaining work
 
 - Multiple registered ports on one atom and broader crosslink geometry coverage.
