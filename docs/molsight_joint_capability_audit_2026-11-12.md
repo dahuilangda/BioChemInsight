@@ -608,3 +608,5 @@ CXSMILES 单格式组从同一 v5 权重重训 768 步，维持三倍标注权�
 唯一通过配准的保留图上，全图和图块两种方法均定位 43/43 个原子，均未组装出有效分子。供给配准参考位置后，43 个元素、46 条键、4 条楔键均正确；原子 8 的氢数多预测了一个，组装触发碳五价错误。这一病例的图像定位已足够，原子状态仍需验证。逐项结果见 `real_ring_tile_holdout_oracle.json` 和 `real_ring_tile_holdout_atom_states.json`。
 
 当图组装因化学价态失败、且预测图只有一个非芳香中性无自由基的碳带五价和正的预测氢数时，尝试将该碳的氢数减一，保留预测的原子、键和立体方向，再运行严格组装。通过配准的真实保留图用纯图像推理原本无法组装，回退后得到与参考一致的完整立体结构，未使用参考坐标或结构。53 张训练复核图上的复跑均未触发此回退，连接图匹配保持 12/53，完整匹配 1/53。当前只证明了一张保留图获益，尚未部署。结果见 `wedge-supervision.c9BSQF/single_pass/carbon_hydrogen_holdout.json` 和 `carbon_hydrogen_train_53.json`。
+
+Harness 的可选回退已通过 JSONL worker 验证。未启用时，可解析的自回归结果连接图正确、完整立体错误。开启后，三种原始图像分辨率均未严格组装，唯一的修复候选与自回归连接图一致，worker 选用图像分支并返回完整正确的立体结构，`chemical_repair_applied=true`。另外 4 张小分子和 2 张 M2S 对照的分支和 SMILES 逐条一致。按标准 Dockerfile 构建的 `biocheminsight-harness:peptide-carbon-recovery` 在无网络、只挂载模型与输入图片的容器中复现了回退结果，未改动生产服务。逐图记录见 `wedge-supervision.c9BSQF/single_pass/worker_carbon_container.jsonl`。
