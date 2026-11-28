@@ -165,11 +165,13 @@ def render_drawing(
     )
     conformer = work.GetConformer()
     span_x, span_y = np.ptp(conformer.GetPositions()[:, :2], axis=0)
-    bond_pixels = min(
-        30.0,
-        0.84 * width * 30.0 / max(span_x, 30.0),
-        0.84 * height * 30.0 / max(span_y, 30.0),
-    )
+    span_x, span_y = max(span_x, 30.0), max(span_y, 30.0)
+    scale = min(width / span_x, height / span_y)
+    turned_scale = min(width / span_y, height / span_x)
+    if turned_scale > scale:
+        options.rotate = 90.0
+        scale = turned_scale
+    bond_pixels = min(30.0, 0.84 * 30.0 * scale)
     options.fixedBondLength = 30
     options.fixedFontSize = max(8, round(0.60 * bond_pixels))
     options.bondLineWidth = max(1.0, min(1.8, 0.065 * bond_pixels))
