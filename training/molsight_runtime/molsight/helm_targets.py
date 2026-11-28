@@ -8,16 +8,17 @@ from .prepared import PreparedDataset
 
 
 class HelmTargets:
-    def __init__(self, path, manifest_sha256, tokenizer, max_len):
+    def __init__(self, path, manifest_sha256, tokenizer, max_len, *, library=None):
         from peptidecore import core_library
 
+        self.library = core_library() if library is None else library
         payload = path.read_bytes()
         self.sha256 = hashlib.sha256(payload).hexdigest()
         source = json.loads(payload)
         if (
             source["schema_version"] != 1
             or source["manifest_sha256"] != manifest_sha256
-            or source["library_digest"] != core_library().digest
+            or source["library_digest"] != self.library.digest
         ):
             raise ValueError(
                 "HELM targets do not match the admitted dataset and monomer library"
@@ -61,7 +62,7 @@ class HelmPreparedDataset(PreparedDataset):
         return sample
 
 
-def compare_helm(gold, prediction, target_helm):
+def compare_helm(gold, prediction, target_helm, *, library=None):
     from peptidecore import PeptideError, from_helm, to_helm
 
     if not prediction.startswith("PEPTIDE"):
@@ -71,7 +72,7 @@ def compare_helm(gold, prediction, target_helm):
             "helm_text_exact": False,
         }
     try:
-        result = from_helm(prediction)
+        result = from_helm(prediction, library=library)
     except PeptideError:
         return {
             **compare(gold, prediction),

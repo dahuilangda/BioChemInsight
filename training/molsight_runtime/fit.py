@@ -171,7 +171,7 @@ def evaluate(
             scores = (
                 compare(gold, prediction)
                 if target is None
-                else compare_helm(gold, prediction, target)
+                else compare_helm(gold, prediction, target, library=helm_targets.library)
             )
             rows.append(
                 {
@@ -280,7 +280,16 @@ def run(args):
         training = PreparedDataset(args.manifest, "train", max_len=args.max_len)
         validation = PreparedDataset(args.manifest, "validation", max_len=args.max_len)
     else:
-        targets = HelmTargets(args.helm_targets, file_hash(args.manifest), tokenizer, args.max_len)
+        from peptidecore import MonomerLibrary, extended_library
+
+        library = None
+        if args.helm_library == "builtin:extended":
+            library = extended_library()
+        elif args.helm_library:
+            library = MonomerLibrary.from_json(Path(args.helm_library).read_text(encoding="utf-8"))
+        targets = HelmTargets(
+            args.helm_targets, file_hash(args.manifest), tokenizer, args.max_len, library=library
+        )
         training = HelmPreparedDataset(args.manifest, "train", targets, max_len=args.max_len)
         validation = HelmPreparedDataset(args.manifest, "validation", targets, max_len=args.max_len)
     checkpoint = torch.load(
@@ -783,6 +792,7 @@ def main():
     parser.add_argument("--heads", type=int, required=True)
     parser.add_argument("--peptide-tags", type=Path)
     parser.add_argument("--helm-targets", type=Path)
+    parser.add_argument("--helm-library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--helm-specialist", action="store_true")
     parser.add_argument("--excluded-domains", nargs="*", default=[])
     parser.add_argument("--peptide-group-weights")
