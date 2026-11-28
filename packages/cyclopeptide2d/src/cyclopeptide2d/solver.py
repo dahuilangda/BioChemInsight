@@ -565,14 +565,15 @@ class PoseProblem:
         self, xy: FloatArray, aa_margin: float = 0.0, ab_margin: float = 0.0
     ) -> tuple[IndexArray, IndexArray]:
         """Find contact rows with exact spatial queries."""
+        margins = (aa_margin, ab_margin)
         extra = self._CONTACT_MARGIN if not (aa_margin or ab_margin) else 0.0
         cache = self._contact_cache
         if (
             cache is None
-            or cache[2] != extra
+            or cache[2] != margins
             or 3.0 * float(np.max(np.abs(xy - cache[0]))) * 1.4142135623730951 > extra
         ):
-            cache = (xy.copy(), self._contact_query(xy, aa_margin, ab_margin, extra), extra)
+            cache = (xy.copy(), self._contact_query(xy, aa_margin, ab_margin, extra), margins)
             self._contact_cache = cache
         rows_aa, rows_ab = cache[1]
         aa = rows_aa
