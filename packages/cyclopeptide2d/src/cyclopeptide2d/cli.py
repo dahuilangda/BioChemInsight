@@ -28,12 +28,13 @@ def _write_result(result: LayoutResult, destination: Path) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    formats = {"helm": "HELM", "biln": "BILN", "fasta": "FASTA", "sequence": "sequence"}
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--smiles")
     inputs.add_argument("--smiles-file", help="One SMILES per line, or - for stdin")
     inputs.add_argument("--sequence")
-    parser.add_argument("--format", choices=("HELM", "BILN", "FASTA", "sequence"))
+    parser.add_argument("--format", type=str.lower, choices=formats)
     parser.add_argument("--library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=0)
@@ -86,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     else None
                 )
             result = depict_sequence(
-                text, input_format=args.format or "HELM", library=library, **options
+                text, input_format=formats[args.format or "helm"], library=library, **options
             )
     except (ImportError, OSError, ValueError) as error:
         _write_result(LayoutResult(None, {"qa_pass": False, "error": str(error)}), args.out)
