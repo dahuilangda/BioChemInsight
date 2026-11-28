@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 import requests
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from services.document_ledger import (Contradiction, DocumentLedger,
@@ -937,9 +937,13 @@ class PeptideDecompositionRequest(BaseModel):
     smiles: str
 
 
-@app.post("/v1/peptides/assemble")
-def assemble_peptide(payload: PeptideNotationRequest):
-    from peptidecore import PeptideError, from_biln, from_fasta, from_helm, from_sequence, to_helm
+class PeptideDepictionRequest(PeptideNotationRequest):
+    width: int = Field(default=1000, gt=0)
+    height: int = Field(default=1000, gt=0)
+
+
+def _assemble_peptide_record(payload: PeptideNotationRequest):
+    from peptidecore import PeptideError, from_biln, from_fasta, from_helm, from_sequence
 
     reader = {
         "sequence": from_sequence,
@@ -948,10 +952,34 @@ def assemble_peptide(payload: PeptideNotationRequest):
         "biln": from_biln,
     }[payload.format]
     try:
-        record = reader(payload.notation)
+        return reader(payload.notation)
     except PeptideError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/peptides/assemble")
+def assemble_peptide(payload: PeptideNotationRequest):
+    from peptidecore import to_helm
+
+    record = _assemble_peptide_record(payload)
     return record.as_dict() | {"helm": to_helm(record.graph)}
+
+
+@app.post("/v1/peptides/depict")
+def depict_peptide(payload: PeptideDepictionRequest):
+    from cyclopeptide2d import depict_record, render_svg
+    from peptidecore import to_helm
+
+    record = _assemble_peptide_record(payload)
+    layout = depict_record(record, time_budget=30)
+    if not layout.accepted:
+        raise HTTPException(status_code=422, detail="layout_failed_geometry_qa")
+    return {
+        "smiles": record.smiles,
+        "helm": to_helm(record.graph),
+        "svg": render_svg(layout, width=payload.width, height=payload.height),
+        "qa_pass": layout.accepted,
+    }
 
 
 @app.post("/v1/peptides/decompose")
