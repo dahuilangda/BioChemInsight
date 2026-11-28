@@ -1104,3 +1104,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在 6 张发现集多肽图的自由候选上，用远距边头给候选自身的远距键打分。4 张图至少有一条候选可对齐并含远距键。仅按边分数重排后完整命中为 1/6，与束搜索首选同分；逐图新增 1 张、丢失 1 张。贪心为 2/6。该开发样本未显示单独使用远距边分数的净收益。见 `output/molsight-beam-multidomain.9dHzvY/distant-rerank.json`。
 
 在同一 6 图候选池中，对每条可评分候选分别使用正确图像和同分辨率错配图像，按远距键分数差重排。正确图像的分数逐条复现上一轮。差分改变 1 张图的首选，但该图两次均未命中。完整命中仍为 1/6。见 `output/molsight-beam-multidomain.9dHzvY/distant-rerank-image-contrast.json`。
+
+复核空间监督数据源。已准入的 visible v7 有 2,396 张合成环肽训练图带坐标与目标文件，其中 268 张属于专利风格大环子集。另一份 637 张真实图的坐标全部是小分子伪标签。真实多肽候选清单 232 张均无坐标或目标文件。现成坐标监督可支撑合成图训练，真实多肽坐标仍缺独立标注。见 `output/molsight-coordinate-coverage.s7FbjA/summary.json`。
