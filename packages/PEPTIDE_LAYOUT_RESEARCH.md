@@ -56,6 +56,8 @@ The fixed twelve-group matrix accepts 96/96 structures; a new-seed synthetic mat
 
 A head-to-side thioether reference exposed an important decomposition distinction: an acylated terminal nitrogen can participate in the macrocycle even when a conventional linear backbone is also identifiable. Such a ring uses the macrocycle path; an ordinary disulfide loop does not turn a free-terminal backbone into a head-to-tail chain.
 
+A 16-residue synthetic head-to-tail ring exercised 13 CUDA search layers per layout under PyTorch 2.9.1 with CUDA 12.8. Three alternating CPU and single-GPU trials produced the same isomeric molecular identity and passed layout QA. Median wall time was 2.81 s on CPU and 1.12 s with the GPU. The three shorter reviewed references ran on CPU even when CUDA was requested and had identical coordinates in both modes. This benchmark covers one GPU and one ring that enters the beam search. Results are in `output/peptide_cuda_batch_dispatch/single_gpu_long_cycle_repeated.json` and `single_gpu_reviewed_layouts.json`.
+
 ## Remaining work
 
 - Multiple registered ports on one atom and broader crosslink geometry coverage.
