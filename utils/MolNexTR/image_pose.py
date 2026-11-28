@@ -27,7 +27,13 @@ def project_atoms(pose: dict, coordinates: Sequence[Sequence[float]]) -> list[di
     transform = np.asarray(pose['normalized_to_pixels'], dtype=float)
     points = np.asarray(coordinates, dtype=float).reshape(-1, 2)
     pixels = points @ transform[:, :2].T + transform[:, 2]
+    width, height = pose['width'], pose['height']
     return [
-        {'atom_number': str(index), 'x': float(x), 'y': float(y)}
+        {
+            'atom_number': str(index),
+            'x': float(x),
+            'y': float(y),
+            'in_bounds': bool(0 <= x < width and 0 <= y < height),
+        }
         for index, (x, y) in enumerate(pixels)
     ]
