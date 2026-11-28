@@ -35,7 +35,7 @@ from peptide_data.design import STRATA, build_design  # noqa: E402
 from training.molsight_runtime.molsight.cpu import available_cpus  # noqa: E402
 
 
-MIN_MACROCYCLE_ATOMS = 18
+MIN_MACROCYCLE_ATOMS = 9
 MIN_CIRCLE_DEVIATION = 0.03
 
 
