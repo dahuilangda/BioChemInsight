@@ -865,15 +865,13 @@ def get_edge_prediction(edge_prob: torch.Tensor, valid_lengths: Union[List[int],
     b, l, _, d = edge_prob.shape
     if l == 0:
         return [], []
-    for i in range(l):
-        for j in range(i + 1, l):
-            for k in range(5):
-                edge_prob[:, i, j, k] = (edge_prob[:, i, j, k] + edge_prob[:, j, i, k]) / 2
-                edge_prob[:, j, i, k] = edge_prob[:, i, j, k]
-            edge_prob[:, i, j, 5] = (edge_prob[:, i, j, 5] + edge_prob[:, j, i, 6]) / 2
-            edge_prob[:, i, j, 6] = (edge_prob[:, i, j, 6] + edge_prob[:, j, i, 5]) / 2
-            edge_prob[:, j, i, 5] = edge_prob[:, i, j, 6]
-            edge_prob[:, j, i, 6] = edge_prob[:, i, j, 5]
+    first, second = torch.triu_indices(l, l, offset=1, device=edge_prob.device)
+    reverse = [0, 1, 2, 3, 4, 6, 5]
+    forward = edge_prob[:, first, second]
+    backward = edge_prob[:, second, first][..., reverse]
+    aligned = (forward + backward) / 2
+    edge_prob[:, first, second] = aligned
+    edge_prob[:, second, first] = aligned[..., reverse]
     score, prediction = torch.max(edge_prob, axis=-1)   # [b, l, l]
     return [prediction[i, :int(valid_lengths[i]), :int(valid_lengths[i])].tolist() for i in range(b)], \
            [score[i, :int(valid_lengths[i]), :int(valid_lengths[i])].tolist() for i in range(b)]
