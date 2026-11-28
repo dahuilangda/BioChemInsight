@@ -99,6 +99,16 @@ def _attachment_queries(query, ports):
         yield merged, indices
 
 
+@lru_cache(maxsize=128)
+def _cap_template(smiles: str) -> Chem.Mol:
+    return parse_smiles(smiles)
+
+
+@lru_cache(maxsize=128)
+def _atom_constraint(degree: int, hydrogens: int, charge: int) -> Chem.QueryAtom:
+    return Chem.AtomFromSmarts(f"[D{degree};H{hydrogens};{charge:+d}]")
+
+
 def _partial(monomer: Monomer, used: frozenset[str]) -> Chem.Mol:
     molecule = monomer.template()
     caps = []
@@ -113,7 +123,7 @@ def _partial(monomer: Monomer, used: frozenset[str]) -> Chem.Mol:
             atom.SetAtomMapNum(0)
             atom.SetIsotope(number)
         else:
-            cap = parse_smiles(monomer.attachment(label).cap_smiles)
+            cap = Chem.Mol(_cap_template(monomer.attachment(label).cap_smiles))
             for other in cap.GetAtoms():
                 other.SetIntProp("_origin", atom.GetIdx())
             caps.append(cap)
@@ -141,6 +151,7 @@ def _variants(monomers: tuple[Monomer, ...]) -> tuple[_Variant, ...]:
         )
         groups.setdefault(key, []).append(monomer)
     variants = []
+    wildcard = Chem.AtomFromSmarts("*")
     for group in groups.values():
         monomer = group[0]
         aliases = tuple(item.symbol for item in group[1:])
@@ -168,11 +179,14 @@ def _variants(monomers: tuple[Monomer, ...]) -> tuple[_Variant, ...]:
                         )
                     else:
                         real.append(index)
-                        constraint = f"[D{atom.GetDegree()};H{atom.GetTotalNumHs(includeNeighbors=True)};{atom.GetFormalCharge():+d}]"
-                        query.GetAtomWithIdx(index).ExpandQuery(Chem.AtomFromSmarts(constraint))
+                        constraint = _atom_constraint(
+                            atom.GetDegree(), atom.GetTotalNumHs(includeNeighbors=True),
+                            atom.GetFormalCharge(),
+                        )
+                        query.GetAtomWithIdx(index).ExpandQuery(constraint)
                 edit = Chem.RWMol(query)
                 for _, _, index in ports:
-                    edit.ReplaceAtom(index, Chem.AtomFromSmarts("*"))
+                    edit.ReplaceAtom(index, wildcard)
                 elements = Counter(partial.GetAtomWithIdx(i).GetAtomicNum() for i in real)
                 real_set = set(real)
                 atom_signatures = tuple((i, _atom_signature(partial.GetAtomWithIdx(i))) for i in real)
