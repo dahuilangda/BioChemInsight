@@ -23,7 +23,7 @@ def assemble(
         labels[connection.source] = number
         labels[connection.target] = number
     next_label = len(connections) + 1
-    molecules = []
+    combined = Chem.RWMol()
     caps = []
     anchors = {}
     serial = 0
@@ -62,10 +62,9 @@ def assemble(
                             serial += 1
                     caps.append(cap)
                 atom.SetAtomMapNum(label)
-            molecules.append(molecule)
-    combined = Chem.RWMol()
-    for molecule in (*molecules, *caps):
-        combined.InsertMol(molecule)
+            combined.InsertMol(molecule)
+    for cap in caps:
+        combined.InsertMol(cap)
     try:
         molecule = Chem.RemoveHs(Chem.molzip(combined))
         Chem.SanitizeMol(molecule)
