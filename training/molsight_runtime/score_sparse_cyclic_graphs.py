@@ -21,6 +21,7 @@ BOND_TYPES = {
 
 def select_graph(
     row: dict, image_size: tuple[int, int], *, prefer_connectivity: bool, ranking: str = "distance",
+    use_alternatives: bool = False,
 ) -> Chem.Mol:
     molecule = Chem.RWMol()
     coordinates = np.asarray([(atom["x"], atom["y"]) for atom in row["atoms_raw"]]) * image_size
@@ -64,6 +65,16 @@ def select_graph(
             deferred.append((a, b, kind))
         else:
             add(a, b, kind)
+    if use_alternatives and prefer_connectivity:
+        alternatives = sorted(
+            row["alternatives"],
+            key=lambda edge: (-edge["confidence"], edge["endpoint_atoms"]),
+        )
+        for edge in alternatives:
+            a, b = edge["endpoint_atoms"]
+            kind = BOND_TYPES[edge["bond_type"]]
+            if root(a) != root(b) and kind != Chem.BondType.AROMATIC:
+                add(a, b, kind)
     for edge in deferred:
         add(*edge)
     return molecule.GetMol()
@@ -74,6 +85,7 @@ def main() -> None:
     for name in ("manifest", "predictions", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--ranking", choices=("distance", "confidence"), default="distance")
+    parser.add_argument("--use-alternatives", action="store_true")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     references = {row["record_key"]: row for row in manifest["records"] if row["split"] == "validation"}
@@ -89,7 +101,10 @@ def main() -> None:
             with Image.open(reference["file_path"]) as image:
                 dims = image.size
             for prefer_connectivity in (False, True):
-                molecule = select_graph(row, dims, prefer_connectivity=prefer_connectivity, ranking=args.ranking)
+                molecule = select_graph(
+                    row, dims, prefer_connectivity=prefer_connectivity,
+                    ranking=args.ranking, use_alternatives=args.use_alternatives,
+                )
                 flag = Chem.SanitizeMol(molecule, catchErrors=True)
                 fragments = Chem.GetMolFrags(molecule)
                 graph = False
