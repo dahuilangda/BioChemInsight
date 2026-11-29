@@ -138,9 +138,21 @@ def _segment_costs(new_segments, placed_segments, margin, weight=500.0, *, place
     first, second = np.nonzero(possible)
     if not len(first):
         return np.zeros(count)
-    a, b = a[first], b[first]
-    c, d = c[second], d[second]
+    costs = _segment_pair_costs(a[first], b[first], c[second], d[second], margin)
+    return weight * np.bincount(first // bonds, weights=costs, minlength=count)
 
+
+def _joining_segment_costs(start, end, placed_segments, margin, weight=500.0):
+    c, d = placed_segments[:, :, 0], placed_segments[:, :, 1]
+    lower = np.minimum(start, end)[:, None] - margin
+    upper = np.maximum(start, end)[:, None] + margin
+    possible = np.all((lower <= np.maximum(c, d)) & (upper >= np.minimum(c, d)), axis=2)
+    parent, segment = np.nonzero(possible)
+    costs = _segment_pair_costs(start[parent], end[parent], c[parent, segment], d[parent, segment], margin)
+    return weight * np.bincount(parent, weights=costs, minlength=len(start))
+
+
+def _segment_pair_costs(a, b, c, d, margin):
     def cross(v, w):
         return v[..., 0] * w[..., 1] - v[..., 1] * w[..., 0]
 
@@ -170,7 +182,7 @@ def _segment_costs(new_segments, placed_segments, margin, weight=500.0, *, place
     distance = np.minimum(np.minimum(d_a, d_b), np.minimum(d_c, d_d))
     distance = np.sqrt(np.where(crossing, 0.0, distance))
     gap = np.maximum(margin - distance, 0)
-    return weight * np.bincount(first // bonds, weights=gap**2, minlength=count)
+    return gap**2
 
 
 def port_seeds(
@@ -264,22 +276,20 @@ def port_seeds(
         placed_segments = (
             placed_by_parent[:, bond_rows] if crossing_penalty > 0.0 and len(bond_rows) else None
         )
-        for parent, placed in enumerate(placed_by_parent):
-            segments = None if placed_segments is None else placed_segments[parent]
-            if segments is not None:
-                joining = np.array([[placed[ci], nitrogen[parent]]])
-                parent_scores[parent] += _segment_penalties(
-                    joining, segments[joining_mask], margin=crossing_penalty
-                )
-            if use_gpu:
-                continue
-            coordinates = all_coordinates[parent]
-            costs[parent, :, 0] = _atom_penalties(coordinates, placed, ni, ci, overlap)
-            if segments is not None:
-                costs[parent, :, 1] = _segment_costs(
-                    coordinates[:, frame_bonds], segments, crossing_penalty
-                )
-        if use_gpu:
+        if placed_segments is not None:
+            joining_costs = _joining_segment_costs(
+                placed_by_parent[:, ci], nitrogen, placed_segments[:, joining_mask], crossing_penalty
+            )
+            parent_scores += joining_costs[:, None]
+        if not use_gpu:
+            for parent, placed in enumerate(placed_by_parent):
+                coordinates = all_coordinates[parent]
+                costs[parent, :, 0] = _atom_penalties(coordinates, placed, ni, ci, overlap)
+                if placed_segments is not None:
+                    costs[parent, :, 1] = _segment_costs(
+                        coordinates[:, frame_bonds], placed_segments[parent], crossing_penalty
+                    )
+        else:
             per_parent = len(directions)
             parents = np.repeat(np.arange(len(beam)), per_parent)
             costs = scorer.costs(
