@@ -1401,7 +1401,7 @@ def residue_pose_layout(
         else:
             from .frames import registered_frames
 
-            frames, graph = registered_frames(chemical_record)
+            frames, graph = registered_frames(chemical_record, molecule=work)
             order, crosslinks, ring = graph.order, graph.crosslinks, graph.ring
             if graph.cycle_rank == 0 or graph.crosslinks or len(graph.paths) > 1:
                 from .graph_seed import graph_seed
