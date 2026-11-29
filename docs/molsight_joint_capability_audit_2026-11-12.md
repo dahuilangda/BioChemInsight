@@ -1192,3 +1192,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 将第六轮 MolNexTR 的编号通配符恢复为 CXSMILES 原子标签，再按 SMILES 序列化原子顺序写入预测的 `m:` 集合。从已保存的预测推导两种输出，生成时未读取参考结构。在官方 M2S 103 张图上，完整结构严格评分为原始 SMILES 0/103、恢复标签 14/103、标签加位置 17/103。位置集合使用整环解码并过滤空集合。使用带可变位置和原子标签的人工构造图验证重排后可解析。该数字可以与本地 59/103 的 MarkushGlyph 严格评分对照，仍有显著差距。逐图评分见 `output/m2s_markush_comparison_20261128/official_m2s_position_cxsmiles_scores.json`。
 
 对齐官方 M2S 的 103 个 ID、图像哈希和完整参考标注，复算初始 MarkushGlyph 与输出可变位置的第六轮 MolNexTR。两者都正确 13 张、仅 Glyph 正确 46 张、仅 MolNexTR 正确 4 张、两者都错 40 张。用参考答案选择的两路上界为 63/103。只在 Glyph 输出无法解析而 MolNexTR 可解析时切换，实际切换 5 张，严格命中从 59/103 增至 60/103。该规则只在当前面板上评估过。见 `output/m2s_markush_comparison_20261128/m2s_enhanced_markush_complement.json`。
+
+对第六轮 MolNexTR 增强版完整输出做四因素消融，在预测与参考中分别去除原子标签、重复组、位置以及立体化学后重算严格等价。103 张中有 46 张的基础图不同。基础图正确但完整错误的 40 张里，仅移除一个因素即可匹配的有原子标签 17 张、重复组 6 张、位置 5 张、立体化学 1 张，其余 11 张同时涉及多类信息。维持其余因素时，去除原子标签的严格命中从 17 增至 34。消融使用参考答案，仅用于归因。见 `output/m2s_markush_comparison_20261128/official_m2s_enhanced_error_attribution.json`。
