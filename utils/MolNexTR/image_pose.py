@@ -37,6 +37,26 @@ class ImageAtomPose(nn.Module):
         return grid[self.select_cells(scores, unique=unique)]
 
 
+
+class MarkushPositionHead(nn.Module):
+    def __init__(self, width: int):
+        super().__init__()
+        self.role = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 1))
+        self.anchor = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 64))
+        self.member = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 64))
+
+    def forward(self, atoms: torch.Tensor) -> list[dict]:
+        roles = self.role(atoms).squeeze(-1)
+        anchors = torch.where(roles > 0)[0]
+        scores = self.anchor(atoms[anchors]) @ self.member(atoms).transpose(0, 1) / 8
+        selected = (scores > 0) & (roles <= 0)
+        return [
+            {'anchor': index, 'members': torch.where(members)[0].tolist()}
+            for index, members in zip(anchors.tolist(), selected, strict=True)
+            if members.any()
+        ]
+
+
 def transform_with_pose(
     transform: Callable, image: np.ndarray, source_shape: tuple[int, int]
 ) -> tuple[dict, dict]:
