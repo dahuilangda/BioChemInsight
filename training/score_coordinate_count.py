@@ -145,14 +145,15 @@ def main() -> None:
         length = 'unknown' if UNK_ID in tokens else 'under_768' if len(tokens) + 2 * len(atoms) < 768 else '768_plus'
         group = row['panel_group'], length
         pair = baseline[key], candidate[key]
-        scores = [outcomes(pred, len(atoms)) for pred in pair]
+        mol = parse_graph(row['SMILES'])
+        reference_atoms = mol.GetNumAtoms() if mol is not None else len(atoms)
+        scores = [outcomes(pred, reference_atoms) for pred in pair]
         by_group[group].append(tuple(zip(*scores, strict=True)))
         differences = {
             metric: [scores[0][1][metric], scores[1][1][metric]]
             for metric in ('parse_success', 'resolved_exact', 'literal_exact')
             if scores[0][1][metric] != scores[1][1][metric]
         }
-        mol = parse_graph(row['SMILES'])
         if mol is not None:
             expected = stereo_free_smiles(mol)
             graphs = [parse_graph(pred['prediction']) for pred in pair]
@@ -168,10 +169,10 @@ def main() -> None:
                 'reference_length_band': group[1],
                 'control_then_candidate': differences,
             })
-        if mol is not None and mol.GetNumAtoms() == len(atoms):
+        if mol is not None:
             errors = tuple(pred['decode_info']['decoded_bonds'] - mol.GetNumBonds() for pred in pair)
             bond_errors[group].append(errors)
-            if all(pred['decode_info']['decoded_atoms'] == len(atoms) for pred in pair):
+            if all(pred['decode_info']['decoded_atoms'] == reference_atoms for pred in pair):
                 atom_matched_bond_errors[group].append(errors)
 
     domains = {}
