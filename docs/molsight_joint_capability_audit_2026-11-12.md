@@ -1348,3 +1348,5 @@ MolScribe 提交 `f6e0cd5` 可对指定大环训练行扰动解码器输入的�
 同一 4,096 次短训采样计划中，句点出现在 1,933 条短序列目标，包括 512 条位置回放。119 条满足终止辅助损失长度门槛的目标均无句点，专用长环肽段全部 4,740 行也无句点。该短训切片未发现长环目标本身教模型在结束位置输出句点。普通损失对照在 4 张连续缺失定位的长肽上仍未自由终止，附完整参考前缀时却全部把 EOS 排第一。见 `long-sequence-termination/fragment-separator-audit.json`、`gold-terminal-token-audit.json` 和 `runtime-recovered-control.json`。
 
 终止辅助损失权重 `48a4e62262a2` 与普通损失对照 `1d9d5d148d75` 配对。16 张参考前缀诊断图的 EOS 概率均提高，中位数从 0.223 升至 0.314，但 EOS 首位仍为 4/16。在此前持续丢失定位的 4 张图上，辅助损失臂得到 1 张 Molfile 和原子位置，对照为 0/4。该图预测 357 个原子，参考为 294，原图 5 像素内匹配 83 个，完整结构仍未命中。两臂的 882 张固定面板仍在评分。见 `long-sequence-termination/gold-termination-termination.json` 和 `runtime-recovered-termination.json`。
+
+复核终止专项的 4 张长肽自由解码。对照和专项臂的全部 8 条输出均未生成句点。7 条跑满 1,600 token，唯一终止的专项输出用 1,540 token，其中最常重复的 24 字符片段出现 23 次，参考序列的最高频 24 字符片段出现 4 次。该预测返回坐标与 Molfile，但原始字符序列未通过独立结构解析。这里的重复计数用于诊断，尚未验证去掉重复片段能恢复真实闭环。见 `long-sequence-termination/runtime-token-repetition.json` 和 `raw-chartok-graph-audit.json`。
