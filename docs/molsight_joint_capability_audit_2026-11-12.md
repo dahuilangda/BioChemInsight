@@ -1474,3 +1474,5 @@ Markush 图注增强与干净图训练对照均已在同一 32 张外部图上�
 Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的两张图后剩 247 个参考标签。允许全部预测原子作为锚点时，匹配到相同的 166 个位置，增加 10% 裁框留白让精确转写从 92 升至 104，其中 19 个新增、7 个丢失。仅允许通配原子时，匹配 85 个位置，精确转写从 53 升至 58。该指标仅在配对到的参考标签处评分，未计无参考位置的候选误报或整图重建。见 `markush-nonnumeric-alias-audit/label-box-padding-runtime-paired.json`。
 
 将 Markush 局部别名转写接到 57 张运行时预测图上。只替换既有通配原子的别名时，骨架命中保持 18/57，别名清单命中由 0 升至 1，骨架与别名同时正确仍为 0/57。允许重分类普通原子后，骨架命中降至 6/57，完整命中仍为零。另有 18 张输出无法解析为 Molfile。见 `markush-nonnumeric-alias-audit/runtime-alias-graph-validation.json`。
+
+在 57 张运行时 Markush 组装诊断图中，18 张 Molfile 未通过化学有效性检查，其中 17 张在 kekulization 失败，1 张在原子属性检查失败。18 张的原子数与定位输出一致，只有 12 张的边端点也一致。尝试逐个调整候选芳香氮的氢数，3 张得到唯一通过有效性检查的图，其中只有 1 张的结构图与参考一致。该结果是离线诊断，未验证完整 Markush 标注。见 `markush-nonnumeric-alias-audit/runtime-molfile-failure-audit.json`。
