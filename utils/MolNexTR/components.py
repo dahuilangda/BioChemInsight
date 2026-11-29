@@ -734,28 +734,19 @@ def get_edge_prediction(edge_prob):
     edge_prob = np.asarray(edge_prob)
     if edge_prob.size == 0:
         return [], {}
-    n = edge_prob.shape[0]
-    if n == 0:
-        return [], {}
-    for i in range(n):
-        for j in range(i + 1, n):
-            for k in range(5):
-                edge_prob[i][j][k] = (edge_prob[i][j][k] + edge_prob[j][i][k]) / 2
-                edge_prob[j][i][k] = edge_prob[i][j][k]
-            edge_prob[i][j][5] = (edge_prob[i][j][5] + edge_prob[j][i][6]) / 2
-            edge_prob[i][j][6] = (edge_prob[i][j][6] + edge_prob[j][i][5]) / 2
-            edge_prob[j][i][5] = edge_prob[i][j][6]
-            edge_prob[j][i][6] = edge_prob[i][j][5]
+    row, col = np.triu_indices(edge_prob.shape[0], k=1)
+    reverse = [0, 1, 2, 3, 4, 6, 5]
+    forward = (edge_prob[row, col] + edge_prob[col, row][:, reverse]) / 2
+    edge_prob[row, col] = forward
+    edge_prob[col, row] = forward[:, reverse]
     prediction = np.argmax(edge_prob, axis=2)
-    score = np.max(edge_prob, axis=2)
-    bond_scores = {
-        (i, j): float(score[i][j])
-        for i in range(n)
-        for j in range(i + 1, n)
-        if int(prediction[i][j]) != 0
-    }
+    selected = prediction[row, col] != 0
+    bond_scores = dict(zip(
+        zip(row[selected].tolist(), col[selected].tolist(), strict=True),
+        forward[selected].max(axis=1).tolist(),
+        strict=True,
+    ))
     return prediction.tolist(), bond_scores
-
 
 def decode_terminal_dummy_single_bond_map(
     edge_prob,
