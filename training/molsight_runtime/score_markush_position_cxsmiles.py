@@ -42,7 +42,7 @@ def serialize(molecule: Chem.Mol, positions: dict[str, list[int]]) -> str:
     return prefix + ",".join(records) + "|"
 
 
-def match_text_cells(molecule: Chem.Mol, prediction: dict, image_path: Path, cells: list[dict], pattern: re.Pattern) -> int:
+def match_text_cells(molecule: Chem.Mol, prediction: dict, image_path: Path, cells: list[dict], pattern: re.Pattern, *, fill_only: bool = False) -> int:
     labels = []
     boxes = []
     for cell in cells:
@@ -50,7 +50,10 @@ def match_text_cells(molecule: Chem.Mol, prediction: dict, image_path: Path, cel
         if pattern.fullmatch(token):
             labels.append(token)
             boxes.append(cell["bbox"])
-    dummies = [atom.GetIdx() for atom in molecule.GetAtoms() if atom.GetAtomicNum() == 0]
+    dummies = [
+        atom.GetIdx() for atom in molecule.GetAtoms()
+        if atom.GetAtomicNum() == 0 and (not fill_only or not atom.HasProp("atomLabel"))
+    ]
     edges = np.asarray(sorted(atom_pairs(molecule)), dtype=int)
     if not labels or not dummies or not len(edges):
         return 0
@@ -107,15 +110,16 @@ def evaluate(panel: list[dict], predictions: list[dict], scores: dict, cells: di
             emissions["labels"] = emissions["labels_and_positions"] = emissions["original"]
         matched = {}
         if cells is not None:
-            for variant, pattern in (
-                ("cells_numbered_r", re.compile(r"R\d+[’′']?")),
-                ("cells_numbered_variables", re.compile(r"(?:[A-Z]\d+[’′']?|[QXYZ])")),
+            for variant, pattern, fill_only in (
+                ("cells_numbered_r", re.compile(r"R\d+[’′']?"), False),
+                ("cells_numbered_variables", re.compile(r"(?:[A-Z]\d+[’′']?|[QXYZ])"), False),
+                ("cells_fill_unlabeled", re.compile(r"(?:[A-Z]\d+|[AGRLMQWXYZ])[’′']{0,2}"), True),
             ):
                 emissions[variant] = emissions["labels_and_positions"]
                 if molecule is not None and molecule.GetNumAtoms() == len(prediction["atoms"]) and edges == atom_pairs(molecule):
                     overlay = Chem.Mol(molecule)
                     matched[variant] = match_text_cells(
-                        overlay, prediction, Path(reference["image_path"]), cells[identifier]["cells"], pattern
+                        overlay, prediction, Path(reference["image_path"]), cells[identifier]["cells"], pattern, fill_only=fill_only
                     )
                     emissions[variant] = serialize(overlay, predicted_sets[identifier]["detected"])
         outcomes = {}
