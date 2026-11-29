@@ -13,7 +13,7 @@ from PIL import Image
 from rdkit import Chem, rdBase
 
 from benchmark_markush_anchors import anchor_features, fit_detector, fit, load_examples
-from score_markush_images import base_graph, indexed
+from score_markush_images import base_graph, file_hash, indexed
 
 
 def read_rows(path: Path) -> list[dict]:
@@ -100,14 +100,15 @@ def refine_pose(coords: np.ndarray, edges: np.ndarray, image: np.ndarray, *, ink
 def run(
     split: Path, negatives: Path, predictions: Path, *,
     reference_coordinates: str = "none", pose: str = "decoded", train_jitter: float = 0,
-    training: Path | None = None,
+    training: Path | None = None, membership_training: Path | None = None,
 ) -> dict:
     references = {
         "positive": indexed(read_rows(split / "validation.jsonl"), "source_id"),
         "negative": indexed(read_rows(negatives), "source_id"),
     }
     train_path = training if training is not None else split / "train.jsonl"
-    training_rows = read_rows(train_path)
+    member_path = membership_training or train_path
+    training_rows = [row for path in {train_path, member_path} for row in read_rows(path)]
     for key in ("image_sha256", "base_graph_sha256"):
         panel_values = {
             row[key] for panel in references.values() for row in panel.values() if key in row
@@ -115,7 +116,7 @@ def run(
         if any(row[key] in panel_values for row in training_rows):
             raise ValueError(f"Training and evaluation overlap by {key}")
     detector = fit_detector(train_path, jitter=train_jitter)
-    train = load_examples(train_path, jitter=train_jitter)
+    train = load_examples(member_path, jitter=train_jitter)
     members = fit(np.concatenate([r[2] for r in train]), np.concatenate([r[3] for r in train]))
     decoded = indexed(read_rows(predictions), "id")
     if decoded.keys() != references["positive"].keys() | references["negative"].keys():
@@ -190,7 +191,14 @@ def run(
                 "correct_anchors": sorted(scored.keys() & expected.keys()),
                 "exact_sets": correct_sets,
             })
-    return {"reference_coordinates": reference_coordinates, "pose": pose, "train_jitter": train_jitter, "totals": totals, "rows": rows}
+    return {
+        "reference_coordinates": reference_coordinates,
+        "pose": pose,
+        "train_jitter": train_jitter,
+        "training_sha256": {"detector": file_hash(train_path), "membership": file_hash(member_path)},
+        "totals": totals,
+        "rows": rows,
+    }
 
 
 def main() -> None:
@@ -204,13 +212,14 @@ def main() -> None:
     parser.add_argument("--pose", choices=("decoded", "crop", "ink"), default="decoded")
     parser.add_argument("--train-jitter", type=float, default=0)
     parser.add_argument("--training", type=Path)
+    parser.add_argument("--membership-training", type=Path)
     args = parser.parse_args()
     if not np.isfinite(args.train_jitter) or args.train_jitter < 0:
         parser.error("--train-jitter must be nonnegative and finite")
     result = run(
         args.split, args.negatives, args.predictions,
         reference_coordinates=args.reference_coordinates, pose=args.pose, train_jitter=args.train_jitter,
-        training=args.training,
+        training=args.training, membership_training=args.membership_training,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
