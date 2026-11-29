@@ -218,6 +218,11 @@ class molnextr:
         stereo_head_path=None,
     ):
         model_states = torch.load(model_path, map_location=torch.device('cpu'))
+        if model_states['args'].get("local_image_edges") or any(
+            name.removeprefix("module.").startswith("decoder.edges.local_image.")
+            for name in model_states["decoder"]
+        ):
+            raise ValueError("This MolNexTR runtime does not support local image-conditioned bonds")
         args = self._get_args(model_states['args'])
         if device is None:
             device = torch.device('cpu')
