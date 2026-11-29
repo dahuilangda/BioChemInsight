@@ -1309,6 +1309,17 @@ def _recover_aromatic_hydrogen(molecule: Chem.Mol) -> Chem.RWMol | None:
     return recovered
 
 
+
+def _molblock_with_aromatic_hydrogen(molecule: Chem.Mol) -> str:
+    if any(atom.GetAtomicNum() == 7 and atom.GetIsAromatic() and atom.GetNumExplicitHs()
+           for atom in molecule.GetAtoms()):
+        try:
+            return Chem.MolToMolBlock(molecule, kekulize=True)
+        except Chem.KekulizeException:
+            pass
+    return Chem.MolToMolBlock(molecule, kekulize=False)
+
+
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                              return_notes=False):
     mol = Chem.RWMol()
@@ -1364,7 +1375,7 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         graph_mol = _set_graph_2d_conformer(mol.GetMol(), coords)
         # MolBlock is the graph output and must preserve predicted 2D pose,
         # including Markush dummy/R-group atoms, before later text expansion.
-        pred_molblock = Chem.MolToMolBlock(graph_mol, kekulize=False)
+        pred_molblock = _molblock_with_aromatic_hydrogen(graph_mol)
 
         mol = _verify_chirality(mol, coords, symbols, edges, debug)
         smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)

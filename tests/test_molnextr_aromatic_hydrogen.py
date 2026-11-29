@@ -1,7 +1,8 @@
 import pytest
 from rdkit import Chem
+from rdkit.Chem import rdDepictor
 
-from utils.MolNexTR.chemical import _recover_aromatic_hydrogen
+from utils.MolNexTR.chemical import _molblock_with_aromatic_hydrogen, _recover_aromatic_hydrogen
 
 
 @pytest.mark.parametrize(
@@ -19,3 +20,16 @@ def test_aromatic_hydrogen_requires_an_unambiguous_kekulization_repair(raw, expe
     recovered = _recover_aromatic_hydrogen(molecule)
     assert (Chem.MolToSmiles(recovered) if recovered is not None else None) == expected
     assert Chem.MolToSmiles(molecule) == before
+
+
+
+def test_aromatic_hydrogen_survives_molfile_roundtrip_with_stereo_and_coordinates():
+    molecule = Chem.MolFromSmiles("C[C@H](O)c1cc[nH]c1")
+    rdDepictor.Compute2DCoords(molecule)
+    expected = Chem.MolToSmiles(molecule)
+    block = _molblock_with_aromatic_hydrogen(molecule)
+    parsed = Chem.MolFromMolBlock(block, removeHs=False)
+    assert parsed is not None
+    assert Chem.MolToSmiles(parsed) == expected
+    assert [atom.GetSymbol() for atom in parsed.GetAtoms()] == [atom.GetSymbol() for atom in molecule.GetAtoms()]
+    assert (abs(parsed.GetConformer().GetPositions() - molecule.GetConformer().GetPositions()) < 0.0001).all()
