@@ -13,8 +13,18 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 
-def load_examples(path: Path, anchor_offset: tuple[float, float] = (0, 0)) -> list[tuple[str, int, np.ndarray, np.ndarray]]:
+def coordinate_variants(coords: np.ndarray, scale: float, jitter: float, rng: np.random.Generator):
+    yield coords
+    if jitter:
+        for _ in range(4):
+            yield coords + rng.normal(0, jitter * scale, coords.shape)
+
+
+def load_examples(
+    path: Path, anchor_offset: tuple[float, float] = (0, 0), *, jitter: float = 0,
+) -> list[tuple[str, int, np.ndarray, np.ndarray]]:
     examples = []
+    rng = np.random.default_rng(42)
     params = Chem.SmilesParserParams()
     params.removeHs = False
     params.parseName = False
@@ -37,13 +47,14 @@ def load_examples(path: Path, anchor_offset: tuple[float, float] = (0, 0)) -> li
                 (atom.IsInRing(), atom.GetIsAromatic(), atom.GetDegree(), atom.GetAtomicNum() == 6)
                 for atom in atoms
             ])
-            for target in row["position_targets"]:
-                anchor = target["anchor"]
-                relative = (coords[eligible] - coords[anchor]) / scale
-                radii = np.linalg.norm(relative - anchor_offset, axis=1)
-                features = np.column_stack((radii, radii - radii.min(), topology))
-                expected = np.isin(eligible, target["allowed"])
-                examples.append((row["source_id"], anchor, features, expected))
+            for variant in coordinate_variants(coords, scale, jitter, rng):
+                for target in row["position_targets"]:
+                    anchor = target["anchor"]
+                    relative = (variant[eligible] - variant[anchor]) / scale
+                    radii = np.linalg.norm(relative - anchor_offset, axis=1)
+                    features = np.column_stack((radii, radii - radii.min(), topology))
+                    expected = np.isin(eligible, target["allowed"])
+                    examples.append((row["source_id"], anchor, features, expected))
     return examples
 
 

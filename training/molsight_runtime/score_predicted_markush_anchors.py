@@ -99,10 +99,10 @@ def refine_pose(coords: np.ndarray, edges: np.ndarray, image: np.ndarray, *, ink
 
 def run(
     split: Path, negatives: Path, predictions: Path, *,
-    reference_coordinates: str = "none", pose: str = "decoded",
+    reference_coordinates: str = "none", pose: str = "decoded", train_jitter: float = 0,
 ) -> dict:
-    detector = fit_detector(split / "train.jsonl")
-    train = load_examples(split / "train.jsonl")
+    detector = fit_detector(split / "train.jsonl", jitter=train_jitter)
+    train = load_examples(split / "train.jsonl", jitter=train_jitter)
     members = fit(np.concatenate([r[2] for r in train]), np.concatenate([r[3] for r in train]))
     references = {
         "positive": indexed(read_rows(split / "validation.jsonl"), "source_id"),
@@ -181,7 +181,7 @@ def run(
                 "correct_anchors": sorted(scored.keys() & expected.keys()),
                 "exact_sets": correct_sets,
             })
-    return {"reference_coordinates": reference_coordinates, "pose": pose, "totals": totals, "rows": rows}
+    return {"reference_coordinates": reference_coordinates, "pose": pose, "train_jitter": train_jitter, "totals": totals, "rows": rows}
 
 
 def main() -> None:
@@ -193,10 +193,13 @@ def main() -> None:
         choices=("none", "all", "anchors", "other"),
     )
     parser.add_argument("--pose", choices=("decoded", "crop", "ink"), default="decoded")
+    parser.add_argument("--train-jitter", type=float, default=0)
     args = parser.parse_args()
+    if not np.isfinite(args.train_jitter) or args.train_jitter < 0:
+        parser.error("--train-jitter must be nonnegative and finite")
     result = run(
         args.split, args.negatives, args.predictions,
-        reference_coordinates=args.reference_coordinates, pose=args.pose,
+        reference_coordinates=args.reference_coordinates, pose=args.pose, train_jitter=args.train_jitter,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)

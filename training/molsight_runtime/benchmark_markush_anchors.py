@@ -13,7 +13,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from benchmark_markush_positions import load_examples
+from benchmark_markush_positions import coordinate_variants, load_examples
 
 
 def anchor_features(molecule: Chem.Mol, coords: np.ndarray, edges: np.ndarray):
@@ -40,7 +40,8 @@ def anchor_features(molecule: Chem.Mol, coords: np.ndarray, edges: np.ndarray):
     return coords, topology, indices, np.asarray(features).reshape(-1, 4)
 
 
-def load_graphs(path: Path):
+def load_graphs(path: Path, *, jitter: float = 0):
+    rng = np.random.default_rng(42)
     params = Chem.SmilesParserParams()
     params.removeHs = False
     params.parseName = False
@@ -54,20 +55,22 @@ def load_graphs(path: Path):
             if molecule is None or molecule.GetNumAtoms() != len(coords):
                 raise ValueError(f"Atom graph differs for {row['source_id']}")
             edges = np.asarray([edge[:2] for edge in row["bonds"]])
-            coords, topology, indices, features = anchor_features(molecule, coords, edges)
             accepted = {item["anchor"]: set(item["allowed"]) for item in row["position_targets"]}
             unknown = {anchor for anchor, _ in row["positions"]} - accepted.keys()
-            yield row["source_id"], coords, topology, indices, features, accepted, unknown
+            lengths = np.linalg.norm(coords[edges[:, 0]] - coords[edges[:, 1]], axis=1)
+            for variant in coordinate_variants(coords, float(np.median(lengths)), jitter, rng):
+                xy, topology, indices, features = anchor_features(molecule, variant, edges)
+                yield row["source_id"], xy, topology, indices, features, accepted, unknown
 
 
 def fit(features: np.ndarray, targets: np.ndarray):
     return make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)).fit(features, targets)
 
 
-def fit_detector(train_path: Path):
+def fit_detector(train_path: Path, *, jitter: float = 0):
     samples = []
     labels = []
-    for _, _, _, indices, features, accepted, unknown in load_graphs(train_path):
+    for _, _, _, indices, features, accepted, unknown in load_graphs(train_path, jitter=jitter):
         known = ~np.isin(indices, list(unknown))
         samples.append(features[known])
         labels.append(np.isin(indices[known], list(accepted)))
