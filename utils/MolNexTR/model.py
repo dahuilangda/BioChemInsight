@@ -218,12 +218,18 @@ class molnextr:
         stereo_head_path=None,
     ):
         model_states = torch.load(model_path, map_location=torch.device('cpu'))
-        if model_states['args'].get("local_image_edges") or any(
+        args = self._get_args(model_states['args'])
+        local_image_edges = any(
             name.removeprefix("module.").startswith("decoder.edges.local_image.")
             for name in model_states["decoder"]
+        )
+        if local_image_edges != bool(getattr(args, "local_image_edges", False)):
+            raise ValueError("MolNexTR local image bond configuration and weights disagree")
+        if local_image_edges and (
+            args.continuous_coords or not {"chartok_coords", "edges"}.issubset(args.formats)
+            or not args.encoder.startswith("swin")
         ):
-            raise ValueError("This MolNexTR runtime does not support local image-conditioned bonds")
-        args = self._get_args(model_states['args'])
+            raise ValueError("Local image-conditioned bonds require Swin and discrete atom coordinates")
         if device is None:
             device = torch.device('cpu')
         self.device = device
@@ -613,6 +619,8 @@ class molnextr:
             missing, unexpected = decoder.load_state_dict(dec_states, strict=False)
         else:
             missing = loading(decoder, states['decoder'])
+        if any(key.startswith('decoder.edges.local_image.') for key in missing):
+            raise ValueError('Incomplete local image bond weights')
         if decoder.atom_pose is not None and any(key.startswith('atom_pose.') for key in missing):
             raise ValueError('Incomplete spatial atom pose weights')
 

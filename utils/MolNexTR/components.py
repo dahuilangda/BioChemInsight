@@ -646,20 +646,29 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
 class GraphPredictor(nn.Module):
 
-    def __init__(self, decoder_dim, coords=False):
+    def __init__(self, decoder_dim, coords=False, compact=False, image_width=None):
         super(GraphPredictor, self).__init__()
         self.coords = coords
+        self.compact = compact
         self.mlp = nn.Sequential(
             nn.Linear(decoder_dim * 2, decoder_dim), nn.GELU(),
             nn.Linear(decoder_dim, 7)
         )
+        self.local_image = None
+        if image_width is not None:
+            self.local_image = nn.Sequential(
+                nn.LayerNorm(image_width), nn.Linear(image_width, decoder_dim), nn.GELU(),
+                nn.Linear(decoder_dim, decoder_dim),
+            )
+            nn.init.zeros_(self.local_image[-1].weight)
+            nn.init.zeros_(self.local_image[-1].bias)
         if coords:
             self.coords_mlp = nn.Sequential(
                 nn.Linear(decoder_dim, decoder_dim), nn.GELU(),
                 nn.Linear(decoder_dim, 2)
             )
 
-    def forward(self, hidden, indices=None):
+    def forward(self, hidden, indices=None, *, image=None, points=None):
         b, l, dim = hidden.size()
         if indices is None:
             index = [i for i in range(3, l, 3)]
@@ -668,6 +677,13 @@ class GraphPredictor(nn.Module):
             batch_id = torch.arange(b).unsqueeze(1).expand_as(indices).reshape(-1)
             indices = indices.view(-1)
             hidden = hidden[batch_id, indices].view(b, -1, dim)
+        if self.local_image is not None:
+            image = image.permute(0, 3, 1, 2)
+            points = points.to(device=image.device, dtype=image.dtype)
+            valid = (points.ge(0) & points.le(1)).all(dim=-1, keepdim=True)
+            grid = torch.where(valid, points, 0.5).unsqueeze(2).mul(2).sub(1)
+            features = F.grid_sample(image, grid, padding_mode='border', align_corners=False)
+            hidden = hidden + self.local_image(features.squeeze(-1).transpose(1, 2)) * valid
         results = {'edges': self.edge_logits(hidden).permute(0, 3, 1, 2)}
         if self.coords:
             results['coords'] = self.coords_mlp(hidden)
@@ -675,7 +691,8 @@ class GraphPredictor(nn.Module):
 
     def edge_logits(self, hidden):
         batch, atoms, width = hidden.shape
-        if hidden.dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled():
+        reduced_precision = hidden.dtype not in (torch.float32, torch.float64) or torch.is_autocast_enabled()
+        if reduced_precision and (not self.compact or atoms <= 128):
             pairs = torch.cat((
                 hidden.unsqueeze(2).expand(batch, atoms, atoms, width),
                 hidden.unsqueeze(1).expand(batch, atoms, atoms, width),
@@ -912,7 +929,15 @@ class Decoder(nn.Module):
         decoder = {}
         for format_ in args.formats:
             if format_ == 'edges':
-                decoder['edges'] = GraphPredictor(args.dec_hidden_size, coords=args.continuous_coords)
+                local_image_edges = getattr(args, 'local_image_edges', False)
+                decoder['edges'] = GraphPredictor(
+                    args.dec_hidden_size,
+                    coords=args.continuous_coords,
+                    compact=local_image_edges and (
+                        (getattr(args, 'chartok_max_len', None) or 0) > FORMAT_INFO['chartok_coords']['max_len']
+                    ),
+                    image_width=args.encoder_dim // 4 if local_image_edges else None,
+                )
             else:
                 decoder[format_] = TransformerDecoderAR(args, tokenizer[format_])
         self.decoder = nn.ModuleDict(decoder)
@@ -931,14 +956,12 @@ class Decoder(nn.Module):
         logit_biases = logit_biases or {}
         for format_ in self.formats:
             if format_ == 'edges':
-                if 'atomtok_coords' in results:
-                    dec_out = results['atomtok_coords'][2]
-                    predictions = self.decoder['edges'](dec_out, indices=refs['atom_indices'][0])
-                elif 'chartok_coords' in results:
-                    dec_out = results['chartok_coords'][2]
-                    predictions = self.decoder['edges'](dec_out, indices=refs['atom_indices'][0])
-                else:
-                    raise NotImplemented
+                atom_format = next(
+                    name for name in ('atomtok_coords', 'chartok_coords') if name in results
+                )
+                graph = self.decoder['edges']
+                local = {'image': hiddens[1], 'points': refs['atom_pose']} if graph.local_image is not None else {}
+                predictions = graph(results[atom_format][2], indices=refs['atom_indices'][0], **local)
                 targets = {'edges': refs['edges']}
                 if 'coords' in predictions:
                     targets['coords'] = refs['coords']
@@ -1124,7 +1147,12 @@ class Decoder(nn.Module):
                         predictions[i]["_decoder_atom_hidden"] = hidden[0].index_select(
                             0, gather_indices[0]
                         ).detach()
-                    pred = self.decoder['edges'](hidden, indices)  # k * k
+                    graph = self.decoder['edges']
+                    local = {}
+                    if graph.local_image is not None:
+                        points = hidden.new_tensor(predictions[i][atom_format]['coords']).reshape(1, -1, 2)
+                        local = {'image': hiddens[1][i:i + 1], 'points': points}
+                    pred = graph(hidden, indices, **local)
                     prob = F.softmax(pred['edges'].squeeze(0).permute(1, 2, 0), dim=2).detach().cpu().numpy()  # k * k * 7
                     edge_pred, edge_score = get_edge_prediction(prob)
                     if structured_terminal_dummy_edge:
