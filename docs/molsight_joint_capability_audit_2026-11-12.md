@@ -1544,3 +1544,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 普通采样计数损失的四张长专利环肽 CPU 对照完成。正常终止由 4/4 降至 2/4，可解析结构均为 0/4。原子数平均绝对误差由 62.0 升至 66.5，键数平均绝对误差由 156.75 降至 126.75。该子集按参考长度等距抽取，完整 882 张面板仍在评测。见 `coordinate-count.Qk872s/cpu-long-paired-score.json`。
 
 普通采样对照已输出的前 712 张与编号专项起点配对。排除登记暴露后，小分子完整命中逐图保持 122/322，Markush 严格匹配保持 0/60，线性肽保持 1/64。环肽完整匹配由 4/158 降至 1/158，两张失分图仍保留正确无立体拓扑，另一张变为无法解析。这是普通续训对照相对起点的前缀结果。见 `coordinate-count.Qk872s/initialization-control-prefix.t6CKQe/{report,lost-exact-review}.json`。
+
+前 712 张中两例拓扑保持正确的环肽失分，全部无立体图同构给出一致的手性计数。大型头尾环肽判对 9/11 个参考中心，芳香环肽判对 6/8 个，两例各漏 2 个，均无构型判反或多标。见 `coordinate-count.Qk872s/initialization-control-prefix.t6CKQe/stereo-regression-centers.json`。
