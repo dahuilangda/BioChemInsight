@@ -1190,3 +1190,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 过滤空候选集合后，官方 M2S 的位置命中维持 18/56，负例误报由 7/74 降为 6/74。若进一步要求三原子及以上的候选凸包包含预测锚点，M2S 的位置集合仍为 18/56，整图位置由 8/29 增至 11/29，负例误报降至 3/74。同一几何条件在内部验证上把位置集合从 23/101 降至 5/101，只过滤空集合则保留 23/101。凸包条件对预测坐标偏差敏感，保留为诊断选项。见 `output/m2s_markush_comparison_20261128/official_m2s_positions_ring_{nonempty,inside}.json` 与 `molnextr_position_training_matched/results_ring_{nonempty,inside}.json`。
 
 将第六轮 MolNexTR 的编号通配符恢复为 CXSMILES 原子标签，再按 SMILES 序列化原子顺序写入预测的 `m:` 集合。从已保存的预测推导两种输出，生成时未读取参考结构。在官方 M2S 103 张图上，完整结构严格评分为原始 SMILES 0/103、恢复标签 14/103、标签加位置 17/103。位置集合使用整环解码并过滤空集合。使用带可变位置和原子标签的人工构造图验证重排后可解析。该数字可以与本地 59/103 的 MarkushGlyph 严格评分对照，仍有显著差距。逐图评分见 `output/m2s_markush_comparison_20261128/official_m2s_position_cxsmiles_scores.json`。
+
+对齐官方 M2S 的 103 个 ID、图像哈希和完整参考标注，复算初始 MarkushGlyph 与输出可变位置的第六轮 MolNexTR。两者都正确 13 张、仅 Glyph 正确 46 张、仅 MolNexTR 正确 4 张、两者都错 40 张。用参考答案选择的两路上界为 63/103。只在 Glyph 输出无法解析而 MolNexTR 可解析时切换，实际切换 5 张，严格命中从 59/103 增至 60/103。该规则只在当前面板上评估过。见 `output/m2s_markush_comparison_20261128/m2s_enhanced_markush_complement.json`。
