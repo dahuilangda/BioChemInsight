@@ -363,20 +363,21 @@ class FlexibleGeometry:
         if not len(chart.initial):
             return None, {"error": "no_movable_coordinates"}
         reference = chart.coordinates(chart.initial).copy()
-        movable = np.ones(self.n, dtype=bool)
-        movable[list(chart.fixed)] = False
-        edge_owners = chart.owner[self.edges]
-        angle_owners = chart.owner[self.angles]
-        eq_rows = movable[self.edges].any(axis=1) & (edge_owners[:, 0] != edge_owners[:, 1])
-        angle_rows = movable[self.angles].any(axis=1) & (
-            angle_owners[:, 1:] != angle_owners[:, :1]
-        ).any(axis=1)
+        fixed = chart.fixed
+        eq_rows = np.asarray(
+            [
+                not set(pair) <= fixed and chart.owner[pair[0]] != chart.owner[pair[1]]
+                for pair in self.edges
+            ]
+        )
+        angle_rows = np.asarray(
+            [
+                not set(triple) <= fixed and len(set(chart.owner[list(triple)])) > 1
+                for triple in self.angles
+            ]
+        )
         slack_rows = np.r_[angle_rows, angle_rows]
-        a, b = self.edges[eq_rows].T
-        edge_distances = self.distances[eq_rows]
-        edge_rows = np.tile(np.arange(len(a)), 2)
-        edge_atoms = np.r_[a, b]
-        angle_index = np.flatnonzero(angle_rows)
+        edge_index, angle_index = np.flatnonzero(eq_rows), np.flatnonzero(angle_rows)
         if (
             np.max(np.abs(self.equalities(reference.ravel())[~eq_rows]), initial=0.0) >= 1e-7
             or np.min(self.angle_slack(reference.ravel())[~slack_rows], initial=0.0) < -1e-6
@@ -387,16 +388,16 @@ class FlexibleGeometry:
             return chart.coordinates(values).ravel()
 
         def equalities(values):
-            xy = unpack(values).reshape(-1, 2)
-            delta = xy[a] - xy[b]
-            return np.sum(delta * delta, axis=1) - edge_distances
+            return self.equalities(unpack(values))[eq_rows]
 
         def equality_jacobian(values):
             xy = unpack(values).reshape(-1, 2)
+            a, b = self.edges[edge_index].T
             delta = xy[a] - xy[b]
+            rows = np.arange(len(a))
             return chart.scatter(
-                edge_rows,
-                edge_atoms,
+                np.concatenate((rows, rows)),
+                np.concatenate((a, b)),
                 np.concatenate((2 * delta[:, 0], -2 * delta[:, 0])),
                 np.concatenate((2 * delta[:, 1], -2 * delta[:, 1])),
                 len(a),
