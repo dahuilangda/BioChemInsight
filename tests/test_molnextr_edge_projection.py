@@ -1,6 +1,7 @@
+import numpy as np
 import torch
 
-from utils.MolNexTR.components import GraphPredictor
+from utils.MolNexTR.components import GraphPredictor, get_edge_prediction
 
 
 def test_edge_projection_matches_pairwise_head_and_gradients():
@@ -24,3 +25,20 @@ def test_edge_projection_matches_pairwise_head_and_gradients():
     with torch.inference_mode():
         torch.testing.assert_close(head.edge_logits(hidden), reference)
         assert head.edge_logits(hidden[:, :0]).shape == (2, 0, 0, 7)
+
+
+
+def test_edge_decoding_reverses_wedges_and_keeps_diagonal():
+    probabilities = np.zeros((3, 3, 7), dtype=np.float32)
+    probabilities[0, 0, 2] = 0.5
+    probabilities[0, 1, 5] = 0.75
+    probabilities[1, 0, 6] = 0.25
+    probabilities[1, 2, 1] = 0.5
+
+    labels, scores = get_edge_prediction(probabilities)
+
+    assert labels == [[2, 5, 0], [6, 0, 1], [0, 1, 0]]
+    assert scores == {(0, 1): 0.5, (1, 2): 0.25}
+    assert probabilities[0, 1, 5] == probabilities[1, 0, 6] == 0.5
+    assert probabilities[0, 0, 2] == 0.5
+    assert get_edge_prediction(np.empty((0, 0, 7))) == ([], {})
