@@ -678,6 +678,12 @@ class GraphPredictor(nn.Module):
             indices = indices.view(-1)
             hidden = hidden[batch_id, indices].view(b, -1, dim)
         if self.local_image is not None:
+            if image.ndim == 3:
+                batch, cells, channels = image.shape
+                side = math.isqrt(cells)
+                if side * side != cells:
+                    raise ValueError('Flattened local bond features require a square grid')
+                image = image.reshape(batch, side, side, channels)
             image = image.permute(0, 3, 1, 2)
             points = points.to(device=image.device, dtype=image.dtype)
             valid = (points.ge(0) & points.le(1)).all(dim=-1, keepdim=True)
