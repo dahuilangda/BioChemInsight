@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -102,6 +103,25 @@ def refine_pose(coords: np.ndarray, edges: np.ndarray, image: np.ndarray, *, ink
     return initial + result.x.reshape(-1, 2) * scale
 
 
+def spatial_coordinates(prediction: dict, image_path: str, atom_count: int) -> np.ndarray:
+    source = prediction.get("source_pose")
+    if source is None or source.get("frame") != "source_image_pixels":
+        raise ValueError(f"Unavailable source pose for {image_path}")
+    if source["atom_index_space"] != "decoded_graph":
+        raise ValueError(f"Unexpected source pose atom order for {image_path}")
+    rgb = cv2.cvtColor(cv2.imread(image_path), cv2.COLOR_BGR2RGB)
+    if rgb.shape[:2] != (source["height"], source["width"]):
+        raise ValueError(f"Source pose dimensions differ for {image_path}")
+    if hashlib.sha256(rgb.tobytes()).hexdigest() != source["rgb_sha256"]:
+        raise ValueError(f"Source pose image hash differs for {image_path}")
+    if [atom["atom_index"] for atom in source["atoms"]] != list(range(atom_count)):
+        raise ValueError(f"Source pose atom indices differ for {image_path}")
+    coords = np.asarray([(atom["x"], atom["y"]) for atom in source["atoms"]])
+    if not np.isfinite(coords).all():
+        raise ValueError(f"Nonfinite source pose for {image_path}")
+    return coords
+
+
 def decode_members(
     molecule: Chem.Mol, eligible: np.ndarray, scores: np.ndarray, mode: str
 ) -> list[int]:
@@ -165,44 +185,57 @@ def run(
             detected = {}
             mapping = ()
             structural_matches = ()
+            coordinate_errors = None
+            pose_usable = False
             if graph_available and edges:
                 with Image.open(row["image_path"]) as image:
                     dims = np.asarray(image.size)
-                    raster = np.asarray(image.convert("RGB")) if pose != "decoded" else None
+                    raster = np.asarray(image.convert("RGB")) if pose in ("crop", "ink") else None
                 edge_array = np.asarray(sorted(edges))
                 decoded_coords = np.asarray([(atom["x"], atom["y"]) for atom in pred["atoms"]])
                 coords = decoded_coords * dims
                 if raster is not None:
                     coords = refine_pose(decoded_coords, edge_array, raster, ink=pose == "ink")
+                if pose == "spatial":
+                    coords = spatial_coordinates(pred, row["image_path"], len(decoded_coords))
                 if exact_graph and cohort == "positive":
                     if "normalized_image_coords" in row:
                         mapping = match_atoms(mol, decoded_coords, row)
                     else:
                         structural_matches = graph_matches(mol, row["cxsmiles"])
-                if reference_coordinates != "none" and mapping:
+                if mapping:
                     reference = np.asarray(row["normalized_image_coords"])[list(mapping)] * dims
                     anchors = {anchor for anchor, _ in row["positions"]}
                     is_anchor = np.isin(mapping, list(anchors))
+                    lengths = np.linalg.norm(reference[edge_array[:, 0]] - reference[edge_array[:, 1]], axis=1)
+                    scale = float(np.median(lengths))
+                    if scale > 0 and np.isfinite(scale):
+                        error = np.linalg.norm(coords - reference, axis=1) / scale
+                        coordinate_errors = {"anchor": error[is_anchor].tolist(), "other": error[~is_anchor].tolist()}
+                if reference_coordinates != "none" and mapping:
                     if reference_coordinates == "all":
                         coords = reference
                     else:
                         mask = is_anchor if reference_coordinates == "anchors" else ~is_anchor
                         coords[mask] = reference[mask]
-                coords, topology, indices, features = anchor_features(mol, coords, edge_array)
-                anchors = indices[detector.predict(features)] if len(indices) else indices
-                eligible = np.flatnonzero(~np.isin(np.arange(len(coords)), anchors))
-                for anchor in anchors:
-                    radii = np.linalg.norm(coords[eligible] - coords[anchor], axis=1)
-                    features = np.column_stack((radii, radii - radii.min(), topology[eligible]))
-                    allowed = decode_members(mol, eligible, members.decision_function(features), member_decode)
-                    if position_gate != "none" and not allowed:
-                        continue
-                    if position_gate == "inside" and len(allowed) >= 3:
-                        hull = cv2.convexHull(coords[allowed].astype(np.float32))
-                        distance = cv2.pointPolygonTest(hull, tuple(coords[anchor]), True)
-                        if distance < 0:
+                lengths = np.linalg.norm(coords[edge_array[:, 0]] - coords[edge_array[:, 1]], axis=1)
+                pose_usable = bool(np.isfinite(lengths).all() and np.median(lengths) > 0)
+                if pose_usable:
+                    coords, topology, indices, features = anchor_features(mol, coords, edge_array)
+                    anchors = indices[detector.predict(features)] if len(indices) else indices
+                    eligible = np.flatnonzero(~np.isin(np.arange(len(coords)), anchors))
+                    for anchor in anchors:
+                        radii = np.linalg.norm(coords[eligible] - coords[anchor], axis=1)
+                        features = np.column_stack((radii, radii - radii.min(), topology[eligible]))
+                        allowed = decode_members(mol, eligible, members.decision_function(features), member_decode)
+                        if position_gate != "none" and not allowed:
                             continue
-                    detected[int(anchor)] = allowed
+                        if position_gate == "inside" and len(allowed) >= 3:
+                            hull = cv2.convexHull(coords[allowed].astype(np.float32))
+                            distance = cv2.pointPolygonTest(hull, tuple(coords[anchor]), True)
+                            if distance < 0:
+                                continue
+                        detected[int(anchor)] = allowed
             expected = {item["anchor"]: set(item["allowed"]) for item in row["position_targets"]}
             if structural_matches:
                 def score_mapping(candidate: tuple[int, ...]) -> tuple[int, int]:
@@ -225,6 +258,7 @@ def run(
                 images=1,
                 base_exact=int(exact_graph),
                 indexed_graph_available=int(graph_available),
+                usable_pose=int(pose_usable),
                 images_with_detection=int(bool(detected)),
                 detections=len(detected),
                 mapped_graphs=int(bool(mapping)),
@@ -235,10 +269,11 @@ def run(
             )
             rows.append({
                 "id": identifier, "cohort": cohort, "base_exact": exact_graph,
-                "indexed_graph_available": graph_available, "detected": detected,
+                "indexed_graph_available": graph_available, "usable_pose": pose_usable, "detected": detected,
                 "atom_mapping": mapping,
                 "correct_anchors": sorted(scored.keys() & expected.keys()),
                 "exact_sets": correct_sets,
+                "coordinate_errors": coordinate_errors,
             })
     return {
         "reference_coordinates": reference_coordinates,
@@ -260,7 +295,7 @@ def main() -> None:
         "--reference-coordinates", nargs="?", const="all", default="none",
         choices=("none", "all", "anchors", "other"),
     )
-    parser.add_argument("--pose", choices=("decoded", "crop", "ink"), default="decoded")
+    parser.add_argument("--pose", choices=("decoded", "crop", "ink", "spatial"), default="decoded")
     parser.add_argument("--train-jitter", type=float, default=0)
     parser.add_argument("--training", type=Path)
     parser.add_argument("--membership-training", type=Path)
