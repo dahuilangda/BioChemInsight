@@ -98,7 +98,8 @@ def refine_pose(coords: np.ndarray, edges: np.ndarray, image: np.ndarray, *, ink
 
 
 def run(
-    split: Path, negatives: Path, predictions: Path, *, reference_coordinates: bool = False, pose: str = "decoded"
+    split: Path, negatives: Path, predictions: Path, *,
+    reference_coordinates: str = "none", pose: str = "decoded",
 ) -> dict:
     detector = fit_detector(split / "train.jsonl")
     train = load_examples(split / "train.jsonl")
@@ -137,8 +138,15 @@ def run(
                     coords = refine_pose(decoded_coords, edge_array, raster, ink=pose == "ink")
                 if exact_graph and cohort == "positive":
                     mapping = match_atoms(mol, decoded_coords, row)
-                if reference_coordinates and mapping:
-                    coords = np.asarray(row["normalized_image_coords"])[list(mapping)] * dims
+                if reference_coordinates != "none" and mapping:
+                    reference = np.asarray(row["normalized_image_coords"])[list(mapping)] * dims
+                    anchors = {anchor for anchor, _ in row["positions"]}
+                    is_anchor = np.isin(mapping, list(anchors))
+                    if reference_coordinates == "all":
+                        coords = reference
+                    else:
+                        mask = is_anchor if reference_coordinates == "anchors" else ~is_anchor
+                        coords[mask] = reference[mask]
                 coords, topology, indices, features = anchor_features(mol, coords, edge_array)
                 anchors = indices[detector.predict(features)] if len(indices) else indices
                 eligible = np.flatnonzero(~np.isin(np.arange(len(coords)), anchors))
@@ -180,7 +188,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("split", "negatives", "predictions", "output"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--reference-coordinates", action="store_true")
+    parser.add_argument(
+        "--reference-coordinates", nargs="?", const="all", default="none",
+        choices=("none", "all", "anchors", "other"),
+    )
     parser.add_argument("--pose", choices=("decoded", "crop", "ink"), default="decoded")
     args = parser.parse_args()
     result = run(
