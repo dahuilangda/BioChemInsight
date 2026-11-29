@@ -787,10 +787,14 @@ class molnextr:
                     pose_head = getattr(self.decoder, "atom_pose", None) if return_image_pose else None
                     position_head = getattr(self.decoder, "markush_position", None) if return_image_pose else None
                     return_hidden = any(head is not None for head in (self.stereo_head, pose_head, position_head))
-                    batch_predictions = self.decoder.decode(features, hiddens, return_atom_hidden=return_hidden)
+                    batch_predictions = self.decoder.decode(
+                        features, hiddens, return_atom_hidden=return_hidden,
+                        unique_pose_cells=unique_pose_cells,
+                    )
                     if return_hidden:
                         for image_index, prediction in enumerate(batch_predictions):
                             hidden = prediction.pop('_decoder_atom_hidden', None)
+                            edge_pose = prediction.pop('_decoder_edge_pose', None)
                             if hidden is None or prediction.get('decode_quality_issue'):
                                 continue
                             if self.stereo_head is not None:
@@ -802,10 +806,9 @@ class molnextr:
                             if position_head is not None:
                                 prediction['_markush_positions'] = atom_order, position_head(hidden)
                             if pose_head is not None:
-                                prediction['_spatial_atom_pose'] = (
-                                    *atom_order,
-                                    pose_head(hidden, hiddens[1][image_index], unique=unique_pose_cells).tolist(),
-                                )
+                                if edge_pose is None:
+                                    edge_pose = pose_head(hidden, hiddens[1][image_index], unique=unique_pose_cells)
+                                prediction['_spatial_atom_pose'] = (*atom_order, edge_pose.tolist())
                 # Always clear the per-batch detector priors.
                 if self.moe_decoder is not None:
                     self.moe_decoder._attachment_priors_batch = None

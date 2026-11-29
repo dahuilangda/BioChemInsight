@@ -933,9 +933,9 @@ class Decoder(nn.Module):
         self.formats = args.formats
         self.tokenizer = tokenizer
         decoder = {}
+        local_image_edges = getattr(args, 'local_image_edges', False)
         for format_ in args.formats:
             if format_ == 'edges':
-                local_image_edges = getattr(args, 'local_image_edges', False)
                 decoder['edges'] = GraphPredictor(
                     args.dec_hidden_size,
                     coords=args.continuous_coords,
@@ -953,6 +953,10 @@ class Decoder(nn.Module):
             if getattr(args, "atom_pose_head", False) and getattr(args, "atom_pose_mode", "") == "spatial"
             else None
         )
+
+        self.pose_conditioned_edges = getattr(args, 'pose_conditioned_edges', False)
+        if self.pose_conditioned_edges and (self.atom_pose is None or not local_image_edges):
+            raise ValueError('Pose-conditioned edges require local image edges and spatial atom pose')
 
         self.markush_position = (
             MarkushPositionHead(args.dec_hidden_size) if getattr(args, 'position_head', False)
@@ -1005,6 +1009,7 @@ class Decoder(nn.Module):
         allow_sep: bool = False,
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
+        unique_pose_cells: bool = False,
     ):
         """Inference mode. Call each decoder's decode method (if required), convert the output format (e.g. token to
         sequence). Beam search is not supported yet."""
@@ -1150,18 +1155,24 @@ class Decoder(nn.Module):
                         continue
                     hidden = dec_out[i][0].unsqueeze(0)  # 1 * len * dim
                     indices = torch.LongTensor(predictions[i][atom_format]['indices']).unsqueeze(0)  # 1 * k
-                    if return_atom_hidden:
+                    if return_atom_hidden or self.pose_conditioned_edges:
                         gather_indices = indices.to(hidden.device).clamp(
                             min=0,
                             max=max(0, hidden.size(1) - 1),
                         )
-                        predictions[i]["_decoder_atom_hidden"] = hidden[0].index_select(
-                            0, gather_indices[0]
-                        ).detach()
+                        atoms = hidden[0].index_select(0, gather_indices[0]).detach()
+                        if return_atom_hidden:
+                            predictions[i]['_decoder_atom_hidden'] = atoms
                     graph = self.decoder['edges']
                     local = {}
                     if graph.local_image is not None:
-                        points = hidden.new_tensor(predictions[i][atom_format]['coords']).reshape(1, -1, 2)
+                        if self.pose_conditioned_edges:
+                            pose = self.atom_pose(atoms, hiddens[1][i], unique=unique_pose_cells)
+                            if return_atom_hidden:
+                                predictions[i]['_decoder_edge_pose'] = pose
+                            points = pose.unsqueeze(0)
+                        else:
+                            points = hidden.new_tensor(predictions[i][atom_format]['coords']).reshape(1, -1, 2)
                         local = {'image': hiddens[1][i:i + 1], 'points': points}
                     pred = graph(hidden, indices, **local)
                     prob = F.softmax(pred['edges'].squeeze(0).permute(1, 2, 0), dim=2).detach().cpu().numpy()  # k * k * 7
