@@ -19,8 +19,9 @@ _SEQUENCE_TOKEN = re.compile(r"\s+|\[([^\[\]\s]+)\]|([A-Za-z])")
 
 
 def _sequence_graph(text: str) -> PeptideGraph:
-    symbols = "".join(text.split()).upper()
-    if not symbols or not set(symbols) <= AMINO_ACIDS:
+    sequence = "".join(text.split())
+    symbols = sequence.upper()
+    if not sequence.isascii() or not symbols or not set(symbols) <= AMINO_ACIDS:
         raise PeptideError(
             "unsupported_sequence_symbol", "Expected unambiguous protein amino-acid codes"
         )
