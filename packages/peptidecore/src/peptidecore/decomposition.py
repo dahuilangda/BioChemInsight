@@ -300,6 +300,7 @@ def decompose_smiles(
         bit = 1 << index
         for atom in match.atoms:
             by_atom[atom] |= bit
+    conflicts_by_candidate = [0] * len(candidates)
     ranks = tuple(Chem.CanonicalRankAtoms(molecule, breakTies=True))
     full = (1 << molecule.GetNumAtoms()) - 1
     best: tuple[ResidueMatch, ...] = ()
@@ -365,9 +366,11 @@ def decompose_smiles(
         while options:
             index = options.bit_length() - 1
             options ^= 1 << index
-            conflicts = 0
-            for atom in candidates[index].atoms:
-                conflicts |= by_atom[atom]
+            conflicts = conflicts_by_candidate[index]
+            if not conflicts:
+                for atom in candidates[index].atoms:
+                    conflicts |= by_atom[atom]
+                conflicts_by_candidate[index] = conflicts
             pending.append(
                 (covered | masks[index], skipped, compatible & ~conflicts, (*selected, index))
             )
