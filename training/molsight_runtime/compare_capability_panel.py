@@ -12,6 +12,12 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def is_cyclic_peptide(group: str) -> bool:
+    return group == "discovered_cyclic" or group.startswith(
+        ("peptide:head_to_tail_", "peptide:lactam_", "peptide:multiple_closures", "peptide:disulfide")
+    )
+
+
 def joint_gate(paired, exposed, provenance):
     groups = {
         'small_molecule': [],
@@ -32,10 +38,7 @@ def joint_gate(paired, exposed, provenance):
             groups['markush'].append((old['literal_exact'], new['literal_exact']))
         elif name == 'discovered_linear' or name.startswith('peptide:linear_'):
             groups['linear_peptide'].append((old['resolved_exact'], new['resolved_exact']))
-        elif name == 'discovered_cyclic' or name.startswith((
-            'peptide:head_to_tail_', 'peptide:lactam_', 'peptide:multiple_closures',
-            'peptide:disulfide',
-        )):
+        elif is_cyclic_peptide(name):
             groups['cyclic_peptide'].append((old['resolved_exact'], new['resolved_exact']))
 
     checkpoints = [sorted({row['checkpoint_sha256'] for row in provenance[i::2]}) for i in range(2)]
