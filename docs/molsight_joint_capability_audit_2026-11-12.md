@@ -1194,3 +1194,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 对齐官方 M2S 的 103 个 ID、图像哈希和完整参考标注，复算初始 MarkushGlyph 与输出可变位置的第六轮 MolNexTR。两者都正确 13 张、仅 Glyph 正确 46 张、仅 MolNexTR 正确 4 张、两者都错 40 张。用参考答案选择的两路上界为 63/103。只在 Glyph 输出无法解析而 MolNexTR 可解析时切换，实际切换 5 张，严格命中从 59/103 增至 60/103。该规则只在当前面板上评估过。见 `output/m2s_markush_comparison_20261128/m2s_enhanced_markush_complement.json`。
 
 对第六轮 MolNexTR 增强版完整输出做四因素消融，在预测与参考中分别去除原子标签、重复组、位置以及立体化学后重算严格等价。103 张中有 46 张的基础图不同。基础图正确但完整错误的 40 张里，仅移除一个因素即可匹配的有原子标签 17 张、重复组 6 张、位置 5 张、立体化学 1 张，其余 11 张同时涉及多类信息。维持其余因素时，去除原子标签的严格命中从 17 增至 34。消融使用参考答案，仅用于归因。见 `output/m2s_markush_comparison_20261128/official_m2s_enhanced_error_attribution.json`。
+
+用 M2S 提供的参考文字框诊断原子标签。基于裁剪校正坐标，在通配符预测与文字框之间做带拒绝代价的一对一匹配。仅限编号 R 标签和扩展到常见变量的两组诊断均为 14/103，低于原始标签及位置输出的 17/103。两种替换均无新增严格命中，并丢失相同的三张原有正确结果。参考框参与了诊断，不代表可部署的识字性能。见 `output/m2s_markush_comparison_20261128/official_m2s_position_text_cell_ablation.json`。

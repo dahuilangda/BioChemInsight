@@ -4,14 +4,18 @@ import argparse
 import ast
 import json
 import re
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
 from rdkit import Chem, rdBase
+from scipy.optimize import linear_sum_assignment
 
 from molsight.benchmark_formats import compare
 from score_markush_images import indexed
-from score_predicted_markush_anchors import atom_pairs, read_rows
+from score_predicted_markush_anchors import atom_pairs, read_rows, refine_pose
 
 
 NUMBERED_DUMMY = re.compile(r"\[(\d+)\*\]")
@@ -38,7 +42,43 @@ def serialize(molecule: Chem.Mol, positions: dict[str, list[int]]) -> str:
     return prefix + ",".join(records) + "|"
 
 
-def evaluate(panel: list[dict], predictions: list[dict], scores: dict) -> dict:
+def match_text_cells(molecule: Chem.Mol, prediction: dict, image_path: Path, cells: list[dict], pattern: re.Pattern) -> int:
+    labels = []
+    boxes = []
+    for cell in cells:
+        token = unicodedata.normalize("NFKC", cell["text"]).strip()
+        if pattern.fullmatch(token):
+            labels.append(token)
+            boxes.append(cell["bbox"])
+    dummies = [atom.GetIdx() for atom in molecule.GetAtoms() if atom.GetAtomicNum() == 0]
+    edges = np.asarray(sorted(atom_pairs(molecule)), dtype=int)
+    if not labels or not dummies or not len(edges):
+        return 0
+    with Image.open(image_path) as image:
+        raster = np.asarray(image.convert("RGB"))
+        dims = np.asarray(image.size)
+    decoded = np.asarray([(atom["x"], atom["y"]) for atom in prediction["atoms"]])
+    coords = refine_pose(decoded, edges, raster, ink=False)
+    lengths = np.linalg.norm(coords[edges[:, 0]] - coords[edges[:, 1]], axis=1)
+    scale = float(np.median(lengths))
+    if not np.isfinite(scale) or scale <= 0:
+        return 0
+    bounds = np.asarray(boxes).reshape(-1, 2, 2) * dims
+    centers = bounds.mean(axis=1)
+    delta = coords[dummies, None] - centers
+    outside = np.maximum(np.abs(delta) - (bounds[:, 1] - bounds[:, 0]) / 2, 0)
+    cost = (np.linalg.norm(outside, axis=-1) + 0.25 * np.linalg.norm(delta, axis=-1)) / scale
+    unmatched = np.full((len(dummies), len(dummies)), 0.45)
+    rows, columns = linear_sum_assignment(np.concatenate((cost, unmatched), axis=1))
+    count = 0
+    for row, column in zip(rows, columns, strict=True):
+        if column < len(labels):
+            molecule.GetAtomWithIdx(dummies[row]).SetProp("atomLabel", labels[column])
+            count += 1
+    return count
+
+
+def evaluate(panel: list[dict], predictions: list[dict], scores: dict, cells: dict | None = None) -> dict:
     decoded = indexed(predictions, "id")
     predicted_sets = indexed(scores["rows"], "id")
     references = indexed(panel, "source_id")
@@ -65,12 +105,25 @@ def evaluate(panel: list[dict], predictions: list[dict], scores: dict) -> dict:
             emissions["labels_and_positions"] = serialize(molecule, predicted_sets[identifier]["detected"])
         else:
             emissions["labels"] = emissions["labels_and_positions"] = emissions["original"]
+        matched = {}
+        if cells is not None:
+            for variant, pattern in (
+                ("cells_numbered_r", re.compile(r"R\d+[’′']?")),
+                ("cells_numbered_variables", re.compile(r"(?:[A-Z]\d+[’′']?|[QXYZ])")),
+            ):
+                emissions[variant] = emissions["labels_and_positions"]
+                if molecule is not None and molecule.GetNumAtoms() == len(prediction["atoms"]) and edges == atom_pairs(molecule):
+                    overlay = Chem.Mol(molecule)
+                    matched[variant] = match_text_cells(
+                        overlay, prediction, Path(reference["image_path"]), cells[identifier]["cells"], pattern
+                    )
+                    emissions[variant] = serialize(overlay, predicted_sets[identifier]["detected"])
         outcomes = {}
         for name, text in emissions.items():
             exact = compare(reference["cxsmiles"], text)["literal_exact"]
             totals[name] += int(exact)
             outcomes[name] = {"prediction": text, "strict_exact": exact}
-        rows.append({"id": identifier, "has_position": bool(reference["positions"]), "outcomes": outcomes})
+        rows.append({"id": identifier, "has_position": bool(reference["positions"]), "outcomes": outcomes, "matched_cells": matched})
     return {"count": len(rows), "strict_exact": dict(totals), "rows": rows}
 
 
@@ -78,10 +131,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("positive", "negative", "predictions", "scores", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--reference-text-cells", type=Path)
     args = parser.parse_args()
     result = evaluate(
         read_rows(args.positive) + read_rows(args.negative), read_rows(args.predictions),
         json.loads(args.scores.read_text(encoding="utf-8")),
+        indexed(read_rows(args.reference_text_cells), "id") if args.reference_text_cells else None,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
