@@ -4,6 +4,7 @@ import math
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from multiprocessing import get_context
@@ -83,10 +84,11 @@ def depict_many(
     """Generate ordered layouts, optionally reporting input errors per entry."""
     if cpu_workers < 1 or (cpu_workers > 1 and device != "cpu"):
         raise ValueError("cpu_workers must be positive and requires device='cpu' above one")
+    inputs, indices = _batch_inputs(smiles, time_budget)
     molecules = []
     valid_indices = []
     results = {}
-    for index, text in enumerate(smiles):
+    for index, text in enumerate(inputs):
         try:
             molecule = validate_input(text)
         except ValueError as error:
@@ -99,14 +101,14 @@ def depict_many(
     if cpu_workers > 1 and len(molecules) > 1:
         draw = partial(_depict_binary, seed=seed, maxiter=maxiter, time_budget=time_budget)
         scheduled = _largest_first(molecules)
-        inputs = (molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS) for index in scheduled)
+        payloads = (molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS) for index in scheduled)
         with ProcessPoolExecutor(
             max_workers=min(cpu_workers, len(molecules)),
             mp_context=get_context("spawn"),
             initializer=threadpool_limits,
             initargs=(1, "blas"),
         ) as workers:
-            ordered = dict(zip(scheduled, workers.map(draw, inputs), strict=True))
+            ordered = dict(zip(scheduled, workers.map(draw, payloads), strict=True))
         layouts = [
             LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
             for payload, report in (ordered[index] for index in range(len(molecules)))
@@ -116,7 +118,32 @@ def depict_many(
             molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
         )
     results.update(zip(valid_indices, layouts, strict=True))
-    return [results[index] for index in range(len(results))]
+    return _expand_batch([results[index] for index in range(len(results))], indices)
+
+
+def _batch_inputs(
+    texts: Iterable[str], time_budget: float | None
+) -> tuple[list[str], list[int] | None]:
+    if time_budget is not None:
+        return list(texts), None
+    positions: dict[str, int] = {}
+    indices = [positions.setdefault(text, len(positions)) for text in texts]
+    return list(positions), indices
+
+
+def _expand_batch(layouts: list[LayoutResult], indices: list[int] | None) -> list[LayoutResult]:
+    if indices is None or len(indices) == len(layouts):
+        return layouts
+    seen = set()
+    results = []
+    for index in indices:
+        result = layouts[index]
+        if index in seen:
+            molecule = Chem.Mol(result.molecule) if result.molecule is not None else None
+            result = LayoutResult(molecule, deepcopy(result.report))
+        seen.add(index)
+        results.append(result)
+    return results
 
 
 def _depict_binary(payload: bytes, **options) -> tuple[bytes | None, dict[str, Any]]:
@@ -336,7 +363,8 @@ def depict_sequences(
     device: str = "cpu",
 ) -> list[LayoutResult]:
     reader = _sequence_reader(input_format)
-    records = [reader(text, library=library) for text in texts]
+    inputs, indices = _batch_inputs(texts, time_budget)
+    records = [reader(text, library=library) for text in inputs]
     molecules = [_record_molecule(record) for record in records]
 
     def draw(index: int, selected: str) -> LayoutResult:
@@ -349,7 +377,7 @@ def depict_sequences(
             device=selected,
         )
 
-    return _dispatch_layouts(molecules, device, draw)
+    return _expand_batch(_dispatch_layouts(molecules, device, draw), indices)
 
 
 def _sequence_reader(input_format: str):
