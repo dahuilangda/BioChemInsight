@@ -5,11 +5,11 @@ import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from multiprocessing import get_context
 from queue import Empty, SimpleQueue
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import numpy as np
 from rdkit import Chem
@@ -23,6 +23,8 @@ from .solver import residue_pose_layout
 
 if TYPE_CHECKING:
     from peptidecore import ChemicalRecord, MonomerLibrary
+
+_Payload = TypeVar("_Payload")
 
 _MOLECULE_PICKLE_FLAGS = (
     Chem.PropertyPickleOptions.AllProps | Chem.PropertyPickleOptions.CoordsAsDouble
@@ -82,8 +84,7 @@ def depict_many(
     cpu_workers: int = 1,
 ) -> list[LayoutResult]:
     """Generate ordered layouts, optionally reporting input errors per entry."""
-    if cpu_workers < 1 or (cpu_workers > 1 and device != "cpu"):
-        raise ValueError("cpu_workers must be positive and requires device='cpu' above one")
+    _validate_cpu_workers(cpu_workers, device)
     inputs, indices = _batch_inputs(smiles, time_budget)
     molecules = []
     valid_indices = []
@@ -100,19 +101,8 @@ def depict_many(
             valid_indices.append(index)
     if cpu_workers > 1 and len(molecules) > 1:
         draw = partial(_depict_binary, seed=seed, maxiter=maxiter, time_budget=time_budget)
-        scheduled = _largest_first(molecules)
-        payloads = (molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS) for index in scheduled)
-        with ProcessPoolExecutor(
-            max_workers=min(cpu_workers, len(molecules)),
-            mp_context=get_context("spawn"),
-            initializer=threadpool_limits,
-            initargs=(1, "blas"),
-        ) as workers:
-            ordered = dict(zip(scheduled, workers.map(draw, payloads), strict=True))
-        layouts = [
-            LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
-            for payload, report in (ordered[index] for index in range(len(molecules)))
-        ]
+        payloads = [molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) for molecule in molecules]
+        layouts = _process_layouts(molecules, payloads, draw, cpu_workers)
     else:
         layouts = _depict_many_molecules(
             molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
@@ -146,8 +136,47 @@ def _expand_batch(layouts: list[LayoutResult], indices: list[int] | None) -> lis
     return results
 
 
+def _validate_cpu_workers(cpu_workers: int, device: str) -> None:
+    if cpu_workers < 1 or (cpu_workers > 1 and device != "cpu"):
+        raise ValueError("cpu_workers must be positive and requires device='cpu' above one")
+
+
+def _process_layouts(
+    molecules: list[Chem.Mol],
+    payloads: list[_Payload],
+    draw: Callable[[_Payload], tuple[bytes | None, dict[str, Any]]],
+    cpu_workers: int,
+) -> list[LayoutResult]:
+    scheduled = _largest_first(molecules)
+    with ProcessPoolExecutor(
+        max_workers=min(cpu_workers, len(molecules)),
+        mp_context=get_context("spawn"),
+        initializer=threadpool_limits,
+        initargs=(1, "blas"),
+    ) as workers:
+        ordered = dict(
+            zip(scheduled, workers.map(draw, (payloads[i] for i in scheduled)), strict=True)
+        )
+    return [
+        LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
+        for payload, report in (ordered[index] for index in range(len(molecules)))
+    ]
+
+
 def _depict_binary(payload: bytes, **options) -> tuple[bytes | None, dict[str, Any]]:
-    result = _depict_molecule(Chem.Mol(payload), **options)
+    return _pack_layout(_depict_molecule(Chem.Mol(payload), **options))
+
+
+def _depict_record_binary(
+    payload: tuple["ChemicalRecord", bytes], **options
+) -> tuple[bytes | None, dict[str, Any]]:
+    record, binary = payload
+    molecule = Chem.Mol(binary)
+    record = replace(record, _molecule=molecule)
+    return _pack_layout(_depict_record_molecule(record, molecule, **options))
+
+
+def _pack_layout(result: LayoutResult) -> tuple[bytes | None, dict[str, Any]]:
     molecule = result.molecule
     return (
         molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) if molecule is not None else None,
@@ -362,7 +391,9 @@ def depict_sequences(
     time_budget: float | None = None,
     device: str = "cpu",
     report_invalid: bool = False,
+    cpu_workers: int = 1,
 ) -> list[LayoutResult]:
+    _validate_cpu_workers(cpu_workers, device)
     reader = _sequence_reader(input_format)
     inputs, indices = _batch_inputs(texts, time_budget)
     records = []
@@ -392,7 +423,17 @@ def depict_sequences(
             device=selected,
         )
 
-    layouts = _dispatch_layouts(molecules, device, draw)
+    if cpu_workers > 1 and len(molecules) > 1:
+        process_draw = partial(
+            _depict_record_binary, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
+        )
+        payloads = [
+            (record, molecule.ToBinary(_MOLECULE_PICKLE_FLAGS))
+            for record, molecule in zip(records, molecules, strict=True)
+        ]
+        layouts = _process_layouts(molecules, payloads, process_draw, cpu_workers)
+    else:
+        layouts = _dispatch_layouts(molecules, device, draw)
     results.update(zip(valid_indices, layouts, strict=True))
     return _expand_batch([results[index] for index in range(len(results))], indices)
 

@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--maxiter", type=int, default=350)
     parser.add_argument("--time-budget", type=float)
-    parser.add_argument("--cpu-workers", type=int, help="CPU processes for --smiles-file")
+    parser.add_argument("--cpu-workers", type=int, help="CPU processes for file batches")
     parser.add_argument(
         "--device",
         default="cpu",
@@ -71,8 +71,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--format and --library require --sequence or --sequence-file")
     if args.sequence_file is not None and args.format == "fasta":
         parser.error("--format fasta requires --sequence")
-    if args.cpu_workers is not None and (args.smiles_file is None or args.device != "cpu"):
-        parser.error("--cpu-workers requires --smiles-file and --device cpu")
+    if args.cpu_workers is not None and (
+        (args.smiles_file is None and args.sequence_file is None) or args.device != "cpu"
+    ):
+        parser.error("--cpu-workers requires a file batch and --device cpu")
     if args.width < 1 or args.height < 1:
         parser.error("--width and --height must be positive")
     with threadpool_limits(limits=1, user_api="blas"):
@@ -120,6 +122,7 @@ def _run(args: argparse.Namespace, formats: dict[str, str]) -> int:
                     input_format=input_format,
                     library=library,
                     report_invalid=True,
+                    cpu_workers=1 if args.cpu_workers is None else args.cpu_workers,
                     **options,
                 )
                 return _write_batch(results, args.out, **canvas)
