@@ -14,3 +14,4 @@ pyarrow==26.0.0
 scipy==1.18.1
 Pillow==12.3.0
 pysqlite3-binary==0.5.4.post2
+scikit-learn==1.9.1
