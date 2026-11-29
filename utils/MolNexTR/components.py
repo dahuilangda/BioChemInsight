@@ -245,6 +245,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         super().__init__(args)
         self.tokenizer = tokenizer
         self.vocab_size = len(self.tokenizer)
+        self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(
             word_vec_size=args.dec_hidden_size,
@@ -256,7 +257,10 @@ class TransformerDecoderAR(TransformerDecoderBase):
     def dec_embedding(self, tgt, step=None):
         pad_idx = self.embeddings.word_padding_idx
         tgt_pad_mask = tgt.data.eq(pad_idx).transpose(1, 2)  # [B, 1, T_tgt]
-        emb = self.embeddings(tgt, step=step)
+        if self.decoder_token_positions:
+            emb = self.embeddings(tgt.transpose(0, 1), step=step).transpose(0, 1)
+        else:
+            emb = self.embeddings(tgt, step=step)
         assert emb.dim() == 3  # batch x len x embedding_dim
         return emb, tgt_pad_mask
 
@@ -405,7 +409,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     torch.full_like(tgt, MASK_ID),
                     tgt,
                 )
-            tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
+            position = step if self.decoder_token_positions else None
+            tgt_emb, tgt_pad_mask = self.dec_embedding(tgt, step=position)
             dec_out, dec_attn, *_ = self.decoder(tgt_emb=tgt_emb, memory_bank=memory_bank,
                                                  tgt_pad_mask=tgt_pad_mask, step=step)
 
