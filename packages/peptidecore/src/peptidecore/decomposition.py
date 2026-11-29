@@ -295,10 +295,11 @@ def decompose_smiles(
         )
     )
     masks = tuple(match.mask for match in candidates)
-    by_atom = [[] for _ in range(molecule.GetNumAtoms())]
+    by_atom = [0] * molecule.GetNumAtoms()
     for index, match in enumerate(candidates):
+        bit = 1 << index
         for atom in match.atoms:
-            by_atom[atom].append(index)
+            by_atom[atom] |= bit
     ranks = tuple(Chem.CanonicalRankAtoms(molecule, breakTies=True))
     full = (1 << molecule.GetNumAtoms()) - 1
     best: tuple[ResidueMatch, ...] = ()
@@ -308,9 +309,9 @@ def decompose_smiles(
     limits = set(match_search.limits_reached)
     verification_failures = 0
 
-    pending = [(0, 0, ())]
+    pending = [(0, 0, (1 << len(candidates)) - 1, ())]
     while pending:
-        covered, skipped, selected = pending.pop()
+        covered, skipped, compatible, selected = pending.pop()
         if records and skipped:
             continue
         if states >= max_states:
@@ -341,24 +342,35 @@ def decompose_smiles(
             continue
         if not records and molecule.GetNumAtoms() - skipped.bit_count() < best_coverage:
             continue
-        choices = []
+        options = 0
+        best_key = (len(candidates) + 1, 0)
+        chosen_atom = 0
         while available:
             bit = available & -available
             atom = bit.bit_length() - 1
-            options = [index for index in by_atom[atom] if not masks[index] & (covered | skipped)]
-            if not options:
+            choices = by_atom[atom] & compatible
+            if not choices:
                 skipped |= bit
             else:
-                choices.append((len(options), atom, options))
+                key = (choices.bit_count(), ranks[atom])
+                if key < best_key:
+                    options, best_key, chosen_atom = choices, key, atom
             available ^= bit
-        if not choices or (records and skipped):
+        if not options or (records and skipped):
             continue
-        _, atom, options = min(choices, key=lambda item: (item[0], ranks[item[1]]))
         if not records:
-            pending.append((covered, skipped | (1 << atom), selected))
-        pending.extend(
-            (covered | masks[index], skipped, selected + (index,)) for index in reversed(options)
-        )
+            pending.append(
+                (covered, skipped | (1 << chosen_atom), compatible & ~options, selected)
+            )
+        while options:
+            index = options.bit_length() - 1
+            options ^= 1 << index
+            conflicts = 0
+            for atom in candidates[index].atoms:
+                conflicts |= by_atom[atom]
+            pending.append(
+                (covered | masks[index], skipped, compatible & ~conflicts, (*selected, index))
+            )
 
     if records:
         status = "ambiguous" if len(records) > 1 else ("budget_exceeded" if limits else "resolved")

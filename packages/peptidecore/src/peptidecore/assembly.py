@@ -32,15 +32,17 @@ def assemble(
             monomer = library.get(symbol, chain.polymer_type)
             molecule = monomer.template()
             instance = f"{chain.identifier}:{position}"
-            for atom in molecule.GetAtoms():
-                atom.SetProp("_peptide_instance", instance)
-                atom.SetIntProp("_peptide_origin", atom.GetIdx())
-                if atom.GetAtomicNum():
-                    atom.SetIntProp("_peptide_serial", serial)
-                    serial += 1
-            for atom in molecule.GetAtoms():
-                if atom.GetAtomicNum():
+            attachments = []
+            for index in range(molecule.GetNumAtoms()):
+                atom = molecule.GetAtomWithIdx(index)
+                if not atom.GetAtomicNum():
+                    attachments.append(atom)
                     continue
+                atom.SetProp("_peptide_instance", instance)
+                atom.SetIntProp("_peptide_origin", index)
+                atom.SetIntProp("_peptide_serial", serial)
+                serial += 1
+            for atom in attachments:
                 attachment = f"R{atom.GetAtomMapNum()}"
                 endpoint = Endpoint(chain.identifier, position, attachment)
                 anchor = atom.GetNeighbors()[0]
@@ -70,9 +72,18 @@ def assemble(
         Chem.AssignStereochemistry(molecule, cleanIt=True, force=True)
     except (ValueError, RuntimeError) as error:
         raise PeptideError("invalid_assembled_structure", str(error)) from error
-    if any(atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()):
-        raise PeptideError("radical_assembled_structure", "Connections leave an incomplete valence")
-    atom_by_serial = {a.GetIntProp("_peptide_serial"): a.GetIdx() for a in molecule.GetAtoms()}
+    atom_by_serial = {}
+    instances = []
+    origins = []
+    for index in range(molecule.GetNumAtoms()):
+        atom = molecule.GetAtomWithIdx(index)
+        if atom.GetNumRadicalElectrons():
+            raise PeptideError(
+                "radical_assembled_structure", "Connections leave an incomplete valence"
+            )
+        atom_by_serial[atom.GetIntProp("_peptide_serial")] = index
+        instances.append(atom.GetProp("_peptide_instance"))
+        origins.append(atom.GetIntProp("_peptide_origin"))
     attachment_labels = {}
     for endpoint, serial in anchors.items():
         if serial not in atom_by_serial:
@@ -92,8 +103,8 @@ def assemble(
         graph=graph,
         library_name=library.name,
         library_digest=library.digest,
-        atom_instances=tuple(a.GetProp("_peptide_instance") for a in molecule.GetAtoms()),
-        atom_origins=tuple(a.GetIntProp("_peptide_origin") for a in molecule.GetAtoms()),
+        atom_instances=tuple(instances),
+        atom_origins=tuple(origins),
         connections=atomic_connections,
         source=source,
         source_format=source_format,
