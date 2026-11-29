@@ -90,6 +90,8 @@ def main() -> None:
     parser.add_argument('trial', type=Path)
     parser.add_argument('panel', type=Path)
     parser.add_argument('vocabulary', type=Path)
+    parser.add_argument('--selection', type=Path, help='JSON list of record keys to score')
+    parser.add_argument('--prediction-files', type=Path, nargs=2, metavar=('CONTROL', 'CANDIDATE'))
     args = parser.parse_args()
     inputs = json.loads((args.trial / 'capability-inputs.json').read_bytes())
     manifest = checked_json(args.panel / 'report.json', inputs['panel_sha256'])
@@ -102,8 +104,18 @@ def main() -> None:
             if key in refs:
                 raise ValueError(f'Duplicate reference key {key}')
             refs[key] = row
-    baseline, before_hash = predictions(args.trial / 'capability-baseline.jsonl', refs)
-    candidate, after_hash = predictions(args.trial / 'capability-candidate.jsonl', refs)
+    if args.selection is not None:
+        selected = json.loads(args.selection.read_bytes())
+        if not isinstance(selected, list) or not selected or not all(isinstance(key, str) for key in selected):
+            raise ValueError('Selection must be a nonempty JSON list of record keys')
+        if len(set(selected)) != len(selected) or not set(selected) <= refs.keys():
+            raise ValueError('Selection contains duplicate or unknown record keys')
+        refs = {key: refs[key] for key in selected}
+    before, after = args.prediction_files or [
+        args.trial / 'capability-baseline.jsonl', args.trial / 'capability-candidate.jsonl'
+    ]
+    baseline, before_hash = predictions(before, refs)
+    candidate, after_hash = predictions(after, refs)
     tokenizer = CharTokenizer(64, str(args.vocabulary), sep_xy=True)
     by_group = defaultdict(list)
     bond_errors = defaultdict(list)
@@ -131,7 +143,10 @@ def main() -> None:
         result['bond_count'] = count_errors(bond_errors[group])
         result['bond_count_with_both_atom_counts_exact'] = count_errors(atom_matched_bond_errors[group])
         domains.setdefault(domain, {})[length] = result
-    print(json.dumps({'inputs': inputs, 'prediction_sha256': [before_hash, after_hash], 'domains': domains}, indent=2))
+    report = {'inputs': inputs, 'prediction_sha256': [before_hash, after_hash], 'domains': domains}
+    if args.selection is not None:
+        report['selected_record_keys'] = selected
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == '__main__':
