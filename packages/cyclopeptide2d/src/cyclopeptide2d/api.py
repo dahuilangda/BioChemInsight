@@ -3,10 +3,11 @@
 import math
 import time
 from collections.abc import Callable, Iterable
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import islice
 from multiprocessing import get_context
 from queue import Empty, SimpleQueue
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -147,20 +148,28 @@ def _process_layouts(
     draw: Callable[[_Payload], tuple[bytes | None, dict[str, Any]]],
     cpu_workers: int,
 ) -> list[LayoutResult]:
-    scheduled = _largest_first(molecules)
+    scheduled = iter(_largest_first(molecules))
+    count = min(cpu_workers, len(molecules))
+    results = {}
     with ProcessPoolExecutor(
-        max_workers=min(cpu_workers, len(molecules)),
+        max_workers=count,
         mp_context=get_context("spawn"),
         initializer=threadpool_limits,
         initargs=(1, "blas"),
     ) as workers:
-        ordered = dict(
-            zip(scheduled, workers.map(draw, (payloads[i] for i in scheduled)), strict=True)
-        )
-    return [
-        LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
-        for payload, report in (ordered[index] for index in range(len(molecules)))
-    ]
+        pending = {
+            workers.submit(draw, payloads[index]): index
+            for index in islice(scheduled, 2 * count)
+        }
+        while pending:
+            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in completed:
+                index = pending.pop(future)
+                payload, report = future.result()
+                results[index] = LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
+            for index in islice(scheduled, len(completed)):
+                pending[workers.submit(draw, payloads[index])] = index
+    return [results[index] for index in range(len(molecules))]
 
 
 def _depict_binary(payload: bytes, **options) -> tuple[bytes | None, dict[str, Any]]:
