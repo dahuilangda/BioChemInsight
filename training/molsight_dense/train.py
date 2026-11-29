@@ -148,14 +148,8 @@ def main(args):
         'gpu_determinism':'grid_sample backward may be nondeterministic; strict restored states do not imply identical future GPU trajectories.'})
     initial={k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
     frozen_hash=tree_sha256(model.backbone.state_dict())
-    pools=defaultdict(lambda:defaultdict(list))
-    for i,r in enumerate(train.records):
-        n=r.get('chemical_atom_count',len(r['coords_pixels']));size=sum(n>limit for limit in [40,80,160,256])
-        pools[r['domain']][size].append(i)
-    if args.sampling_unit=='identity':
-        from .sampling import identity_pools,choose_view
-        identities=identity_pools(train.records,pools)
-    from .sampling import choose_size
+    from .sampling import choose_size, choose_view, identity_pools, view_pools
+
     domain_weights = {}
     for part in args.domain_schedule.split(','):
         name, _, count = part.strip().partition(':')
@@ -165,9 +159,12 @@ def main(args):
         if name in domain_weights:
             raise ValueError(f'Duplicate domain in --domain-schedule: {name}')
         domain_weights[name] = int(count or 1)
+    pools = view_pools(train.records, domain_weights)
+    if args.sampling_unit == 'identity':
+        identities = identity_pools(train.records, pools)
     unknown = set(domain_weights) - set(pools)
     if unknown:
-        raise ValueError(f'--domain-schedule names domains absent from the manifest: {sorted(unknown)}')
+        raise ValueError(f'--domain-schedule names groups absent from the manifest: {sorted(unknown)}')
     if any(count < 1 for count in domain_weights.values()):
         raise ValueError('Domain sampling weights must be positive')
     schedule = [name for name, count in domain_weights.items() for _ in range(count)]
@@ -222,7 +219,7 @@ def main(args):
             with torch.no_grad():
                 for k,v in model.head.state_dict().items():
                     if v.is_floating_point():ema[k].mul_(ema_decay).add_(v,alpha=1-ema_decay)
-            row={'update':update,'data_update':data_update,'domain':domain,'record_key':sample['record_key'],'atoms':len(sample['coords']),
+            row={'update':update,'data_update':data_update,'domain':sample['domain'],'sampling_group':domain,'record_key':sample['record_key'],'atoms':len(sample['coords']),
                 'reader_enabled':reader,'chemical_size_bucket':size,'training_input_size':resolution,'resolution_retries':retries,
                 'loss':float(loss.detach()),'terms':{k:float(v.detach()) for k,v in terms.items()},
                 'gradient_norms':{k:v**.5 for k,v in groups.items()},'unclipped_norm':float(norm),'lr_used':rate,
@@ -271,7 +268,7 @@ if __name__=='__main__':
     parser.add_argument('--visible',action='store_true')
     parser.add_argument('--verify-proposals',action='store_true')
     parser.add_argument('--sampling-unit',choices=['view','identity'],default='view',help='Identity then view prevents repeated renderings from biasing chemical exposure')
-    parser.add_argument('--domain-schedule',default='small_molecule:2,linear_peptide:1,cyclic_peptide:2',help='Domain sampling weights as name:count pairs, comma separated')
+    parser.add_argument('--domain-schedule',default='small_molecule:2,linear_peptide:1,cyclic_peptide:2',help='Sampling weights as domain[:count] or domain/stratum[:count], comma separated')
     parser.add_argument('--size-prior-power',type=float,default=0.,help='0: uniform size buckets; 1: natural training frequency; .5: square-root balance')
     parser.add_argument('--train-sizes',type=int,nargs='+',help='Coordinate-synchronized training resolutions, independent of the fixed validation size')
     parser.add_argument('--chemistry-weight',type=float,default=0.)

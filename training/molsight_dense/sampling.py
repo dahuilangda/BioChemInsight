@@ -1,7 +1,24 @@
 """Sample chemical identity before drawing view to avoid duplicate-view bias."""
+from collections import defaultdict
+
 from training.ocsr_reboot.protocol import canonical_smiles
 import numpy as np
 
+
+
+def view_pools(records, scheduled_groups):
+    pools = defaultdict(lambda: defaultdict(list))
+    for index, record in enumerate(records):
+        atoms = record.get('chemical_atom_count', len(record['coords_pixels']))
+        size = sum(atoms > limit for limit in (40, 80, 160, 256))
+        domain = record['domain']
+        pools[domain][size].append(index)
+        stratum = record.get('peptide_stratum')
+        if stratum:
+            group = f'{domain}/{stratum}'
+            if group in scheduled_groups:
+                pools[group][size].append(index)
+    return pools
 
 def identity_pools(records,view_pools):
     result={}
