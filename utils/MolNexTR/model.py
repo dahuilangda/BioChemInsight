@@ -1010,8 +1010,15 @@ class molnextr:
                     continue
                 if return_image_pose:
                     pose = poses[item_index]
+                    symbol_count = len(pred['chartok_coords']['symbols'])
                     pred_dict['input_pixel_projection'] = {
                         **pose, 'coordinate_alignment_verified': False,
+                        'bonds': [
+                            {'endpoints': [i, j], 'bond_type': BOND_TYPES[pred['edges'][i][j]]}
+                            for i in range(symbol_count)
+                            for j in range(i + 1, symbol_count)
+                            if pred['edges'][i][j]
+                        ],
                         'rgb_sha256': source_images[idx + item_index][1],
                         'atoms': [
                             {**point, 'atom_symbol': symbol}
