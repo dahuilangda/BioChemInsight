@@ -1502,3 +1502,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 六张新增环肽拓扑命中均在 768 token 以下的参考分组中。49 张参考达到 768 token 的专利环肽，正常终止从 16 增至 33，其中 19 张新增、2 张丢失。19 张新增中，18 张仍输出过多原子，原子数绝对误差中位数由 119 降至 89；两组在该分组的可重建图与可解析结构均为零。见 `numbered-termination.0ydFWj/patent-long-ring-termination-trace.json`。
 
 同一环肽面板回溯到编号专项初始化。对可直接解析的 210 张参考，起点、普通续训和终止损失的无立体拓扑命中分别为 84、82、88。终止损失相对普通续训新增的六张中，有三张恢复起点命中、三张首次命中；另有一张普通续训已命中并被保留。因此相对起点净增四张，原有命中全部保留。见 `numbered-termination.0ydFWj/cyclic-topology-{starting-vs-termination,gains-from-start}.json`。
+
+六张新增拓扑命中中有五张未达到完整立体匹配。枚举不计立体化学的同构后，其 69 个已指定四面体中心中有 58 个构型正确、11 个漏标，未发现构型相反或多标。以酰胺或酯相邻的 α 碳子结构归类，62 个此类中心漏标 8 个，其余 7 个中心漏标 3 个。见 `numbered-termination.0ydFWj/cyclic-topology-gains-stereo-environment.json`。
