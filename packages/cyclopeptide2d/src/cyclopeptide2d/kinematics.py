@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.spatial.distance import cdist
 
 if TYPE_CHECKING:
     from .accelerator import SearchScorer
@@ -80,8 +81,8 @@ def _atom_penalties(coordinates, placed, ni, ci, overlap):
         lo = coordinates.min(axis=(0, 1)) - overlap
         hi = coordinates.max(axis=(0, 1)) + overlap
         indices = indices[np.all((placed >= lo) & (placed <= hi), axis=1)]
-    delta = coordinates[:, :, None] - placed[indices]
-    gap = np.einsum("...i,...i->...", delta, delta)
+    gap = cdist(coordinates.reshape(-1, 2), placed[indices], "sqeuclidean")
+    gap = gap.reshape(*coordinates.shape[:2], len(indices))
     np.sqrt(gap, out=gap)
     np.subtract(overlap, gap, out=gap)
     np.maximum(gap, 0, out=gap)
