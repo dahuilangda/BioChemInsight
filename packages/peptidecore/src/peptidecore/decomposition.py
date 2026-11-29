@@ -155,6 +155,8 @@ def _graph(
 
 def _record(
     molecule: Chem.Mol,
+    input_identity: str,
+    input_mapped_smiles: str,
     matches: tuple[ResidueMatch, ...],
     ranks: tuple[int, ...],
     library: MonomerLibrary,
@@ -162,7 +164,7 @@ def _record(
 ) -> ChemicalRecord:
     graph, instances = _graph(matches, ranks)
     rebuilt = assemble(graph, library=library)
-    if rebuilt.smiles != identity(molecule):
+    if rebuilt.smiles != input_identity:
         raise PeptideError(
             "decomposition_structure_mismatch", "Reassembly changed the input structure"
         )
@@ -179,12 +181,10 @@ def _record(
         raise PeptideError(
             "decomposition_mapping_mismatch", "Reassembly did not preserve the complete atom map"
         )
-    target, assembled = Chem.Mol(molecule), rebuilt.molecule
-    for atom in target.GetAtoms():
-        atom.SetAtomMapNum(atom.GetIdx() + 1)
+    assembled = rebuilt.molecule
     for atom in assembled.GetAtoms():
         atom.SetAtomMapNum(mapping[atom.GetIdx()] + 1)
-    if Chem.MolToSmiles(target) != Chem.MolToSmiles(assembled):
+    if input_mapped_smiles != Chem.MolToSmiles(assembled):
         raise PeptideError(
             "decomposition_mapping_mismatch", "The atom map changes bonding or stereochemistry"
         )
@@ -309,6 +309,7 @@ def decompose_smiles(
     states = 0
     limits = set(match_search.limits_reached)
     verification_failures = 0
+    input_signatures: tuple[str, str] | None = None
 
     pending = [(0, 0, (1 << len(candidates)) - 1, ())]
     while pending:
@@ -329,9 +330,16 @@ def decompose_smiles(
             best_coverage = coverage
             best = tuple(candidates[i] for i in selected)
         if covered == full:
+            if input_signatures is None:
+                mapped = Chem.Mol(molecule)
+                for atom in mapped.GetAtoms():
+                    atom.SetAtomMapNum(atom.GetIdx() + 1)
+                input_signatures = identity(molecule), Chem.MolToSmiles(mapped)
+                del mapped
             try:
                 record = _record(
-                    molecule, tuple(candidates[i] for i in selected), ranks, library, text
+                    molecule, *input_signatures, tuple(candidates[i] for i in selected),
+                    ranks, library, text,
                 )
             except PeptideError:
                 verification_failures += 1
