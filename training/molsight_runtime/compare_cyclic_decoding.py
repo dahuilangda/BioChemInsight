@@ -1,6 +1,6 @@
 import argparse
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from rdkit import Chem, rdBase
@@ -83,27 +83,44 @@ def diagnosis(reference: Chem.Mol | None, row: dict) -> str:
     return "wrong_atom_or_bond_identity"
 
 
+def summarize(transitions: Counter[tuple[str, str]]) -> dict:
+    before, after = Counter(), Counter()
+    for (old, new), count in transitions.items():
+        before[old] += count
+        after[new] += count
+    return {
+        "images": sum(transitions.values()),
+        "before_counts": dict(sorted(before.items())),
+        "after_counts": dict(sorted(after.items())),
+        "transitions": [
+            {"before": old, "after": new, "images": count}
+            for (old, new), count in sorted(transitions.items())
+        ],
+    }
+
+
 def compare(panel: Path, before: Path, after: Path) -> dict:
     panel_sha, references = load_panel(panel)
     old, old_exposed, old_meta = load_predictions(before, panel_sha, references)
     new, new_exposed, new_meta = load_predictions(after, panel_sha, references)
     exposed = old_exposed | new_exposed
     transitions = Counter()
+    strata = defaultdict(Counter)
     with rdBase.BlockLogs():
         for key, target in references.items():
-            if key not in exposed and is_cyclic_peptide(target["panel_group"]):
+            group = target["panel_group"]
+            if key not in exposed and is_cyclic_peptide(group):
                 reference = Chem.MolFromSmiles(target["SMILES"])
-                transitions[diagnosis(reference, old[key]), diagnosis(reference, new[key])] += 1
+                transition = diagnosis(reference, old[key]), diagnosis(reference, new[key])
+                transitions[transition] += 1
+                strata[group][transition] += 1
     return {
         "panel_sha256": panel_sha,
         "before": old_meta,
         "after": new_meta,
         "excluded_components": len(exposed),
-        "images": sum(transitions.values()),
-        "transitions": [
-            {"before": a, "after": b, "images": count}
-            for (a, b), count in sorted(transitions.items())
-        ],
+        **summarize(transitions),
+        "strata": {name: summarize(rows) for name, rows in sorted(strata.items())},
     }
 
 
