@@ -100,14 +100,23 @@ def refine_pose(coords: np.ndarray, edges: np.ndarray, image: np.ndarray, *, ink
 def run(
     split: Path, negatives: Path, predictions: Path, *,
     reference_coordinates: str = "none", pose: str = "decoded", train_jitter: float = 0,
+    training: Path | None = None,
 ) -> dict:
-    detector = fit_detector(split / "train.jsonl", jitter=train_jitter)
-    train = load_examples(split / "train.jsonl", jitter=train_jitter)
-    members = fit(np.concatenate([r[2] for r in train]), np.concatenate([r[3] for r in train]))
     references = {
         "positive": indexed(read_rows(split / "validation.jsonl"), "source_id"),
         "negative": indexed(read_rows(negatives), "source_id"),
     }
+    train_path = training if training is not None else split / "train.jsonl"
+    training_rows = read_rows(train_path)
+    for key in ("image_sha256", "base_graph_sha256"):
+        panel_values = {
+            row[key] for panel in references.values() for row in panel.values() if key in row
+        }
+        if any(row[key] in panel_values for row in training_rows):
+            raise ValueError(f"Training and evaluation overlap by {key}")
+    detector = fit_detector(train_path, jitter=train_jitter)
+    train = load_examples(train_path, jitter=train_jitter)
+    members = fit(np.concatenate([r[2] for r in train]), np.concatenate([r[3] for r in train]))
     decoded = indexed(read_rows(predictions), "id")
     if decoded.keys() != references["positive"].keys() | references["negative"].keys():
         raise ValueError("Predictions differ from the reference panel IDs")
@@ -194,12 +203,14 @@ def main() -> None:
     )
     parser.add_argument("--pose", choices=("decoded", "crop", "ink"), default="decoded")
     parser.add_argument("--train-jitter", type=float, default=0)
+    parser.add_argument("--training", type=Path)
     args = parser.parse_args()
     if not np.isfinite(args.train_jitter) or args.train_jitter < 0:
         parser.error("--train-jitter must be nonnegative and finite")
     result = run(
         args.split, args.negatives, args.predictions,
         reference_coordinates=args.reference_coordinates, pose=args.pose, train_jitter=args.train_jitter,
+        training=args.training,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
