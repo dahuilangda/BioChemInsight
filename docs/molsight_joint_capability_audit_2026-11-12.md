@@ -1532,3 +1532,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 复算普通采样和长环肽配额两套 128 步计划，各 1,024 条训练图均可读取。逐条对冻结面板核对解析后路径、图像 SHA-256 和去立体化学的规范结构，两套计划均未找到现有暴露登记之外的匹配项。该检查限于本轮计划读取的样本和上述匹配方式。见 `coordinate-count-replay.oJdZcw/scheduled-replay-exposure.json`。
 
 普通采样计数消融的对照保存检查点 `b4ccc12c0e0e`。相对起始权重 `e8508606dbcc`，编码器 351 个张量逐元素一致，解码器 196 个张量中 195 个发生变化，全部浮点权重有限。检查点全局步数和已有解码器优化器状态均为 128。见 `coordinate-count.Qk872s/control-checkpoint-weights-audit.json`。
+
+核对上一轮 49 张长专利环肽的字符加坐标参考长度，全部低于 1,600 token 预算，最少余 59 token，中位余 517。普通续训正常终止的 16 张均超过各自参考长度；终止损失正常终止的 33 张中，31 张超过各自参考长度。两组已终止输出的超长中位数分别为 276.5 和 262 token。见 `coordinate-count.Qk872s/patent-ring-budget-headroom.json`。
