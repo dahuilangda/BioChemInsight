@@ -1148,3 +1148,7 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 ### M2S 候选覆盖
 
 对齐同一份 M2S 清单的哈希、103 个样本 ID、参考标注分层及逐图基线评分。初始 MarkushGlyph、原子标注试训和同源对照的候选并集覆盖 64/103 张完整结构和 77/103 张基础图。加入第五轮 MolNexTR 与联合 MolSight 后，完整结构仍为 64/103，基础图增至 79/103。相对初始 MarkushGlyph 新覆盖的五张完整结构中，三张已有正确基础图，两张同时修复了基础图。五路候选全部未命中的 39 张中，15 张至少有一个正确基础图，24 张连基础图也未命中。带可变位置的 29 张中仅覆盖 11 张完整结构。这些计数用参考答案选取候选，只用于定位生成瓶颈。逐图结果见 `output/m2s_markush_comparison_20261128/verified_candidate_union.json`。
+
+### MolNexTR 联合训练的可变位置监督
+
+重新计算 `molnextr-joint-scale.UDmEZB` 训练 CSV 与重复组 JSONL 的 SHA-256，两者均与启动审计一致。233,895 条序列目标均为无 CX 扩展的 SMILES，6,081 条重复组旁路记录也都没有 `m:`。加载器从该旁路读取组内原子成员，位置锚点及候选连接原子没有进入损失。现有 MarkushGlyph 训练档案中有 896 张本地可读图携带 1,558 条位置变体。这批标签按目标表达式的原子顺序索引，接入坐标解码器前需验证与坐标、边表索引的对应关系。计数及输入哈希见 `output/m2s_markush_comparison_20261128/joint-scale-position-supervision.json`。
