@@ -1188,3 +1188,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在官方 M2S 全部 103 张图上以第六轮 MolNexTR 重跑解码，核对参考标签和图像哈希。29 张有可变位置，56 条参考集合中 55 条为单个完整环。仅 12/29 张位置正例的基础图正确。在基础图同构下评判位置集合，逐原子解码与整环解码分别恢复 14/56 与 18/56 条，整图位置为 6/29 与 8/29。74 张无位置标注图中，两组均有 7 张产生锚点误报。此评分只比较基础图与可变位置，不计其他 Markush 标注，基础图的同构对称性由评分器等价处理。逐图参见 `output/m2s_markush_comparison_20261128/official_m2s_positions_*_score.json`。
 
 过滤空候选集合后，官方 M2S 的位置命中维持 18/56，负例误报由 7/74 降为 6/74。若进一步要求三原子及以上的候选凸包包含预测锚点，M2S 的位置集合仍为 18/56，整图位置由 8/29 增至 11/29，负例误报降至 3/74。同一几何条件在内部验证上把位置集合从 23/101 降至 5/101，只过滤空集合则保留 23/101。凸包条件对预测坐标偏差敏感，保留为诊断选项。见 `output/m2s_markush_comparison_20261128/official_m2s_positions_ring_{nonempty,inside}.json` 与 `molnextr_position_training_matched/results_ring_{nonempty,inside}.json`。
+
+将第六轮 MolNexTR 的编号通配符恢复为 CXSMILES 原子标签，再按 SMILES 序列化原子顺序写入预测的 `m:` 集合。从已保存的预测推导两种输出，生成时未读取参考结构。在官方 M2S 103 张图上，完整结构严格评分为原始 SMILES 0/103、恢复标签 14/103、标签加位置 17/103。位置集合使用整环解码并过滤空集合。使用带可变位置和原子标签的人工构造图验证重排后可解析。该数字可以与本地 59/103 的 MarkushGlyph 严格评分对照，仍有显著差距。逐图评分见 `output/m2s_markush_comparison_20261128/official_m2s_position_cxsmiles_scores.json`。
