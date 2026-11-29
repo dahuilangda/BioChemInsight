@@ -37,3 +37,16 @@ def test_pose_offset_uses_horizontal_and_vertical_cell_sizes():
         refined = pose(atoms, image, unique=True)
         expected = torch.tensor([0.4, -0.7]).tanh() * 0.5 / torch.tensor([6., 4.])
         torch.testing.assert_close(refined - centers, expected.expand_as(centers))
+
+
+
+def test_fine_pose_grid_combines_native_swin_stages():
+    pose = ImageAtomPose(8, 4, fine_width=2)
+    coarse = torch.ones(1, 4, 6, 4)
+    fine = torch.randn(1, 8, 12, 2)
+
+    initial = pose.image_features(coarse, fine)
+    assert initial.shape == (1, 8, 12, 4)
+    torch.testing.assert_close(initial, torch.ones_like(initial))
+    initial.square().mean().backward()
+    assert torch.count_nonzero(pose.fine_projection.weight.grad)

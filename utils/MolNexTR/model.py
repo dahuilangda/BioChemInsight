@@ -236,6 +236,11 @@ class molnextr:
         )
         if offset_weights != (getattr(args, "atom_pose_mode", "") == "spatial_offset"):
             raise ValueError("MolNexTR atom pose offset configuration and weights disagree")
+        fine_pose_weights = any(
+            name.removeprefix("module.").startswith("atom_pose.fine_projection.") for name in model_states["decoder"]
+        )
+        if fine_pose_weights != bool(getattr(args, "atom_pose_fine_grid", False)):
+            raise ValueError("MolNexTR fine atom pose configuration and weights disagree")
         if local_image_edges and (
             args.continuous_coords or not {"chartok_coords", "edges"}.issubset(args.formats)
             or not args.encoder.startswith("swin")
@@ -805,6 +810,10 @@ class molnextr:
                         unique_pose_cells=unique_pose_cells,
                     )
                     if return_hidden:
+                        pose_images = (
+                            pose_head.image_features(hiddens[1], hiddens[0])
+                            if pose_head is not None and not self.decoder.pose_conditioned_edges else None
+                        )
                         for image_index, prediction in enumerate(batch_predictions):
                             hidden = prediction.pop('_decoder_atom_hidden', None)
                             edge_pose = prediction.pop('_decoder_edge_pose', None)
@@ -820,7 +829,7 @@ class molnextr:
                                 prediction['_markush_positions'] = atom_order, position_head(hidden)
                             if pose_head is not None:
                                 if edge_pose is None:
-                                    edge_pose = pose_head(hidden, hiddens[1][image_index], unique=unique_pose_cells)
+                                    edge_pose = pose_head(hidden, pose_images[image_index], unique=unique_pose_cells)
                                 prediction['_spatial_atom_pose'] = (*atom_order, edge_pose.tolist())
                 # Always clear the per-batch detector priors.
                 if self.moe_decoder is not None:
