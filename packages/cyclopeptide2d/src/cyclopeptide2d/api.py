@@ -392,16 +392,10 @@ def _draw_molecule(
         kekulize=True,
         addChiralHs=False,
     )
-    conformer = work.GetConformer()
-    span_x, span_y = np.ptp(conformer.GetPositions()[:, :2], axis=0)
-    span_x, span_y = max(span_x, 30.0), max(span_y, 30.0)
-    scale = min(width / span_x, height / span_y)
-    turned_scale = min(width / span_y, height / span_x)
-    if turned_scale > scale:
-        options.rotate = 90.0
-        scale = turned_scale
+    coordinates = work.GetConformer().GetPositions()[:, :2]
+    options.rotate, scale = _drawing_orientation(coordinates, width, height)
     bond_pixels = min(30.0, 0.84 * 30.0 * scale)
-    options.fixedBondLength = 30
+    options.fixedBondLength = 1
     options.fixedFontSize = max(3, round(0.60 * bond_pixels))
     options.bondLineWidth = max(1.0, min(1.8, 0.065 * bond_pixels))
     options.multipleBondOffset = 0.15
@@ -412,3 +406,29 @@ def _draw_molecule(
     drawer.DrawMolecule(work)
     drawer.FinishDrawing()
     return drawer, work.GetNumAtoms()
+
+
+
+def _drawing_orientation(coordinates: np.ndarray, width: int, height: int) -> tuple[float, float]:
+    canvas = np.array([width, height])
+    spans = np.maximum(np.ptp(coordinates, axis=0), 30.0)
+    upright = float((canvas / spans).min())
+    turned = float((canvas / spans[::-1]).min())
+    rotation, scale = (90.0, turned) if turned > upright else (0.0, upright)
+    if scale >= 1 / 0.84:
+        return rotation, scale
+
+    centered = coordinates - coordinates.mean(axis=0)
+    _, axes = np.linalg.eigh(centered.T @ centered)
+    x, y = axes[:, -1]
+    principal = (math.degrees(math.atan2(y, x)) + 90) % 180 - 90
+    minimum_scale = scale * 1.10
+    for angle in (principal, principal + 90):
+        theta = math.radians(angle)
+        cosine, sine = math.cos(theta), math.sin(theta)
+        rotated = coordinates @ np.array([[cosine, -sine], [sine, cosine]])
+        spans = np.maximum(np.ptp(rotated, axis=0), 30.0)
+        candidate = float((canvas / spans).min())
+        if candidate > max(minimum_scale, scale):
+            rotation, scale = angle, candidate
+    return rotation, scale
