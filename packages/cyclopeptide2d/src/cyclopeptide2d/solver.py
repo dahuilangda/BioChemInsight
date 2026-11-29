@@ -520,13 +520,18 @@ class PoseProblem:
                 report.update({"rounds": round_id, "converged": True})
                 break
 
+            geometry_at = self._geometry_cache()
+
             def repair_fun(z, aa=aa, ab=ab):
-                e, g = self.objective(z)
-                slack = self.separation_constraints(z, aa, ab)
-                bad = np.minimum(slack, 0)
-                e += 5000.0 * float(bad @ bad)
-                g += 10000.0 * (bad @ self.separation_constraints(z, aa, ab, True))
-                return e, g
+                geometry = geometry_at(z)
+                energy, gradient = self.objective(z, geometry=geometry)
+                slack = self.separation_constraints(z, aa, ab, geometry=geometry)
+                if np.any(slack < 0):
+                    bad = np.minimum(slack, 0)
+                    energy += 5000.0 * float(bad @ bad)
+                    jacobian = self.separation_constraints(z, aa, ab, True, geometry=geometry)
+                    gradient += 10000.0 * (bad @ jacobian)
+                return energy, gradient
 
             fit = minimize(
                 repair_fun,
@@ -535,17 +540,26 @@ class PoseProblem:
                 method="SLSQP",
                 bounds=[(-radius, radius), (-radius, radius), (None, None)] * self.k,
                 constraints=[
-                    {"type": "eq", "fun": self.closure, "jac": self.closure_jac},
-                    {"type": "ineq", "fun": self.angle_slack, "jac": self.angle_slack_jac},
+                    {
+                        "type": "eq",
+                        "fun": lambda z: self.closure(z, geometry=geometry_at(z)),
+                        "jac": lambda z: self.closure_jac(z, geometry=geometry_at(z)),
+                    },
+                    {
+                        "type": "ineq",
+                        "fun": lambda z: self.angle_slack(z, geometry=geometry_at(z)),
+                        "jac": lambda z: self.angle_slack_jac(z, geometry=geometry_at(z)),
+                    },
                     *self.stereo_constraints(),
                 ],
                 options={"maxiter": 250, "ftol": 1e-9},
             )
-            stereo_bad = self.stereo_slack(fit.x).size and self.stereo_slack(fit.x).min() < -1e-6
+            stereo = self.stereo_slack(fit.x)
+            geometry = geometry_at(fit.x)
             if (
-                np.max(np.abs(self.closure(fit.x))) > 1e-7
-                or self.angle_slack(fit.x).min() < -1e-6
-                or stereo_bad
+                np.max(np.abs(self.closure(fit.x, geometry=geometry))) > 1e-7
+                or self.angle_slack(fit.x, geometry=geometry).min() < -1e-6
+                or (stereo.size and stereo.min() < -1e-6)
             ):
                 report["error"] = "repair_projection_infeasible"
                 break
