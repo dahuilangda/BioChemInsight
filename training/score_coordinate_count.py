@@ -65,6 +65,20 @@ def count_errors(errors: list | tuple) -> dict:
     }
 
 
+def paired_flags(pairs: list) -> dict:
+    return {
+        'control': sum(left for left, _ in pairs),
+        'coordinate_count': sum(right for _, right in pairs),
+        'gained': sum(right and not left for left, right in pairs),
+        'lost': sum(left and not right for left, right in pairs),
+    }
+
+
+def stereo_free_smiles(molecule: Chem.Mol) -> str:
+    Chem.RemoveStereochemistry(molecule)
+    return Chem.MolToSmiles(molecule)
+
+
 def summarize(pairs: list) -> dict:
     errors, metrics = zip(*pairs, strict=True)
     keys = metrics[0][0].keys()
@@ -73,15 +87,7 @@ def summarize(pairs: list) -> dict:
     return {
         'images': len(pairs),
         'atom_count': count_errors(errors),
-        'metrics': {
-            key: {
-                'control': sum(left[key] for left, _ in metrics),
-                'coordinate_count': sum(right[key] for _, right in metrics),
-                'gained': sum(right[key] and not left[key] for left, right in metrics),
-                'lost': sum(left[key] and not right[key] for left, right in metrics),
-            }
-            for key in keys
-        },
+        'metrics': {key: paired_flags([(left[key], right[key]) for left, right in metrics]) for key in keys},
     }
 
 
@@ -119,6 +125,7 @@ def main() -> None:
     tokenizer = CharTokenizer(64, str(args.vocabulary), sep_xy=True)
     by_group = defaultdict(list)
     bond_errors = defaultdict(list)
+    topology = defaultdict(list)
     atom_matched_bond_errors = defaultdict(list)
     for key, row in refs.items():
         if row['component'] in excluded:
@@ -130,6 +137,10 @@ def main() -> None:
         by_group[group].append(tuple(zip(*(outcomes(pred, len(atoms)) for pred in pair), strict=True)))
         with rdBase.BlockLogs():
             mol = Chem.MolFromSmiles(row['SMILES'])
+            if mol is not None:
+                expected = stereo_free_smiles(mol)
+                graphs = [Chem.MolFromSmiles(pred['prediction']) if pred['prediction'] else None for pred in pair]
+                topology[group].append(tuple(graph is not None and stereo_free_smiles(graph) == expected for graph in graphs))
         if mol is not None and mol.GetNumAtoms() == len(atoms):
             errors = tuple(pred['decode_info']['decoded_bonds'] - mol.GetNumBonds() for pred in pair)
             bond_errors[group].append(errors)
@@ -140,6 +151,7 @@ def main() -> None:
     for (domain, length), pairs in sorted(by_group.items()):
         group = domain, length
         result = summarize(pairs)
+        result['stereo_free_topology'] = {'images': len(topology[group]), **paired_flags(topology[group])}
         result['bond_count'] = count_errors(bond_errors[group])
         result['bond_count_with_both_atom_counts_exact'] = count_errors(atom_matched_bond_errors[group])
         domains.setdefault(domain, {})[length] = result
