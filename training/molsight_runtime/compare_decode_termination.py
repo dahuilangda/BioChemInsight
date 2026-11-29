@@ -19,6 +19,7 @@ def outcomes(row: dict, reference_atoms: int) -> dict[str, bool]:
         "terminated_at_reference_atom_count": terminated and atoms == reference_atoms,
         "terminated_with_atom_surplus": terminated and atoms > reference_atoms,
         "graph_reconstructed": decode["graph_reconstructed"],
+        "parse_success": row["parse_success"],
         "resolved_exact": row["resolved_exact"],
     }
 
