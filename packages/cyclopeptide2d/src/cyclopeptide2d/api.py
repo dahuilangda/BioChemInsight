@@ -361,11 +361,26 @@ def depict_sequences(
     maxiter: int = 350,
     time_budget: float | None = None,
     device: str = "cpu",
+    report_invalid: bool = False,
 ) -> list[LayoutResult]:
     reader = _sequence_reader(input_format)
     inputs, indices = _batch_inputs(texts, time_budget)
-    records = [reader(text, library=library) for text in inputs]
-    molecules = [_record_molecule(record) for record in records]
+    records = []
+    molecules = []
+    valid_indices = []
+    results = {}
+    for index, text in enumerate(inputs):
+        try:
+            record = reader(text, library=library)
+            molecule = _record_molecule(record)
+        except ValueError as error:
+            if not report_invalid:
+                raise
+            results[index] = LayoutResult(None, {"qa_pass": False, "error": str(error)})
+        else:
+            records.append(record)
+            molecules.append(molecule)
+            valid_indices.append(index)
 
     def draw(index: int, selected: str) -> LayoutResult:
         return _depict_record_molecule(
@@ -377,7 +392,9 @@ def depict_sequences(
             device=selected,
         )
 
-    return _expand_batch(_dispatch_layouts(molecules, device, draw), indices)
+    layouts = _dispatch_layouts(molecules, device, draw)
+    results.update(zip(valid_indices, layouts, strict=True))
+    return _expand_batch([results[index] for index in range(len(results))], indices)
 
 
 def _sequence_reader(input_format: str):

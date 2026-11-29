@@ -90,3 +90,23 @@ def test_cli_batch_draws_valid_entries_around_invalid_input(tmp_path, options):
         "qa_pass": False,
         "error": "input_contains_unresolved_atoms",
     }
+
+
+def test_cli_batch_draws_named_sequences_around_invalid_input(tmp_path):
+    pytest.importorskip("peptidecore")
+    from peptidecore import from_sequence
+    from rdkit import Chem
+
+    source = tmp_path / "peptides.txt"
+    text = "A[dA][Aib]G"
+    source.write_text(f"{text}\nA[]G\n{text}\n", encoding="utf-8")
+    target = tmp_path / "drawings"
+    args = ["--sequence-file", str(source), "--format", "sequence", "--out", str(target)]
+
+    assert main(args) == 2
+    assert "unsupported_sequence_symbol" in (target / "2/report.json").read_text()
+    assert not (target / "2/structure.mol").exists()
+    for index in ("1", "3"):
+        molecule = Chem.MolFromMolFile(str(target / index / "structure.mol"))
+        assert Chem.MolToSmiles(molecule) == from_sequence(text).smiles
+    assert (target / "1/structure.svg").read_bytes() == (target / "3/structure.svg").read_bytes()
