@@ -16,32 +16,25 @@ MONOMER_CODES = MappingProxyType({value: key for key, value in SEQUENCE_MONOMERS
 AMINO_ACIDS = frozenset(SEQUENCE_MONOMERS)
 
 
-def from_sequence(text: str, *, library: MonomerLibrary | None = None) -> ChemicalRecord:
+def _sequence_graph(text: str) -> PeptideGraph:
     symbols = "".join(text.split()).upper()
     if not symbols or not set(symbols) <= AMINO_ACIDS:
         raise PeptideError(
             "unsupported_sequence_symbol", "Expected unambiguous protein amino-acid codes"
         )
-    graph = PeptideGraph((Chain("PEPTIDE1", tuple(SEQUENCE_MONOMERS[s] for s in symbols)),))
-    return assemble(graph, library=library, source=text, source_format="sequence")
+    return PeptideGraph((Chain("PEPTIDE1", tuple(SEQUENCE_MONOMERS[s] for s in symbols)),))
+
+
+def from_sequence(text: str, *, library: MonomerLibrary | None = None) -> ChemicalRecord:
+    return assemble(_sequence_graph(text), library=library, source=text, source_format="sequence")
 
 
 def from_fasta(text: str, *, library: MonomerLibrary | None = None) -> ChemicalRecord:
     lines = text.strip().splitlines()
     if not lines or not lines[0].startswith(">") or any(line.startswith(">") for line in lines[1:]):
         raise PeptideError("invalid_fasta", "Expected one FASTA record")
-    sequence = "".join(lines[1:])
-    record = from_sequence(sequence, library=library)
-    return ChemicalRecord(
-        graph=record.graph,
-        library_name=record.library_name,
-        library_digest=record.library_digest,
-        atom_instances=record.atom_instances,
-        atom_origins=record.atom_origins,
-        connections=record.connections,
-        source=text,
-        source_format="FASTA",
-        _molecule=record.molecule,
+    return assemble(
+        _sequence_graph("".join(lines[1:])), library=library, source=text, source_format="FASTA"
     )
 
 
