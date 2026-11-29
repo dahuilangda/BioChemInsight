@@ -1152,3 +1152,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 ### MolNexTR 联合训练的可变位置监督
 
 重新计算 `molnextr-joint-scale.UDmEZB` 训练 CSV 与重复组 JSONL 的 SHA-256，两者均与启动审计一致。233,895 条序列目标均为无 CX 扩展的 SMILES，6,081 条重复组旁路记录也都没有 `m:`。加载器从该旁路读取组内原子成员，位置锚点及候选连接原子没有进入损失。现有 MarkushGlyph 训练档案中有 896 张本地可读图携带 1,558 条位置变体。这批标签按目标表达式的原子顺序索引，接入坐标解码器前需验证与坐标、边表索引的对应关系。计数及输入哈希见 `output/m2s_markush_comparison_20261128/joint-scale-position-supervision.json`。
+
+从 MarkushGlyph 训练档案导出 896 张图的 1,558 条位置变体。原子序号与同条标准 CXSMILES 的原子图对应，每条记录均核验了锚点度数和候选原子索引。896 张图的 SHA-256 互异，与 M2S 的 103 张图无精确图像重合。导出工具为 `training/molsight_runtime/export_markush_positions.py`，产物为 `output/m2s_markush_comparison_20261128/glyph_position_graphs.jsonl`。导出提供图拓扑和位置标签。图像中的原子坐标仍需另外取得并核验。
