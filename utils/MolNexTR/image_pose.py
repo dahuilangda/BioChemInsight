@@ -6,14 +6,24 @@ import torch
 from torch import nn
 
 
-
 class ImageAtomPose(nn.Module):
     def __init__(self, atom_width: int, image_width: int):
         super().__init__()
         self.query = nn.Sequential(nn.LayerNorm(atom_width), nn.Linear(atom_width, 96))
         self.key = nn.Sequential(nn.LayerNorm(image_width + 2), nn.Linear(image_width + 2, 96))
 
-    def forward(self, atoms: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
+    @staticmethod
+    def select_cells(scores: torch.Tensor, *, unique: bool = False) -> torch.Tensor:
+        cells = scores.argmax(dim=-1)
+        if not unique or cells.numel() > scores.size(-1) or cells.unique().numel() == cells.numel():
+            return cells
+
+        from scipy.optimize import linear_sum_assignment
+
+        _, assigned = linear_sum_assignment(scores.detach().float().cpu().numpy(), maximize=True)
+        return torch.as_tensor(assigned, device=scores.device)
+
+    def forward(self, atoms: torch.Tensor, image: torch.Tensor, *, unique: bool = False) -> torch.Tensor:
         if image.ndim == 2:
             side = isqrt(image.shape[0])
             image = image.reshape(side, side, image.shape[-1])
@@ -24,7 +34,8 @@ class ImageAtomPose(nn.Module):
         grid = torch.stack((xx.flatten(), yy.flatten()), dim=1)
         keys = self.key(torch.cat((image.reshape(-1, channels), grid), dim=-1))
         scores = self.query(atoms) @ keys.transpose(0, 1) / (96 ** 0.5)
-        return grid[scores.argmax(dim=-1)]
+        return grid[self.select_cells(scores, unique=unique)]
+
 
 def transform_with_pose(
     transform: Callable, image: np.ndarray, source_shape: tuple[int, int]
