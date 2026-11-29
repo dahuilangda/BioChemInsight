@@ -263,10 +263,17 @@ class PoseProblem:
 
     def coordinates(self, x: FloatArray) -> tuple[FloatArray, FloatArray]:
         pose = x.reshape(-1, 3)
-        co, si = np.cos(pose[self.owner, 2]), np.sin(pose[self.owner, 2])
+        angles = pose[:, 2]
+        co, si = np.cos(angles)[self.owner], np.sin(angles)[self.owner]
         lx, ly = self.local.T
-        rot = np.stack((co * lx - si * ly, si * lx + co * ly), axis=1)
-        return rot + pose[self.owner, :2], np.stack((-rot[:, 1], rot[:, 0]), axis=1)
+        rx, ry = co * lx - si * ly, si * lx + co * ly
+        coordinates = pose[self.owner, :2].astype(rx.dtype, copy=False)
+        coordinates[:, 0] += rx
+        coordinates[:, 1] += ry
+        rotation = np.empty_like(coordinates)
+        rotation[:, 0] = -ry
+        rotation[:, 1] = rx
+        return coordinates, rotation
 
     def pose_gradient(self, atom_gradient: FloatArray, rotation: FloatArray) -> FloatArray:
         weights = np.concatenate(
