@@ -1144,3 +1144,7 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 用对照及扩充组的原始权重，在同一 9 张合成大环图上以 512 和 768 像素对照。扩充组原子定位召回率从 98.95% 到 99.44%，对照组从 99.20% 到 99.58%。四组均为 0/9 可解析、0/9 完整命中。见 `output/molsight-spatial-ring-expansion.NNhHc9/paired-synthetic-resolution.json`。
 
 大环专项对照完成。各 108 个专项更新覆盖原语料 51 个和扩充语料 93 个独立分量，其中扩充组有 81 个新增分量；全部更新共覆盖 88 个新增分量。按 194 张同图验证，原始权重完整命中由 53 到 36，EMA 由 55 到 54。9 张合成大环及 15 张真实专利候选，两组均无可解析输出。扩大实际覆盖仍未改善该大环子集的组装。见 `output/molsight-spatial-focused-rings.etMroJ/paired-expansion.json` 与 `real-expanded/report.json`。
+
+### M2S 候选覆盖
+
+对齐同一份 M2S 清单的哈希、103 个样本 ID、参考标注分层及逐图基线评分。初始 MarkushGlyph、原子标注试训和同源对照的候选并集覆盖 64/103 张完整结构和 77/103 张基础图。加入第五轮 MolNexTR 与联合 MolSight 后，完整结构仍为 64/103，基础图增至 79/103。相对初始 MarkushGlyph 新覆盖的五张完整结构中，三张已有正确基础图，两张同时修复了基础图。五路候选全部未命中的 39 张中，15 张至少有一个正确基础图，24 张连基础图也未命中。带可变位置的 29 张中仅覆盖 11 张完整结构。这些计数用参考答案选取候选，只用于定位生成瓶颈。逐图结果见 `output/m2s_markush_comparison_20261128/verified_candidate_union.json`。
