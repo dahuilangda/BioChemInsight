@@ -50,3 +50,18 @@ def test_fine_pose_grid_combines_native_swin_stages():
     torch.testing.assert_close(initial, torch.ones_like(initial))
     initial.square().mean().backward()
     assert torch.count_nonzero(pose.fine_projection.weight.grad)
+
+
+
+def test_coarse_assignment_selects_a_child_in_each_unique_parent():
+    pose = ImageAtomPose(8, 4, fine_width=2, coarse_first=True)
+    logits = torch.full((2, 24), -8.0)
+    logits[:, [0, 1, 6, 7]] = 4
+    logits[:, 8] = 5
+    logits[:, [16, 17, 22, 23]] = 3.8
+    coarse = pose.child_logits(logits, 4, 6)
+
+    assert coarse.shape == (2, 6, 4)
+    assert pose.select_grid_cells(logits, 4, 6).tolist() == [0, 0]
+    selected = pose.select_grid_cells(logits, 4, 6, unique=True)
+    assert set(selected.tolist()) == {0, 16}

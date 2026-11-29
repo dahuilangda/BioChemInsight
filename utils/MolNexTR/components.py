@@ -957,6 +957,7 @@ class Decoder(nn.Module):
             ImageAtomPose(
                 args.dec_hidden_size, args.encoder_dim // 4, refine=pose_mode == "spatial_offset",
                 fine_width=args.encoder_dim // 8 if getattr(args, "atom_pose_fine_grid", False) else 0,
+                coarse_first=bool(getattr(args, "atom_pose_coarse_weight", 0.0)),
             )
             if getattr(args, "atom_pose_head", False) and pose_mode in ("spatial", "spatial_offset")
             else None

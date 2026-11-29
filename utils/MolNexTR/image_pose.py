@@ -7,10 +7,11 @@ from torch import nn
 
 
 class ImageAtomPose(nn.Module):
-    def __init__(self, atom_width: int, image_width: int, *, refine: bool = False, fine_width: int = 0):
+    def __init__(self, atom_width: int, image_width: int, *, refine: bool = False, fine_width: int = 0, coarse_first: bool = False):
         super().__init__()
         self.query = nn.Sequential(nn.LayerNorm(atom_width), nn.Linear(atom_width, 96))
         self.key = nn.Sequential(nn.LayerNorm(image_width + 2), nn.Linear(image_width + 2, 96))
+        self.coarse_first = coarse_first
         self.fine_projection = None
         if fine_width:
             with torch.random.fork_rng(devices=[]):
@@ -44,6 +45,22 @@ class ImageAtomPose(nn.Module):
             raise ValueError('Flattened atom pose features require a square grid')
         return image.reshape(batch, side, side, channels)
 
+    @staticmethod
+    def child_logits(logits: torch.Tensor, height: int, width: int) -> torch.Tensor:
+        return (logits.unflatten(-1, (height // 2, 2, width // 2, 2))
+                .transpose(-3, -2).flatten(-2).flatten(-3, -2))
+
+    def select_grid_cells(self, logits: torch.Tensor, height: int, width: int, *,
+                          unique: bool = False) -> torch.Tensor:
+        if not self.coarse_first or (unique and logits.size(0) > height * width // 4):
+            return self.select_cells(logits, unique=unique)
+        children = self.child_logits(logits, height, width)
+        parents = self.select_cells(children.float().logsumexp(dim=-1), unique=unique)
+        selected = children[torch.arange(len(parents), device=parents.device), parents].argmax(dim=-1)
+        y = 2 * parents.div(width // 2, rounding_mode='floor') + selected.div(2, rounding_mode='floor')
+        x = 2 * parents.remainder(width // 2) + selected.remainder(2)
+        return y * width + x
+
     def image_features(self, coarse: torch.Tensor, fine: torch.Tensor | None = None) -> torch.Tensor:
         coarse = self.image_grid(coarse)
         if self.fine_projection is None:
@@ -68,7 +85,7 @@ class ImageAtomPose(nn.Module):
         keys = self.key(torch.cat((image.reshape(-1, channels), grid), dim=-1))
         queries = self.query(atoms)
         scores = queries @ keys.transpose(0, 1) / (96 ** 0.5)
-        cells = self.select_cells(scores, unique=unique)
+        cells = self.select_grid_cells(scores, height, width, unique=unique)
         points = grid[cells]
         if self.offset is not None:
             latent = torch.cat((queries, keys[cells]), dim=-1)
