@@ -7,22 +7,35 @@ import re
 from pathlib import Path
 
 from glyph.markush.data.pipeline import opt_to_standard_cxsmiles
+from rdkit import Chem, rdBase
 
 from molsight.structure import StructureError, parse_structure
 
 
-POSITION_FIELD = re.compile(r"[|,]m:\d+:\d+(?:\.\d+)*")
+POSITION_FIELD = re.compile(r"(?:^|,)m:(\d+:\d+(?:\.\d+)*(?:,\d+:\d+(?:\.\d+)*)*)")
+
+
+def source_positions(extension: str) -> list[tuple[int, tuple[int, ...]]]:
+    targets = []
+    for field in POSITION_FIELD.finditer(extension):
+        for item in field[1].split(","):
+            anchor, candidates = item.split(":")
+            targets.append((int(anchor), tuple(sorted(set(map(int, candidates.split(".")))))))
+    return sorted(targets)
 
 
 def export_positions(source: Path, output: Path) -> dict[str, int]:
     counts = dict(rows=0, position_rows=0, records=0)
+    params = Chem.SmilesParserParams()
+    params.removeHs = False
+    params.parseName = False
     with source.open(encoding="utf-8") as entries, output.open("x", encoding="utf-8") as stream:
         for number, line in enumerate(entries, 1):
             counts["rows"] += 1
             row = json.loads(line)
             answer = next(message["content"] for message in row["messages"] if message["role"] == "assistant")
             optimized = answer.partition("<cxsmi>")[2].partition("</cxsmi>")[0]
-            declared = POSITION_FIELD.findall(optimized)
+            declared = source_positions(optimized.partition("|")[2])
             if not declared:
                 continue
             image, = (Path(path) for path in row["images"])
@@ -31,10 +44,20 @@ def export_positions(source: Path, output: Path) -> dict[str, int]:
                 label = parse_structure(cxsmiles)
             except StructureError as error:
                 raise ValueError(f"{source}:{number}: {error}") from error
-            positions = label.variation_records
-            if len(positions) != len(declared):
-                raise ValueError(f"{source}:{number}: position count differs")
-            molecule = label.molecule
+            positions = source_positions(cxsmiles.partition(" |")[2])
+            if positions != declared or len(positions) != len(label.variation_records):
+                raise ValueError(f"{source}:{number}: position declarations changed")
+            with rdBase.BlockLogs():
+                molecule = Chem.MolFromSmiles(cxsmiles, params)
+            if molecule is None:
+                raise ValueError(f"{source}:{number}: cannot parse the source atom graph")
+            for anchor, candidates in positions:
+                if (
+                    anchor >= molecule.GetNumAtoms()
+                    or molecule.GetAtomWithIdx(anchor).GetDegree() != 1
+                    or any(index >= molecule.GetNumAtoms() for index in candidates)
+                ):
+                    raise ValueError(f"{source}:{number}: invalid position indices")
             with image.open("rb") as image_stream:
                 image_hash = hashlib.file_digest(image_stream, "sha256").hexdigest()
             record = {
