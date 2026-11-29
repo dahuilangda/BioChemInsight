@@ -5,7 +5,10 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import cv2
 import numpy as np
+from scipy.ndimage import map_coordinates
+from scipy.optimize import least_squares
 from PIL import Image
 from rdkit import Chem, rdBase
 
@@ -63,8 +66,39 @@ def match_atoms(prediction: Chem.Mol, coords: np.ndarray, row: dict) -> tuple[in
     )
 
 
+def refine_pose(coords: np.ndarray, edges: np.ndarray, image: np.ndarray, *, ink: bool) -> np.ndarray:
+    gray = np.min(image, axis=2)
+    ink_y, ink_x = np.nonzero(gray < 255)
+    if not len(ink_x):
+        return coords * np.asarray(image.shape[:2][::-1])
+    low = np.array([ink_x.min(), ink_y.min()])
+    high = np.array([ink_x.max(), ink_y.max()])
+    initial = coords * (high - low + 11) + low - 5
+    if not ink:
+        return initial
+    distance = cv2.distanceTransform((gray >= 230).astype(np.uint8), cv2.DIST_L2, 5)
+    scale = float(np.median(np.linalg.norm(np.diff(initial[edges], axis=1)[:, 0], axis=1)))
+    if scale <= 0 or not np.isfinite(scale):
+        return initial
+    fractions = np.array([0.28, 0.42, 0.58, 0.72])[None, :, None]
+    def residual(offset: np.ndarray) -> np.ndarray:
+        nodes = initial + offset.reshape(-1, 2) * scale
+        start, end = nodes[edges].transpose(1, 0, 2)
+        points = start[:, None] * (1 - fractions) + end[:, None] * fractions
+        values = map_coordinates(
+            distance, points.reshape(-1, 2).T[::-1], order=1, mode="constant", cval=scale
+        )
+        return np.concatenate((values / scale, offset * 0.6))
+
+    result = least_squares(
+        residual, np.zeros(initial.size), bounds=(-0.3, 0.3),
+        loss="soft_l1", f_scale=0.15, max_nfev=12,
+    )
+    return initial + result.x.reshape(-1, 2) * scale
+
+
 def run(
-    split: Path, negatives: Path, predictions: Path, *, reference_coordinates: bool = False
+    split: Path, negatives: Path, predictions: Path, *, reference_coordinates: bool = False, pose: str = "decoded"
 ) -> dict:
     detector = fit_detector(split / "train.jsonl")
     train = load_examples(split / "train.jsonl")
@@ -95,12 +129,17 @@ def run(
             if graph_available and edges:
                 with Image.open(row["image_path"]) as image:
                     dims = np.asarray(image.size)
-                coords = np.asarray([(atom["x"], atom["y"]) for atom in pred["atoms"]]) * dims
+                    raster = np.asarray(image.convert("RGB")) if pose != "decoded" else None
+                edge_array = np.asarray(sorted(edges))
+                decoded_coords = np.asarray([(atom["x"], atom["y"]) for atom in pred["atoms"]])
+                coords = decoded_coords * dims
+                if raster is not None:
+                    coords = refine_pose(decoded_coords, edge_array, raster, ink=pose == "ink")
                 if exact_graph and cohort == "positive":
-                    mapping = match_atoms(mol, coords, row)
+                    mapping = match_atoms(mol, decoded_coords, row)
                 if reference_coordinates and mapping:
                     coords = np.asarray(row["normalized_image_coords"])[list(mapping)] * dims
-                coords, topology, indices, features = anchor_features(mol, coords, np.asarray(sorted(edges)))
+                coords, topology, indices, features = anchor_features(mol, coords, edge_array)
                 anchors = indices[detector.predict(features)] if len(indices) else indices
                 eligible = np.flatnonzero(~np.isin(np.arange(len(coords)), anchors))
                 for anchor in anchors:
@@ -134,7 +173,7 @@ def run(
                 "correct_anchors": sorted(scored.keys() & expected.keys()),
                 "exact_sets": correct_sets,
             })
-    return {"reference_coordinates": reference_coordinates, "totals": totals, "rows": rows}
+    return {"reference_coordinates": reference_coordinates, "pose": pose, "totals": totals, "rows": rows}
 
 
 def main() -> None:
@@ -142,10 +181,11 @@ def main() -> None:
     for name in ("split", "negatives", "predictions", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--reference-coordinates", action="store_true")
+    parser.add_argument("--pose", choices=("decoded", "crop", "ink"), default="decoded")
     args = parser.parse_args()
     result = run(
         args.split, args.negatives, args.predictions,
-        reference_coordinates=args.reference_coordinates,
+        reference_coordinates=args.reference_coordinates, pose=args.pose,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
