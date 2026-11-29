@@ -170,9 +170,7 @@ def _segment_costs(new_segments, placed_segments, margin, weight=500.0, *, place
     distance = np.minimum(np.minimum(d_a, d_b), np.minimum(d_c, d_d))
     distance = np.sqrt(np.where(crossing, 0.0, distance))
     gap = np.maximum(margin - distance, 0)
-    penalties = np.zeros(possible.shape, dtype=gap.dtype)
-    penalties[first, second] = gap**2
-    return weight * penalties.reshape(count, -1).sum(axis=1)
+    return weight * np.bincount(first // bonds, weights=gap**2, minlength=count)
 
 
 def port_seeds(
