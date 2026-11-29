@@ -1526,3 +1526,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 用同一编号终止权重在 CPU 上交替运行原版与向量化成键解码，各三次。固定的小分子和环肽图在两臂的 SMILES、Molfile、原子和键输出均一致。整图推理中位数分别为 5.66→5.59 秒、23.57→26.29 秒。共享主机上的两例未显示一致的端到端提速。见 `numbered-termination.0ydFWj/vectorized-edge-runtime-timing.json`。
 
 按编号专项训练表、位置配额和种子 42 复算坐标计数消融实际会读取的前 1,024 个微批次。按参考序列长度和坐标字段筛选，29 个微批次符合计数监督条件，分布在 26/128 次更新中；其中 23 次各一条，3 次各两条。该短程试验能验证训练通路，监督覆盖率限制了对损失强度的判断。见 `coordinate-count.Qk872s/coordinate-count-schedule-coverage.json`。
+
+从长环肽回放表抽取前 24 条记录，以正式 tokenizer 构造移位训练标签。209 至 296 个原子的参考均与坐标条数及 Y token 数逐条一致。使用 float16 logits 做偏高和偏低两组反传，梯度有限且方向与修正计数偏差一致，填充位置的梯度为零。该检查验证损失计算，模型效果仍以自由解码评测为准。见 `coordinate-count-replay.oJdZcw/coordinate-count-real-target-smoke.json`。
