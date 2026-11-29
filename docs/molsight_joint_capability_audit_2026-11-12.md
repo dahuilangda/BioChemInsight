@@ -1512,3 +1512,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 逐条应用上述 15 个受限楔键候选，无一通过完整立体扩展检查。加入零编辑回放后发现，离线组装器在五张图上均不能从运行时坐标和键列表复现原始立体 SMILES。因此这条重组路径的失败无法用来衡量单条像素楔键是否正确。后续应在原始 Molfile 上做局部手性编辑，并以零编辑回放核对序列化。见 `numbered-termination.0ydFWj/cyclic-pixel-stereo-single.json`。
 
 改为在原始预测 Molfile 上局部赋值。五张零编辑回放均复现原立体 SMILES。逐条应用 15 个图像候选，全部通过原拓扑与已指定构型保留检查，其中 11 个与参考立体构型相容，覆盖三张图。单条编辑的完整命中仍为零。逐候选评分仅用于离线诊断，尚未验证免参考的多中心合并。见 `numbered-termination.0ydFWj/cyclic-molfile-local-reference.json`。
+
+在原始预测 Molfile 上合并局部手性编辑，每个未指定中心按图像分数选最高的可用候选，参考结构只参与最后评分。五张诊断图中四张通过拓扑、既有构型及 Molfile 往返检查，其中两张恢复完整立体结构，一张仅补对部分中心，另一张补入错误构型。第五张无楔键候选。该规则仍需在独立面板上测试误补率。见 `numbered-termination.0ydFWj/cyclic-molfile-combined.json`。
