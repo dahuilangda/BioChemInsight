@@ -385,6 +385,13 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 device=memory_bank.device,
             )
 
+        output_mask_table = None
+        if self.tokenizer.output_constraint and self.tokenizer.sep_xy:
+            output_mask_table = torch.tensor(
+                [self.tokenizer.get_output_mask(token) for token in range(len(self.tokenizer))],
+                dtype=torch.bool, device=memory_bank.device,
+            )
+
         # (3) Begin decoding step by step:
         for step in range(decode_strategy.max_length):
             emitted_tgt = decode_strategy.current_predictions.view(-1, 1, 1)
@@ -442,15 +449,12 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     step_star_bias = step_star_bias[: dec_logits.size(0)]
                 dec_logits[:, int(star_token_id)] = dec_logits[:, int(star_token_id)] + step_star_bias
             output_mask = None
-            if self.tokenizer.output_constraint:
-                output_mask = [
-                    self.tokenizer.get_output_mask(id)
-                    for id in emitted_tgt.view(-1).tolist()
-                ]
+            if output_mask_table is not None:
+                output_mask = output_mask_table.index_select(0, emitted_tgt.reshape(-1))
+            elif self.tokenizer.output_constraint:
                 output_mask = torch.tensor(
-                    output_mask,
-                    dtype=torch.bool,
-                    device=dec_logits.device,
+                    [self.tokenizer.get_output_mask(token) for token in emitted_tgt.reshape(-1).tolist()],
+                    dtype=torch.bool, device=dec_logits.device,
                 )
             if (
                 terminal_action_head is not None
