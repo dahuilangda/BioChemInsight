@@ -13,7 +13,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 
-def load_examples(path: Path) -> list[tuple[str, int, np.ndarray, np.ndarray]]:
+def load_examples(path: Path, anchor_offset: tuple[float, float] = (0, 0)) -> list[tuple[str, int, np.ndarray, np.ndarray]]:
     examples = []
     params = Chem.SmilesParserParams()
     params.removeHs = False
@@ -39,7 +39,8 @@ def load_examples(path: Path) -> list[tuple[str, int, np.ndarray, np.ndarray]]:
             ])
             for target in row["position_targets"]:
                 anchor = target["anchor"]
-                radii = np.linalg.norm(coords[eligible] - coords[anchor], axis=1) / scale
+                relative = (coords[eligible] - coords[anchor]) / scale
+                radii = np.linalg.norm(relative - anchor_offset, axis=1)
                 features = np.column_stack((radii, radii - radii.min(), topology))
                 expected = np.isin(eligible, target["allowed"])
                 examples.append((row["source_id"], anchor, features, expected))
@@ -47,18 +48,28 @@ def load_examples(path: Path) -> list[tuple[str, int, np.ndarray, np.ndarray]]:
 
 
 def evaluate(train: list, validation: list) -> dict:
-    model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
-    model.fit(np.concatenate([r[2] for r in train]), np.concatenate([r[3] for r in train]))
-    totals = {key: Counter() for key in ("nearest_known_size", "learned", "learned_known_size")}
+    feature_sets = {"learned": slice(None), "coordinates_only": slice(0, 2), "topology_only": slice(2, None)}
+    train_features = np.concatenate([row[2] for row in train])
+    train_targets = np.concatenate([row[3] for row in train])
+    models = {
+        key: make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)).fit(
+            train_features[:, columns], train_targets
+        )
+        for key, columns in feature_sets.items()
+    }
+    totals = {key: Counter() for key in (*feature_sets, "nearest_known_size", "learned_known_size")}
     rows = []
     for identifier, anchor, features, expected in validation:
-        probability = model.predict_proba(features)[:, 1]
+        probabilities = {
+            key: model.predict_proba(features[:, feature_sets[key]])[:, 1]
+            for key, model in models.items()
+        }
         size = int(expected.sum())
         nearest = np.argsort(features[:, 0], kind="stable")[:size]
-        ranked = np.argsort(-probability, kind="stable")[:size]
+        ranked = np.argsort(-probabilities["learned"], kind="stable")[:size]
         methods = {
             "nearest_known_size": np.isin(np.arange(len(expected)), nearest),
-            "learned": probability >= 0.5,
+            **{key: values >= 0.5 for key, values in probabilities.items()},
             "learned_known_size": np.isin(np.arange(len(expected)), ranked),
         }
         result = {}
@@ -80,10 +91,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("split", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--anchor-offset", nargs=2, type=float, default=(0, 0))
     args = parser.parse_args()
     train = load_examples(args.split / "train.jsonl")
-    validation = load_examples(args.split / "validation.jsonl")
+    validation = load_examples(args.split / "validation.jsonl", tuple(args.anchor_offset))
     result = evaluate(train, validation)
+    result["validation_anchor_offset_bond_lengths"] = args.anchor_offset
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")
