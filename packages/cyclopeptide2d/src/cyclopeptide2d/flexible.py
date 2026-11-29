@@ -103,23 +103,25 @@ class FlexibleGeometry:
         squared = np.sum((xy[a] - xy[b]) ** 2, axis=1)
         return float(np.max(np.abs(squared - self.rigid_distances), initial=0.0))
 
-    def _cosine_parts(self, xy, index):
-        """The angles in `index`: their atoms, cosines, and the derivative of
-        each cosine with respect to its two outer atoms."""
+    def _angle_geometry(self, xy, index):
         a, b, c = self.angles[index].T
         u, v = xy[a] - xy[b], xy[c] - xy[b]
         un = np.maximum(np.linalg.norm(u, axis=1), 1e-9)
         vn = np.maximum(np.linalg.norm(v, axis=1), 1e-9)
         cosine = np.sum(u * v, axis=1) / (un * vn)
+        return a, b, c, u, v, un, vn, cosine
+
+    def _cosine_parts(self, xy, index):
+        a, b, c, u, v, un, vn, cosine = self._angle_geometry(xy, index)
         du = v / (un * vn)[:, None] - cosine[:, None] * u / un[:, None] ** 2
         dv = u / (un * vn)[:, None] - cosine[:, None] * v / vn[:, None] ** 2
         return a, b, c, cosine, du, dv
 
     def cosines(self, x, *, jacobian=False):
         xy = x.reshape(-1, 2)
-        a, b, c, cosine, du, dv = self._cosine_parts(xy, slice(None))
         if not jacobian:
-            return cosine
+            return self._angle_geometry(xy, slice(None))[-1]
+        a, b, c, _, du, dv = self._cosine_parts(xy, slice(None))
         out = np.zeros((len(a), self.n, 2))
         rows = np.arange(len(a))
         out[rows, a], out[rows, b], out[rows, c] = du, -du - dv, dv
@@ -402,8 +404,12 @@ class FlexibleGeometry:
                 values,
             )
 
+        angle_low, angle_high = self.low[angle_index], self.high[angle_index]
+
         def slack(values):
-            return self.angle_slack(unpack(values))[slack_rows]
+            xy = unpack(values).reshape(-1, 2)
+            cosine = self._angle_geometry(xy, angle_index)[-1]
+            return np.r_[cosine - angle_low, angle_high - cosine]
 
         def slack_jacobian(values):
             xy = unpack(values).reshape(-1, 2)
