@@ -11,6 +11,7 @@ import timm
 
 from .utils import FORMAT_INFO, to_device
 from .abbrs import ABBREVIATIONS, ELEMENTS
+from .image_pose import ImageAtomPose
 from .attachment_extension import (
     AttachmentExtensionError,
     allowed_extension_token_ids,
@@ -911,6 +912,11 @@ class Decoder(nn.Module):
                 decoder[format_] = TransformerDecoderAR(args, tokenizer[format_])
         self.decoder = nn.ModuleDict(decoder)
         self.compute_confidence = args.compute_confidence
+        self.atom_pose = (
+            ImageAtomPose(args.dec_hidden_size, args.encoder_dim // 4)
+            if getattr(args, "atom_pose_head", False) and getattr(args, "atom_pose_mode", "") == "spatial"
+            else None
+        )
 
     def forward(self, encoder_out, hiddens, refs, logit_biases=None,
                 ocr_memory=None):
@@ -970,6 +976,10 @@ class Decoder(nn.Module):
         for format_ in self.formats:
             if format_ in ['atomtok', 'atomtok_coords', 'chartok_coords']:
                 max_len = FORMAT_INFO[format_]['max_len']
+                atom_limit = MAX_DECODE_ATOMS
+                if format_ == 'chartok_coords' and self.atom_pose is not None:
+                    max_len = getattr(self.args, 'chartok_max_len', None) or max_len
+                    atom_limit = max(atom_limit, min(512, max_len // 3))
                 results[format_] = self.decoder[format_].decode(
                     encoder_out,
                     beam_size,
@@ -1010,7 +1020,7 @@ class Decoder(nn.Module):
                     pred[format_]['_token_sequence'] = list(sequence)
                     if EOS_ID not in sequence:
                         pred['decode_quality_issue'] = 'molnextr_decode_missing_eos'
-                    elif atom_count > MAX_DECODE_ATOMS:
+                    elif atom_count > atom_limit:
                         pred['decode_quality_issue'] = f'molnextr_decode_atom_limit_exceeded:{atom_count}'
                     else:
                         bad_symbols = [symbol for symbol in symbols if invalid_decode_symbol(symbol)]
