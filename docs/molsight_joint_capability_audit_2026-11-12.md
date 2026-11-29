@@ -1476,3 +1476,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 将 Markush 局部别名转写接到 57 张运行时预测图上。只替换既有通配原子的别名时，骨架命中保持 18/57，别名清单命中由 0 升至 1，骨架与别名同时正确仍为 0/57。允许重分类普通原子后，骨架命中降至 6/57，完整命中仍为零。另有 18 张输出无法解析为 Molfile。见 `markush-nonnumeric-alias-audit/runtime-alias-graph-validation.json`。
 
 在 57 张运行时 Markush 组装诊断图中，18 张 Molfile 未通过化学有效性检查，其中 17 张在 kekulization 失败，1 张在原子属性检查失败。18 张的原子数与定位输出一致，只有 12 张的边端点也一致。尝试逐个调整候选芳香氮的氢数，3 张得到唯一通过有效性检查的图，其中只有 1 张的结构图与参考一致。该结果是离线诊断，未验证完整 Markush 标注。见 `markush-nonnumeric-alias-audit/runtime-molfile-failure-audit.json`。
+
+从编号专项权重出发的终止损失消融完成 103 张官方 M2S 位置图配对。两臂逐图保留相同的 25/56 个正确位置锚点，完全正确的位置集合均为 4 个，分布在相同 2 张正例图上。74 张负例中，至少一次位置误报由 22 降至 21，只有一张失去误报。全域完整结构评测仍在运行。见 `numbered-termination.0ydFWj/official-position-paired.json`。
