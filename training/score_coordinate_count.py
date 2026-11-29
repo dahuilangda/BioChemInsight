@@ -6,7 +6,8 @@ from pathlib import Path
 from statistics import mean, median
 
 from molscribe.tokenizer import CharTokenizer, UNK_ID
-from rdkit import Chem, rdBase
+from retired_runtime.retired.structure import StructureError, parse_structure
+from rdkit import Chem
 
 
 def checked_json(path: Path, expected: str) -> dict | list:
@@ -72,6 +73,15 @@ def paired_flags(pairs: list) -> dict:
         'gained': sum(right and not left for left, right in pairs),
         'lost': sum(left and not right for left, right in pairs),
     }
+
+
+def parse_graph(text: str | None) -> Chem.Mol | None:
+    if not text:
+        return None
+    try:
+        return parse_structure(text).molecule
+    except StructureError:
+        return None
 
 
 def stereo_free_smiles(molecule: Chem.Mol) -> str:
@@ -142,15 +152,14 @@ def main() -> None:
             for metric in ('parse_success', 'resolved_exact', 'literal_exact')
             if scores[0][1][metric] != scores[1][1][metric]
         }
-        with rdBase.BlockLogs():
-            mol = Chem.MolFromSmiles(row['SMILES'])
-            if mol is not None:
-                expected = stereo_free_smiles(mol)
-                graphs = [Chem.MolFromSmiles(pred['prediction']) if pred['prediction'] else None for pred in pair]
-                matched = tuple(graph is not None and stereo_free_smiles(graph) == expected for graph in graphs)
-                topology[group].append(matched)
-                if matched[0] != matched[1]:
-                    differences['stereo_free_topology'] = list(matched)
+        mol = parse_graph(row['SMILES'])
+        if mol is not None:
+            expected = stereo_free_smiles(mol)
+            graphs = [parse_graph(pred['prediction']) for pred in pair]
+            matched = tuple(graph is not None and stereo_free_smiles(graph) == expected for graph in graphs)
+            topology[group].append(matched)
+            if matched[0] != matched[1]:
+                differences['stereo_free_topology'] = list(matched)
         if differences:
             changed.append({
                 'record_key': key,
