@@ -26,7 +26,7 @@ print(to_helm(cyclic.graph))
 print(cyclic.as_dict())
 ```
 
-`from_sequence` accepts the 22 unambiguous proteinogenic amino-acid codes, ignores whitespace, and converts lowercase letters to uppercase. `U` maps to `seC` and `O` to `Pyl` in HELMCoreLibrary. Residues use the structures and stereochemistry in the bundled library. `from_fasta` accepts one FASTA record. Ambiguous symbols, gaps, and stop symbols are rejected.
+`from_sequence` accepts the 22 unambiguous proteinogenic amino-acid codes, ignores whitespace, and converts lowercase letters to uppercase. `U` maps to `seC` and `O` to `Pyl` in HELMCoreLibrary. Residues use the structures and stereochemistry in the bundled library. Use case-sensitive bracketed library identifiers for named residues, as in `A[dA][Aib]G`. `from_fasta` accepts one FASTA record with standard one-letter codes. Ambiguous symbols, gaps, and stop symbols are rejected.
 
 ### Command line
 
@@ -75,7 +75,7 @@ BILN export numbers chains by their output order and assigns new bond labels. It
 
 Accepted version suffixes are `V2.0` and an empty legacy suffix. Unsupported expressions raise `PeptideError` with a machine-readable `code`; they are not simplified or repaired.
 
-`to_sequence` exports a single, unmodified linear peptide. It rejects cyclic, crosslinked, multichain, modified, and capped inputs. It also verifies that the structure matches the standard sequence, including when the record was built with a custom library.
+`to_sequence` exports a single, unmodified linear peptide. It rejects cyclic, crosslinked, multichain, modified, and capped inputs. It also verifies that the structure matches the standard sequence, including when the record was built with a custom library. To export named monomers in a single linear chain, use `to_sequence(record, named_residues=True)` or `peptidecore from-smiles --format named-sequence`. Pass the same custom library to export a record made with one.
 
 ### SMILES to monomer graphs
 

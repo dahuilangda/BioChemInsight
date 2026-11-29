@@ -48,3 +48,23 @@ def test_commands_use_selected_snapshot(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["digest"] == library.digest
     assert main(["to-smiles", "--library", str(snapshot), "AG"]) == 2
     assert "unknown_monomer" in capsys.readouterr().err
+
+
+def test_named_sequence_round_trip(capsys):
+    assert main(["to-smiles", "a [dA][Aib]g"]) == 0
+    smiles = capsys.readouterr().out.strip()
+
+    assert main(["from-smiles", "--format", "named-sequence", smiles]) == 0
+    assert capsys.readouterr().out == "A[dA][Aib]G\n"
+
+    assert main(["from-smiles", "--format", "sequence", smiles]) == 2
+    assert "sequence_information_loss" in capsys.readouterr().err
+
+
+def test_named_sequence_rejects_invalid_syntax(capsys):
+    for text in ("A[]G", "A[d A]G", "A[[dA]]G", "A[dAG", "A[dA]X"):
+        assert main(["to-smiles", text]) == 2
+        assert "unsupported_sequence_symbol" in capsys.readouterr().err
+
+    assert main(["to-smiles", "--format", "fasta", ">peptide\nA[dA]G"]) == 2
+    assert "unsupported_sequence_symbol" in capsys.readouterr().err
