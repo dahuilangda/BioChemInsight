@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from cyclopeptide2d.accelerator import SearchScorer
+from cyclopeptide2d.accelerator import SearchScorer, _segment_cost
 from cyclopeptide2d.kinematics import _atom_penalty, _segment_penalties
 
 
@@ -90,6 +90,21 @@ def test_two_cuda_devices_match_single_device_scores():
         dual.close()
     np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-5)
     assert dual.used_devices == {"cuda:0", "cuda:1"}
+
+
+def test_cuda_does_not_count_disjoint_nearly_collinear_bonds_as_crossing():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    new = torch.tensor(
+        [[[[-1.559500575, 6.787138939], [-2.163105488, 7.584422588]]]],
+        dtype=torch.float32, device="cuda",
+    )
+    placed = torch.tensor(
+        [[[[-0.352290809, 5.192571640], [0.251314074, 4.395287991]]]],
+        dtype=torch.float32, device="cuda",
+    )
+    assert _segment_cost(new, placed, 0.25).item() == 0.0
 
 
 def test_atom_broad_phase_matches_exhaustive_contacts():
