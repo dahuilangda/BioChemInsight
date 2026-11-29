@@ -219,7 +219,7 @@ def backbone_contour(
     return {
         "backbone_atoms": len(indices),
         "circle_fit_relative_rms": float(radius.std() / max(radius.mean(), 1e-12)),
-        "deep_interior_atoms": interior[distance > bond_length].tolist(),
+        "deep_interior_atoms": interior[distance > bond_length * (1 + 1e-9)].tolist(),
         "max_interior_depth_bonds": float(distance.max(initial=0.0) / bond_length),
     }
 
