@@ -9,7 +9,7 @@ from pathlib import Path
 from rdkit import Chem
 from threadpoolctl import threadpool_limits
 
-from .api import LayoutResult, depict, depict_many, depict_sequence, render_svg
+from .api import LayoutResult, depict, depict_many, depict_sequence, depict_sequences, render_svg
 
 
 def _write_result(
@@ -30,6 +30,20 @@ def _write_result(
     )
 
 
+def _read_entries(path: str, label: str) -> list[str]:
+    source = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    entries = [line.strip() for line in source.splitlines() if line.strip()]
+    if not entries:
+        raise ValueError(f"{label} file contains no structures")
+    return entries
+
+
+def _write_batch(results: list[LayoutResult], destination: Path, **canvas: int) -> int:
+    for index, item in enumerate(results, start=1):
+        _write_result(item, destination / str(index), **canvas)
+    return 0 if all(item.accepted for item in results) else 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     formats = {"helm": "HELM", "biln": "BILN", "fasta": "FASTA", "sequence": "sequence"}
     parser = argparse.ArgumentParser(description=__doc__)
@@ -37,6 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     inputs.add_argument("--smiles")
     inputs.add_argument("--smiles-file", help="One SMILES per line, or - for stdin")
     inputs.add_argument("--sequence")
+    inputs.add_argument("--sequence-file", help="One HELM, BILN or peptide sequence per line")
     parser.add_argument("--format", type=str.lower, choices=formats)
     parser.add_argument("--library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--out", required=True, type=Path)
@@ -52,8 +67,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Search device (cpu, auto, cuda, cuda:all, or cuda:N[,M...])",
     )
     args = parser.parse_args(argv)
-    if args.sequence is None and (args.format or args.library):
-        parser.error("--format and --library require --sequence")
+    if args.sequence is None and args.sequence_file is None and (args.format or args.library):
+        parser.error("--format and --library require --sequence or --sequence-file")
+    if args.sequence_file is not None and args.format == "fasta":
+        parser.error("--format fasta requires --sequence")
     if args.cpu_workers is not None and (args.smiles_file is None or args.device != "cpu"):
         parser.error("--cpu-workers requires --smiles-file and --device cpu")
     if args.width < 1 or args.height < 1:
@@ -73,30 +90,19 @@ def _run(args: argparse.Namespace, formats: dict[str, str]) -> int:
             "device": args.device,
         }
         if args.smiles_file is not None:
-            source = (
-                sys.stdin.read()
-                if args.smiles_file == "-"
-                else Path(args.smiles_file).read_text(encoding="utf-8")
-            )
-            entries = [line.strip() for line in source.splitlines() if line.strip()]
-            if not entries:
-                raise ValueError("SMILES file contains no structures")
             results = depict_many(
-                entries,
+                _read_entries(args.smiles_file, "SMILES"),
                 report_invalid=True,
                 cpu_workers=1 if args.cpu_workers is None else args.cpu_workers,
                 **options,
             )
-            for index, item in enumerate(results, start=1):
-                _write_result(item, args.out / str(index), **canvas)
-            return 0 if all(item.accepted for item in results) else 2
+            return _write_batch(results, args.out, **canvas)
         if args.smiles is not None:
             text = sys.stdin.read().strip() if args.smiles == "-" else args.smiles
             result = depict(text, **options)
         else:
             from peptidecore import MonomerLibrary
 
-            text = sys.stdin.read().strip() if args.sequence == "-" else args.sequence
             if args.library == "builtin:extended":
                 from peptidecore import extended_library
 
@@ -107,9 +113,18 @@ def _run(args: argparse.Namespace, formats: dict[str, str]) -> int:
                     if args.library
                     else None
                 )
-            result = depict_sequence(
-                text, input_format=formats[args.format or "helm"], library=library, **options
-            )
+            input_format = formats[args.format or "helm"]
+            if args.sequence_file is not None:
+                results = depict_sequences(
+                    _read_entries(args.sequence_file, "Sequence"),
+                    input_format=input_format,
+                    library=library,
+                    report_invalid=True,
+                    **options,
+                )
+                return _write_batch(results, args.out, **canvas)
+            text = sys.stdin.read().strip() if args.sequence == "-" else args.sequence
+            result = depict_sequence(text, input_format=input_format, library=library, **options)
     except (ImportError, OSError, ValueError) as error:
         _write_result(LayoutResult(None, {"qa_pass": False, "error": str(error)}), args.out, **canvas)
         return 2
