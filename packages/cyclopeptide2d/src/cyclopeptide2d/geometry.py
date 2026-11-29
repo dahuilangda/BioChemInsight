@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial.distance import cdist
 
 
 @dataclass(frozen=True)
@@ -153,7 +154,7 @@ def _ring_intrusions_xy(
             for poly, centre in zip(polygons, centres, strict=True)
         ]
     )
-    distance = np.sqrt(((xy[None, :, :] - centres[:, None, :]) ** 2).sum(axis=2))
+    distance = cdist(centres, xy)
     close = distance <= radii[:, None] + 1e-9
     for index, (ring, _) in enumerate(static):
         close[index, list(ring)] = False
