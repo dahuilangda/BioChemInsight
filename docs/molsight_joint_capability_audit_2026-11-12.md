@@ -1494,3 +1494,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 前 506 对预测中，终止损失组有三张环肽从无法解析变为可解析。三张的元素计数、成键拓扑、键级及环尺寸均与参考一致，完整立体结构均未命中。按 RDKit 移除立体化学后，三张的规范 SMILES 皆与参考完全一致。见 `numbered-termination.0ydFWj/early-cyclic-parse-gains-topology.json`。
 
 枚举上述三张环肽的不计立体化学图同构，逐个比对已指定的四面体构型。共 43 个参考中心，37 个正确，6 个漏标，每张漏 2 个。未发现构型相反或多标中心，三张参考均无指定双键立体构型。所有可用同构给出相同计数。见 `numbered-termination.0ydFWj/early-cyclic-parse-gains-stereo.json`。
+
+在同三张环肽上启用运行时字符解码手性恢复。原始输出和字符候选的无立体化学拓扑均正确。现有恢复规则跳过已带部分手性的输出，三张均未改写。单独核对字符候选，仅一张保留全部已指定构型且满足拓扑一致的扩展检查，三张候选均未完整命中参考。见 `numbered-termination.0ydFWj/early-cyclic-runtime-token-recovery.json`。
