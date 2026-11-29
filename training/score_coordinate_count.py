@@ -6,6 +6,7 @@ from pathlib import Path
 from statistics import mean, median
 
 from molscribe.tokenizer import CharTokenizer, UNK_ID
+from rdkit import Chem, rdBase
 
 
 def checked_json(path: Path, expected: str) -> dict | list:
@@ -54,6 +55,16 @@ def outcomes(row: dict, expected: int) -> tuple[int, dict]:
     return error, metrics
 
 
+def count_errors(errors: list | tuple) -> dict:
+    return {
+        'images': len(errors),
+        'mean_absolute_error': [mean(map(abs, values)) for values in zip(*errors, strict=True)],
+        'median_signed_error': [median(values) for values in zip(*errors, strict=True)],
+        'improved': sum(abs(right) < abs(left) for left, right in errors),
+        'worsened': sum(abs(right) > abs(left) for left, right in errors),
+    }
+
+
 def summarize(pairs: list) -> dict:
     errors, metrics = zip(*pairs, strict=True)
     keys = metrics[0][0].keys()
@@ -61,12 +72,7 @@ def summarize(pairs: list) -> dict:
         raise ValueError('Prediction pairs do not share the same metric fields')
     return {
         'images': len(pairs),
-        'atom_count': {
-            'mean_absolute_error': [mean(map(abs, values)) for values in zip(*errors, strict=True)],
-            'median_signed_error': [median(values) for values in zip(*errors, strict=True)],
-            'improved': sum(abs(right) < abs(left) for left, right in errors),
-            'worsened': sum(abs(right) > abs(left) for left, right in errors),
-        },
+        'atom_count': count_errors(errors),
         'metrics': {
             key: {
                 'control': sum(left[key] for left, _ in metrics),
@@ -100,17 +106,31 @@ def main() -> None:
     candidate, after_hash = predictions(args.trial / 'capability-candidate.jsonl', refs)
     tokenizer = CharTokenizer(64, str(args.vocabulary), sep_xy=True)
     by_group = defaultdict(list)
+    bond_errors = defaultdict(list)
+    atom_matched_bond_errors = defaultdict(list)
     for key, row in refs.items():
         if row['component'] in excluded:
             continue
         tokens, atoms = tokenizer.smiles_to_sequence(row['SMILES'])
         length = 'unknown' if UNK_ID in tokens else 'under_768' if len(tokens) + 2 * len(atoms) < 768 else '768_plus'
-        pair = [outcomes(arm[key], len(atoms)) for arm in (baseline, candidate)]
-        by_group[row['panel_group'], length].append(tuple(zip(*pair, strict=True)))
+        group = row['panel_group'], length
+        pair = baseline[key], candidate[key]
+        by_group[group].append(tuple(zip(*(outcomes(pred, len(atoms)) for pred in pair), strict=True)))
+        with rdBase.BlockLogs():
+            mol = Chem.MolFromSmiles(row['SMILES'])
+        if mol is not None and mol.GetNumAtoms() == len(atoms):
+            errors = tuple(pred['decode_info']['decoded_bonds'] - mol.GetNumBonds() for pred in pair)
+            bond_errors[group].append(errors)
+            if all(pred['decode_info']['decoded_atoms'] == len(atoms) for pred in pair):
+                atom_matched_bond_errors[group].append(errors)
 
     domains = {}
     for (domain, length), pairs in sorted(by_group.items()):
-        domains.setdefault(domain, {})[length] = summarize(pairs)
+        group = domain, length
+        result = summarize(pairs)
+        result['bond_count'] = count_errors(bond_errors[group])
+        result['bond_count_with_both_atom_counts_exact'] = count_errors(atom_matched_bond_errors[group])
+        domains.setdefault(domain, {})[length] = result
     print(json.dumps({'inputs': inputs, 'prediction_sha256': [before_hash, after_hash], 'domains': domains}, indent=2))
 
 
