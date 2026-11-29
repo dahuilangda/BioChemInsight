@@ -59,7 +59,7 @@ def fit(features: np.ndarray, targets: np.ndarray):
     return make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)).fit(features, targets)
 
 
-def evaluate(split: Path) -> dict:
+def evaluate(split: Path, negatives: Path | None = None) -> dict:
     train_path = split / "train.jsonl"
     samples = []
     labels = []
@@ -94,15 +94,30 @@ def evaluate(split: Path) -> dict:
             unscored_detections=len(predicted) - len(evaluated),
         )
         rows.append({"source_id": identifier, "gold": sorted(accepted), "detected": sorted(evaluated), "exact": exact})
-    return {"totals": totals, "rows": rows}
+    result = {"totals": totals, "rows": rows}
+    if negatives is not None:
+        negative_rows = []
+        for identifier, _, _, indices, features, accepted, unknown in load_graphs(negatives):
+            if accepted or unknown:
+                raise ValueError(f"Negative example has position annotations: {identifier}")
+            detected = indices[detector.predict(features)] if len(indices) else indices
+            negative_rows.append({"source_id": identifier, "detected": detected.tolist()})
+        result["negatives"] = {
+            "images": len(negative_rows),
+            "images_with_detection": sum(bool(row["detected"]) for row in negative_rows),
+            "detections": sum(len(row["detected"]) for row in negative_rows),
+            "rows": negative_rows,
+        }
+    return result
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("split", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--negatives", type=Path)
     args = parser.parse_args()
-    result = evaluate(args.split)
+    result = evaluate(args.split, args.negatives)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
         stream.write("\n")
