@@ -1413,6 +1413,9 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         #print(f"after_chirality_SMILES: {smiles1}")
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug)
+        with rdkit.rdBase.BlockLogs():
+            if not pred_smiles or Chem.MolFromSmiles(pred_smiles) is None:
+                raise ValueError("molnextr_invalid_graph_smiles")
         if (_has_aromatic_nitrogen_hydrogen(graph_mol)
                 and all(atom.GetAtomicNum() and not Chem.GetAtomAlias(atom) for atom in graph_mol.GetAtoms())):
             pred_molblock = _molblock_with_verified_stereo(pred_molblock, mol, pred_smiles)
