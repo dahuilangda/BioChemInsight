@@ -37,3 +37,39 @@ def test_compact_canvas_does_not_force_full_size_atom_labels():
 
     assert compact.FontSize() == 3
     assert regular.FontSize() == 18
+
+
+def test_compact_canvas_aligns_diagonal_layout_and_preserves_positions():
+    molecule = Chem.MolFromSmiles("O" + "C" * 30 + "N")
+    rdDepictor.Compute2DCoords(molecule, canonOrient=True)
+    conformer = molecule.GetConformer()
+    rotation = np.array([[0.8, -0.6], [0.6, 0.8]])
+    for index, (x, y) in enumerate(conformer.GetPositions()[:, :2] @ rotation * 20):
+        conformer.SetAtomPosition(index, (x, y, 0))
+    before = conformer.GetPositions()
+    result = LayoutResult(molecule, {"qa_pass": True})
+
+    _, landscape = render_drawing(result, width=520, height=170)
+    _, portrait = render_drawing(result, width=170, height=520)
+
+    assert np.ptp(landscape, axis=0)[0] > 400
+    assert np.ptp(portrait, axis=0)[1] > 400
+    np.testing.assert_array_equal(conformer.GetPositions(), before)
+
+
+def test_large_canvas_keeps_peptide_bonds_at_the_drawing_scale():
+    molecule = Chem.MolFromSmiles("NCC(=O)NCC(=O)O")
+    rdDepictor.Compute2DCoords(molecule, canonOrient=True)
+    conformer = molecule.GetConformer()
+    for index, (x, y, z) in enumerate(conformer.GetPositions() * 20):
+        conformer.SetAtomPosition(index, (x, y, z))
+    result = LayoutResult(molecule, {"qa_pass": True})
+
+    for size in (520, 1000):
+        _, coordinates = render_drawing(result, width=size, height=size)
+        points = np.asarray(coordinates)
+        lengths = [
+            np.linalg.norm(points[bond.GetBeginAtomIdx()] - points[bond.GetEndAtomIdx()])
+            for bond in molecule.GetBonds()
+        ]
+        np.testing.assert_allclose(lengths, 30.0, atol=1e-5)
