@@ -234,7 +234,7 @@ class molnextr:
             device = torch.device('cpu')
         self.device = device
         self.postprocess_workers = max(1, int(postprocess_workers or 1))
-        self.preprocess_long_edge = max(0, int(preprocess_long_edge or 0))
+        self.preprocess_long_edge = 0 if local_image_edges else max(0, int(preprocess_long_edge or 0))
         self.max_inference_batch_size = max(1, int(max_inference_batch_size or 1))
         self.markush_config_path = str(markush_config_path) if markush_config_path else None
         self.markush_config = None
@@ -255,7 +255,10 @@ class molnextr:
                 raise ValueError('Stereo head requires the base graph decoder')
             self.stereo_head = load_stereo_head(stereo_head_path, model_path, self.decoder.decoder['edges'])
         self._maybe_load_moe_inference(model_states)
-        self.transform = get_transforms(args.input_size, args.input_size, augment=False)
+        self.transform = get_transforms(
+            args.input_size, args.input_size, augment=False,
+            crop_pad=5 if local_image_edges else 50,
+        )
 
     def _maybe_load_moe_inference(self, model_states):
         """Build the MoE decoder from ``moe_config_path`` (adapter/expert/
