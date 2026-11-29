@@ -125,7 +125,7 @@ class SearchScorer:
                 parent = parent_indices[start:stop]
                 new = coordinates[start:stop]
                 distances = (new[:, :, None] - placed[parent, None]).square_().sum(dim=-1).sqrt_()
-                gap = (overlap - distances).clamp_min_(0)
+                gap = torch.sub(overlap, distances, out=distances).clamp_min_(0)
                 gap[torch.arange(len(new), device=device), ni, ci[start:stop]] = 0
                 atoms = 80 * gap.square_().sum(dim=(1, 2))
                 crossings = (
