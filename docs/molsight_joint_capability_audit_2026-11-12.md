@@ -1548,3 +1548,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 前 712 张中两例拓扑保持正确的环肽失分，全部无立体图同构给出一致的手性计数。大型头尾环肽判对 9/11 个参考中心，芳香环肽判对 6/8 个，两例各漏 2 个，均无构型判反或多标。见 `coordinate-count.Qk872s/initialization-control-prefix.t6CKQe/stereo-regression-centers.json`。
 
 普通采样对照与编号专项起点完成全 882 张配对。排除 62 张登记暴露后，环肽完整匹配由 4/231 降至 1/231，三张失分均已在前缀核对。210 张可解析参考上的无立体拓扑命中由 84 降至 79，纯损失五张。小分子 142/365、线性肽 1/85、Markush 0/75 的完整命中逐图持平。见 `coordinate-count.Qk872s/initialization-control-full/report.json`。
+
+对普通续训相对起点丢失的三张环肽，在 CPU 上以相同推理设置重跑普通续训和计数损失。两组逐图的可解析、无立体拓扑和完整立体匹配状态一致。两张仍保留正确拓扑但未完整匹配，第三张两组均无法解析。见 `coordinate-count.Qk872s/cpu-regression-paired-score.json`。
