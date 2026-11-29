@@ -154,6 +154,10 @@ def _segment_cost(new, placed, margin):
     crossing = ((cross(ab, ac) > 0) != (cross(ab, ad) > 0)) & (
         (cross(cd, ca) > 0) != (cross(cd, bc) > 0)
     )
+    crossing &= (
+        (a.minimum(b) - margin <= c.maximum(d))
+        & (a.maximum(b) + margin >= c.minimum(d))
+    ).all(dim=-1)
     ab_length = ab.square().sum(dim=-1).clamp_min(1e-12)
     cd_length = cd.square().sum(dim=-1).clamp_min(1e-12)
     distance = distance_squared(ca, cd, cd_length).minimum(distance_squared(bc, cd, cd_length))
