@@ -235,12 +235,14 @@ def _dispatch_layouts(
 
 
 def _wedge_counts(molecule: Chem.Mol) -> tuple[int, int]:
-    for bond in molecule.GetBonds():
-        if bond.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH):
+    bonds = list(molecule.GetBonds())
+    wedge, dash = Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH
+    for bond in bonds:
+        if bond.GetBondDir() in (wedge, dash):
             bond.SetBondDir(Chem.BondDir.NONE)
     Chem.WedgeMolBonds(molecule, molecule.GetConformer())
-    directions = [bond.GetBondDir() for bond in molecule.GetBonds()]
-    return directions.count(Chem.BondDir.BEGINWEDGE), directions.count(Chem.BondDir.BEGINDASH)
+    directions = [bond.GetBondDir() for bond in bonds]
+    return directions.count(wedge), directions.count(dash)
 
 
 def _orient_wedges(molecule: Chem.Mol, report: dict) -> Chem.Mol:
