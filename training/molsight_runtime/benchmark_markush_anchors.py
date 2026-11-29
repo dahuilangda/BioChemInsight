@@ -16,6 +16,30 @@ from sklearn.preprocessing import StandardScaler
 from benchmark_markush_positions import load_examples
 
 
+def anchor_features(molecule: Chem.Mol, coords: np.ndarray, edges: np.ndarray):
+    scale = float(np.median(np.linalg.norm(coords[edges[:, 0]] - coords[edges[:, 1]], axis=1)))
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Invalid bond scale")
+    coords = coords / scale
+    rings = [
+        cv2.convexHull(coords[list(ring)].astype(np.float32))
+        for ring in molecule.GetRingInfo().AtomRings()
+    ]
+    topology = np.asarray([
+        (atom.IsInRing(), atom.GetIsAromatic(), atom.GetDegree(), atom.GetAtomicNum() == 6)
+        for atom in molecule.GetAtoms()
+    ])
+    indices = np.flatnonzero(topology[:, 2] == 1)
+    features = []
+    for index in indices:
+        point = tuple(coords[index])
+        inside = max((cv2.pointPolygonTest(hull, point, True) for hull in rings), default=-10.0)
+        neighbor = molecule.GetAtomWithIdx(int(index)).GetNeighbors()[0].GetIdx()
+        bond_length = np.linalg.norm(coords[index] - coords[neighbor])
+        features.append((inside, bond_length, topology[index, 3], topology[neighbor, 0]))
+    return coords, topology, indices, np.asarray(features).reshape(-1, 4)
+
+
 def load_graphs(path: Path):
     params = Chem.SmilesParserParams()
     params.removeHs = False
@@ -30,44 +54,29 @@ def load_graphs(path: Path):
             if molecule is None or molecule.GetNumAtoms() != len(coords):
                 raise ValueError(f"Atom graph differs for {row['source_id']}")
             edges = np.asarray([edge[:2] for edge in row["bonds"]])
-            scale = float(np.median(np.linalg.norm(coords[edges[:, 0]] - coords[edges[:, 1]], axis=1)))
-            if not np.isfinite(scale) or scale <= 0:
-                raise ValueError(f"Invalid bond scale for {row['source_id']}")
-            coords /= scale
-            rings = [
-                cv2.convexHull(coords[list(ring)].astype(np.float32))
-                for ring in molecule.GetRingInfo().AtomRings()
-            ]
-            topology = np.asarray([
-                (atom.IsInRing(), atom.GetIsAromatic(), atom.GetDegree(), atom.GetAtomicNum() == 6)
-                for atom in molecule.GetAtoms()
-            ])
-            indices = np.flatnonzero(topology[:, 2] == 1)
-            features = []
-            for index in indices:
-                point = tuple(coords[index])
-                inside = max((cv2.pointPolygonTest(hull, point, True) for hull in rings), default=-10.0)
-                neighbor = molecule.GetAtomWithIdx(int(index)).GetNeighbors()[0].GetIdx()
-                bond_length = np.linalg.norm(coords[index] - coords[neighbor])
-                features.append((inside, bond_length, topology[index, 3], topology[neighbor, 0]))
+            coords, topology, indices, features = anchor_features(molecule, coords, edges)
             accepted = {item["anchor"]: set(item["allowed"]) for item in row["position_targets"]}
             unknown = {anchor for anchor, _ in row["positions"]} - accepted.keys()
-            yield row["source_id"], coords, topology, indices, np.asarray(features).reshape(-1, 4), accepted, unknown
+            yield row["source_id"], coords, topology, indices, features, accepted, unknown
 
 
 def fit(features: np.ndarray, targets: np.ndarray):
     return make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)).fit(features, targets)
 
 
-def evaluate(split: Path, negatives: Path | None = None) -> dict:
-    train_path = split / "train.jsonl"
+def fit_detector(train_path: Path):
     samples = []
     labels = []
     for _, _, _, indices, features, accepted, unknown in load_graphs(train_path):
         known = ~np.isin(indices, list(unknown))
         samples.append(features[known])
         labels.append(np.isin(indices[known], list(accepted)))
-    detector = fit(np.concatenate(samples), np.concatenate(labels))
+    return fit(np.concatenate(samples), np.concatenate(labels))
+
+
+def evaluate(split: Path, negatives: Path | None = None) -> dict:
+    train_path = split / "train.jsonl"
+    detector = fit_detector(train_path)
     train = load_examples(train_path)
     member = fit(np.concatenate([r[2] for r in train]), np.concatenate([r[3] for r in train]))
     totals = Counter()
