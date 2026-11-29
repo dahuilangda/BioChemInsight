@@ -28,3 +28,17 @@ def test_sequence_batch_matches_single_layouts_in_input_order(monkeypatch):
     results[0].molecule.SetProp("test_property", "first")
     assert results[2].report["chemical_record"]
     assert not results[2].molecule.HasProp("test_property")
+
+
+def test_parallel_sequence_batch_preserves_registered_graph():
+    cyclic = "PEPTIDE1{G.G.G.G.G.G.G.G}$PEPTIDE1,PEPTIDE1,8:R2-1:R1$$$V2.0"
+    inputs = [cyclic, "PEPTIDE1{A.[dA].[Aib].G}$$$$V2.0", cyclic]
+    serial = depict_sequences(inputs)
+    parallel = depict_sequences(inputs, cpu_workers=2)
+    for expected, actual in zip(serial, parallel, strict=True):
+        assert actual.report["chemical_record"] == expected.report["chemical_record"]
+        assert actual.report["stereo_roundtrip"]
+        assert render_svg(actual) == render_svg(expected)
+        assert actual.molecule.GetAtomWithIdx(0).GetProp("_peptide_instance") == (
+            expected.molecule.GetAtomWithIdx(0).GetProp("_peptide_instance")
+        )
