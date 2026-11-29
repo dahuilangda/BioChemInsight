@@ -1486,3 +1486,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 普通续训已与编号专项起点完成 882 张逐图配对，排除 62 张登记暴露样本后，小分子完整匹配由 142/365 降至 141/365，失分图为上述反离子标注偏差。线性多肽由 1/85 升至 3/85，新增一张修饰线性肽和一张短线性肽。Markush 完整匹配均为 0/75，环肽总命中持平。长线性肽新增 4 张正常终止，但四张均输出过多原子。见 `numbered-termination.0ydFWj/starting-checkpoint-control-complete.json`。
 
 终止损失与普通续训在 72 张运行时原子定位图上配对。16 张多肽中，有坐标输出的图由 11 增至 14，原图 5 像素容差的元素一致微平均 F1 由 0.201 升至 0.243。只取两组均输出坐标的 11 张，F1 由 0.257 升至 0.267。新增坐标的三张图均输出过多原子，且记录中没有通过独立投影核对。小分子 F1 持平，32 张外部 Markush 的同项 F1 由 0.125 降至 0.122。见 `numbered-termination.0ydFWj/runtime-pose-{paired,control,termination}.json`。
+
+以相同权重和运行时设置复跑新增坐标的三张多肽图，逐图核对原图哈希与坐标原子数。两张的 Molfile 和 SMILES 都未通过 RDKit 解析；第三张两种输出均可解析，但均有 352 个原子，参考为 294 个。三张均来自独立定位面板，在 882 张完整结构面板中没有同哈希图。见 `numbered-termination.0ydFWj/runtime-pose-gains-structure.json`。
