@@ -231,6 +231,11 @@ class molnextr:
         )
         if segment_weights != bool(getattr(args, "bond_segment_neighbors", 0)):
             raise ValueError("MolNexTR bond segment configuration and weights disagree")
+        offset_weights = any(
+            name.removeprefix("module.").startswith("atom_pose.offset.") for name in model_states["decoder"]
+        )
+        if offset_weights != (getattr(args, "atom_pose_mode", "") == "spatial_offset"):
+            raise ValueError("MolNexTR atom pose offset configuration and weights disagree")
         if local_image_edges and (
             args.continuous_coords or not {"chartok_coords", "edges"}.issubset(args.formats)
             or not args.encoder.startswith("swin")
@@ -630,6 +635,8 @@ class molnextr:
             missing = loading(decoder, states['decoder'])
         if any(key.startswith('decoder.edges.local_image.') for key in missing):
             raise ValueError('Incomplete local image bond weights')
+        if any(key.startswith('decoder.edges.segment_head.') for key in missing):
+            raise ValueError('MolNexTR bond segment weights are incomplete')
         if decoder.atom_pose is not None and any(key.startswith('atom_pose.') for key in missing):
             raise ValueError('Incomplete spatial atom pose weights')
 

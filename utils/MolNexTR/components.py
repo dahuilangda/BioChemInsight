@@ -948,9 +948,10 @@ class Decoder(nn.Module):
                 decoder[format_] = TransformerDecoderAR(args, tokenizer[format_])
         self.decoder = nn.ModuleDict(decoder)
         self.compute_confidence = args.compute_confidence
+        pose_mode = getattr(args, "atom_pose_mode", "")
         self.atom_pose = (
-            ImageAtomPose(args.dec_hidden_size, args.encoder_dim // 4)
-            if getattr(args, "atom_pose_head", False) and getattr(args, "atom_pose_mode", "") == "spatial"
+            ImageAtomPose(args.dec_hidden_size, args.encoder_dim // 4, refine=pose_mode == "spatial_offset")
+            if getattr(args, "atom_pose_head", False) and pose_mode in ("spatial", "spatial_offset")
             else None
         )
 
