@@ -38,12 +38,12 @@ def normalize_graph(molecule: Chem.Mol) -> Chem.Mol:
     return graph
 
 
-def match_atoms(prediction: Chem.Mol, coords: np.ndarray, row: dict) -> tuple[int, ...]:
+def graph_matches(prediction: Chem.Mol, target_text: str) -> tuple[tuple[int, ...], ...]:
     params = Chem.SmilesParserParams()
     params.removeHs = False
     params.parseName = False
     with rdBase.BlockLogs():
-        target = Chem.MolFromSmiles(row["cxsmiles"], params)
+        target = Chem.MolFromSmiles(target_text, params)
     if target is None or target.GetNumAtoms() != prediction.GetNumAtoms():
         return ()
     if target.GetNumBonds() != prediction.GetNumBonds():
@@ -51,7 +51,12 @@ def match_atoms(prediction: Chem.Mol, coords: np.ndarray, row: dict) -> tuple[in
     matches = normalize_graph(target).GetSubstructMatches(
         normalize_graph(prediction), uniquify=False, maxMatches=4097
     )
-    if not matches or len(matches) > 4096:
+    return matches if len(matches) <= 4096 else ()
+
+
+def match_atoms(prediction: Chem.Mol, coords: np.ndarray, row: dict) -> tuple[int, ...]:
+    matches = graph_matches(prediction, row["cxsmiles"])
+    if not matches:
         return ()
     reference = np.asarray(row["normalized_image_coords"])
     def unit_box(points: np.ndarray) -> np.ndarray:
@@ -122,9 +127,10 @@ def run(
     reference_coordinates: str = "none", pose: str = "decoded", train_jitter: float = 0,
     training: Path | None = None, membership_training: Path | None = None,
     member_decode: str = "independent",
+    evaluation: Path | None = None,
 ) -> dict:
     references = {
-        "positive": indexed(read_rows(split / "validation.jsonl"), "source_id"),
+        "positive": indexed(read_rows(evaluation or split / "validation.jsonl"), "source_id"),
         "negative": indexed(read_rows(negatives), "source_id"),
     }
     train_path = training if training is not None else split / "train.jsonl"
@@ -158,6 +164,7 @@ def run(
             graph_available = mol is not None and mol.GetNumAtoms() == len(pred["atoms"]) and edges == atom_pairs(mol)
             detected = {}
             mapping = ()
+            structural_matches = ()
             if graph_available and edges:
                 with Image.open(row["image_path"]) as image:
                     dims = np.asarray(image.size)
@@ -168,7 +175,10 @@ def run(
                 if raster is not None:
                     coords = refine_pose(decoded_coords, edge_array, raster, ink=pose == "ink")
                 if exact_graph and cohort == "positive":
-                    mapping = match_atoms(mol, decoded_coords, row)
+                    if "normalized_image_coords" in row:
+                        mapping = match_atoms(mol, decoded_coords, row)
+                    else:
+                        structural_matches = graph_matches(mol, row["cxsmiles"])
                 if reference_coordinates != "none" and mapping:
                     reference = np.asarray(row["normalized_image_coords"])[list(mapping)] * dims
                     anchors = {anchor for anchor, _ in row["positions"]}
@@ -188,6 +198,16 @@ def run(
                         mol, eligible, members.decision_function(features), member_decode
                     )
             expected = {item["anchor"]: set(item["allowed"]) for item in row["position_targets"]}
+            if structural_matches:
+                def score_mapping(candidate: tuple[int, ...]) -> tuple[int, int]:
+                    exact = sum(
+                        expected.get(candidate[anchor]) == {candidate[index] for index in allowed}
+                        for anchor, allowed in detected.items()
+                    )
+                    correct = sum(candidate[anchor] in expected for anchor in detected)
+                    return exact, correct
+
+                mapping = max(structural_matches, key=score_mapping)
             mapped = {
                 mapping[anchor]: {mapping[index] for index in allowed}
                 for anchor, allowed in detected.items()
@@ -237,6 +257,7 @@ def main() -> None:
     parser.add_argument("--train-jitter", type=float, default=0)
     parser.add_argument("--training", type=Path)
     parser.add_argument("--membership-training", type=Path)
+    parser.add_argument("--evaluation", type=Path)
     parser.add_argument("--member-decode", choices=("independent", "ring"), default="independent")
     args = parser.parse_args()
     if not np.isfinite(args.train_jitter) or args.train_jitter < 0:
@@ -245,7 +266,7 @@ def main() -> None:
         args.split, args.negatives, args.predictions,
         reference_coordinates=args.reference_coordinates, pose=args.pose, train_jitter=args.train_jitter,
         training=args.training, membership_training=args.membership_training,
-        member_decode=args.member_decode,
+        member_decode=args.member_decode, evaluation=args.evaluation,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
