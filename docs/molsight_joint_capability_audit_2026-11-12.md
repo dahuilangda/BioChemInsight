@@ -1240,3 +1240,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 联合训练第二轮权重 `45bd9e9745ee` 在官方 M2S 维持首轮的 18/103 严格命中，逐图无增减。基础图从 57/103 增至 59/103，位置集合从 17/56 增至 18/56。另在固定跨域短评的 15 张图上，以 480 token 严格复评，与第六轮初始化逐图命中一致。小分子 2/3、线性肽 1/3，Markush、环肽及专利长环肽各 0/3。15 张的去立体基础图与当前训练清单无精确重合。见 `output/molnextr-joint-ep1-panel.F0Byn2/paired_strict.json` 和 `output/m2s_markush_comparison_20261128/molnextr_joint_ep1_m2s_strict.json`。
 
 第二轮联合权重复评同一环肽面板。7 张人工核验环肽的基础图从首轮 4/7 增至 5/7，可解析仍为 6/7，完整立体结构仍为 0/7。排除两个训练结构重合样本后，7 张合成大环仍全部无法解析，正常终止由首轮 2/7 降至第二轮 1/7。重放两轮的单进程分布式随机采样，每轮 16,384 行，有专用大环标签的分别为 308 和 346 行，对应 284 和 315 个优化更新。该暴露计数按采样器与实际训练步数重建。见 `output/molnextr-joint-ring-pair.MDcNpz/joint_ep1_paired_summary.json` 与 `joint_sampler_exposure.json`。
+
+MolScribe 训练仓库提交 `fdd53cd` 为每次优化更新提供可选的 `--macrocycle-rows-per-update`。静态 CSV 用布尔列 `macrocycle_replay` 标识专用大环样本，也能与可变位置配额同时使用。基于当前清单的 4,740 条专用大环记录重放，在单卡、每步 8 行、每步配额 1 的条件下，两轮共 4,096 个更新均得到一条大环样本，采样无重复行。该结果为调度预检，现有训练进程继续使用原采样配置。
