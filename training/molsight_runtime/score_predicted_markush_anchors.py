@@ -127,7 +127,7 @@ def run(
     reference_coordinates: str = "none", pose: str = "decoded", train_jitter: float = 0,
     training: Path | None = None, membership_training: Path | None = None,
     member_decode: str = "independent",
-    evaluation: Path | None = None,
+    evaluation: Path | None = None, position_gate: str = "none",
 ) -> dict:
     references = {
         "positive": indexed(read_rows(evaluation or split / "validation.jsonl"), "source_id"),
@@ -194,9 +194,15 @@ def run(
                 for anchor in anchors:
                     radii = np.linalg.norm(coords[eligible] - coords[anchor], axis=1)
                     features = np.column_stack((radii, radii - radii.min(), topology[eligible]))
-                    detected[int(anchor)] = decode_members(
-                        mol, eligible, members.decision_function(features), member_decode
-                    )
+                    allowed = decode_members(mol, eligible, members.decision_function(features), member_decode)
+                    if position_gate != "none" and not allowed:
+                        continue
+                    if position_gate == "inside" and len(allowed) >= 3:
+                        hull = cv2.convexHull(coords[allowed].astype(np.float32))
+                        distance = cv2.pointPolygonTest(hull, tuple(coords[anchor]), True)
+                        if distance < 0:
+                            continue
+                    detected[int(anchor)] = allowed
             expected = {item["anchor"]: set(item["allowed"]) for item in row["position_targets"]}
             if structural_matches:
                 def score_mapping(candidate: tuple[int, ...]) -> tuple[int, int]:
@@ -239,6 +245,7 @@ def run(
         "pose": pose,
         "train_jitter": train_jitter,
         "member_decode": member_decode,
+        "position_gate": position_gate,
         "training_sha256": {"detector": file_hash(train_path), "membership": file_hash(member_path)},
         "totals": totals,
         "rows": rows,
@@ -259,6 +266,7 @@ def main() -> None:
     parser.add_argument("--membership-training", type=Path)
     parser.add_argument("--evaluation", type=Path)
     parser.add_argument("--member-decode", choices=("independent", "ring"), default="independent")
+    parser.add_argument("--position-gate", choices=("none", "nonempty", "inside"), default="none")
     args = parser.parse_args()
     if not np.isfinite(args.train_jitter) or args.train_jitter < 0:
         parser.error("--train-jitter must be nonnegative and finite")
@@ -266,7 +274,7 @@ def main() -> None:
         args.split, args.negatives, args.predictions,
         reference_coordinates=args.reference_coordinates, pose=args.pose, train_jitter=args.train_jitter,
         training=args.training, membership_training=args.membership_training,
-        member_decode=args.member_decode, evaluation=args.evaluation,
+        member_decode=args.member_decode, evaluation=args.evaluation, position_gate=args.position_gate,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
