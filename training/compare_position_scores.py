@@ -19,6 +19,9 @@ def read_report(path: Path) -> tuple[dict, dict]:
         if key in rows:
             raise ValueError(f'Duplicate image {key!r} in {path}')
         rows[key] = row
+    hashes = sum('image_sha256' in row for row in rows.values())
+    if hashes not in (0, len(rows)):
+        raise ValueError(f'Incomplete image hashes in {path}')
     for cohort, total in report['totals'].items():
         actual = Counter()
         for (label, _), row in rows.items():
@@ -39,11 +42,16 @@ def main() -> None:
     if not baseline or baseline.keys() != candidate.keys():
         raise ValueError('Position reports cover different images')
 
+    verified_images = 0
     cohorts = {}
     changed = []
     for key, left in baseline.items():
         right = candidate[key]
         label, source_id = key
+        if 'image_sha256' in left and 'image_sha256' in right:
+            if left['image_sha256'] != right['image_sha256']:
+                raise ValueError(f'Image hash changed for {key!r}')
+            verified_images += 1
         if left['gold_anchors'] != right['gold_anchors']:
             raise ValueError(f'Reference anchor count changed for {key!r}')
         counts = cohorts.setdefault(label, {
@@ -62,7 +70,8 @@ def main() -> None:
         if differences:
             changed.append({'cohort': label, 'source_id': source_id, 'baseline_then_candidate': differences})
 
-    print(json.dumps({'inputs': [before, after], 'cohorts': cohorts, 'changed_images': changed}, indent=2))
+    print(json.dumps({'inputs': [before, after], 'verified_image_hashes': verified_images,
+                      'cohorts': cohorts, 'changed_images': changed}, indent=2))
 
 
 if __name__ == '__main__':
