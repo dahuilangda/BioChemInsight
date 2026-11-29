@@ -71,26 +71,23 @@ def _select_diverse(candidates, count):
 
 
 def _atom_penalty(coordinates, placed, ni, ci, overlap):
+    return float(_atom_penalties(coordinates[None], placed, ni, ci, overlap)[0])
+
+
+def _atom_penalties(coordinates, placed, ni, ci, overlap):
+    indices = np.arange(len(placed))
     if len(placed) >= 48:
-        lo = coordinates.min(axis=0) - overlap
-        hi = coordinates.max(axis=0) + overlap
-        x, y = placed.T
-        indices = np.flatnonzero((x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1]))
-        if not len(indices):
-            return 0.0
-    else:
-        indices = slice(None)
-    delta = coordinates[:, None] - placed[indices]
+        lo = coordinates.min(axis=(0, 1)) - overlap
+        hi = coordinates.max(axis=(0, 1)) + overlap
+        indices = indices[np.all((placed >= lo) & (placed <= hi), axis=1)]
+    delta = coordinates[:, :, None] - placed[indices]
     gap = np.einsum("...i,...i->...", delta, delta)
     np.sqrt(gap, out=gap)
     np.subtract(overlap, gap, out=gap)
     np.maximum(gap, 0, out=gap)
-    if isinstance(indices, slice):
-        gap[ni, ci] = 0
-    else:
-        gap[ni, indices == ci] = 0
+    gap[:, ni, indices == ci] = 0
     np.square(gap, out=gap)
-    return 80 * float(gap.sum())
+    return 80 * gap.reshape(len(coordinates), -1).sum(axis=1)
 
 
 def _segment_bounds(segments):
@@ -107,26 +104,28 @@ def _segment_penalties(
     may cross with every atom far from the other bond. Returns the summed
     penalty for one extension.
     """
-    if not len(new_segments) or not len(placed_segments):
-        return 0.0
-    a = new_segments[:, 0]
-    b = new_segments[:, 1]
-    c = placed_segments[:, 0]
-    d = placed_segments[:, 1]
+    costs = _segment_costs(
+        new_segments[None], placed_segments, margin, weight, placed_bounds=placed_bounds
+    )
+    return float(costs[0])
+
+
+def _segment_costs(new_segments, placed_segments, margin, weight=500.0, *, placed_bounds=None):
+    count, bonds = new_segments.shape[:2]
+    if not bonds or not len(placed_segments):
+        return np.zeros(count)
+    segments = new_segments.reshape(-1, 2, 2)
+    a, b = segments[:, 0], segments[:, 1]
+    c, d = placed_segments[:, 0], placed_segments[:, 1]
     first_lo = np.minimum(a, b) - margin
     first_hi = np.maximum(a, b) + margin
     new_lo, new_hi = first_lo.min(axis=0), first_hi.max(axis=0)
     placed_lo, placed_hi = (
         _segment_bounds(placed_segments) if placed_bounds is None else placed_bounds
     )
-    near = (
-        (placed_lo[:, 0] <= new_hi[0])
-        & (placed_lo[:, 1] <= new_hi[1])
-        & (placed_hi[:, 0] >= new_lo[0])
-        & (placed_hi[:, 1] >= new_lo[1])
-    )
+    near = np.all((placed_lo <= new_hi) & (placed_hi >= new_lo), axis=1)
     if not near.any():
-        return 0.0
+        return np.zeros(count)
     c, d = c[near], d[near]
     second_lo, second_hi = placed_lo[near], placed_hi[near]
     possible = (
@@ -137,7 +136,7 @@ def _segment_penalties(
     )
     first, second = np.nonzero(possible)
     if not len(first):
-        return 0.0
+        return np.zeros(count)
     a, b = a[first], b[first]
     c, d = c[second], d[second]
 
@@ -172,7 +171,7 @@ def _segment_penalties(
     gap = np.maximum(margin - distance, 0)
     penalties = np.zeros(possible.shape, dtype=gap.dtype)
     penalties[first, second] = gap**2
-    return weight * float(np.sum(penalties))
+    return weight * penalties.reshape(count, -1).sum(axis=1)
 
 
 def port_seeds(
@@ -214,6 +213,7 @@ def port_seeds(
     frame_bond_rows = [np.asarray(edges, dtype=np.intp).reshape(-1, 2) for edges in frame_edges]
     atom_offsets = np.cumsum([0, *(len(frame.atoms) for frame in frames)])
     first_n_row = atom_rows[frames[0].n_atom]
+    bond_rows = frame_bond_rows[0]
     reflected = {1: native, -1: native * [1, -1]}
     beam = []
     for sign in (1, -1):
@@ -226,20 +226,16 @@ def port_seeds(
                 [pose],
                 [sign],
                 placed,
-                frame_bond_rows[0],
             )
         )
     for k in range(1, problem.k):
         if deadline is not None and time.monotonic() > deadline:
             break
-        candidates = []
         use_gpu = scorer is not None and scorer.device != "cpu" and len(beam) >= 32
         frame_bonds = frame_bond_rows[k]
         frame = frames[k]
         ni = atom_rows[frame.n_atom]
         ci = atom_offsets[k - 1] + atom_rows[frames[k - 1].c_atom]
-        parent_segments = []
-        parent_scores = []
         placed_by_parent = np.asarray([state[4] for state in beam])
         heading = np.asarray([state[2][-1][2] + ports[k - 1, state[3][-1]][1] for state in beam])
         nitrogen = placed_by_parent[:, ci] + np.column_stack((np.cos(heading), np.sin(heading)))
@@ -263,46 +259,27 @@ def port_seeds(
             )
             reach = np.linalg.norm(next_n - placed_by_parent[:, first_n_row, None], axis=-1)
             closure_costs = 300 * np.maximum(reach - remaining[k], 0) ** 2
-        joining_mask = (beam[0][-1] != ci).all(axis=1) if crossing_penalty > 0.0 else None
-        for parent, (score, contact_score, _poses, _signs, placed, bond_rows) in enumerate(beam):
-            placed_segments = (
-                placed[bond_rows] if crossing_penalty > 0.0 and len(bond_rows) else None
-            )
-            if placed_segments is not None:
+        joining_mask = (bond_rows != ci).all(axis=1)
+        parent_scores = np.asarray([state[:2] for state in beam])
+        costs = np.zeros((*angles.shape, 2))
+        placed_segments = (
+            placed_by_parent[:, bond_rows] if crossing_penalty > 0.0 and len(bond_rows) else None
+        )
+        for parent, placed in enumerate(placed_by_parent):
+            segments = None if placed_segments is None else placed_segments[parent]
+            if segments is not None:
                 joining = np.array([[placed[ci], nitrogen[parent]]])
-                joining_cost = _segment_penalties(
-                    joining, placed_segments[joining_mask], margin=crossing_penalty
+                parent_scores[parent] += _segment_penalties(
+                    joining, segments[joining_mask], margin=crossing_penalty
                 )
-                contact_score += joining_cost
-                score += joining_cost
-                if use_gpu and len(frame_bonds):
-                    parent_segments.append(placed_segments)
             if use_gpu:
-                parent_scores.append((score, contact_score))
                 continue
-            placed_bounds = None if placed_segments is None else _segment_bounds(placed_segments)
-            for direction, (sign, _) in enumerate(directions):
-                centre = centres[parent, direction]
-                angle = angles[parent, direction]
-                coordinates = all_coordinates[parent, direction]
-                target_cost = target_costs[parent, direction]
-                closure_cost = closure_costs[parent, direction]
-                entry = (parent, centre, angle, sign, coordinates, ci)
-                atom_cost = _atom_penalty(coordinates, placed, ni, ci, overlap)
-                segment_cost = (
-                    _segment_penalties(
-                        coordinates[frame_bonds],
-                        placed_segments,
-                        margin=crossing_penalty,
-                        placed_bounds=placed_bounds,
-                    )
-                    if placed_segments is not None
-                    else 0.0
+            coordinates = all_coordinates[parent]
+            costs[parent, :, 0] = _atom_penalties(coordinates, placed, ni, ci, overlap)
+            if segments is not None:
+                costs[parent, :, 1] = _segment_costs(
+                    coordinates[:, frame_bonds], segments, crossing_penalty
                 )
-                value = score + atom_cost + target_cost + 0.015 * (sign == -1)
-                value += segment_cost
-                value += closure_cost
-                candidates.append((value, contact_score + atom_cost + segment_cost, *entry))
         if use_gpu:
             per_parent = len(directions)
             parents = np.repeat(np.arange(len(beam)), per_parent)
@@ -314,47 +291,40 @@ def port_seeds(
                 np.full(len(parents), ci),
                 overlap,
                 frame_bonds,
-                parent_segments or None,
+                placed_segments if len(frame_bonds) else None,
                 crossing_penalty,
-            ).reshape(len(beam), per_parent, 2)
-            for parent, (score, contacts) in enumerate(parent_scores):
-                for direction, (sign, _) in enumerate(directions):
-                    atom, segment = map(float, costs[parent, direction])
-                    value = score + atom + target_costs[parent, direction] + 0.015 * (sign == -1)
-                    value += segment
-                    value += closure_costs[parent, direction]
-                    candidates.append(
-                        (
-                            value,
-                            contacts + atom + segment,
-                            parent,
-                            centres[parent, direction],
-                            angles[parent, direction],
-                            sign,
-                            all_coordinates[parent, direction],
-                            ci,
-                        )
-                    )
-        candidates.sort(
-            key=(lambda state: state[0]) if problem.ring else (lambda state: (state[1], state[0]))
+            ).reshape(costs.shape)
+        atom_costs, segment_costs = costs[..., 0], costs[..., 1]
+        signs = np.asarray([sign for sign, _ in directions])
+        values = parent_scores[:, :1] + atom_costs + target_costs + 0.015 * (signs == -1)
+        values += segment_costs
+        values += closure_costs
+        contacts = parent_scores[:, 1:] + atom_costs + segment_costs
+        ranked_indices = (
+            np.argsort(values.ravel(), kind="stable")
+            if problem.ring
+            else np.lexsort((values.ravel(), contacts.ravel()))
         )
         next_beam = []
-        for value, contacts, parent, centre, angle, sign, coordinates, ci in candidates[:width]:
-            _, _, poses, signs, placed, bond_rows = beam[parent]
+        for index in ranked_indices[:width]:
+            parent, direction = divmod(index, len(directions))
+            _, _, poses, parent_signs, placed = beam[parent]
+            centre = centres[parent, direction]
             next_beam.append(
                 (
-                    value,
-                    contacts,
-                    poses + [np.r_[centre, angle]],
-                    signs + [sign],
-                    np.vstack([placed, coordinates]),
-                    np.vstack((bond_rows, [[ci, len(placed) + ni]], frame_bonds + len(placed))),
+                    values[parent, direction],
+                    contacts[parent, direction],
+                    poses + [np.r_[centre, angles[parent, direction]]],
+                    parent_signs + [int(signs[direction])],
+                    np.vstack([placed, all_coordinates[parent, direction]]),
                 )
             )
+        offset = atom_offsets[k]
+        bond_rows = np.vstack((bond_rows, [[ci, offset + ni]], frame_bonds + offset))
         beam = next_beam
     ranked = []
     target = problem.initial.reshape(-1, 3)
-    for score, _contacts, poses, signs, _placed, _bond_rows in beam[: max(count * 4, 16)]:
+    for score, _contacts, poses, signs, _placed in beam[: max(count * 4, 16)]:
         poses_arr = np.array(poses)
         if poses_arr.shape[0] < problem.k:
             poses_arr = np.vstack([poses_arr, target[poses_arr.shape[0] :]])
