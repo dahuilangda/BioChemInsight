@@ -914,6 +914,7 @@ class StructureRecognizer:
         expected_structure_types: list[str | None] | None = None,
         *,
         return_image_pose: bool = False,
+        unique_pose_cells: bool = False,
     ) -> list[StructurePrediction]:
         if not segment_files:
             return []
@@ -963,6 +964,8 @@ class StructureRecognizer:
                         for d in dets_i
                     ]
         pose_options = {"return_image_pose": True} if return_image_pose else {}
+        if return_image_pose and unique_pose_cells:
+            pose_options["unique_pose_cells"] = True
         try:
             results = self.model.predict_image_files(
                 segment_files,
