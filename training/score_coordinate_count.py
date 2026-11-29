@@ -33,7 +33,7 @@ def outcomes(row: dict, expected: int) -> tuple[int, dict]:
     info = row['decode_info']
     error = info['decoded_atoms'] - expected
     ended = bool(info['terminated'])
-    return error, {
+    metrics = {
         'terminated': ended,
         'terminated_with_atom_deficit': ended and error < 0,
         'terminated_at_reference_atom_count': ended and error == 0,
@@ -42,11 +42,23 @@ def outcomes(row: dict, expected: int) -> tuple[int, dict]:
         'parse_success': row['parse_success'],
         'terminated_and_parseable': ended and row['parse_success'],
         'resolved_exact': row['resolved_exact'],
+        'literal_exact': row['literal_exact'],
     }
+    if 'numeric_r_labels' in row:
+        labels = row['numeric_r_labels']
+        metrics.update(
+            numbered_r_detected=bool(labels['numbered_reference'] and labels['numbered_prediction']),
+            numbered_r_position_exact=bool(labels['numbered_position_exact']),
+            numbered_r_molfile_exact=bool(labels['full_literal_exact_from_molfile']),
+        )
+    return error, metrics
 
 
 def summarize(pairs: list) -> dict:
     errors, metrics = zip(*pairs, strict=True)
+    keys = metrics[0][0].keys()
+    if any(side.keys() != keys for pair in metrics for side in pair):
+        raise ValueError('Prediction pairs do not share the same metric fields')
     return {
         'images': len(pairs),
         'atom_count': {
@@ -62,7 +74,7 @@ def summarize(pairs: list) -> dict:
                 'gained': sum(right[key] and not left[key] for left, right in metrics),
                 'lost': sum(left[key] and not right[key] for left, right in metrics),
             }
-            for key in metrics[0][0]
+            for key in keys
         },
     }
 
