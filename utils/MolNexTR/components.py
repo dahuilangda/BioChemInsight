@@ -11,6 +11,7 @@ import timm
 
 from .utils import FORMAT_INFO, to_device
 from .abbrs import ABBREVIATIONS, ELEMENTS
+from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
 from .attachment_extension import (
     AttachmentExtensionError,
@@ -646,7 +647,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
 class GraphPredictor(nn.Module):
 
-    def __init__(self, decoder_dim, coords=False, compact=False, image_width=None):
+    def __init__(self, decoder_dim, coords=False, compact=False, image_width=None, segment_neighbors=0):
         super(GraphPredictor, self).__init__()
         self.coords = coords
         self.compact = compact
@@ -662,6 +663,9 @@ class GraphPredictor(nn.Module):
             )
             nn.init.zeros_(self.local_image[-1].weight)
             nn.init.zeros_(self.local_image[-1].bias)
+        if segment_neighbors and image_width is None:
+            raise ValueError('Bond segment features require local image features')
+        self.segment_head = BondSegmentHead(image_width, segment_neighbors) if segment_neighbors else None
         if coords:
             self.coords_mlp = nn.Sequential(
                 nn.Linear(decoder_dim, decoder_dim), nn.GELU(),
@@ -687,10 +691,14 @@ class GraphPredictor(nn.Module):
             image = image.permute(0, 3, 1, 2)
             points = points.to(device=image.device, dtype=image.dtype)
             valid = (points.ge(0) & points.le(1)).all(dim=-1, keepdim=True)
-            grid = torch.where(valid, points, 0.5).unsqueeze(2).mul(2).sub(1)
+            points = torch.where(valid, points, 0.5)
+            grid = points.unsqueeze(2).mul(2).sub(1)
             features = F.grid_sample(image, grid, padding_mode='border', align_corners=False)
             hidden = hidden + self.local_image(features.squeeze(-1).transpose(1, 2)) * valid
-        results = {'edges': self.edge_logits(hidden).permute(0, 3, 1, 2)}
+        logits = self.edge_logits(hidden)
+        if self.segment_head is not None:
+            logits = self.segment_head(logits, image, points, valid)
+        results = {'edges': logits.permute(0, 3, 1, 2)}
         if self.coords:
             results['coords'] = self.coords_mlp(hidden)
         return results
@@ -943,6 +951,7 @@ class Decoder(nn.Module):
                         (getattr(args, 'chartok_max_len', None) or 0) > FORMAT_INFO['chartok_coords']['max_len']
                     ),
                     image_width=args.encoder_dim // 4 if local_image_edges else None,
+                    segment_neighbors=getattr(args, 'bond_segment_neighbors', 0),
                 )
             else:
                 decoder[format_] = TransformerDecoderAR(args, tokenizer[format_])
