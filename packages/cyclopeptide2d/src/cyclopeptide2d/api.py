@@ -2,7 +2,7 @@
 
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -43,13 +43,17 @@ def validate_input(smiles: str) -> Chem.Mol:
     molecule = Chem.MolFromSmiles(smiles)
     if molecule is None:
         raise ValueError("invalid_input_smiles")
+    _validate_molecule(molecule)
+    return molecule
+
+
+def _validate_molecule(molecule: Chem.Mol) -> None:
     if any(atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()):
         raise ValueError("input_contains_radical_electrons")
     if any(atom.GetAtomicNum() == 0 for atom in molecule.GetAtoms()):
         raise ValueError("input_contains_unresolved_atoms")
     if len(Chem.GetMolFrags(molecule)) != 1:
         raise ValueError("input_contains_disconnected_components")
-    return molecule
 
 
 def depict(
@@ -136,16 +140,22 @@ def _depict_many_molecules(
     time_budget: float | None,
     device: str,
 ) -> list[LayoutResult]:
+    def draw(index: int, selected: str) -> LayoutResult:
+        return _depict_molecule(
+            molecules[index], seed=seed, maxiter=maxiter, time_budget=time_budget, device=selected
+        )
+
+    return _dispatch_layouts(molecules, device, draw)
+
+
+def _dispatch_layouts(
+    molecules: list[Chem.Mol], device: str, draw: Callable[[int, str], LayoutResult]
+) -> list[LayoutResult]:
     if not molecules:
         return []
     devices = SearchScorer(device).devices
     if len(devices) < 2 or len(molecules) == 1:
-        return [
-            _depict_molecule(
-                molecule, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
-            )
-            for molecule in molecules
-        ]
+        return [draw(index, device) for index in range(len(molecules))]
 
     count = min(len(devices), len(molecules))
     pending: SimpleQueue[int] = SimpleQueue()
@@ -159,13 +169,12 @@ def _depict_many_molecules(
                 index = pending.get_nowait()
             except Empty:
                 return completed
-            result = _depict_molecule(
-                molecules[index], seed=seed, maxiter=maxiter, time_budget=time_budget, device=selected
-            )
-            completed.append((index, result))
+            completed.append((index, draw(index, selected)))
 
     with ThreadPoolExecutor(max_workers=count) as workers:
-        results = dict(item for shard in workers.map(draw_on_device, devices[:count]) for item in shard)
+        results = dict(
+            item for shard in workers.map(draw_on_device, devices[:count]) for item in shard
+        )
     return [results[index] for index in range(len(molecules))]
 
 
@@ -211,6 +220,7 @@ def _depict_molecule(
     seed: int,
     maxiter: int,
     chemical_record=None,
+    input_smiles: str | None = None,
     time_budget=None,
     device: str = "cpu",
 ) -> LayoutResult:
@@ -237,11 +247,12 @@ def _depict_molecule(
     report["search_devices"] = devices
     report["accelerated_search_layers"] = scorer.gpu_batches
     report.setdefault("qa_pass", False)
-    if laid is not None and Chem.MolToSmiles(laid) != Chem.MolToSmiles(molecule):
+    canonical = Chem.MolToSmiles(molecule) if input_smiles is None else input_smiles
+    if laid is not None and Chem.MolToSmiles(laid) != canonical:
         raise RuntimeError("layout_changed_molecular_identity")
     if laid is not None and report["qa_pass"]:
         laid = _orient_wedges(laid, report)
-    report["input_smiles"] = Chem.MolToSmiles(molecule)
+    report["input_smiles"] = canonical
     return LayoutResult(laid, report)
 
 
@@ -254,15 +265,39 @@ def depict_record(
     device: str = "cpu",
 ) -> LayoutResult:
     """Draw a peptide from registered monomer and connection boundaries."""
-    validate_input(record.smiles)
+    return _depict_record_molecule(
+        record,
+        _record_molecule(record),
+        seed=seed,
+        maxiter=maxiter,
+        time_budget=time_budget,
+        device=device,
+    )
+
+
+def _record_molecule(record: "ChemicalRecord") -> Chem.Mol:
     molecule = record.molecule
+    _validate_molecule(molecule)
     if Chem.MolToSmiles(molecule) != record.smiles:
         raise ValueError("record_structure_mismatch")
+    return molecule
+
+
+def _depict_record_molecule(
+    record: "ChemicalRecord",
+    molecule: Chem.Mol,
+    *,
+    seed: int,
+    maxiter: int,
+    time_budget: float | None,
+    device: str,
+) -> LayoutResult:
     result = _depict_molecule(
         molecule,
         seed=seed,
         maxiter=maxiter,
         chemical_record=record,
+        input_smiles=record.smiles,
         time_budget=time_budget,
         device=device,
     )
@@ -281,18 +316,50 @@ def depict_sequence(
     device: str = "cpu",
 ) -> LayoutResult:
     """Assemble a sequence and draw its registered connection graph."""
-    from peptidecore import from_biln, from_fasta, from_helm, from_sequence
-
-    readers = {"HELM": from_helm, "BILN": from_biln, "FASTA": from_fasta, "sequence": from_sequence}
-    if input_format not in readers:
-        raise ValueError("unsupported_sequence_format")
     return depict_record(
-        readers[input_format](text, library=library),
+        _sequence_reader(input_format)(text, library=library),
         seed=seed,
         maxiter=maxiter,
         time_budget=time_budget,
         device=device,
     )
+
+
+def depict_sequences(
+    texts: Iterable[str],
+    *,
+    input_format: Literal["HELM", "BILN", "FASTA", "sequence"] = "HELM",
+    library: "MonomerLibrary | None" = None,
+    seed: int = 0,
+    maxiter: int = 350,
+    time_budget: float | None = None,
+    device: str = "cpu",
+) -> list[LayoutResult]:
+    reader = _sequence_reader(input_format)
+    records = [reader(text, library=library) for text in texts]
+    molecules = [_record_molecule(record) for record in records]
+
+    def draw(index: int, selected: str) -> LayoutResult:
+        return _depict_record_molecule(
+            records[index],
+            molecules[index],
+            seed=seed,
+            maxiter=maxiter,
+            time_budget=time_budget,
+            device=selected,
+        )
+
+    return _dispatch_layouts(molecules, device, draw)
+
+
+def _sequence_reader(input_format: str):
+    from peptidecore import from_biln, from_fasta, from_helm, from_sequence
+
+    readers = {"HELM": from_helm, "BILN": from_biln, "FASTA": from_fasta, "sequence": from_sequence}
+    try:
+        return readers[input_format]
+    except KeyError:
+        raise ValueError("unsupported_sequence_format") from None
 
 
 def render_svg(result: LayoutResult, *, width: int = 1000, height: int = 1000) -> str:
