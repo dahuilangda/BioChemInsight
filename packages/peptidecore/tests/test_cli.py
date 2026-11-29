@@ -68,3 +68,12 @@ def test_named_sequence_rejects_invalid_syntax(capsys):
 
     assert main(["to-smiles", "--format", "fasta", ">peptide\nA[dA]G"]) == 2
     assert "unsupported_sequence_symbol" in capsys.readouterr().err
+
+
+def test_sequence_rejects_unicode_letters_that_uppercase_to_residues(capsys):
+    for text in ("AßG", "AıG", "AſG", "A[dA]ßG"):
+        assert main(["to-smiles", text]) == 2
+        assert "unsupported_sequence_symbol" in capsys.readouterr().err
+
+    assert main(["to-smiles", "--format", "fasta", ">peptide\nAßG"]) == 2
+    assert "unsupported_sequence_symbol" in capsys.readouterr().err
