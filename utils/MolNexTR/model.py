@@ -627,6 +627,9 @@ class molnextr:
         if decoder.atom_pose is not None and any(key.startswith('atom_pose.') for key in missing):
             raise ValueError('Incomplete spatial atom pose weights')
 
+        if decoder.markush_position is not None and any(key.startswith('markush_position.') for key in missing):
+            raise ValueError('Incomplete Markush position weights')
+
         encoder.to(device)
         decoder.to(device)
         encoder.eval()
@@ -782,10 +785,10 @@ class molnextr:
                     )
                 else:
                     pose_head = getattr(self.decoder, "atom_pose", None) if return_image_pose else None
-                    batch_predictions = self.decoder.decode(
-                        features, hiddens, return_atom_hidden=self.stereo_head is not None or pose_head is not None,
-                    )
-                    if self.stereo_head is not None or pose_head is not None:
+                    position_head = getattr(self.decoder, "markush_position", None) if return_image_pose else None
+                    return_hidden = any(head is not None for head in (self.stereo_head, pose_head, position_head))
+                    batch_predictions = self.decoder.decode(features, hiddens, return_atom_hidden=return_hidden)
+                    if return_hidden:
                         for image_index, prediction in enumerate(batch_predictions):
                             hidden = prediction.pop('_decoder_atom_hidden', None)
                             if hidden is None or prediction.get('decode_quality_issue'):
@@ -794,10 +797,13 @@ class molnextr:
                                 proposal = propose_stereo(self.stereo_head, hidden, prediction['edges'])
                                 if proposal is not None:
                                     prediction['_stereo_proposal'] = proposal
+                            chartok = prediction['chartok_coords']
+                            atom_order = tuple(chartok['symbols']), tuple(map(tuple, chartok['coords']))
+                            if position_head is not None:
+                                prediction['_markush_positions'] = atom_order, position_head(hidden)
                             if pose_head is not None:
-                                chartok = prediction['chartok_coords']
                                 prediction['_spatial_atom_pose'] = (
-                                    tuple(chartok['symbols']), tuple(map(tuple, chartok['coords'])),
+                                    *atom_order,
                                     pose_head(hidden, hiddens[1][image_index], unique=unique_pose_cells).tolist(),
                                 )
                 # Always clear the per-batch detector priors.
@@ -1045,8 +1051,15 @@ class molnextr:
                     if spatial is not None and spatial[:2] == (tuple(symbols), tuple(map(tuple, coords))):
                         coords = spatial[2]
                         coordinate_source = 'spatial_atom_pose'
+                    positions = pred.get('_markush_positions')
+                    position_payload = (
+                        {'markush_positions': positions[1]}
+                        if positions is not None and positions[0] == (tuple(symbols), tuple(map(tuple, chartok['coords'])))
+                        else {}
+                    )
                     symbol_count = len(symbols)
                     pred_dict['input_pixel_projection'] = {
+                        **position_payload,
                         'coordinate_source': coordinate_source,
                         **pose, 'coordinate_alignment_verified': False,
                         'bonds': [

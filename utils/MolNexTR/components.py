@@ -11,7 +11,7 @@ import timm
 
 from .utils import FORMAT_INFO, to_device
 from .abbrs import ABBREVIATIONS, ELEMENTS
-from .image_pose import ImageAtomPose
+from .image_pose import ImageAtomPose, MarkushPositionHead
 from .attachment_extension import (
     AttachmentExtensionError,
     allowed_extension_token_ids,
@@ -951,6 +951,11 @@ class Decoder(nn.Module):
         self.atom_pose = (
             ImageAtomPose(args.dec_hidden_size, args.encoder_dim // 4)
             if getattr(args, "atom_pose_head", False) and getattr(args, "atom_pose_mode", "") == "spatial"
+            else None
+        )
+
+        self.markush_position = (
+            MarkushPositionHead(args.dec_hidden_size) if getattr(args, 'position_head', False)
             else None
         )
 
