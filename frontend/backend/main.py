@@ -2302,7 +2302,9 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
         try:
             client = APIHarness(base_url, timeout=180)
             client.session.trust_env = False
-            result = client.image('recognize', crop_path, {}, {'include_image_pose': 'true'})
+            result = client.image(
+                'recognize', crop_path, {}, {'include_image_pose': 'true', 'unique_pose_cells': 'true'},
+            )
             candidate_smiles = result.get('smiles')
             pose_block = recover_source_coordinates(candidate_smiles, crop_path) if isinstance(candidate_smiles, str) and candidate_smiles.strip() else None
         except Exception as exc:
