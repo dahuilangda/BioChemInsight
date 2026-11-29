@@ -1,7 +1,8 @@
-"""Ordinary amino-acid sequence input with explicit export restrictions."""
+"""Linear peptide sequence input and export."""
 
 from __future__ import annotations
 
+import re
 from types import MappingProxyType
 
 from .assembly import assemble
@@ -14,6 +15,7 @@ SEQUENCE_MONOMERS = MappingProxyType(
 )
 MONOMER_CODES = MappingProxyType({value: key for key, value in SEQUENCE_MONOMERS.items()})
 AMINO_ACIDS = frozenset(SEQUENCE_MONOMERS)
+_SEQUENCE_TOKEN = re.compile(r"\s+|\[([^\[\]\s]+)\]|([A-Za-z])")
 
 
 def _sequence_graph(text: str) -> PeptideGraph:
@@ -25,8 +27,30 @@ def _sequence_graph(text: str) -> PeptideGraph:
     return PeptideGraph((Chain("PEPTIDE1", tuple(SEQUENCE_MONOMERS[s] for s in symbols)),))
 
 
+def _named_sequence_graph(text: str) -> PeptideGraph:
+    monomers = []
+    offset = 0
+    while offset < len(text):
+        match = _SEQUENCE_TOKEN.match(text, offset)
+        if match is None:
+            raise PeptideError(
+                "unsupported_sequence_symbol", f"Invalid sequence at position {offset + 1}"
+            )
+        name, code = match.groups()
+        if name is not None:
+            monomers.append(name)
+        elif code is not None:
+            symbol = SEQUENCE_MONOMERS.get(code.upper())
+            if symbol is None:
+                raise PeptideError("unsupported_sequence_symbol", f"Unknown amino-acid code {code!r}")
+            monomers.append(symbol)
+        offset = match.end()
+    return PeptideGraph((Chain("PEPTIDE1", tuple(monomers)),))
+
+
 def from_sequence(text: str, *, library: MonomerLibrary | None = None) -> ChemicalRecord:
-    return assemble(_sequence_graph(text), library=library, source=text, source_format="sequence")
+    graph = _named_sequence_graph(text) if "[" in text else _sequence_graph(text)
+    return assemble(graph, library=library, source=text, source_format="sequence")
 
 
 def from_fasta(text: str, *, library: MonomerLibrary | None = None) -> ChemicalRecord:
@@ -38,7 +62,12 @@ def from_fasta(text: str, *, library: MonomerLibrary | None = None) -> ChemicalR
     )
 
 
-def to_sequence(record: ChemicalRecord) -> str:
+def to_sequence(
+    record: ChemicalRecord,
+    *,
+    named_residues: bool = False,
+    library: MonomerLibrary | None = None,
+) -> str:
     graph = record.graph
     if len(graph.chains) != 1 or graph.connections:
         raise PeptideError(
@@ -46,13 +75,15 @@ def to_sequence(record: ChemicalRecord) -> str:
         )
     chain = graph.chains[0]
     if chain.polymer_type != "PEPTIDE" or any(
-        symbol not in MONOMER_CODES for symbol in chain.monomers
+        symbol not in MONOMER_CODES
+        and (not named_residues or _SEQUENCE_TOKEN.fullmatch(f"[{symbol}]") is None)
+        for symbol in chain.monomers
     ):
         raise PeptideError(
             "sequence_information_loss", "Modified residues or terminal groups require HELM"
         )
-    if assemble(graph).smiles != record.smiles:
+    if assemble(graph, library=library if named_residues else None).smiles != record.smiles:
         raise PeptideError(
             "sequence_information_loss", "The structure differs from the standard sequence"
         )
-    return "".join(MONOMER_CODES[symbol] for symbol in chain.monomers)
+    return "".join(MONOMER_CODES.get(symbol, f"[{symbol}]") for symbol in chain.monomers)

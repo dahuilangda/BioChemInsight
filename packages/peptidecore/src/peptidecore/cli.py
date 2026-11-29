@@ -19,7 +19,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     forward.add_argument("--format", choices=tuple(readers), default="sequence")
     reverse = commands.add_parser("from-smiles")
     reverse.add_argument("text", help="SMILES or - for stdin")
-    reverse.add_argument("--format", choices=("json", "helm", "biln", "sequence"), default="json")
+    reverse.add_argument(
+        "--format", choices=("json", "helm", "biln", "sequence", "named-sequence"), default="json"
+    )
     reverse.add_argument("--timeout", type=float, default=10.0)
     catalog = commands.add_parser("monomers")
     catalog.add_argument("query", nargs="?", default="")
@@ -52,8 +54,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(result.as_dict(), ensure_ascii=False), file=stream)
             return 0 if result.unique else 2
         record = result.records[0]
-        if args.format == "sequence":
-            print(to_sequence(record))
+        if args.format in ("sequence", "named-sequence"):
+            print(
+                to_sequence(record, named_residues=args.format == "named-sequence", library=library)
+            )
         else:
             writer = to_helm if args.format == "helm" else to_biln
             print(writer(record.graph))
