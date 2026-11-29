@@ -1142,3 +1142,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 扩充坐标语料后，以同一权重、配置及 256 步预算训练。两组各有 127 次环肽更新，扩充组实际使用 28 个新增结构、各一次。194 张合成验证图上，原始权重完整命中从 63 到 57，EMA 从 54 到 56，9 张专利风格大环均未命中。扩充组原始权重在同一 15 张真实专利候选仍为 0 张可解析。见 `output/molsight-spatial-ring-expansion.NNhHc9/paired-expansion.json` 与 `real/report.json`。
 
 用对照及扩充组的原始权重，在同一 9 张合成大环图上以 512 和 768 像素对照。扩充组原子定位召回率从 98.95% 到 99.44%，对照组从 99.20% 到 99.58%。四组均为 0/9 可解析、0/9 完整命中。见 `output/molsight-spatial-ring-expansion.NNhHc9/paired-synthetic-resolution.json`。
+
+大环专项对照完成。各 108 个专项更新覆盖原语料 51 个和扩充语料 93 个独立分量，其中扩充组有 81 个新增分量；全部更新共覆盖 88 个新增分量。按 194 张同图验证，原始权重完整命中由 53 到 36，EMA 由 55 到 54。9 张合成大环及 15 张真实专利候选，两组均无可解析输出。扩大实际覆盖仍未改善该大环子集的组装。见 `output/molsight-spatial-focused-rings.etMroJ/paired-expansion.json` 与 `real-expanded/report.json`。
