@@ -1342,3 +1342,5 @@ MolScribe 提交 `f6e0cd5` 可对指定大环训练行扰动解码器输入的�
 第四轮在固定面板 75 张未登记暴露的 Markush 图上，从预测 Molfile 恢复别名。原 SMILES 可解析 72/75，完整命中 0/75。23 张可导出别名，每张的去标签骨架与原预测一致。用别名导出并对其余图保留原输出，完整命中升至 2/75；只导出编号 R 基与导出全部可读别名的命中相同，75 张中只有一条输出不同。共 4 张图的独立编号导出与运行时编号表示不同，表明部署前还需核对编号到原子索引的映射。见 `markush-alias-export-ep3.json` 和 `markush-alias-runtime-divergence.json`。
 
 复核 4 条 Markush 离线与运行时显示差异。把离线 ESMILES 中的编号按其原子索引写回通配原子，再与运行时同位素通配符比较。3 条的编号及其连接完全等价，只是序列化形式不同。余下 1 条的编号清单相同，但去标签结构也不同，所以不能从该对照归因于索引错配。见 `markush-alias-runtime-semantic-audit.json`。
+
+长序列终止短训的普通损失对照 `1d9d5d148d75` 已保存。以参考前缀给定正确原子序列的 16 张图中，对照在 4 张把 EOS 排第一，候选位置 EOS 概率中位数为 0.223。另在过去至少一轮丢失定位的 6 张图上，直接从图像解码只得到 2 张带 Molfile 和原子位置的输出，4 张仍因未终止被拒绝。这份对照从芳香键修正版出发，与主联合训练的第四轮属于不同链。专项臂与该普通损失对照统一采样计划和初始化，4,096 次取样中只有 119 条达到新增终止损失的长度要求，分布在 109/512 次更新。专项臂仍在训练。见 `long-sequence-termination/gold-termination-control.json`、`runtime-peptide-pose-control.json` 和 `termination-sampling-audit.json`。
