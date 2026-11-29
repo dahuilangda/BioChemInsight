@@ -1134,3 +1134,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 复核已有专利风格大环渲染池。在 500 个候选结构中，492 个至少有一张通过 768 像素输入质量检查的图。按去立体连接图排除当前像素训练及验证清单的环肽后，剩 479 个独立候选。渲染及审查清单的训练准入标志为 false，因此这些图尚未计入训练。见 `output/molsight-rendered-ring-pool.CnOgRD/summary.json`。
 
 479 个独立大环候选均至少有一张 768 像素图通过独立 SVG 审查及输入筛查。逐结构导出一张图，全部通过图像哈希、分子身份、坐标范围、可见立体化学往返与上下文长度检查。共导出 479 条带坐标及键标注的候选，供后续准入检查。见 `output/molsight-ring-render-audit.XK1f0z/export-verification.json`。
+
+将 479 条坐标候选按规范异构 SMILES 对齐至已准入的专利语料分割。395 个结构只进入训练候选清单，30 个属于验证分割，54 个属于测试分割。对 395 个训练候选再排除与这批验证及测试候选相同的去立体图，计数不变。见 `output/molsight-ring-render-audit.XK1f0z/admitted-source-join.json`。
