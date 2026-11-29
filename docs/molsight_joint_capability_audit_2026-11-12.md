@@ -1138,3 +1138,5 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 将 479 条坐标候选按规范异构 SMILES 对齐至已准入的专利语料分割。395 个结构只进入训练候选清单，30 个属于验证分割，54 个属于测试分割。对 395 个训练候选再排除与这批验证及测试候选相同的去立体图，计数不变。见 `output/molsight-ring-render-audit.XK1f0z/admitted-source-join.json`。
 
 从已准入专利训练源重渲染 395 个大环，全部通过来源图像哈希、原子顺序与立体化学往返及坐标几何核验。新增结构与该来源全部肽类验证、测试分割的去立体图及结构分量不重叠。新清单含 7,517 条训练记录，原 194 条像素验证记录逐条一致。现有 VisibleDataset 在 512 像素下成功读取抽查的八条新增样本。见 `output/molsight-spatial-ring-expansion.NNhHc9/summary.json` 与 `loader-verification.log`。
+
+扩充坐标语料后，以同一权重、配置及 256 步预算训练。两组各有 127 次环肽更新，扩充组实际使用 28 个新增结构、各一次。194 张合成验证图上，原始权重完整命中从 63 到 57，EMA 从 54 到 56，9 张专利风格大环均未命中。扩充组原始权重在同一 15 张真实专利候选仍为 0 张可解析。见 `output/molsight-spatial-ring-expansion.NNhHc9/paired-expansion.json` 与 `real/report.json`。
