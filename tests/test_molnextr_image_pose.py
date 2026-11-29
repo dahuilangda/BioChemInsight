@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from utils.MolNexTR.dataset import get_transforms
-from utils.MolNexTR.image_pose import project_atoms, transform_with_pose
+from utils.MolNexTR.image_pose import ImageAtomPose, project_atoms, transform_with_pose
 from utils.MolNexTR.model import resize_small_image_to_long_edge
 
 
@@ -24,3 +24,16 @@ def test_round_trip_to_recognizer_input(shape, blank):
     assert (pose['height'], pose['width']) == shape
     atoms = project_atoms(pose, np.asarray(direct['keypoints']) / 384)
     np.testing.assert_allclose([[atom['x'], atom['y']] for atom in atoms], original, atol=1e-4)
+
+
+
+def test_pose_offset_uses_horizontal_and_vertical_cell_sizes():
+    pose = ImageAtomPose(8, 4, refine=True)
+    atoms = torch.randn(2, 8)
+    image = torch.randn(4, 6, 4)
+    with torch.no_grad():
+        centers = pose(atoms, image, unique=True)
+        pose.offset[-1].bias.copy_(torch.tensor([0.4, -0.7]))
+        refined = pose(atoms, image, unique=True)
+        expected = torch.tensor([0.4, -0.7]).tanh() * 0.5 / torch.tensor([6., 4.])
+        torch.testing.assert_close(refined - centers, expected.expand_as(centers))

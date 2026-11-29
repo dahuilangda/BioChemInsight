@@ -7,10 +7,15 @@ from torch import nn
 
 
 class ImageAtomPose(nn.Module):
-    def __init__(self, atom_width: int, image_width: int):
+    def __init__(self, atom_width: int, image_width: int, *, refine: bool = False):
         super().__init__()
         self.query = nn.Sequential(nn.LayerNorm(atom_width), nn.Linear(atom_width, 96))
         self.key = nn.Sequential(nn.LayerNorm(image_width + 2), nn.Linear(image_width + 2, 96))
+        self.offset = None
+        if refine:
+            self.offset = nn.Sequential(nn.Linear(192, 96), nn.GELU(), nn.Linear(96, 2))
+            nn.init.zeros_(self.offset[-1].weight)
+            nn.init.zeros_(self.offset[-1].bias)
 
     @staticmethod
     def select_cells(scores: torch.Tensor, *, unique: bool = False) -> torch.Tensor:
@@ -33,8 +38,15 @@ class ImageAtomPose(nn.Module):
         yy, xx = torch.meshgrid(y, x, indexing="ij")
         grid = torch.stack((xx.flatten(), yy.flatten()), dim=1)
         keys = self.key(torch.cat((image.reshape(-1, channels), grid), dim=-1))
-        scores = self.query(atoms) @ keys.transpose(0, 1) / (96 ** 0.5)
-        return grid[self.select_cells(scores, unique=unique)]
+        queries = self.query(atoms)
+        scores = queries @ keys.transpose(0, 1) / (96 ** 0.5)
+        cells = self.select_cells(scores, unique=unique)
+        points = grid[cells]
+        if self.offset is not None:
+            latent = torch.cat((queries, keys[cells]), dim=-1)
+            delta = self.offset(latent).tanh() * 0.5
+            points = points + delta / points.new_tensor((width, height))
+        return points
 
 
 
