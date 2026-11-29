@@ -199,14 +199,14 @@ def add_rand_condensed(indigo, mol):
         r.addBond(atom, 1)
     return mol
 
-def get_transforms(input_size,  test_file, augment=True, rotate=True, debug=False, real_match=False):
+def get_transforms(input_size, test_file, augment=True, rotate=True, debug=False, real_match=False, *, crop_pad=50):
     trans_list = []
     if augment and rotate:
         trans_list.append(SafeRotate(limit=90, border_mode=cv2.BORDER_CONSTANT, value=(255, 255, 255)))
     # Isolate LineThicken only (gentle, kernel 1-2) — full_v3's comprehensive
     # block (LineThicken + TightSegment + 5 others) corrupted the specialist.
     # Test line-thickness alone, the validated root cause.
-    trans_list.append(CropWhite(pad=50))
+    trans_list.append(CropWhite(pad=crop_pad))
     if test_file == 'real/acs.csv' or test_file == 'real/UOB.csv':
         trans_list.append(PadToSquare(p=1))
 
