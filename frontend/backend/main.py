@@ -2242,7 +2242,9 @@ class ManualRegionRequest(BaseModel):
 
 
 @app.post("/internal/structures/recognize", include_in_schema=False)
-def recognize_structure_image(file: UploadFile = File(...), include_image_pose: bool = False) -> dict:
+def recognize_structure_image(
+    file: UploadFile = File(...), include_image_pose: bool = False, unique_pose_cells: bool = False,
+) -> dict:
     from structure_parser import predict_lock_guard
     from utils.structure_recognition import StructureRecognizer
 
@@ -2253,6 +2255,7 @@ def recognize_structure_image(file: UploadFile = File(...), include_image_pose: 
             prediction, = StructureRecognizer(disable_moe_config=True).predict_segment_files(
                 [crop.name], batch_size=1, return_confidence=True,
                 return_image_pose=include_image_pose,
+                unique_pose_cells=unique_pose_cells,
             )
     smiles = prediction.smiles or ""
     result = {"smiles": smiles, "ok": bool(smiles),
