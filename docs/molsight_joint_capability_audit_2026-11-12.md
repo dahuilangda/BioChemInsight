@@ -1204,3 +1204,7 @@ Wildcard 5 字符对照已完整覆盖 USPTO-5719，逐条重验样本 ID、图�
 在 1,164 个专利标签图块上训练字符级 CNN、双向 GRU 和 CTC，共 28 轮。固定验证的 253 个参考框精确命中 185 个，其中训练出现过的拼写为 175/206，未见拼写为 10/47。从保存权重独立加载并重跑，253 条输出逐条一致。该评分使用参考裁剪，图中文字框检测和原子绑定仍未计入。权重与输出见 `output/m2s_markush_comparison_20261128/glyph_markush_label_ocr_ctc/`。
 
 冻结字符识别器，以 MolNexTR 预测的通配符坐标为中心，在原图按训练框相对键长裁剪。无参考文字框，仅用高置信度且符合变量格式的输出补充无标签原子。官方 M2S 的严格命中仍为 17/103。逐图预测及字符置信度见 `output/m2s_markush_comparison_20261128/official_m2s_position_predicted_crop_ocr.json`。
+
+对 29 张基础图可对齐的独立验证图做 94 个标签框的配对评估。预测中心裁剪中仅 16 个与参考框相交，9 个覆盖至少一半参考框。原识别器在参考框与预测框分别命中 74/94、2/94。等量试训各追加相同的 430 个训练标签，单独改变裁剪来源。参考追加对照在两种验证框分别命中 79/94、2/94，预测框追加试训为 71/94、12/94。数字说明预测框提取仍是主要瓶颈，训练改善以参考框成绩为代价。见 `output/m2s_markush_comparison_20261128/glyph_markush_label_ocr_paired/`。
+
+将预测框追加训练所得权重放入原图推理，官方 M2S 完整结构仍为 17/103。见 `output/m2s_markush_comparison_20261128/official_m2s_position_paired_crop_ocr.json`。
