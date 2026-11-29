@@ -2242,7 +2242,7 @@ class ManualRegionRequest(BaseModel):
 
 
 @app.post("/internal/structures/recognize", include_in_schema=False)
-def recognize_structure_image(file: UploadFile = File(...)) -> dict:
+def recognize_structure_image(file: UploadFile = File(...), include_image_pose: bool = False) -> dict:
     from structure_parser import predict_lock_guard
     from utils.structure_recognition import StructureRecognizer
 
@@ -2252,10 +2252,16 @@ def recognize_structure_image(file: UploadFile = File(...)) -> dict:
         with predict_lock_guard():
             prediction, = StructureRecognizer(disable_moe_config=True).predict_segment_files(
                 [crop.name], batch_size=1, return_confidence=True,
+                return_image_pose=include_image_pose,
             )
     smiles = prediction.smiles or ""
-    return {"smiles": smiles, "ok": bool(smiles),
-            "error": None if smiles else "recognition_failed"}
+    result = {"smiles": smiles, "ok": bool(smiles),
+              "error": None if smiles else "recognition_failed"}
+    if include_image_pose and isinstance(prediction.raw, dict):
+        pose = prediction.raw.get("input_pixel_projection")
+        if pose is not None:
+            result["input_pixel_projection"] = pose
+    return result
 
 
 @app.post("/api/pdfs/{pdf_id}/regions/recognize")
@@ -2293,7 +2299,7 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
         try:
             client = APIHarness(base_url, timeout=180)
             client.session.trust_env = False
-            result = client.image('recognize', crop_path, {}, {})
+            result = client.image('recognize', crop_path, {}, {'include_image_pose': 'true'})
             candidate_smiles = result.get('smiles')
             pose_block = recover_source_coordinates(candidate_smiles, crop_path) if isinstance(candidate_smiles, str) and candidate_smiles.strip() else None
         except Exception as exc:
@@ -2308,7 +2314,14 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
     box_file = evidence / "box.json"
     box_file.write_text(json.dumps({"box": list(clip), "page_width": page_width,
                                     "page_height": page_height, "source": "manual"}))
-    return {"COMPOUND_ID": "", "SMILES": smiles, "MOLBLOCK": pose_block or "",
+    source_pose = result.get("input_pixel_projection")
+    pose_fields = {}
+    if (isinstance(source_pose, dict)
+            and source_pose.get("frame") == "recognizer_input_pixels"
+            and (source_pose.get("width"), source_pose.get("height")) == (pixmap.width, pixmap.height)
+            and source_pose.get("rgb_sha256") == hashlib.sha256(pixmap.samples).hexdigest()):
+        pose_fields["STRUCTURE_IMAGE_POSE"] = json.dumps(source_pose, allow_nan=False)
+    return {**pose_fields, "COMPOUND_ID": "", "SMILES": smiles, "MOLBLOCK": pose_block or "",
             "STRUCTURE_POSE_SOURCE": "source_image_coordinate_graph_mapping" if pose_block else "source_coordinates_unavailable", "page_num": payload.page,
             "source_pages": str(payload.page), "SEGMENT_FILE": str(segment),
             "BOX_COORDS_FILE": str(box_file), "SOURCE": "manual",

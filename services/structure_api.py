@@ -106,7 +106,7 @@ def _crop_payload(page_bgr: np.ndarray, bbox: list[int], include: bool) -> dict:
     return item
 
 
-def _recognize_file(image_path: str) -> dict:
+def _recognize_file(image_path: str, *, include_image_pose: bool = False) -> dict:
     if STRUCTURE_RECOGNITION_URL:
         try:
             with open(image_path, "rb") as crop:
@@ -114,6 +114,7 @@ def _recognize_file(image_path: str) -> dict:
                     STRUCTURE_RECOGNITION_URL,
                     files={"file": ("structure.png", crop, "image/png")},
                     timeout=(5, 160),
+                    **({"params": {"include_image_pose": "true"}} if include_image_pose else {}),
                 )
             response.raise_for_status()
             primary = response.json()
@@ -161,7 +162,7 @@ def detect_structures(
 
 
 @app.post("/v1/structures/recognize")
-def recognize_structure(file: UploadFile = File(...)):
+def recognize_structure(file: UploadFile = File(...), include_image_pose: bool = False):
     """Recognize a structure in a cropped image."""
     contents = file.file.read()
     try:
@@ -171,7 +172,7 @@ def recognize_structure(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         cv2.imwrite(tmp.name, image)
         try:
-            result = _recognize_file(tmp.name)
+            result = _recognize_file(tmp.name, include_image_pose=True) if include_image_pose else _recognize_file(tmp.name)
         finally:
             os.unlink(tmp.name)
     return result

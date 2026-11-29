@@ -4,6 +4,7 @@ import { formatCellValue } from '../utils/format';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
 import ReviewValueInput from './ReviewValueInput';
+import SourcePosePreview from './SourcePosePreview';
 
 const PdfThumbnail = React.lazy(() => import('./PdfThumbnail'));
 
@@ -179,6 +180,8 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           </button>
         </figure>
       </div>
+      {segmentImage && segmentSource === record.SEGMENT_FILE &&
+        <SourcePosePreview image={segmentImage} value={record.STRUCTURE_IMAGE_POSE} />}
       {row.isMarkushAssembled && displayedScaffoldImage && !segmentImage && !pdfId && (
         <details className="review-card__scaffold"><summary>Scaffold</summary>
           <button type="button" onClick={() => onOpenArtifact(displayedScaffoldImage, `Scaffold — ${label}`, { rowIndex: index })}>
