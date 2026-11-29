@@ -147,7 +147,7 @@ def run(
     reference_coordinates: str = "none", pose: str = "decoded", train_jitter: float = 0,
     training: Path | None = None, membership_training: Path | None = None,
     member_decode: str = "independent",
-    evaluation: Path | None = None, position_gate: str = "none",
+    evaluation: Path | None = None, position_gate: str = "none", spatial_weight: float = 0.5,
 ) -> dict:
     references = {
         "positive": indexed(read_rows(evaluation or split / "validation.jsonl"), "source_id"),
@@ -190,14 +190,15 @@ def run(
             if graph_available and edges:
                 with Image.open(row["image_path"]) as image:
                     dims = np.asarray(image.size)
-                    raster = np.asarray(image.convert("RGB")) if pose in ("crop", "ink") else None
+                    raster = np.asarray(image.convert("RGB")) if pose in ("crop", "ink", "blend") else None
                 edge_array = np.asarray(sorted(edges))
                 decoded_coords = np.asarray([(atom["x"], atom["y"]) for atom in pred["atoms"]])
                 coords = decoded_coords * dims
                 if raster is not None:
                     coords = refine_pose(decoded_coords, edge_array, raster, ink=pose == "ink")
-                if pose == "spatial":
-                    coords = spatial_coordinates(pred, row["image_path"], len(decoded_coords))
+                if pose in ("spatial", "blend"):
+                    spatial = spatial_coordinates(pred, row["image_path"], len(decoded_coords))
+                    coords = spatial if pose == "spatial" else (1 - spatial_weight) * coords + spatial_weight * spatial
                 if exact_graph and cohort == "positive":
                     if "normalized_image_coords" in row:
                         mapping = match_atoms(mol, decoded_coords, row)
@@ -278,6 +279,7 @@ def run(
     return {
         "reference_coordinates": reference_coordinates,
         "pose": pose,
+        "spatial_weight": spatial_weight if pose == "blend" else None,
         "train_jitter": train_jitter,
         "member_decode": member_decode,
         "position_gate": position_gate,
@@ -295,14 +297,17 @@ def main() -> None:
         "--reference-coordinates", nargs="?", const="all", default="none",
         choices=("none", "all", "anchors", "other"),
     )
-    parser.add_argument("--pose", choices=("decoded", "crop", "ink", "spatial"), default="decoded")
+    parser.add_argument("--pose", choices=("decoded", "crop", "ink", "spatial", "blend"), default="decoded")
     parser.add_argument("--train-jitter", type=float, default=0)
     parser.add_argument("--training", type=Path)
     parser.add_argument("--membership-training", type=Path)
     parser.add_argument("--evaluation", type=Path)
     parser.add_argument("--member-decode", choices=("independent", "ring"), default="independent")
     parser.add_argument("--position-gate", choices=("none", "nonempty", "inside"), default="none")
+    parser.add_argument("--spatial-weight", type=float, default=0.5)
     args = parser.parse_args()
+    if not 0 <= args.spatial_weight <= 1:
+        parser.error("--spatial-weight must be between zero and one")
     if not np.isfinite(args.train_jitter) or args.train_jitter < 0:
         parser.error("--train-jitter must be nonnegative and finite")
     result = run(
@@ -310,6 +315,7 @@ def main() -> None:
         reference_coordinates=args.reference_coordinates, pose=args.pose, train_jitter=args.train_jitter,
         training=args.training, membership_training=args.membership_training,
         member_decode=args.member_decode, evaluation=args.evaluation, position_gate=args.position_gate,
+        spatial_weight=args.spatial_weight,
     )
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)
