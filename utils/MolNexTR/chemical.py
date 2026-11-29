@@ -1310,14 +1310,46 @@ def _recover_aromatic_hydrogen(molecule: Chem.Mol) -> Chem.RWMol | None:
 
 
 
+def _has_aromatic_nitrogen_hydrogen(molecule: Chem.Mol) -> bool:
+    return any(atom.GetAtomicNum() == 7 and atom.GetIsAromatic() and atom.GetNumExplicitHs()
+               for atom in molecule.GetAtoms())
+
+
 def _molblock_with_aromatic_hydrogen(molecule: Chem.Mol) -> str:
-    if any(atom.GetAtomicNum() == 7 and atom.GetIsAromatic() and atom.GetNumExplicitHs()
-           for atom in molecule.GetAtoms()):
+    if _has_aromatic_nitrogen_hydrogen(molecule):
         try:
             return Chem.MolToMolBlock(molecule, kekulize=True)
         except Chem.KekulizeException:
             pass
     return Chem.MolToMolBlock(molecule, kekulize=False)
+
+
+def _molblock_with_verified_stereo(block: str, molecule: Chem.Mol, smiles: str) -> str:
+    with rdkit.rdBase.BlockLogs():
+        original = Chem.MolFromMolBlock(block, removeHs=False)
+        if original is None or Chem.MolToSmiles(original) == smiles:
+            return block
+        try:
+            verified = Chem.MolToMolBlock(molecule)
+        except ValueError:
+            return block
+        parsed = Chem.MolFromMolBlock(verified, removeHs=False)
+        if parsed is None or Chem.MolToSmiles(parsed) != smiles:
+            return block
+        if original.GetNumAtoms() != parsed.GetNumAtoms():
+            return block
+        for left, right in zip(original.GetAtoms(), parsed.GetAtoms()):
+            if (left.GetAtomicNum(), left.GetIsotope(), left.GetFormalCharge()) != (
+                right.GetAtomicNum(), right.GetIsotope(), right.GetFormalCharge()
+            ):
+                return block
+        original_edges = {frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())) for bond in original.GetBonds()}
+        verified_edges = {frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())) for bond in parsed.GetBonds()}
+        if original_edges != verified_edges:
+            return block
+        if not np.array_equal(original.GetConformer().GetPositions(), parsed.GetConformer().GetPositions()):
+            return block
+        return verified
 
 
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
@@ -1381,6 +1413,9 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         #print(f"after_chirality_SMILES: {smiles1}")
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug)
+        if (_has_aromatic_nitrogen_hydrogen(graph_mol)
+                and all(atom.GetAtomicNum() and not Chem.GetAtomAlias(atom) for atom in graph_mol.GetAtoms())):
+            pred_molblock = _molblock_with_verified_stereo(pred_molblock, mol, pred_smiles)
         if recovered is not None:
             expand_notes.append("aromatic_hydrogen_recovered")
         success = True

@@ -2,7 +2,11 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem import rdDepictor
 
-from utils.MolNexTR.chemical import _molblock_with_aromatic_hydrogen, _recover_aromatic_hydrogen
+from utils.MolNexTR.chemical import (
+    _molblock_with_aromatic_hydrogen,
+    _molblock_with_verified_stereo,
+    _recover_aromatic_hydrogen,
+)
 
 
 @pytest.mark.parametrize(
@@ -33,3 +37,19 @@ def test_aromatic_hydrogen_survives_molfile_roundtrip_with_stereo_and_coordinate
     assert Chem.MolToSmiles(parsed) == expected
     assert [atom.GetSymbol() for atom in parsed.GetAtoms()] == [atom.GetSymbol() for atom in molecule.GetAtoms()]
     assert (abs(parsed.GetConformer().GetPositions() - molecule.GetConformer().GetPositions()) < 0.0001).all()
+
+
+
+def test_verified_stereo_replaces_molfile_only_at_the_same_coordinates():
+    molecule = Chem.MolFromSmiles("C[C@H](O)c1cc[nH]c1")
+    rdDepictor.Compute2DCoords(molecule)
+    original = Chem.Mol(molecule)
+    Chem.RemoveStereochemistry(original)
+    block = _molblock_with_aromatic_hydrogen(original)
+    smiles = Chem.MolToSmiles(molecule)
+
+    verified = _molblock_with_verified_stereo(block, molecule, smiles)
+    assert Chem.MolToSmiles(Chem.MolFromMolBlock(verified)) == smiles
+
+    molecule.GetConformer().SetAtomPosition(0, (0, 0, 0))
+    assert _molblock_with_verified_stereo(block, molecule, smiles) == block
