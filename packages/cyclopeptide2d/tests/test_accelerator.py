@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from cyclopeptide2d.accelerator import SearchScorer, _segment_cost
-from cyclopeptide2d.kinematics import _atom_penalty, _segment_penalties
+from cyclopeptide2d.kinematics import _atom_penalty, _joining_segment_costs, _segment_penalties
 
 
 def test_cpu_device_does_not_require_cuda():
@@ -168,3 +168,15 @@ def test_cpu_batch_preserves_input_slots_after_size_ordering():
             actual.molecule.GetConformer().GetPositions(),
             expected.molecule.GetConformer().GetPositions(),
         )
+
+
+def test_joining_segment_costs_match_independent_parent_scores():
+    rng = np.random.default_rng(17)
+    start, end = rng.uniform(-1, 1, (2, 16, 2))
+    placed = rng.uniform(-1, 1, (16, 6, 2, 2))
+    expected = [
+        _segment_penalties(np.stack((a, b))[None], segments, margin=0.25)
+        for a, b, segments in zip(start, end, placed, strict=True)
+    ]
+    np.testing.assert_array_equal(_joining_segment_costs(start, end, placed, 0.25), expected)
+    np.testing.assert_array_equal(_joining_segment_costs(start, end, placed[:, :0], 0.25), np.zeros(16))
