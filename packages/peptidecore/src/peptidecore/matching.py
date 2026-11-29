@@ -255,6 +255,11 @@ def find_matches(
             limits.add("query_matches")
         for native_match in matches[:max_matches]:
             match = tuple(native_match[index] for index in variant.query_indices)
+            if any(atom_signatures[match[i]] != value for i, value in variant.atom_signatures):
+                continue
+            if any(((match[a], match[b]) in stereo_bonds) != value
+                   for a, b, value in variant.bond_signatures):
+                continue
             owned = tuple(sorted(match[i] for i in variant.real))
             owned_set = set(owned)
             ports = tuple(
@@ -267,11 +272,6 @@ def find_matches(
                 continue
             boundary = {(a, b) for a in owned for b in adjacency[a] - owned_set}
             if boundary != {(a, b) for _, a, b in ports}:
-                continue
-            if any(atom_signatures[match[i]] != value for i, value in variant.atom_signatures):
-                continue
-            if any(((match[a], match[b]) in stereo_bonds) != value
-                   for a, b, value in variant.bond_signatures):
                 continue
             origins = tuple(sorted((origin, match[i]) for origin, i in variant.origins))
             candidate = ResidueMatch(
