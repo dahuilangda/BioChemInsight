@@ -466,14 +466,14 @@ def _sequence_reader(input_format: str):
         raise ValueError("unsupported_sequence_format") from None
 
 
-def render_svg(result: LayoutResult, *, width: int = 1000, height: int = 1000) -> str:
-    """Render an accepted layout using its existing coordinates."""
+def render_svg(result: LayoutResult, *, width: int | None = 1000, height: int | None = 1000) -> str:
+    """Render an accepted layout. Pass two None dimensions for a compact canvas."""
     drawer, _ = _draw_molecule(result, width, height)
     return drawer.GetDrawingText()
 
 
 def render_drawing(
-    result: LayoutResult, *, width: int = 1000, height: int = 1000
+    result: LayoutResult, *, width: int | None = 1000, height: int | None = 1000
 ) -> tuple[str, tuple[tuple[float, float], ...]]:
     """Return SVG and atom coordinates in the SVG coordinate system."""
     drawer, atom_count = _draw_molecule(result, width, height)
@@ -482,13 +482,16 @@ def render_drawing(
 
 
 def _draw_molecule(
-    result: LayoutResult, width: int, height: int
+    result: LayoutResult, width: int | None, height: int | None
 ) -> tuple[rdMolDraw2D.MolDraw2DSVG, int]:
     if not result.accepted:
         raise ValueError("layout_failed_geometry_qa")
-    if width < 1 or height < 1:
-        raise ValueError("image dimensions must be positive")
-    drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
+    if width is None and height is None:
+        drawer = rdMolDraw2D.MolDraw2DSVG(-1, -1)
+    elif width is None or height is None or width < 1 or height < 1:
+        raise ValueError("image dimensions must both be positive or both be None")
+    else:
+        drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
     options = drawer.drawOptions()
     options.useBWAtomPalette()
     work = rdMolDraw2D.PrepareMolForDrawing(
@@ -496,9 +499,13 @@ def _draw_molecule(
         kekulize=True,
         addChiralHs=False,
     )
-    coordinates = work.GetConformer().GetPositions()[:, :2]
-    options.rotate, scale = _drawing_orientation(coordinates, width, height)
-    bond_pixels = min(30.0, 0.84 * 30.0 * scale)
+    bond_pixels = 30.0
+    if width is None or height is None:
+        options.scalingFactor = 1.2
+    else:
+        coordinates = work.GetConformer().GetPositions()[:, :2]
+        options.rotate, scale = _drawing_orientation(coordinates, width, height)
+        bond_pixels = min(bond_pixels, 0.84 * bond_pixels * scale)
     options.fixedBondLength = 1
     options.fixedFontSize = max(3, round(0.60 * bond_pixels))
     options.bondLineWidth = max(1.0, min(1.8, 0.065 * bond_pixels))

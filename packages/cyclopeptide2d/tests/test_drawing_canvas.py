@@ -65,7 +65,7 @@ def test_large_canvas_keeps_peptide_bonds_at_the_drawing_scale():
         conformer.SetAtomPosition(index, (x, y, z))
     result = LayoutResult(molecule, {"qa_pass": True})
 
-    for size in (520, 1000):
+    for size in (520, 1000, None):
         _, coordinates = render_drawing(result, width=size, height=size)
         points = np.asarray(coordinates)
         lengths = [
@@ -73,3 +73,8 @@ def test_large_canvas_keeps_peptide_bonds_at_the_drawing_scale():
             for bond in molecule.GetBonds()
         ]
         np.testing.assert_allclose(lengths, 30.0, atol=1e-5)
+        if size is None:
+            drawer, _ = _draw_molecule(result, None, None)
+            dimensions = np.array([drawer.Width(), drawer.Height()])
+            assert (dimensions < 520).all()
+            assert (points > 0).all() and (points < dimensions).all()
