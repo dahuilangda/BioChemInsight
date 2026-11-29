@@ -225,6 +225,12 @@ class molnextr:
         )
         if local_image_edges != bool(getattr(args, "local_image_edges", False)):
             raise ValueError("MolNexTR local image bond configuration and weights disagree")
+        segment_weights = any(
+            name.removeprefix("module.").startswith("decoder.edges.segment_head.")
+            for name in model_states["decoder"]
+        )
+        if segment_weights != bool(getattr(args, "bond_segment_neighbors", 0)):
+            raise ValueError("MolNexTR bond segment configuration and weights disagree")
         if local_image_edges and (
             args.continuous_coords or not {"chartok_coords", "edges"}.issubset(args.formats)
             or not args.encoder.startswith("swin")
