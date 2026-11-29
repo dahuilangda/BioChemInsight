@@ -275,6 +275,17 @@ class PoseProblem:
         rotation[:, 1] = rx
         return coordinates, rotation
 
+    def _geometry_cache(self):
+        last_geometry = None
+
+        def geometry_at(x):
+            nonlocal last_geometry
+            if last_geometry is None or not np.array_equal(x, last_geometry[0]):
+                last_geometry = (x.copy(), self.coordinates(x))
+            return last_geometry[1]
+
+        return geometry_at
+
     def pose_gradient(self, atom_gradient: FloatArray, rotation: FloatArray) -> FloatArray:
         weights = np.concatenate(
             (atom_gradient[:, 0], atom_gradient[:, 1], np.sum(atom_gradient * rotation, axis=1))
@@ -413,13 +424,22 @@ class PoseProblem:
             length = np.linalg.norm(p - a - t[:, None] * v, axis=1)
             active_ab.update(np.flatnonzero(length < self.ab_rest + bond_margin))
             aa, ab = np.array(sorted(active_aa), dtype=int), np.array(sorted(active_ab), dtype=int)
+            geometry_at = self._geometry_cache()
             constraints = [
-                {"type": "eq", "fun": self.closure, "jac": self.closure_jac},
-                {"type": "ineq", "fun": self.angle_slack, "jac": self.angle_slack_jac},
+                {
+                    "type": "eq",
+                    "fun": lambda z: self.closure(z, geometry=geometry_at(z)),
+                    "jac": lambda z: self.closure_jac(z, geometry=geometry_at(z)),
+                },
                 {
                     "type": "ineq",
-                    "fun": lambda z, aa=aa, ab=ab: self.separation_constraints(z, aa, ab),
-                    "jac": lambda z, aa=aa, ab=ab: self.separation_constraints(z, aa, ab, True),
+                    "fun": lambda z: self.angle_slack(z, geometry=geometry_at(z)),
+                    "jac": lambda z: self.angle_slack_jac(z, geometry=geometry_at(z)),
+                },
+                {
+                    "type": "ineq",
+                    "fun": lambda z: self.separation_constraints(z, aa, ab, geometry=geometry_at(z)),
+                    "jac": lambda z: self.separation_constraints(z, aa, ab, True, geometry=geometry_at(z)),
                 },
                 *self.stereo_constraints(),
             ]
@@ -444,7 +464,7 @@ class PoseProblem:
             )
             radius = max(10.0, sum(f.span + 1 for f in self.frames))
             fit = minimize(
-                lambda z: self.objective(z),
+                lambda z: self.objective(z, geometry=geometry_at(z)),
                 relaxed.x,
                 jac=True,
                 method="SLSQP",
@@ -842,13 +862,7 @@ class PoseProblem:
             )
             start = warm.x
         self.last = None
-        last_geometry = None
-
-        def geometry_at(x):
-            nonlocal last_geometry
-            if last_geometry is None or not np.array_equal(x, last_geometry[0]):
-                last_geometry = (x.copy(), self.coordinates(x))
-            return last_geometry[1]
+        geometry_at = self._geometry_cache()
 
         def fun(x):
             if self.last is None or not np.array_equal(x, self.last[0]):
