@@ -102,8 +102,9 @@ def depict_many(
             valid_indices.append(index)
     if cpu_workers > 1 and len(molecules) > 1:
         draw = partial(_depict_binary, seed=seed, maxiter=maxiter, time_budget=time_budget)
-        payloads = [molecule.ToBinary(_MOLECULE_PICKLE_FLAGS) for molecule in molecules]
-        layouts = _process_layouts(molecules, payloads, draw, cpu_workers)
+        layouts = _process_layouts(
+            molecules, lambda index: molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS), draw, cpu_workers
+        )
     else:
         layouts = _depict_many_molecules(
             molecules, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
@@ -144,7 +145,7 @@ def _validate_cpu_workers(cpu_workers: int, device: str) -> None:
 
 def _process_layouts(
     molecules: list[Chem.Mol],
-    payloads: list[_Payload],
+    pack: Callable[[int], _Payload],
     draw: Callable[[_Payload], tuple[bytes | None, dict[str, Any]]],
     cpu_workers: int,
 ) -> list[LayoutResult]:
@@ -158,7 +159,7 @@ def _process_layouts(
         initargs=(1, "blas"),
     ) as workers:
         pending = {
-            workers.submit(draw, payloads[index]): index
+            workers.submit(draw, pack(index)): index
             for index in islice(scheduled, 2 * count)
         }
         while pending:
@@ -168,7 +169,7 @@ def _process_layouts(
                 payload, report = future.result()
                 results[index] = LayoutResult(Chem.Mol(payload) if payload is not None else None, report)
             for index in islice(scheduled, len(completed)):
-                pending[workers.submit(draw, payloads[index])] = index
+                pending[workers.submit(draw, pack(index))] = index
     return [results[index] for index in range(len(molecules))]
 
 
@@ -438,11 +439,12 @@ def depict_sequences(
         process_draw = partial(
             _depict_record_binary, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
         )
-        payloads = [
-            (record, molecule.ToBinary(_MOLECULE_PICKLE_FLAGS))
-            for record, molecule in zip(records, molecules, strict=True)
-        ]
-        layouts = _process_layouts(molecules, payloads, process_draw, cpu_workers)
+        layouts = _process_layouts(
+            molecules,
+            lambda index: (records[index], molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS)),
+            process_draw,
+            cpu_workers,
+        )
     else:
         layouts = _dispatch_layouts(molecules, device, draw)
     results.update(zip(valid_indices, layouts, strict=True))
