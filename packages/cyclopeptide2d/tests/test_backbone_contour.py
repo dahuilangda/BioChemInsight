@@ -22,6 +22,16 @@ def test_contour_distinguishes_a_circle_and_irregular_ring():
     assert circular["max_interior_depth_bonds"] > 9
 
 
+def test_contour_ignores_rounding_at_one_bond_depth():
+    points = np.array([[0, 0], [4, 0], [4, 4], [0, 4],
+                       [2, np.nextafter(1.0, 2.0)], [2, 1.01]])
+
+    contour = backbone_contour(points, range(4), 1.0)
+
+    assert contour["deep_interior_atoms"] == [5]
+    assert contour["max_interior_depth_bonds"] == pytest.approx(1.01)
+
+
 def test_crosslink_cycle_is_screened_for_an_open_backbone():
     angles = np.linspace(0, 2 * np.pi, 18, endpoint=False)
     positions = dict(enumerate(zip(10 * np.cos(angles), 10 * np.sin(angles), strict=True)))
