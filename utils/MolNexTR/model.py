@@ -68,7 +68,7 @@ def loading(module, module_states):
     states = remove_prefix(module_states)
     states = _pad_chartok_for_sep(module, states)
     missing_keys, unexpected_keys = module.load_state_dict(states, strict=False)
-    return
+    return missing_keys
 
 BOND_TYPES = ["", "single", "double", "triple", "aromatic", "solid wedge", "dashed wedge"]
 DEFAULT_PREPROCESS_LONG_EDGE = 512
@@ -607,7 +607,9 @@ class molnextr:
                           if 'enc_trans_layer' not in k}
             missing, unexpected = decoder.load_state_dict(dec_states, strict=False)
         else:
-            loading(decoder, states['decoder'])
+            missing = loading(decoder, states['decoder'])
+        if decoder.atom_pose is not None and any(key.startswith('atom_pose.') for key in missing):
+            raise ValueError('Incomplete spatial atom pose weights')
 
         encoder.to(device)
         decoder.to(device)
@@ -762,16 +764,25 @@ class molnextr:
                         ),
                     )
                 else:
+                    pose_head = getattr(self.decoder, "atom_pose", None) if return_image_pose else None
                     batch_predictions = self.decoder.decode(
-                        features, hiddens, return_atom_hidden=self.stereo_head is not None,
+                        features, hiddens, return_atom_hidden=self.stereo_head is not None or pose_head is not None,
                     )
-                    if self.stereo_head is not None:
-                        for prediction in batch_predictions:
+                    if self.stereo_head is not None or pose_head is not None:
+                        for image_index, prediction in enumerate(batch_predictions):
                             hidden = prediction.pop('_decoder_atom_hidden', None)
-                            if hidden is not None and not prediction.get('decode_quality_issue'):
+                            if hidden is None or prediction.get('decode_quality_issue'):
+                                continue
+                            if self.stereo_head is not None:
                                 proposal = propose_stereo(self.stereo_head, hidden, prediction['edges'])
                                 if proposal is not None:
                                     prediction['_stereo_proposal'] = proposal
+                            if pose_head is not None:
+                                chartok = prediction['chartok_coords']
+                                prediction['_spatial_atom_pose'] = (
+                                    tuple(chartok['symbols']), tuple(map(tuple, chartok['coords'])),
+                                    pose_head(hidden, hiddens[1][image_index]).tolist(),
+                                )
                 # Always clear the per-batch detector priors.
                 if self.moe_decoder is not None:
                     self.moe_decoder._attachment_priors_batch = None
@@ -1010,8 +1021,16 @@ class molnextr:
                     continue
                 if return_image_pose:
                     pose = poses[item_index]
-                    symbol_count = len(pred['chartok_coords']['symbols'])
+                    chartok = pred['chartok_coords']
+                    symbols, coords = chartok['symbols'], chartok['coords']
+                    spatial = pred.get('_spatial_atom_pose')
+                    coordinate_source = 'chartok'
+                    if spatial is not None and spatial[:2] == (tuple(symbols), tuple(map(tuple, coords))):
+                        coords = spatial[2]
+                        coordinate_source = 'spatial_atom_pose'
+                    symbol_count = len(symbols)
                     pred_dict['input_pixel_projection'] = {
+                        'coordinate_source': coordinate_source,
                         **pose, 'coordinate_alignment_verified': False,
                         'bonds': [
                             {'endpoints': [i, j], 'bond_type': BOND_TYPES[pred['edges'][i][j]]}
@@ -1023,8 +1042,8 @@ class molnextr:
                         'atoms': [
                             {**point, 'atom_symbol': symbol}
                             for point, symbol in zip(
-                                project_atoms(pose, pred['chartok_coords']['coords']),
-                                pred['chartok_coords']['symbols'],
+                                project_atoms(pose, coords),
+                                symbols,
                                 strict=True,
                             )
                         ],
