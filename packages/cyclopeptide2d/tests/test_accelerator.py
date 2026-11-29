@@ -69,6 +69,29 @@ def test_multi_device_shards_preserve_order_and_parent_mapping(monkeypatch):
     assert scorer.gpu_batches == 1
 
 
+def test_two_cuda_devices_match_single_device_scores():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or torch.cuda.device_count() < 2:
+        pytest.skip("Two CUDA devices are required")
+    rng = np.random.default_rng(19)
+    coordinates = rng.normal(size=(128, 128, 2))
+    placed = rng.normal(size=(4, 128, 2))
+    parents = np.tile([3, 0, 2, 1], 32)
+    ci = np.arange(len(parents)) % placed.shape[1]
+    bonds = np.array([[0, 1], [2, 3]])
+    segments = placed[:, bonds]
+    inputs = coordinates, placed, parents, 1, ci, 0.88, bonds, segments, 0.25
+    single = SearchScorer("cuda:0")
+    dual = SearchScorer("cuda:1,0")
+    try:
+        expected = single.costs(*inputs)
+        actual = dual.costs(*inputs)
+    finally:
+        dual.close()
+    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-5)
+    assert dual.used_devices == {"cuda:0", "cuda:1"}
+
+
 def test_atom_broad_phase_matches_exhaustive_contacts():
     rng = np.random.default_rng(42)
     new = rng.normal(size=(8, 2))
