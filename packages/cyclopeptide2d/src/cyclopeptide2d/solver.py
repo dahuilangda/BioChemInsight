@@ -425,12 +425,15 @@ class PoseProblem:
             ]
 
             def penalized(z, aa=aa, ab=ab):
-                e, g = self.objective(z, 250.0, 250.0)
-                slack = self.separation_constraints(z, aa, ab)
-                bad = np.minimum(slack, 0)
-                e += 250.0 * float(bad @ bad)
-                g += 500.0 * (bad @ self.separation_constraints(z, aa, ab, True))
-                return e, g
+                geometry = self.coordinates(z)
+                energy, gradient = self.objective(z, 250.0, 250.0, geometry=geometry)
+                slack = self.separation_constraints(z, aa, ab, geometry=geometry)
+                if np.any(slack < 0):
+                    bad = np.minimum(slack, 0)
+                    energy += 250.0 * float(bad @ bad)
+                    jacobian = self.separation_constraints(z, aa, ab, True, geometry=geometry)
+                    gradient += 500.0 * (bad @ jacobian)
+                return energy, gradient
 
             relaxed = minimize(
                 penalized,
