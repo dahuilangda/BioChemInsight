@@ -83,6 +83,43 @@ def diagnosis(reference: Chem.Mol | None, row: dict) -> str:
     return "wrong_atom_or_bond_identity"
 
 
+def stereo_centers(reference: Chem.Mol, prediction: Chem.Mol) -> Counter:
+    limit = 4096
+    mappings = prediction.GetSubstructMatches(reference, uniquify=False, maxMatches=limit + 1)
+    if not mappings or len(mappings) > limit:
+        return Counter(mapping_unavailable=1)
+    expected = dict(Chem.FindMolChiralCenters(
+        reference, includeUnassigned=True, useLegacyImplementation=False
+    ))
+    observed = dict(Chem.FindMolChiralCenters(
+        prediction, includeUnassigned=True, useLegacyImplementation=False
+    ))
+
+    def mismatches(mapping: tuple[int, ...]) -> tuple[int, int, int]:
+        missing = wrong = extra = 0
+        for index, atom in enumerate(mapping):
+            before, after = expected.get(index, "?"), observed.get(atom, "?")
+            if before == after:
+                continue
+            if after == "?":
+                missing += 1
+            elif before == "?":
+                extra += 1
+            else:
+                wrong += 1
+        return missing, wrong, extra
+
+    missing, wrong, extra = min(
+        map(mismatches, mappings), key=lambda errors: (sum(errors), errors[1], errors[2])
+    )
+    assigned = sum(label != "?" for label in expected.values())
+    return Counter(
+        compared_images=1, assigned_reference=assigned, correct=assigned - missing - wrong,
+        missing=missing, wrong=wrong, extra=extra,
+        images_all_centers=int(not (missing or wrong or extra)),
+    )
+
+
 def summarize(transitions: Counter[tuple[str, str]]) -> dict:
     before, after = Counter(), Counter()
     for (old, new), count in transitions.items():
@@ -106,6 +143,7 @@ def compare(panel: Path, before: Path, after: Path) -> dict:
     exposed = old_exposed | new_exposed
     transitions = Counter()
     strata = defaultdict(Counter)
+    stereo = {"before": Counter(), "after": Counter()}
     with rdBase.BlockLogs():
         for key, target in references.items():
             group = target["panel_group"]
@@ -114,6 +152,11 @@ def compare(panel: Path, before: Path, after: Path) -> dict:
                 transition = diagnosis(reference, old[key]), diagnosis(reference, new[key])
                 transitions[transition] += 1
                 strata[group][transition] += 1
+                if reference is not None and set(transition) <= {"exact", "connectivity_only"}:
+                    for label, row in (("before", old[key]), ("after", new[key])):
+                        prediction = Chem.MolFromSmiles(row["prediction"])
+                        if prediction is not None:
+                            stereo[label].update(stereo_centers(reference, prediction))
     return {
         "panel_sha256": panel_sha,
         "before": old_meta,
@@ -121,6 +164,7 @@ def compare(panel: Path, before: Path, after: Path) -> dict:
         "excluded_components": len(exposed),
         **summarize(transitions),
         "strata": {name: summarize(rows) for name, rows in sorted(strata.items())},
+        "stereocenters_on_shared_connectivity_matches": stereo,
     }
 
 
