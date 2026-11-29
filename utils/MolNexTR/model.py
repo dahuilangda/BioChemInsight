@@ -695,6 +695,7 @@ class molnextr:
         attachment_priors=None,
         return_image_pose=False,
         recover_chartok_stereo: bool = False,
+        unique_pose_cells: bool = False,
     ):
         device = self.device
         outputs = []
@@ -781,7 +782,7 @@ class molnextr:
                                 chartok = prediction['chartok_coords']
                                 prediction['_spatial_atom_pose'] = (
                                     tuple(chartok['symbols']), tuple(map(tuple, chartok['coords'])),
-                                    pose_head(hidden, hiddens[1][image_index]).tolist(),
+                                    pose_head(hidden, hiddens[1][image_index], unique=unique_pose_cells).tolist(),
                                 )
                 # Always clear the per-batch detector priors.
                 if self.moe_decoder is not None:
@@ -1108,6 +1109,7 @@ class molnextr:
         attachment_priors=None,
         return_image_pose=False,
         recover_chartok_stereo: bool = False,
+        unique_pose_cells: bool = False,
     ):
         """Predict SMILES and molecular structure from a list of image file
         paths. ``attachment_priors`` optionally supplies per-file detector
@@ -1138,6 +1140,7 @@ class molnextr:
                     attachment_priors=attachment_priors[idx:idx + file_batch_size],
                     return_image_pose=return_image_pose,
                     recover_chartok_stereo=recover_chartok_stereo,
+                    unique_pose_cells=unique_pose_cells,
                 )
             )
             del input_images
