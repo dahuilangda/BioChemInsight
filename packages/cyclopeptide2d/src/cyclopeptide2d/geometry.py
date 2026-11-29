@@ -63,9 +63,17 @@ def crossing_bonds(bonds: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.nd
     """Bond indices (first < second) of every pair of segments that cross."""
     bonds = np.asarray(bonds)
     first, second = np.triu_indices(len(bonds), 1)
-    distinct = np.all(bonds[first, :, None] != bonds[second, None, :], axis=(1, 2))
+    starts, ends = bonds.T
+    first_start, first_end = starts[first], ends[first]
+    second_start, second_end = starts[second], ends[second]
+    distinct = (
+        (first_start != second_start)
+        & (first_start != second_end)
+        & (first_end != second_start)
+        & (first_end != second_end)
+    )
     return _crossing_pairs(
-        xy[bonds[:, 0]], xy[bonds[:, 1]], first[distinct], second[distinct]
+        xy[starts], xy[ends], first[distinct], second[distinct]
     )
 
 
