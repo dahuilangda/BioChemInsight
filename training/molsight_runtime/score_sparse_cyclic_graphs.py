@@ -80,12 +80,25 @@ def select_graph(
     return molecule.GetMol()
 
 
+def remove_aromatic_types(molecule: Chem.Mol) -> int:
+    changed = 0
+    for bond in molecule.GetBonds():
+        if bond.GetBondType() == Chem.BondType.AROMATIC:
+            bond.SetBondType(Chem.BondType.SINGLE)
+            changed += 1
+        bond.SetIsAromatic(False)
+    for atom in molecule.GetAtoms():
+        atom.SetIsAromatic(False)
+    return changed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("manifest", "predictions", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--ranking", choices=("distance", "confidence"), default="distance")
     parser.add_argument("--use-alternatives", action="store_true")
+    parser.add_argument("--ignore-aromatic-types", action="store_true")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     references = {row["record_key"]: row for row in manifest["records"] if row["split"] == "validation"}
@@ -105,17 +118,22 @@ def main() -> None:
                     row, dims, prefer_connectivity=prefer_connectivity,
                     ranking=args.ranking, use_alternatives=args.use_alternatives,
                 )
+                changed = remove_aromatic_types(molecule) if args.ignore_aromatic_types else 0
                 flag = Chem.SanitizeMol(molecule, catchErrors=True)
                 fragments = Chem.GetMolFrags(molecule)
                 graph = False
+                largest_ring = None
                 if flag == Chem.SanitizeFlags.SANITIZE_NONE:
                     Chem.RemoveStereochemistry(molecule)
+                    largest_ring = max(map(len, molecule.GetRingInfo().AtomRings()), default=0)
                     graph = Chem.MolToSmiles(molecule) == Chem.MolToSmiles(gold)
                 results.append({
                     "id": row["id"], "prefer_connectivity": prefer_connectivity, "ranking": args.ranking,
                     "sanitize_result": str(flag), "graph_exact": graph,
                     "bonds": molecule.GetNumBonds(), "gold_bonds": gold.GetNumBonds(),
                     "components": len(fragments), "largest_component": max(map(len, fragments)),
+                    "aromatic_types_removed": changed, "largest_ring": largest_ring,
+                    "gold_largest_ring": max(map(len, gold.GetRingInfo().AtomRings()), default=0),
                 })
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(results, stream, indent=2)
