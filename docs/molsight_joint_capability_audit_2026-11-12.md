@@ -1488,3 +1488,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 终止损失与普通续训在 72 张运行时原子定位图上配对。16 张多肽中，有坐标输出的图由 11 增至 14，原图 5 像素容差的元素一致微平均 F1 由 0.201 升至 0.243。只取两组均输出坐标的 11 张，F1 由 0.257 升至 0.267。新增坐标的三张图均输出过多原子，且记录中没有通过独立投影核对。小分子 F1 持平，32 张外部 Markush 的同项 F1 由 0.125 降至 0.122。见 `numbered-termination.0ydFWj/runtime-pose-{paired,control,termination}.json`。
 
 以相同权重和运行时设置复跑新增坐标的三张多肽图，逐图核对原图哈希与坐标原子数。两张的 Molfile 和 SMILES 都未通过 RDKit 解析；第三张两种输出均可解析，但均有 352 个原子，参考为 294 个。三张均来自独立定位面板，在 882 张完整结构面板中没有同哈希图。见 `numbered-termination.0ydFWj/runtime-pose-gains-structure.json`。
+
+将同一批多肽定位图与编号专项起点逐图对齐。16 张图中，起始权重、普通续训和终止损失分别在 12、11、14 张图上返回坐标。终止损失组比普通续训多出三张，其中一张恢复起点已有的坐标，两张首次返回坐标。五像素元素一致 F1 从起点的 0.209 升至 0.243，逐图配对自助法 95% 区间为 +0.008 至 +0.066。见 `numbered-termination.0ydFWj/runtime-pose-{starting-vs-termination,peptide-coverage-transitions}.json`。
