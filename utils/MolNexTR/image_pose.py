@@ -7,10 +7,16 @@ from torch import nn
 
 
 class ImageAtomPose(nn.Module):
-    def __init__(self, atom_width: int, image_width: int, *, refine: bool = False):
+    def __init__(self, atom_width: int, image_width: int, *, refine: bool = False, fine_width: int = 0):
         super().__init__()
         self.query = nn.Sequential(nn.LayerNorm(atom_width), nn.Linear(atom_width, 96))
         self.key = nn.Sequential(nn.LayerNorm(image_width + 2), nn.Linear(image_width + 2, 96))
+        self.fine_projection = None
+        if fine_width:
+            with torch.random.fork_rng(devices=[]):
+                self.fine_projection = nn.Linear(fine_width, image_width)
+            nn.init.zeros_(self.fine_projection.weight)
+            nn.init.zeros_(self.fine_projection.bias)
         self.offset = None
         if refine:
             self.offset = nn.Sequential(nn.Linear(192, 96), nn.GELU(), nn.Linear(96, 2))
@@ -27,6 +33,28 @@ class ImageAtomPose(nn.Module):
 
         _, assigned = linear_sum_assignment(scores.detach().float().cpu().numpy(), maximize=True)
         return torch.as_tensor(assigned, device=scores.device)
+
+    @staticmethod
+    def image_grid(image: torch.Tensor) -> torch.Tensor:
+        if image.ndim == 4:
+            return image
+        batch, count, channels = image.shape
+        side = isqrt(count)
+        if side * side != count:
+            raise ValueError('Flattened atom pose features require a square grid')
+        return image.reshape(batch, side, side, channels)
+
+    def image_features(self, coarse: torch.Tensor, fine: torch.Tensor | None = None) -> torch.Tensor:
+        coarse = self.image_grid(coarse)
+        if self.fine_projection is None:
+            return coarse
+        if fine is None:
+            raise ValueError('Fine atom pose requires the first Swin feature stage')
+        fine = self.image_grid(fine)
+        expanded = torch.nn.functional.interpolate(
+            coarse.permute(0, 3, 1, 2), size=fine.shape[1:3], mode='bilinear', align_corners=False,
+        ).permute(0, 2, 3, 1)
+        return expanded + self.fine_projection(fine)
 
     def forward(self, atoms: torch.Tensor, image: torch.Tensor, *, unique: bool = False) -> torch.Tensor:
         if image.ndim == 2:

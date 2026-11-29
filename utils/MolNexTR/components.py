@@ -950,7 +950,10 @@ class Decoder(nn.Module):
         self.compute_confidence = args.compute_confidence
         pose_mode = getattr(args, "atom_pose_mode", "")
         self.atom_pose = (
-            ImageAtomPose(args.dec_hidden_size, args.encoder_dim // 4, refine=pose_mode == "spatial_offset")
+            ImageAtomPose(
+                args.dec_hidden_size, args.encoder_dim // 4, refine=pose_mode == "spatial_offset",
+                fine_width=args.encoder_dim // 8 if getattr(args, "atom_pose_fine_grid", False) else 0,
+            )
             if getattr(args, "atom_pose_head", False) and pose_mode in ("spatial", "spatial_offset")
             else None
         )
@@ -1140,6 +1143,9 @@ class Decoder(nn.Module):
                 else:
                     raise NotImplemented
                 dec_out = results[atom_format][3]  # batch x n_best x len x dim
+                pose_images = (
+                    self.atom_pose.image_features(hiddens[1], hiddens[0]) if self.pose_conditioned_edges else None
+                )
                 for i in range(len(dec_out)):
                     if (
                         predictions[i].get('decode_quality_issue')
@@ -1168,7 +1174,7 @@ class Decoder(nn.Module):
                     local = {}
                     if graph.local_image is not None:
                         if self.pose_conditioned_edges:
-                            pose = self.atom_pose(atoms, hiddens[1][i], unique=unique_pose_cells)
+                            pose = self.atom_pose(atoms, pose_images[i], unique=unique_pose_cells)
                             if return_atom_hidden:
                                 predictions[i]['_decoder_edge_pose'] = pose
                             points = pose.unsqueeze(0)
