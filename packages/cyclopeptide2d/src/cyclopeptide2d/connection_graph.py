@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from peptidecore import ChemicalRecord
+    from rdkit import Chem
 
 
 @dataclass
@@ -46,8 +47,9 @@ def _path(molecule, start, end, support):
     raise ValueError("disconnected_registered_backbone")
 
 
-def connection_graph(record: ChemicalRecord) -> ConnectionGraph:
-    molecule = record.molecule
+def connection_graph(record: ChemicalRecord, *, molecule: Chem.Mol | None = None) -> ConnectionGraph:
+    if molecule is None:
+        molecule = record.molecule
     instances, polymer_types = {}, {}
     for chain in record.graph.chains:
         for position, symbol in enumerate(chain.monomers, 1):

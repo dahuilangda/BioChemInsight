@@ -398,11 +398,12 @@ def _make_frames(mol, units, order, cuts, *, ring, use_cycle):
     return frames
 
 
-def registered_frames(record):
+def registered_frames(record, *, molecule: Chem.Mol | None = None):
     from .connection_graph import connection_graph
 
-    graph = connection_graph(record)
-    molecule = record.molecule
+    if molecule is None:
+        molecule = record.molecule
+    graph = connection_graph(record, molecule=molecule)
     cuts = [molecule.GetBondBetweenAtoms(a, b).GetIdx() for a, b in graph.links]
     use_cycle = graph.ring and len(graph.order) <= 15
     frames = _make_frames(
