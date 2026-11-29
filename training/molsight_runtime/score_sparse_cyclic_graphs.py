@@ -19,7 +19,9 @@ BOND_TYPES = {
 }
 
 
-def select_graph(row: dict, image_size: tuple[int, int], *, prefer_connectivity: bool) -> Chem.Mol:
+def select_graph(
+    row: dict, image_size: tuple[int, int], *, prefer_connectivity: bool, ranking: str = "distance",
+) -> Chem.Mol:
     molecule = Chem.RWMol()
     coordinates = np.asarray([(atom["x"], atom["y"]) for atom in row["atoms_raw"]]) * image_size
     for item in row["atoms_raw"]:
@@ -28,11 +30,15 @@ def select_graph(row: dict, image_size: tuple[int, int], *, prefer_connectivity:
         except (RuntimeError, ValueError):
             atom = None
         molecule.AddAtom(atom if atom is not None else Chem.Atom(0))
-    edges = sorted(
-        ((int(a), int(b), BOND_TYPES[edge["bond_type"]])
-         for edge in row["bonds_raw"] for a, b in [edge["endpoint_atoms"]]),
-        key=lambda edge: (float(np.square(coordinates[edge[0]] - coordinates[edge[1]]).sum()), edge[:2]),
-    )
+    ranked = []
+    for edge in row["bonds_raw"]:
+        a, b = edge["endpoint_atoms"]
+        distance = float(np.square(coordinates[a] - coordinates[b]).sum())
+        priority = distance if ranking == "distance" else -float(edge["confidence"])
+        if not np.isfinite(priority):
+            raise ValueError(f"Invalid edge rank for {row['id']}")
+        ranked.append((priority, distance, a, b, BOND_TYPES[edge["bond_type"]]))
+    edges = [(a, b, kind) for _, _, a, b, kind in sorted(ranked)]
     parents = list(range(molecule.GetNumAtoms()))
 
     def root(atom: int) -> int:
@@ -67,6 +73,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     for name in ("manifest", "predictions", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--ranking", choices=("distance", "confidence"), default="distance")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     references = {row["record_key"]: row for row in manifest["records"] if row["split"] == "validation"}
@@ -82,7 +89,7 @@ def main() -> None:
             with Image.open(reference["file_path"]) as image:
                 dims = image.size
             for prefer_connectivity in (False, True):
-                molecule = select_graph(row, dims, prefer_connectivity=prefer_connectivity)
+                molecule = select_graph(row, dims, prefer_connectivity=prefer_connectivity, ranking=args.ranking)
                 flag = Chem.SanitizeMol(molecule, catchErrors=True)
                 fragments = Chem.GetMolFrags(molecule)
                 graph = False
@@ -90,7 +97,7 @@ def main() -> None:
                     Chem.RemoveStereochemistry(molecule)
                     graph = Chem.MolToSmiles(molecule) == Chem.MolToSmiles(gold)
                 results.append({
-                    "id": row["id"], "prefer_connectivity": prefer_connectivity,
+                    "id": row["id"], "prefer_connectivity": prefer_connectivity, "ranking": args.ranking,
                     "sanitize_result": str(flag), "graph_exact": graph,
                     "bonds": molecule.GetNumBonds(), "gold_bonds": gold.GetNumBonds(),
                     "components": len(fragments), "largest_component": max(map(len, fragments)),
