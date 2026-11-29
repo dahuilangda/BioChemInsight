@@ -1536,3 +1536,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 核对上一轮 49 张长专利环肽的字符加坐标参考长度，全部低于 1,600 token 预算，最少余 59 token，中位余 517。普通续训正常终止的 16 张均超过各自参考长度；终止损失正常终止的 33 张中，31 张超过各自参考长度。两组已终止输出的超长中位数分别为 276.5 和 262 token。见 `coordinate-count.Qk872s/patent-ring-budget-headroom.json`。
 
 用计数损失检查点 `419345a5ec82` 检查运行时 token 掩码设备端查表（`ce1dde6`）。一张小分子和一张外部 Markush 图在旧逐 token 掩码和新查表下返回相同的 SMILES、可解析 Molfile、原子和投影坐标。两张分别有 6 和 5 个输出原子。该验证覆盖两张 CPU 推理图。见 `coordinate-count.Qk872s/runtime-token-mask-valid-pose-parity.json`。
+
+普通采样 128 步续训的四张 CPU 长环肽探查图均正常终止，均未重建分子图。最长样本的预测与参考均为 355 个原子，但预测有 560 条边，参考为 374 条。四张图的边数均高于参考。计数损失组仍在同面板解码。见 `coordinate-count.Qk872s/cpu-long-control-binding-audit.json`。
