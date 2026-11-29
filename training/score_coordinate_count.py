@@ -126,6 +126,7 @@ def main() -> None:
     by_group = defaultdict(list)
     bond_errors = defaultdict(list)
     topology = defaultdict(list)
+    changed = []
     atom_matched_bond_errors = defaultdict(list)
     for key, row in refs.items():
         if row['component'] in excluded:
@@ -134,13 +135,30 @@ def main() -> None:
         length = 'unknown' if UNK_ID in tokens else 'under_768' if len(tokens) + 2 * len(atoms) < 768 else '768_plus'
         group = row['panel_group'], length
         pair = baseline[key], candidate[key]
-        by_group[group].append(tuple(zip(*(outcomes(pred, len(atoms)) for pred in pair), strict=True)))
+        scores = [outcomes(pred, len(atoms)) for pred in pair]
+        by_group[group].append(tuple(zip(*scores, strict=True)))
+        differences = {
+            metric: [scores[0][1][metric], scores[1][1][metric]]
+            for metric in ('parse_success', 'resolved_exact', 'literal_exact')
+            if scores[0][1][metric] != scores[1][1][metric]
+        }
         with rdBase.BlockLogs():
             mol = Chem.MolFromSmiles(row['SMILES'])
             if mol is not None:
                 expected = stereo_free_smiles(mol)
                 graphs = [Chem.MolFromSmiles(pred['prediction']) if pred['prediction'] else None for pred in pair]
-                topology[group].append(tuple(graph is not None and stereo_free_smiles(graph) == expected for graph in graphs))
+                matched = tuple(graph is not None and stereo_free_smiles(graph) == expected for graph in graphs)
+                topology[group].append(matched)
+                if matched[0] != matched[1]:
+                    differences['stereo_free_topology'] = list(matched)
+        if differences:
+            changed.append({
+                'record_key': key,
+                'image_sha256': row['image_sha256'],
+                'group': group[0],
+                'reference_length_band': group[1],
+                'control_then_candidate': differences,
+            })
         if mol is not None and mol.GetNumAtoms() == len(atoms):
             errors = tuple(pred['decode_info']['decoded_bonds'] - mol.GetNumBonds() for pred in pair)
             bond_errors[group].append(errors)
@@ -155,7 +173,8 @@ def main() -> None:
         result['bond_count'] = count_errors(bond_errors[group])
         result['bond_count_with_both_atom_counts_exact'] = count_errors(atom_matched_bond_errors[group])
         domains.setdefault(domain, {})[length] = result
-    report = {'inputs': inputs, 'prediction_sha256': [before_hash, after_hash], 'domains': domains}
+    report = {'inputs': inputs, 'prediction_sha256': [before_hash, after_hash],
+              'domains': domains, 'changed_images': changed}
     if args.selection is not None:
         report['selected_record_keys'] = selected
     print(json.dumps(report, indent=2))
