@@ -1538,3 +1538,5 @@ Markush 标签框在运行时预测坐标上复评。排除直接路径暴露的
 用计数损失检查点 `419345a5ec82` 检查运行时 token 掩码设备端查表（`ce1dde6`）。一张小分子和一张外部 Markush 图在旧逐 token 掩码和新查表下返回相同的 SMILES、可解析 Molfile、原子和投影坐标。两张分别有 6 和 5 个输出原子。该验证覆盖两张 CPU 推理图。见 `coordinate-count.Qk872s/runtime-token-mask-valid-pose-parity.json`。
 
 普通采样 128 步续训的四张 CPU 长环肽探查图均正常终止，均未重建分子图。最长样本的预测与参考均为 355 个原子，但预测有 560 条边，参考为 374 条。四张图的边数均高于参考。计数损失组仍在同面板解码。见 `coordinate-count.Qk872s/cpu-long-control-binding-audit.json`。
+
+复算成键头预测坐标回放试验，训练以 0.35 概率用定位头预测替换参考坐标。长专利环肽的 17 张常规组，键数平均绝对误差从 154.65 降至 126.00；32 张大型组从 120.97 升至 144.53。49 张两组可解析结构均为零，正常终止从 37 降至 27。全域配对中，小分子增加两张完整命中，Markush 和环肽逐图命中持平。见 `edge-pose-replay.106W9I/paired-edge-count-errors.json`。
