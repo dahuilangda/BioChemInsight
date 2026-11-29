@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields
 from functools import partial
 from itertools import islice
 from multiprocessing import get_context
@@ -178,11 +178,11 @@ def _depict_binary(payload: bytes, **options) -> tuple[bytes | None, dict[str, A
 
 
 def _depict_record_binary(
-    payload: tuple["ChemicalRecord", bytes], **options
+    payload: tuple[type["ChemicalRecord"], dict[str, Any], bytes], **options
 ) -> tuple[bytes | None, dict[str, Any]]:
-    record, binary = payload
+    record_type, metadata, binary = payload
     molecule = Chem.Mol(binary)
-    record = replace(record, _molecule=molecule)
+    record = record_type(**metadata, _molecule=molecule)
     return _pack_layout(_depict_record_molecule(record, molecule, **options))
 
 
@@ -439,12 +439,17 @@ def depict_sequences(
         process_draw = partial(
             _depict_record_binary, seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
         )
-        layouts = _process_layouts(
-            molecules,
-            lambda index: (records[index], molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS)),
-            process_draw,
-            cpu_workers,
-        )
+
+        def pack(index: int) -> tuple[type["ChemicalRecord"], dict[str, Any], bytes]:
+            record = records[index]
+            metadata = {
+                item.name: getattr(record, item.name)
+                for item in fields(record)
+                if item.init and item.name != "_molecule"
+            }
+            return type(record), metadata, molecules[index].ToBinary(_MOLECULE_PICKLE_FLAGS)
+
+        layouts = _process_layouts(molecules, pack, process_draw, cpu_workers)
     else:
         layouts = _dispatch_layouts(molecules, device, draw)
     results.update(zip(valid_indices, layouts, strict=True))
