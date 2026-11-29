@@ -13,7 +13,7 @@ from .api import LayoutResult, depict, depict_many, depict_sequence, depict_sequ
 
 
 def _write_result(
-    result: LayoutResult, destination: Path, *, width: int, height: int
+    result: LayoutResult, destination: Path, *, width: int | None, height: int | None
 ) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     mol_path = destination / "structure.mol"
@@ -38,7 +38,7 @@ def _read_entries(path: str, label: str) -> list[str]:
     return entries
 
 
-def _write_batch(results: list[LayoutResult], destination: Path, **canvas: int) -> int:
+def _write_batch(results: list[LayoutResult], destination: Path, **canvas: int | None) -> int:
     for index, item in enumerate(results, start=1):
         _write_result(item, destination / str(index), **canvas)
     return 0 if all(item.accepted for item in results) else 2
@@ -55,8 +55,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--format", type=str.lower, choices=formats)
     parser.add_argument("--library", help="PeptideCore library snapshot path or builtin:extended")
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--width", type=int, default=1000, help="SVG canvas width in pixels")
-    parser.add_argument("--height", type=int, default=1000, help="SVG canvas height in pixels")
+    parser.add_argument("--width", type=int, help="SVG canvas width in pixels")
+    parser.add_argument("--height", type=int, help="SVG canvas height in pixels")
+    parser.add_argument("--tight", action="store_true", help="Fit the SVG canvas to the full drawing")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--maxiter", type=int, default=350)
     parser.add_argument("--time-budget", type=float)
@@ -75,8 +76,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         (args.smiles_file is None and args.sequence_file is None) or args.device != "cpu"
     ):
         parser.error("--cpu-workers requires a file batch and --device cpu")
-    if args.width < 1 or args.height < 1:
+    dimensions = (args.width, args.height)
+    if args.tight and any(value is not None for value in dimensions):
+        parser.error("--tight cannot be combined with --width or --height")
+    if any(value is not None and value < 1 for value in dimensions):
         parser.error("--width and --height must be positive")
+    if not args.tight:
+        args.width = 1000 if args.width is None else args.width
+        args.height = 1000 if args.height is None else args.height
     with threadpool_limits(limits=1, user_api="blas"):
         return _run(args, formats)
 

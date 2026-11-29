@@ -40,7 +40,7 @@ else:
 
 `depict` returns a `LayoutResult` containing a candidate molecule and a validation report. `accepted` is true only when the candidate passes validation. Invalid SMILES, radicals, wildcard atoms, and disconnected components raise `ValueError`. Unsupported ring structures and unsuccessful layouts return a rejected result with an error or measurements in the report.
 
-`render_svg` requires an accepted result and uses its existing coordinates. Drawing options include `width` and `height`, both defaulting to 1000 pixels. The monochrome drawing uses alternating aromatic bonds, scale-aware atom labels, and directional stereobonds. Layout coordinates use a bond length of 30 units. Specified stereochemistry is preserved; unspecified stereochemistry remains unspecified.
+`render_svg` requires an accepted result and uses its existing coordinates. Drawing options include `width` and `height`, both defaulting to 1000 pixels. Pass `width=None, height=None` for a compact canvas, or use `--tight` on the CLI. The monochrome drawing uses alternating aromatic bonds, scale-aware atom labels, and directional stereobonds. Layout coordinates use a bond length of 30 units. Specified stereochemistry is preserved; unspecified stereochemistry remains unspecified.
 
 ### Sequence input
 
