@@ -149,25 +149,28 @@ def crosscheck_assembly_names(assemblies, contexts):
     return assemblies
 
 
-def attach_source_name_candidates(records, pdf_file):
-    """Supplement result-only rows from unique printed full names, as proposals.
-
-    Source-derived candidates remain separate from the accepted image graph.
-    This local operation does not call external name services.
-    """
-    import fitz
+def attach_source_name_candidates(records, page_entities):
     from rdkit import Chem
-    from utils.opsin_local import name_to_smiles as py2opsin
-    from utils.series_member_synthesis import harvest_full_names_from_text
-    pending = [row for row in records if row.get('COMPOUND_ID') and row.get('STRUCTURE_REVIEW_SOURCE') != 'user' and not row.get('NAME_STRUCTURE_CANDIDATE')]
-    if not pending: return
-    with fitz.open(pdf_file) as document:
-        contexts = [{'page': index+1, 'markdown': page.get_text()} for index, page in enumerate(document)]
-    names = harvest_full_names_from_text([row['COMPOUND_ID'] for row in pending], contexts)
-    for row in pending:
-        name = names.get(str(row['COMPOUND_ID']))
-        if not name: continue
-        molecule = Chem.MolFromSmiles(py2opsin(name))
+    from utils.opsin_local import name_to_smiles
+
+    names = {}
+    for page in page_entities or ():
+        for entity in page.get('compounds', ()):
+            label = str(entity.get('label_in_page') or '').strip()
+            name = str(entity.get('name') or '').strip()
+            if label and name and entity.get('evidence'):
+                names.setdefault(label, set()).add(name)
+    for row in records:
+        if row.get('STRUCTURE_REVIEW_SOURCE') == 'user' or row.get('NAME_STRUCTURE_CANDIDATE'):
+            continue
+        candidates = names.get(str(row.get('COMPOUND_ID') or '').strip(), set())
+        if len(candidates) != 1:
+            continue
+        name = next(iter(candidates))
+        smiles = name_to_smiles(name)
+        if not smiles:
+            continue
+        molecule = Chem.MolFromSmiles(smiles)
         if molecule is None or any(atom.GetAtomicNum() == 0 or atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()): continue
         proposal = Chem.MolToSmiles(molecule, isomericSmiles=True)
         current = str(row.get('SMILES') or '')
