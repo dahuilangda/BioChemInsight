@@ -21,6 +21,25 @@ def source_region_overlap(a, b):
     return intersection / union if union > 0 else 0
 
 
+def render_source_region(pdf_file, row, target):
+    import fitz
+
+    bounds = source_region_bounds(row)
+    if not bounds:
+        return None
+    x0, y0, x1, y1 = bounds
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+        return None
+    with fitz.open(pdf_file) as document:
+        page = document[int(row['PAGE_NUM']) - 1]
+        rect = page.rect
+        clip = fitz.Rect(rect.x0 + x0 * rect.width, rect.y0 + y0 * rect.height,
+                         rect.x0 + x1 * rect.width, rect.y0 + y1 * rect.height)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        page.get_pixmap(dpi=300, clip=clip, alpha=False).save(target)
+    return target
+
+
 def review_template_scope(pdf_file, page_number, rows, *, audit_path=None):
     from tempfile import TemporaryDirectory
 
