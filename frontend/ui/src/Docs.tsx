@@ -1,5 +1,4 @@
 import { useLayoutEffect } from 'react';
-import ExampleEvidence from './components/ExampleEvidence';
 import harnessEditors from './assets/harness-editors.webp';
 import markush from './assets/markush-review.webp';
 import peptide from './assets/peptide-review.webp';
@@ -79,10 +78,7 @@ export default function Docs() {
             </ol>
             <p>For compound 18, the full drawing on PDF page 8 and the R6 fragment on page 14 differ at a ring nitrogen. The result preserves both structures and links the Table 1 measurements to the page 14 assembly.</p>
             <p><a className="landing-button landing-primary" href={markushExample}>Open Markush result</a></p>
-            <figure className="docs-example-evidence">
-              <ExampleEvidence />
-              <figcaption className="landing-case-caption"><span>Match the extracted record to its source region.</span><a href={markush}>Full workbench screenshot <span aria-hidden="true">↗</span></a></figcaption>
-            </figure>
+            <Screenshot src={markush} title="Markush scaffold, two substituents and assembled structure" alt="Compound 17 is shown with its scaffold, R5 and R6 fragments and assembled structure next to the source page." />
           </section>
 
           <section id="small-molecule">
