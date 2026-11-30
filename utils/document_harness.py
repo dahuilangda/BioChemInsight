@@ -128,14 +128,16 @@ class DocumentHarness:
         by_sequence = {}
         for entry in sequence_evidence(self.page_entities):
             ref = entry["seq_id"].strip()
+            label = entry.get("source_label", "").strip()
             notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
             if not notation:
                 continue
             if ref and (ref.casefold(), notation) in linked:
                 continue
-            key = (ref.casefold(), notation)
+            key = ("seq_id", ref.casefold(), notation) if ref else ("source_label", label, notation)
+            identified = bool(ref or label)
             pages = set(entry["source_pages"]) | set(entry["annotation_pages"])
-            if ref and key in by_sequence:
+            if identified and key in by_sequence:
                 row = by_sequence[key]
                 row["source_pages"] = json.dumps(sorted(set(json.loads(row["source_pages"])) | pages))
                 if entry.get("status") == "complete":
@@ -145,7 +147,7 @@ class DocumentHarness:
                         row[field] = entry.get(evidence, "").strip()
                 continue
             row = {
-                "COMPOUND_ID": entry.get("source_label", "").strip(),
+                "COMPOUND_ID": label,
                 "PAGE_NUM": entry["page"],
                 "STRUCTURE_TYPE": "sequence_only",
                 "SMILES": "",
@@ -156,7 +158,7 @@ class DocumentHarness:
                 "source_pages": json.dumps(sorted(pages)),
             }
             rows.append(row)
-            if ref:
+            if identified:
                 by_sequence[key] = row
         return rows
 
