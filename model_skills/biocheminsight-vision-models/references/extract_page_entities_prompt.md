@@ -23,7 +23,13 @@ declared_length. When a page prints a sequence header and length but the residue
 begin on the next page, use the explicit identifier and any printed length with null coordinates
 and empty sequence strings. Use null for unavailable coordinates or length. A three-letter canonical
 residue listing can be transcribed in sequence_one_letter without position numbers.
-Count the transcribed codes against the printed position span before submitting.
+For long numbered sequence listings, return multiple sequence objects for the same seq_id.
+Each object covers one printed residue line or a short group of adjacent lines. Do not omit
+a line or combine disjoint spans. Each printed position number labels its aligned residue.
+Count the residues before and after that position on the line to establish the span. A
+page’s last printed position number may precede the last residue. Confirm each block's
+residue count against its span before submitting. Repeat an explicitly printed declared
+length only when it applies to the same entry.
 If the printed annotations identify modified residues, retain their positions and
 names in sequence_text.
 For a standard numbered listing with no modification annotations, leave sequence_text
