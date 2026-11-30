@@ -5,8 +5,9 @@ import upload from './assets/parp-upload.webp';
 import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
 import editor from './assets/parp-editor.webp';
+import antibody from './assets/antibody-review.webp';
 import PublicLayout, {
-  Screenshot, example, harness, markushExample, patent, peptideExample, peptidePatent, peptideReference, workbench,
+  Screenshot, antibodyExample, antibodyPatent, example, harness, markushExample, patent, peptideExample, peptidePatent, peptideReference, workbench,
 } from './PublicLayout';
 import './docs.css';
 
@@ -14,6 +15,7 @@ const sections = [
   ['upload', 'Import and extract'],
   ['markush', 'Markush assembly'],
   ['peptide', 'Cyclic peptide'],
+  ['antibody', 'Antibody'],
   ['example', 'PARP activity results'],
   ['review', 'Review and export'],
   ['harness', 'Set up the Harness'],
@@ -69,6 +71,16 @@ export default function Docs() {
             </ol>
             <p><a className="landing-button landing-primary" href={peptideExample}>Open cyclic peptide result</a></p>
             <Screenshot src={peptide} title="Peptide sequence in Table view" alt="The Cilengitide result shows the cyclic sequence in its own table column beside the patent PDF." />
+          </section>
+
+          <section id="antibody">
+            <h2>Antibody sequences and measurements</h2>
+            <ol>
+              <li>Open the <a href={antibodyExample}>trastuzumab result</a>. Select a sequence record to see its chain role and source pages in the <a href={antibodyPatent}>patent</a>.</li>
+              <li>Use the page links to compare the figure with the formal sequence listing. The extraction combines identical sequences and retains their evidence pages.</li>
+              <li>Scroll to the measurement records to compare the three samples. Select page 11 or 12 to read the tables for the reported values and reference criteria.</li>
+            </ol>
+            <Screenshot src={antibody} title="Trastuzumab sequence evidence" alt="The extracted heavy-chain sequence and evidence links appear next to the patent figure." />
           </section>
 
           <section id="example">

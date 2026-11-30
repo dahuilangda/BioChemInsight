@@ -1,7 +1,8 @@
 import markush from './assets/markush-review.webp';
 import peptide from './assets/peptide-review.webp';
+import antibody from './assets/antibody-review.webp';
 import PublicLayout, {
-  Screenshot, harness, markushExample, patent, peptideExample, peptidePatent, workbench,
+  Screenshot, antibodyExample, antibodyPatent, harness, markushExample, patent, peptideExample, peptidePatent, workbench,
 } from './PublicLayout';
 
 export default function Landing() {
@@ -12,7 +13,7 @@ export default function Landing() {
           <div className="landing-intro">
             <h1 id="landing-title">Extract chemical data from PDFs</h1>
             <p className="landing-lead">
-              BioChemInsight extracts structures, peptide sequences, bioactivity and ADME data from papers and patents.
+              BioChemInsight extracts structures, peptide and antibody sequences, and experimental results from papers and patents.
               Review each record alongside the source PDF, then export your results.
             </p>
             <div className="landing-actions">
@@ -34,6 +35,15 @@ export default function Landing() {
                 <div className="landing-actions">
                   <a className="landing-text-link" href={markushExample}>Open Markush result</a>
                   <a className="landing-text-link" href="/docs#markush">Walkthrough</a>
+                </div>
+              </article>
+              <article>
+                <h3>Antibody · Trastuzumab</h3>
+                <p>Review heavy- and light-chain sequences alongside 22 measured attributes for each of three sample records.</p>
+                <Screenshot src={antibody} title="Trastuzumab · Chain sequences" alt="The workbench shows the extracted heavy chain beside the patent’s heavy- and light-chain figures." detail={<a href={antibodyPatent}>US20150104444A1</a>} />
+                <div className="landing-actions">
+                  <a className="landing-text-link" href={antibodyExample}>Open antibody result</a>
+                  <a className="landing-text-link" href="/docs#antibody">Walkthrough</a>
                 </div>
               </article>
               <article>
