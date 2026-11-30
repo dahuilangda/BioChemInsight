@@ -3745,15 +3745,24 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             from skills.registry import canonical_skill_name
             from utils.sar_harness import recover_sar_rows
 
+            filtered = _load_csv_records(_get_filtered_structures_csv_path(source), _task_output_dir(source))
+            markush_groups = _load_markush_relationships(_get_markush_relationships_path(source))
             def progress(current, total, action):
                 _raise_if_task_canceled(task_id)
                 task_manager.update(task_id, progress=min(.95, .05 + .85*current/max(1,total)), message=f"Recovering evidence: {canonical_skill_name(action['operation'])}")
             updated, report = await _run_interruptible_step(task_id, "Recovering SAR evidence",
                 lambda: recover_sar_rows(records, str(pdf.stored_path), str(folder), page_entities=coverage.get("page_entities"),
-                    result_pages=result_pages, max_actions=max_actions, audit_path=str(folder / "model_calls.jsonl"), progress=progress))
+                    result_pages=result_pages, max_actions=max_actions, audit_path=str(folder / "model_calls.jsonl"), progress=progress,
+                    filtered_structures=filtered, markush_groups=markush_groups))
             _raise_if_task_canceled(task_id)
             path = folder / "structures.csv"
             _csv_safe_frame(pd.DataFrame(updated)).to_csv(path, index=False, encoding="utf-8-sig")
+            if filtered:
+                _csv_safe_frame(pd.DataFrame(filtered)).to_csv(folder / "filtered_structures.csv", index=False, encoding="utf-8-sig")
+            for path_to_group in sorted(folder.glob("assembly_recovery_*/markush_relationships.json")):
+                markush_groups.append(json.loads(path_to_group.read_text(encoding="utf-8")))
+            if markush_groups:
+                (folder / "markush_relationships.json").write_text(json.dumps(markush_groups, ensure_ascii=False), encoding="utf-8")
             if coverage: (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
             params = dict(_get_task_or_404(task_id).params or {})
             params['sar_open_gaps'] = report['coverage']['open_gaps']
