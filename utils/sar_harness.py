@@ -17,6 +17,7 @@ OPERATIONS = {
     'locate_boxes': {'purpose': 'Acquire missing geometry before image decoding', 'cost': 'detector'},
     'read_region_evidence': {'purpose': 'Resolve local subject and measurement ownership using tight/expanded evidence', 'cost': 'vision'},
     'recognize_smiles': {'purpose': 'Decode a grounded crop and independently verify the graph', 'cost': 'inference'},
+    'verify_source_graph': {'purpose': 'Adjudicate a proposed name-derived graph against the source drawing and extracted graph', 'cost': 'vision'},
     'opsin_resolve': {'purpose': 'Parse a source-supported full name or attachment fragment locally', 'cost': 'local'},
     'pubchem_lookup': {'purpose': 'Resolve a failed local name or cross-check a documented identity conflict', 'cost': 'external'},
     'assemble_fragments': {'purpose': 'Bind row-owned substituents to explicit template sites, then verify the assembly', 'cost': 'chemistry+vision'},
@@ -201,6 +202,8 @@ def plan_recovery(report, max_actions=8):
         elif field == 'result_records': operation = 'read_result_table'
         elif field == 'assembly': operation = 'assemble_fragments'
         elif field == 'peptide_structure': operation = 'peptide_graph_validate' if not previous else 'human_review'
+        elif field == 'identity_conflict' and unit.get('has_name_candidate') and unit.get('graph_valid') and unit.get('source_crop'):
+            operation = 'human_review' if any(item['operation'] == 'verify_source_graph' for item in previous) else 'verify_source_graph'
         elif field in {'compound_id', 'ownership', 'measurement', 'measurement_ownership', 'identity_conflict'}:
             operation = 'human_review' if any(item.get('operation') == 'read_region_evidence' for item in previous) else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
         elif field == 'smiles':
@@ -393,6 +396,34 @@ def _recognize_source_region(row, pdf_file):
     return result
 
 
+def _verify_source_graph(row, audit_path):
+    from pipeline import _build_confidence_review_composite, _render_structure_for_confidence_review
+    from utils.llm_utils import (
+        build_review_structure_confidence_prompt,
+        parse_structure_confidence_review_payload,
+        run_vision_json_task,
+    )
+
+    rendered = _render_structure_for_confidence_review(row.get('MOLBLOCK') or row.get('SOURCE_MOLBLOCK'))
+    composite = _build_confidence_review_composite(row['SEGMENT_FILE'], rendered)
+    if not composite:
+        return {'status': 'source_image_unavailable'}
+    structure = {key: row.get(key) for key in ('SMILES', 'COMPOUND_ID', 'STRUCTURE_TYPE', 'NAME_STRUCTURE_CANDIDATE')}
+    try:
+        result = run_vision_json_task(
+            task_name='review_structure_confidence', image_file=composite,
+            prompt=build_review_structure_confidence_prompt(structure),
+            parser=parse_structure_confidence_review_payload, audit_path=audit_path,
+            metadata={'scope': 'source_graph_adjudication', 'compound_id': row.get('COMPOUND_ID')},
+        )
+    finally:
+        Path(composite).unlink(missing_ok=True)
+    status = 'source_graph_verified' if result['consistent'] and result['confidence'] == 'high' else 'needs_review'
+    if status == 'source_graph_verified':
+        row.update(STRUCTURE_RECOVERY_STATUS=status, STRUCTURE_IMAGE_VERIFIED=True)
+    return {**result, 'status': status}
+
+
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None):
     """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
     only independent verification can promote a decoded structure to resolved."""
@@ -462,6 +493,9 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                 elif operation == 'recognize_smiles' and row is not None:
                     result = _recognize_source_region(row, pdf_file)
                     attempt.update(status=row['STRUCTURE_RECOVERY_STATUS'], result=result)
+                elif operation == 'verify_source_graph' and row is not None:
+                    result = _verify_source_graph(row, audit_path)
+                    attempt.update(status=result['status'], result=result)
                 elif operation == 'peptide_graph_validate' and row is not None:
                     from skills.name_resolution.skill import peptide_graph_validate
                     result = asyncio.run(peptide_graph_validate({'smiles': row.get('SMILES')}))
