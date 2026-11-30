@@ -49,3 +49,24 @@ def test_chain_role_uses_explicit_sequence_reference_and_keeps_its_page():
     assert record["chain_role"] == "Heavy chain"
     assert record["annotation_pages"] == [2]
     assert record["source_pages"] == [4]
+
+
+def test_modified_notation_keeps_its_printed_text_and_compound_link():
+    from utils.document_harness import DocumentHarness
+
+    page = _page(3, "", 1, 3, 3)
+    page["sequences"][0].update(seq_id="", source_label="Example compound", sequence_text="cyclo(D-Ala–Gly–Pro)")
+    harness = DocumentHarness("source.pdf")
+    harness.page_entities = [page]
+    rows = [{"COMPOUND_ID": "Example compound"}, {"COMPOUND_ID": "Unlinked"}]
+    harness._attach_sequence_evidence(rows)
+    assert rows[0]["SEQUENCE_TEXT"] == "cyclo(D-Ala–Gly–Pro)"
+    assert rows[0]["SEQUENCE_EVIDENCE_PAGES"] == "[3]"
+    assert "SEQUENCE_TEXT" not in rows[1]
+
+
+def test_header_only_page_supplies_length_for_residues_on_the_next_page():
+    header = _page(4, "", None, None, 5)
+    sequence = _page(5, "ACDEF", 1, 5)
+    merged, = sequence_evidence([header, sequence])
+    assert (merged["status"], merged["source_pages"]) == ("complete", [4, 5])

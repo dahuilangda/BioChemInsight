@@ -128,6 +128,8 @@ class DocumentHarness:
         for entry in sequence_evidence(self.page_entities):
             ref = entry["seq_id"].strip()
             notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
+            if not notation:
+                continue
             if ref and (ref.casefold(), notation) in linked:
                 continue
             rows.append({

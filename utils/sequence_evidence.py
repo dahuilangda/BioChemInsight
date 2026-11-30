@@ -48,9 +48,18 @@ def _complete_numbered_sequence(parts):
     if len(lengths) != 1 or len(labels) > 1 or len(roles) > 1:
         return None
     length = next(iter(lengths))
-    if any(part.get("first_residue") is None or part.get("last_residue") is None for part in parts):
+    residues = [part for part in parts if part["sequence_one_letter"] or part["sequence_text"]]
+    if not residues:
         return None
-    ordered = sorted(parts, key=lambda part: part["first_residue"])
+    if len(residues) == 1:
+        part = residues[0]
+        if (part.get("first_residue") == 1 and part.get("last_residue") == length
+                and part["sequence_text"] and not part["sequence_one_letter"]):
+            return {**part, "declared_length": length, "status": "complete",
+                    "source_pages": sorted({item["page"] for item in parts})}
+    if any(part.get("first_residue") is None or part.get("last_residue") is None for part in residues):
+        return None
+    ordered = sorted(residues, key=lambda part: part["first_residue"])
     position = 1
     for part in ordered:
         sequence = part["sequence_one_letter"]
@@ -71,6 +80,6 @@ def _complete_numbered_sequence(parts):
         "chain_role": next(iter(roles), ""),
         "last_residue": length,
         "declared_length": length,
-        "source_pages": [part["page"] for part in ordered],
+        "source_pages": sorted({part["page"] for part in parts}),
         "status": "complete",
     }
