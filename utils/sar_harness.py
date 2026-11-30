@@ -252,7 +252,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         observed_subjects = observed_result_subjects.get(str(page), set())
         missing = {
             label.strip() for item in entity.get('compounds', ())
-            if item.get('evidence_kind') == 'result_row' and item.get('result_value_evidence', '').strip()
+            if item.get('result_value_evidence', '').strip()
             and (label := item.get('label_in_page'))
             and _result_subject(label) and _result_subject(label) not in observed_subjects
         }
@@ -624,7 +624,10 @@ def link_assembled_result_rows(records):
 def inventory_result_pages(page_entities) -> list[int]:
     return sorted({
         int(page['page_num']) for page in page_entities or ()
-        if page.get('page_num') and any(item.get('evidence_kind') == 'result_row' for item in page.get('compounds', ()))
+        if page.get('page_num') and any(
+            item.get('evidence_kind') == 'result_row' or item.get('result_value_evidence', '').strip()
+            for item in page.get('compounds', ())
+        )
     })
 
 
