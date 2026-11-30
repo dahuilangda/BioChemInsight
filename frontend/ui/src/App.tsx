@@ -29,6 +29,7 @@ import {
   fetchArtifact,
   fetchBoxArtifact,
   fetchPdfInfo,
+  extractPdfRegion,
   fetchTask,
   fetchTaskAssays,
   fetchTaskDownload,
@@ -3922,7 +3923,7 @@ const App: React.FC = () => {
     let selectedIndex = replaceSelected ? activeReviewRowIndex : null;
     let selectedRecord = selectedIndex === null ? null : editedStructuresRef.current[selectedIndex];
     if (purpose === 'table') {
-      const response = await api.post<{ records: StructureRecord[]; gaps: string[] }>(`/pdfs/${pdfInfo.pdf_id}/regions/measurements`, { page, ...rect });
+      const response = await extractPdfRegion<{ records: StructureRecord[]; gaps: string[] }>(pdfInfo.pdf_id, 'measurements', { page, ...rect });
       if (!taskId || taskId !== activeSaveTaskRef.current || restoreEpoch!==reviewRestoreEpoch.current) throw new Error('The result set changed. Select the region again.');
       let updated = [...editedStructuresRef.current];
       for (const incoming of response.data.records) {
@@ -3939,7 +3940,7 @@ const App: React.FC = () => {
       setToast(`Added ${response.data.records.length} result records. Check the editable measurement cells.`);
       return;
     }
-    const response = await api.post<StructureRecord>(`/pdfs/${pdfInfo.pdf_id}/regions/recognize`, { page, ...rect });
+    const response = await extractPdfRegion<StructureRecord>(pdfInfo.pdf_id, 'recognize', { page, ...rect });
     if (!taskId || taskId !== activeSaveTaskRef.current || restoreEpoch!==reviewRestoreEpoch.current) throw new Error('The result set changed. Select the region again.');
     if (selectedRecord) {
       const latestIndex = selectedRecord.RECORD_ID

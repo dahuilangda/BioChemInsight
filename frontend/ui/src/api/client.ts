@@ -153,6 +153,17 @@ export async function fetchTask(taskId: string): Promise<TaskStatus> {
   return response.data;
 }
 
+export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements', region: object) {
+  const { data: queued } = await api.post<TaskStatus>(`/pdfs/${pdfId}/regions/${operation}`, region);
+  let task = queued;
+  while (task.status === 'pending' || task.status === 'running') {
+    await new Promise(resolve => setTimeout(resolve, task.status === 'pending' ? 1800 : 1000));
+    task = await fetchTask(task.task_id);
+  }
+  if (task.status !== 'completed') throw new Error(task.error || task.message);
+  return api.get<T>(`/tasks/${task.task_id}/region`);
+}
+
 export async function cancelTask(taskId: string): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
   const response = await api.post<TaskStatus>(`/tasks/${taskId}/cancel`);

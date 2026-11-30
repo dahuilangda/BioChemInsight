@@ -61,7 +61,7 @@ PENDING_STALE_SECONDS = _float_setting("QUEUE_DISPATCHER_PENDING_STALE_SECONDS",
 WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
 _lease_missing_since: dict[str, float] = {}
 TERMINAL_STATUSES = {"completed", "failed", "canceled"}
-STRUCTURE_HEAVY_TASKS = {"structure_extraction", "full_pipeline"}
+STRUCTURE_HEAVY_TASKS = {"structure_extraction", "full_pipeline", "region_extraction"}
 task_manager = create_task_manager()
 
 
