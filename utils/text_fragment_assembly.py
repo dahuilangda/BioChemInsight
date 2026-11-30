@@ -173,7 +173,7 @@ def _named_compound_headings(identifiers, pages, audit_path):
             task_name=task_name, prompt=prompt, parser=parse, audit_path=audit_path,
             metadata={'source_pages': list(batch), 'requested_identifiers': identifiers},
         ))
-    return headings
+    return headings, page_numbers
 
 
 def crosscheck_assembly_names(assemblies, contexts, *, audit_path=None):
@@ -186,7 +186,8 @@ def crosscheck_assembly_names(assemblies, contexts, *, audit_path=None):
         return
     identifiers = sorted({str(item['compound_id']) for item in assemblies})
     headings = defaultdict(list)
-    for heading in _named_compound_headings(identifiers, contexts, audit_path):
+    source_headings, searched_pages = _named_compound_headings(identifiers, contexts, audit_path)
+    for heading in source_headings:
         smiles = name_to_smiles(heading['name'])
         molecule = Chem.MolFromSmiles(smiles) if smiles else None
         headings[heading['compound_id']].append({
@@ -198,7 +199,11 @@ def crosscheck_assembly_names(assemblies, contexts, *, audit_path=None):
         expected = {source['smiles'] for source in sources if source['smiles']}
         actual = Chem.MolFromSmiles(str(assembly.get('assembled_smiles') or ''))
         actual_smiles = Chem.MolToSmiles(actual, isomericSmiles=True) if actual else None
-        review = {'status': 'unavailable', 'method': 'source_full_name_local_parse', 'source_headings': sources}
+        status = 'no_named_heading' if not sources and len(searched_pages) == len(contexts) and searched_pages else 'unavailable'
+        review = {
+            'status': status, 'method': 'source_full_name_local_parse', 'source_headings': sources,
+            'searched_pages': searched_pages,
+        }
         assembly['independent_name_review'] = review
         if not sources:
             continue
