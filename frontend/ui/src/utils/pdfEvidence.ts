@@ -29,6 +29,7 @@ export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): 
   for (const record of records) {
     add(record.PAGE_NUM ?? record.page_num ?? record.page);
     add(record.source_pages); add(record.MARKUSH_SCAFFOLD_PAGE); add(record.RESULT_SOURCE_PAGES);
+    add(record.SEQUENCE_EVIDENCE_PAGES);
     if (record.STRUCTURE_TYPE === 'markush_assembled') {
       add(record.MARKUSH_FRAGMENT_PAGE);
       add(artifactEvidencePage(record.BOX_COORDS_FILE, record.PAGE_IMAGE_FILE));
