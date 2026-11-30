@@ -237,3 +237,24 @@ def test_fragment_site_and_text_are_bound_to_the_printed_columns(monkeypatch):
     assert calls == [["Rs", "R"]]
     with pytest.raises(ValueError, match="Printed table row"):
         markush_table_evidence.read_row_assignment(page, words, box, "Y", {"R2", "R3"}, cache)
+
+
+def test_agent_reviews_dense_structure_pages_individually(monkeypatch):
+    monkeypatch.setenv("PERCEPTION_PROVIDER", "agent")
+    monkeypatch.setenv("PERCEPTION_SHEET_PAGES", "6")
+    sheets = []
+
+    def build(pdf, pages, output, **options):
+        sheets.append((pages, options))
+
+    def answer(*, metadata, **options):
+        pages = metadata["pages"]
+        return pages, {page: {"has_structure": True} for page in pages}
+
+    monkeypatch.setattr(pipeline, "_build_structure_page_contact_sheet", build)
+    monkeypatch.setattr(pipeline, "run_json_task", answer)
+    assert pipeline.review_structure_pages_with_vision_contact_sheets("source.pdf", [2, 3])[0] == [2, 3]
+    assert sheets == [
+        ([2], {"columns": 1, "thumb_width": 1400, "render_scale": 2.0}),
+        ([3], {"columns": 1, "thumb_width": 1400, "render_scale": 2.0}),
+    ]

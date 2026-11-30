@@ -51,10 +51,10 @@ STRUCTURE_AUTO_DETECT_VISION_RENDER_SCALE = float(getattr(_constants, 'STRUCTURE
 STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH', 640)) if _constants else 640
 STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES', 1)) if _constants else 1
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED = bool(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED', True)) if _constants else True
-STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE = int(os.environ.get('STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE') or getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE', 2)) if _constants else 2
-STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS', 2)) if _constants else 2
-STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE = float(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE', 1.0)) if _constants else 1.0
-STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH', 700)) if _constants else 700
+STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE = int(os.environ.get('STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE') or getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE', 1)) if _constants else 1
+STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS', 1)) if _constants else 1
+STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE = float(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE', 2.0)) if _constants else 2.0
+STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH', 1400)) if _constants else 1400
 MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS = int(getattr(_constants, 'MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS', 3)) if _constants else 3
 MARKUSH_RELATIONSHIP_REVIEW_ROUNDS = int(getattr(_constants, 'MARKUSH_RELATIONSHIP_REVIEW_ROUNDS', 1)) if _constants else 1
 ASSAY_AUTO_DETECT_LLM_BATCH_SIZE = int(getattr(_constants, 'ASSAY_AUTO_DETECT_LLM_BATCH_SIZE', 6)) if _constants else 6
@@ -215,8 +215,6 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
         references.extend(('detect_structure_pages_prompt.md', 'review_structure_pages_prompt.md'))
         detect_batch, detect_columns = sheet_layout(
             STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
-        review_batch, review_columns = sheet_layout(
-            STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS)
         cache_payload['structure_detection'] = {
             'batch_size': detect_batch,
             'columns': detect_columns,
@@ -226,8 +224,8 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
         }
         cache_payload['structure_review'] = {
             'enabled': STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED,
-            'batch_size': review_batch,
-            'columns': review_columns,
+            'batch_size': STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE,
+            'columns': STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS,
             'render_scale': STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
         }
@@ -543,7 +541,7 @@ def detect_structure_pages_with_vision_contact_sheets(
 
 
 def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser, sheet_layout
+    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser
     from utils.llm_utils import call_visual_model
 
     candidate_pages = sorted({int(page) for page in candidate_pages})
@@ -552,9 +550,8 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
 
     reviewed_pages = set()
     decisions_by_page = {}
-    batch_size, columns = sheet_layout(
-        STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE or 1,
-        STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS)
+    batch_size = STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE or 1
+    columns = STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_review_') as tmp_dir:
         def review_batch(batch):
@@ -608,6 +605,9 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
 
         _run_in_rounds(review_batch, enumerate(_chunked(candidate_pages, batch_size), start=1))
 
+    missing = set(candidate_pages) - decisions_by_page.keys()
+    if missing:
+        raise RuntimeError(f"structure_page_review has no validated decisions for pages {sorted(missing)}")
     return sorted(reviewed_pages), decisions_by_page
 
 
