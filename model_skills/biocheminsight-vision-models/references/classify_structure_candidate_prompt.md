@@ -17,6 +17,11 @@ Decision rules
 8) If completeness is uncertain, do not allow `complete_compound`.
 9) Set `terminal_wavy_attachment` to true only for a fragment with an explicit terminal wavy attachment marker and no visible clipping.
 
+Determine the notation before applying atom-bond rules. Symbolic diagrams whose nodes
+represent whole residues or building blocks are `noise` for atom-bond extraction, even
+when they have branches, brackets or terminal lines. A line between these symbols
+does not establish an atom-level bond or substituent attachment.
+
 Output contract
 Return only JSON:
 ```json
