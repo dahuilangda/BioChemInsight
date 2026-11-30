@@ -231,23 +231,6 @@ async def resolve_gap_name(report, action):
     return result
 
 
-def reserve_result_action(selected, eligible, report, budget):
-    """Reserve progress on source data while geometry/identity recovery continues.
-
-    This is a document-wide coverage constraint, independent of endpoint names,
-    page numbers, chemistry families or a model's preferred reading order.
-    """
-    if not budget or any(item['operation'] == 'read_result_table' for item in selected): return selected
-    tables = [item for item in eligible if item['operation'] == 'read_result_table']
-    if not tables: return selected
-    decisions = (report.get('measurement_discovery') or {}).get('decisions') or {}
-    def evidence_density(item):
-        evidence = decisions.get(str(item.get('page'))) or decisions.get(item.get('page')) or {}
-        return len(evidence.get('endpoint_descriptors') or evidence.get('assay_names') or [])
-    required = max(tables, key=evidence_density)
-    return [{**required, 'planning_reason': 'Host reserves document-result coverage; prefer richer measured endpoint evidence'}, *selected[:max(0, budget-1)]]
-
-
 def select_recovery_actions(report, max_actions=8, audit_path=None):
     """A semantic planner ranks only host-eligible actions; it cannot fabricate inputs."""
     eligible = plan_recovery(report, max_actions=64)
@@ -273,7 +256,7 @@ def select_recovery_actions(report, max_actions=8, audit_path=None):
             if key not in by_key or key in seen:
                 raise ValueError('Planner chose an ineligible or repeated operation')
             seen.add(key); selected.append({**by_key[key], 'planning_reason': str(item.get('reason') or '')})
-        return reserve_result_action(selected, eligible, report, max_actions)
+        return selected
     if perception_provider.provider() == 'agent':
         from utils.llm_utils import ask_agent
         from utils.perception_provider import reasking_parser, text_call
@@ -411,23 +394,16 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             if os.path.exists(temporary): os.unlink(temporary)
 
     used = int(report.get('recovery_actions_used') or 0)
-    planner_available = not bool(report.get('planning_failures'))
-    initial_used = used
     for round_index in range(3):
         report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report)
-        if not report['gaps'] or used >= max_actions: break
+        if not report['gaps'] or used >= max_actions or report['planning_failures']: break
         try:
-            if not planner_available: raise RuntimeError('Planner unavailable earlier in this task; use bounded host fallback')
             actions = select_recovery_actions(report, max_actions=min(4, max_actions-used), audit_path=audit_path)
         except Exception as exc:
-            if planner_available:
-                report.setdefault('planning_failures', []).append(f'{type(exc).__name__}: {str(exc)[:180]}')
-            planner_available = False
-            budget = min(2, max_actions-used)
-            eligible = [action for action in plan_recovery(report, max_actions=64) if action['operation'] != 'human_review']
-            actions = reserve_result_action(eligible[:budget], eligible, report, budget)
+            report['planning_failures'].append(f'{type(exc).__name__}: {str(exc)[:180]}')
+            checkpoint()
+            break
         if not actions or all(action['operation'] == 'human_review' for action in actions): break
-        changed = False
         for action in actions:
             if action['operation'] == 'human_review': continue
             used += 1
@@ -435,7 +411,6 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             operation, row_index = action['operation'], action.get('row_index')
             row = records[row_index] if row_index is not None and row_index < len(records) else None
             attempt = {'gap_id': action['gap_id'], 'operation': operation, 'page': action.get('page'), 'round': round_index, 'status': 'unresolved'}
-            before = json.dumps(records, sort_keys=True, default=str)
             try:
                 if operation == 'discover_measurements':
                     import fitz
@@ -445,7 +420,6 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     report['result_pages'] = result_pages
                     report['measurement_discovery'] = {'pages': result_pages, 'names': names, 'decisions': decisions}
                     attempt['status'] = 'reviewed'
-                    changed = True
                 elif operation == 'read_region_evidence' and row is not None:
                     review_structure_regions([{'row': row, 'page_num': action.get('page'), 'box_json_path': row.get('BOX_COORDS_FILE'), 'page_image_path': row.get('PAGE_IMAGE_FILE')}], audit_path=audit_path)
                     attempt['status'] = row.get('LOCAL_EVIDENCE_STATUS', 'unresolved')
@@ -516,12 +490,10 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             report.setdefault('attempts', []).append(attempt)
             report['recovery_actions_used'] = used
             checkpoint()
-            if before != json.dumps(records, sort_keys=True, default=str): changed = True
     report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report)
     report['next_actions'] = plan_recovery(report)
     report['recovery_actions_used'] = used
-    recent_attempts = report.get('attempts', [])[-max(1, used-initial_used):] if used > initial_used else []
-    report['execution_status'] = 'blocked_provider' if report.get('planning_failures') and (not recent_attempts or all(item.get('status') == 'failed' for item in recent_attempts)) else 'partial' if report['gaps'] else 'finished'
+    report['execution_status'] = 'blocked_provider' if report['planning_failures'] else 'partial' if report['gaps'] else 'finished'
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     (Path(output_dir) / 'sar_harness.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
     return records, report
