@@ -288,11 +288,12 @@ def test_text_rows_select_scaffold_by_exact_site_labels(tmp_path):
     ]
     contexts = [{"page": 2, "text_assignments": [
         {"compound_id": "A", "variable_position": "R2", "substituent_text": "F"},
-        {"compound_id": "B", "variable_position": "R5", "substituent_text": "F"},
+        {"compound_id": "B", "variable_position": "R5", "substituent_text": "CF₃"},
         {"compound_id": "C", "variable_position": "R3", "substituent_text": "F"},
     ]}]
     assemblies, _, gaps = build_text_fragment_assemblies(contexts, scaffolds, tmp_path)
     assert [(row["compound_id"], row["scaffold_ref"]) for row in assemblies] == [
         ("A", "first"), ("B", "second"),
     ]
+    assert assemblies[1]["assembled_smiles"].count("F") == 3
     assert [gap["compound_id"] for gap in gaps] == ["C"]
