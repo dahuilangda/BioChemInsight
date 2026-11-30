@@ -16,7 +16,7 @@ from utils.measurement_evidence import measurement_reader_revision
 from utils.sequence_evidence import sequence_evidence
 from pathlib import Path
 
-PEPTIDE_SOURCE_RECOGNITION_REVISION = 'verified_crop_source_graph'
+PEPTIDE_SOURCE_RECOGNITION_REVISION = 'high_resolution_source_graph'
 PEPTIDE_VALIDATION_REVISION = 'protected_residue_library'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 REGION_EVIDENCE_REVISION = 'marked_source_page'
@@ -776,7 +776,7 @@ def _read_graph_from_source(row):
     )
 
 
-def _recognize_source_region(row, audit_path, *, graph_candidate=None):
+def _recognize_source_region(row, audit_path, *, graph_candidate=None, source_crop=None):
     from PIL import Image
     from rdkit import Chem
     from utils.api_harness import APIHarness
@@ -785,7 +785,7 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
     from utils.pose_refinement import trace_source_pose
     from utils.skill_prompt_loader import render_skill_reference
 
-    crop = Path(row['SEGMENT_FILE'])
+    crop = source_crop or Path(row['SEGMENT_FILE'])
     if not row.get('SMILES'):
         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
     metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
@@ -843,7 +843,7 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
         return {'status': status, 'evidence': reading['evidence']}
     block = Chem.MolToMolBlock(pose, forceV3000=bool(Chem.GetMolSubstanceGroups(pose)))
     proposal = {**row, 'SMILES': candidate, 'MOLBLOCK': block, 'SOURCE_MOLBLOCK': block}
-    review = _verify_source_graph(proposal, audit_path)
+    review = _verify_source_graph(proposal, audit_path, source_crop=source_crop)
     evidence = json.dumps({**reading, 'source_graph_review': review}, ensure_ascii=False)
     row['STRUCTURE_RECOVERY_EVIDENCE'] = evidence
     proposal['STRUCTURE_RECOVERY_EVIDENCE'] = evidence
@@ -865,7 +865,7 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
     return review
 
 
-def _verify_source_graph(row, audit_path):
+def _verify_source_graph(row, audit_path, *, source_crop=None):
     from rdkit import Chem
     from pipeline import _build_confidence_review_composite, _render_structure_for_confidence_review
     from utils.llm_utils import (
@@ -888,7 +888,7 @@ def _verify_source_graph(row, audit_path):
             return {'status': 'source_coordinates_unavailable'}
         block = Chem.MolToMolBlock(aligned)
     rendered = _render_structure_for_confidence_review(block)
-    composite = _build_confidence_review_composite(row['SEGMENT_FILE'], rendered)
+    composite = _build_confidence_review_composite(str(source_crop or row['SEGMENT_FILE']), rendered)
     if not composite:
         return {'status': 'source_image_unavailable'}
     structure = {key: row.get(key) for key in ('SMILES', 'COMPOUND_ID', 'STRUCTURE_TYPE', 'NAME_STRUCTURE_CANDIDATE')}
@@ -1135,7 +1135,16 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     if operation == 'recognize_smiles' and _read_graph_from_source(row):
                         attempt['recognition_revision'] = PEPTIDE_SOURCE_RECOGNITION_REVISION
                     graph_field = {'trace_source_pose': 'SMILES', 'verify_name_candidate': 'NAME_STRUCTURE_CANDIDATE'}.get(operation)
-                    result = _recognize_source_region(row, audit_path, graph_candidate=row[graph_field] if graph_field else None)
+                    source_crop = None
+                    if operation == 'recognize_smiles' and _read_graph_from_source(row):
+                        from utils.sar_regions import render_source_region
+
+                        target = Path(output_dir) / 'source_graph' / f"{action['unit_id']}.png"
+                        source_crop = render_source_region(pdf_file, row, target)
+                        if source_crop is None:
+                            raise ValueError('Source region coordinates are required for graph recognition')
+                    result = _recognize_source_region(row, audit_path,
+                        graph_candidate=row[graph_field] if graph_field else None, source_crop=source_crop)
                     attempt.update(status=result['status'], result=result)
                 elif operation == 'verify_source_graph' and row is not None:
                     result = _verify_source_graph(row, audit_path)
