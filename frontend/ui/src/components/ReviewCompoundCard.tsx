@@ -2,6 +2,7 @@ import React from 'react';
 import type { StructureRecord } from '../types';
 import { formatCellValue } from '../utils/format';
 import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow } from '../utils/reviewEvidence';
 import { evidencePages } from '../utils/pdfEvidence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
@@ -18,6 +19,7 @@ export interface CompoundCardRow {
   boxCoordsPath: string;
   segmentImage: string | null;
   segmentSource: string;
+  structurePreviewKey: string;
   structurePreview: string | null;
   isMarkushAssembled: boolean;
   scaffoldPageNumber: number | null;
@@ -88,7 +90,8 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   const sequenceOnly = record.STRUCTURE_TYPE === 'sequence_only';
   const sequenceRef = formatCellValue(record.SEQUENCE_REF);
   const sampleOnly = String(record.RESULT_ONLY).toLowerCase() === 'true' && !record.SMILES;
-  const showStructure = !sequenceOnly && !sampleOnly;
+  const showSource = hasSourceStructure(row);
+  const showExtracted = hasExtractedStructure(row);
   const sequencePages = evidencePages([{
     source_pages: sequenceOnly ? record.source_pages : undefined,
     SEQUENCE_EVIDENCE_PAGES: record.SEQUENCE_EVIDENCE_PAGES,
@@ -146,8 +149,8 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
         </button>
       </div>
       {notice && (!sampleOnly || sequenceOnly) && <p className="review-card__notice">{notice}</p>}
-      {showStructure && <div className={`review-card__images${sequenceOnly ? ' review-card__images--sequence' : ''}`}>
-        <figure className="review-card__figure">
+      {(showSource || showExtracted) && <div className={`review-card__images${showSource && showExtracted ? '' : ' review-card__images--single'}`}>
+        {showSource && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">{row.isMarkushAssembled ? 'Assembly sources' : 'Source evidence'}</figcaption>
           {segmentImage || pdfId && row.primaryPageNumber || row.isMarkushAssembled && (fragments.length || displayedScaffoldImage) ? (
             <>
@@ -192,8 +195,8 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
               {sourceError ? 'Retry source image' : originalPath ? 'Loading source…' : row.primaryPageNumber ? `View source page ${row.primaryPageNumber}` : 'Source unavailable'}
             </button>
           )}
-        </figure>
-        {showStructure && <figure className="review-card__figure">
+        </figure>}
+        {showExtracted && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
             title={structurePreview ? 'Open extracted structure' : 'Review structure'}
@@ -223,7 +226,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           </button>
         </details>
       )}
-      {sequence && (
+      {(sequence || !sequenceOnly && sequenceRef) && (
         <dl className="review-card__sequence">
           {!sequenceOnly && sequenceRef && (
             <>
@@ -231,8 +234,10 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
               <dd>{sequenceRef}</dd>
             </>
           )}
-          <dt>{formatCellValue(record.CHAIN_ROLE) || peptideSequenceLabel}</dt>
-          <dd>{sequence}</dd>
+          {sequence && <>
+            <dt>{formatCellValue(record.CHAIN_ROLE) || peptideSequenceLabel}</dt>
+            <dd>{sequence}</dd>
+          </>}
           {pdfId && sequencePages.length > 0 && (
             <>
               <dt className="review-card__sequence-sources">Sequence evidence</dt>
@@ -251,7 +256,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {columns.length > 0 && renderValues(columns.slice(0, 4))}
       {columns.length > 4 && <details className="review-card__more-values"><summary>+{columns.length - 4} values</summary>{renderValues(columns.slice(4))}</details>}
       <div className="review-card__actions">
-        {showStructure && <button type="button" className="small-btn" aria-label="Edit structure" disabled={!canEdit} onClick={() => onEdit(index)}>Edit structure</button>}
+        {isMolecularReviewRow(record) && <button type="button" className="small-btn" aria-label="Edit structure" disabled={!canEdit} onClick={() => onEdit(index)}>Edit structure</button>}
         <button type="button" className="small-btn danger" disabled={!canEdit} onClick={() => onDelete(index)}>Delete</button>
       </div>
     </article>
