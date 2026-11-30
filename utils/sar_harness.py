@@ -16,7 +16,7 @@ from utils.measurement_evidence import measurement_reader_revision
 from utils.sequence_evidence import sequence_evidence
 from pathlib import Path
 
-PEPTIDE_SOURCE_RECOGNITION_REVISION = 'sequence_grounded_source_graph'
+PEPTIDE_SOURCE_RECOGNITION_REVISION = 'source_verified_peptide_graph'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 REGION_EVIDENCE_REVISION = 'marked_source_page'
 SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
@@ -737,8 +737,7 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
     from utils.skill_prompt_loader import render_skill_reference
 
     crop = Path(row['SEGMENT_FILE'])
-    had_graph = bool(row.get('SMILES'))
-    if not had_graph:
+    if not row.get('SMILES'):
         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
     metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
     sequence = row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')
@@ -806,8 +805,6 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
 
         validation = asyncio.run(peptide_graph_validate({'smiles': candidate}))
         status = validation['status']
-        if had_graph and status != 'resolved':
-            return {**review, 'status': 'peptide_graph_unresolved', 'peptide_validation': validation}
         proposal.update(PEPTIDE_GRAPH_VALIDATION=json.dumps(validation, ensure_ascii=False),
                         PEPTIDE_GRAPH_STATUS=status)
     row.update(proposal, STRUCTURE_POSE_SOURCE='source_image_coordinate_graph_mapping')
