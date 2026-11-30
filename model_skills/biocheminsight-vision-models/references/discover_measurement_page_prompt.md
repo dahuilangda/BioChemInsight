@@ -1,6 +1,9 @@
 Inspect the whole page for compound-level results. Include biological/biochemical activity,
-ADME, pharmacokinetics, toxicity, physicochemical properties and computational predictions.
-Exclude analytical identity-confirmation records and spectral/elemental characterization: they establish what a substance is, rather than its biological, disposition, safety or drug-property outcome.
+ADME, pharmacokinetics, toxicity, physicochemical properties, measured product quality attributes
+and computational predictions. Include quantitative attributes measured for a subject or sample,
+including their relative composition and modification levels. Distinguish sample measurements
+from acceptance criteria, procedural settings and reference definitions.
+Exclude spectral or elemental records used solely to confirm molecular identity.
 A result may be in a table, a structure caption, a panel or a prose record. Protocols alone
 and unassigned general statements are not result records. Do not require a particular
 endpoint vocabulary or a familiar table layout. Use row/subject ownership, headers, units,
