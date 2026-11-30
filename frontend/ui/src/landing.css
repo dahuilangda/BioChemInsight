@@ -120,6 +120,7 @@ body { margin: 0; }
 .landing .landing-text-link { font-weight: 700; color: #235543; }
 .landing-harness p:not(.landing-eyebrow) { color: #d7e4db; }
 .landing-footer { border-top: 1px solid #9eb8a944; border-bottom: 0; }
+.landing-footer-project p { margin-top: .25rem; font-size: .85rem; }
 
 @media (max-width: 52rem) {
   .landing h1, .landing h2 { text-wrap: initial; }

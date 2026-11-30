@@ -49,7 +49,10 @@ export default function PublicLayout({ children, docs = false }: { children: Rea
       </header>
       {children}
       <footer className="landing-footer landing-width">
-        <a className="landing-brand" href="/">BioChemInsight</a>
+        <div className="landing-footer-project">
+          <a className="landing-brand" href="/">BioChemInsight</a>
+          <p>Source code licensed under the <a href={project + '/blob/main/LICENSE'}>MIT License</a>.</p>
+        </div>
         <nav aria-label="Project repositories">
           <a href={project}>BioChemInsight on GitHub</a>
           <a href={harness}>Harness on GitHub</a>
