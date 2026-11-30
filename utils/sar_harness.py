@@ -213,7 +213,8 @@ def plan_recovery(report, max_actions=8):
         elif field == 'peptide_structure': operation = 'peptide_graph_validate' if not previous else 'human_review'
         elif field == 'identity_conflict' and unit.get('has_name_candidate') and unit.get('graph_valid') and unit.get('source_crop'):
             operation = 'human_review' if any(item['operation'] == 'verify_source_graph' for item in previous) else 'verify_source_graph'
-        elif field in {'compound_id', 'ownership', 'measurement', 'measurement_ownership', 'identity_conflict'}:
+        elif field == 'measurement_ownership': operation = 'human_review'
+        elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             operation = 'human_review' if any(item.get('operation') == 'read_region_evidence' for item in previous) else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
         elif field == 'smiles':
             tried = {item['operation'] for item in previous}
