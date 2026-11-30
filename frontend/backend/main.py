@@ -4291,8 +4291,53 @@ def _build_results_zip(
     return zip_path
 
 
+@app.post("/api/tasks/{task_id}/exports", response_model=TaskStatusResponse, status_code=202)
+def queue_results_export(task_id: str) -> TaskStatusResponse:
+    source = _get_task_or_404(task_id)
+    if source.status != "completed":
+        raise HTTPException(status_code=409, detail="Task has not completed")
+    if source.type == "results_export" or not source.result_path:
+        raise HTTPException(status_code=404, detail="No result set to export")
+    export = task_manager.create("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id})
+    _enqueue_work_item(export, export.type, args=[task_id])
+    return _task_status_response(_get_task_or_404(export.id))
+
+
+async def launch_results_export(task_id: str, source_task_id: str) -> None:
+    task_manager.update(task_id, status="running", progress=.1, message="Packaging results")
+    try:
+        path = await _run_interruptible_step(task_id, "Packaging results", lambda: _prepare_results_export(source_task_id))
+        _raise_if_task_canceled(task_id)
+        folder = TASK_OUTPUT_ROOT / task_id
+        folder.mkdir(parents=True, exist_ok=True)
+        artifact = folder / "results.zip"
+        temporary = folder / ".results.zip"
+        temporary.unlink(missing_ok=True)
+        os.link(path, temporary)
+        temporary.replace(artifact)
+        task_manager.update(task_id, status="completed", progress=1, result_path=str(artifact), message="Export ready")
+    except TaskCanceled:
+        _mark_task_canceled(task_id)
+    except HTTPException as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Export failed")
+    except Exception as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Export failed")
+
+
 @app.get("/api/tasks/{task_id}/download")
 def download_task_artifact(task_id: str) -> FileResponse:
+    task = _get_task_or_404(task_id)
+    if task.status != "completed":
+        raise HTTPException(status_code=409, detail="Task has not completed")
+    if task.type != "results_export" or not task.result_path:
+        raise HTTPException(status_code=409, detail="Queue an export before downloading results")
+    path = Path(task.result_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Export file missing")
+    return FileResponse(path, filename="biocheminsight_results.zip", media_type="application/zip")
+
+
+def _prepare_results_export(task_id: str) -> Path:
     task = _get_task_or_404(task_id)
 
     if task.status != "completed":
@@ -4308,7 +4353,7 @@ def download_task_artifact(task_id: str) -> FileResponse:
         try:
             with zipfile.ZipFile(cached_zip) as archive:
                 if cache_key and archive.comment == cache_key:
-                    return FileResponse(cached_zip, filename="biocheminsight_results.zip", media_type="application/zip")
+                    return cached_zip
         except (OSError, zipfile.BadZipFile):
             pass
         with tempfile.TemporaryDirectory() as staging:
@@ -4339,7 +4384,7 @@ def download_task_artifact(task_id: str) -> FileResponse:
                 task, task_output_dir, merged_csv_path, cache_key=b'' if merge_failed else cache_key,
                 molecule_csv_path=molecule_csv_path,
             )
-        return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+        return zip_path
 
     if task.type == "bioactivity_extraction":
         structure_task_id = _linked_structure_task_id(task)
@@ -4349,14 +4394,14 @@ def download_task_artifact(task_id: str) -> FileResponse:
 
             if merged_csv_path and merged_csv_path.exists():
                 zip_path = _build_results_zip(task, task_output_dir, merged_csv_path)
-                return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+                return zip_path
 
     if task.type == "data_merge":
         csv_path = Path(task.result_path)
         if not csv_path.exists():
             raise HTTPException(status_code=404, detail="Artifact file missing")
         zip_path = _build_results_zip(task, csv_path.parent, csv_path)
-        return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+        return zip_path
 
     csv_path = Path(task.result_path)
     
@@ -4364,7 +4409,7 @@ def download_task_artifact(task_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Artifact file missing")
 
     zip_path = _build_results_zip(task, csv_path.parent, csv_path)
-    return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+    return zip_path
 
 
 @app.get("/api/artifacts")

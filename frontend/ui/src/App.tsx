@@ -35,7 +35,6 @@ import {
   fetchTaskDownload,
   fetchTaskStructures,
   fetchTasks,
-  getTaskDownloadUrl,
   queueAutoDetectTask,
   queueAssayTask,
   queueFullPipelineTask,
@@ -4158,11 +4157,7 @@ const App: React.FC = () => {
     if (!taskId || isDownloading) return;
     setIsDownloading(true);
     try {
-      if (autoSaveTimerRef.current) {
-        window.clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      if (editableTaskId && !(await performAutoSave())) return;
+      if (editableTaskId === taskId && !(await flushPendingEdits())) return;
       const blob = await fetchTaskDownload(taskId);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -4843,23 +4838,17 @@ const App: React.FC = () => {
                                 <Icon name="cancel" className="icon-btn__svg" />
                               </button>
                             )}
-                            {job.status === 'completed' && job.result_path && (
-                              <a
+                            {job.status === 'completed' && job.result_path && job.type !== 'results_export' && (
+                              <button
+                                type="button"
                                 className="icon-btn job-row__action"
-                                href={getTaskDownloadUrl(job.task_id)}
-                                onClick={(event) => {
-                                  if (job.task_id === editableTaskId) {
-                                    event.preventDefault();
-                                    void downloadResults(job.task_id);
-                                  }
-                                }}
-                                target="_blank"
-                                rel="noreferrer"
+                                onClick={() => void downloadResults(job.task_id)}
+                                disabled={isDownloading}
                                 title="Download result"
                                 aria-label={`Download result for job ${job.task_id}`}
                               >
                                 <Icon name="download" className="icon-btn__svg" />
-                              </a>
+                              </button>
                             )}
                             <button
                               className="icon-btn job-row__action job-row__action--open"
