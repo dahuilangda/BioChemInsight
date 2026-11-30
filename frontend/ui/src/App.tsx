@@ -9,6 +9,7 @@ import CompoundIdInput from './components/CompoundIdInput';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewAddDialog from './components/ReviewAddDialog';
@@ -1414,16 +1415,20 @@ const App: React.FC = () => {
     record.STRUCTURE_TYPE === 'sequence_only' && !record.SEQUENCE_REF && formatCellValue(record.COMPOUND_ID),
   );
   const showChain = processedStructureRows.some(({ record }) => formatCellValue(record.CHAIN_ROLE));
-  const showStructures = processedStructureRows.some(({ record }) =>
-    record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true',
+  const showCompoundId = processedStructureRows.some(({ record }) => isMolecularReviewRow(record));
+  const showSourceStructure = processedStructureRows.some(hasSourceStructure);
+  const showExtractedStructure = processedStructureRows.some(hasExtractedStructure);
+  const hasSmiles = processedStructureRows.some(({ record }) =>
+    isMolecularReviewRow(record) && formatCellValue(record.SMILES).trim(),
   );
   const showSampleColumn = processedStructureRows.some(({ record }) => String(record.RESULT_ONLY).toLowerCase() === 'true');
   const showPeptideSequence = activeStructureColumns.includes(peptideSequenceColumn);
   const otherStructureColumns = activeStructureColumns.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF');
-  const gridColumnKeys = ['page', 'preview', ...(showStructures ? ['id'] : []), ...(showSequenceId ? ['seq-id'] : []),
+  const gridColumnKeys = ['page', 'preview', ...(showCompoundId ? ['id'] : []), ...(showSequenceId ? ['seq-id'] : []),
     ...(showSequenceLabel ? ['sequence-label'] : []), ...(showSampleColumn ? ['sample'] : []), ...(showChain ? ['chain'] : []),
     ...(structureColumnsToRender.includes(peptideSequenceColumn) ? [sequenceGridKey] : []),
-    ...(showStructures ? ['source', 'structure', 'smiles'] : []),
+    ...(showSourceStructure ? ['source'] : []), ...(showExtractedStructure ? ['structure'] : []),
+    ...(hasSmiles ? ['smiles'] : []),
     ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF').map((column) => `meta:${column}`),
     ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
   const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
@@ -1463,8 +1468,9 @@ const App: React.FC = () => {
       { value: 'page', label: 'Page' },
       ...(showSequenceId ? [{ value: 'structure:SEQUENCE_REF', label: 'Seq ID' }] : []),
       ...(showChain ? [{ value: 'structure:CHAIN_ROLE', label: 'Chain' }] : []),
-      ...(showStructures ? [{ value: 'COMPOUND_ID', label: 'Compound ID' }, { value: 'SMILES', label: 'SMILES' }] : []),
-      ...(!showStructures && showSampleColumn ? [{ value: 'COMPOUND_ID', label: 'Sample' }] : []),
+      ...(showCompoundId ? [{ value: 'COMPOUND_ID', label: 'Compound ID' }] : []),
+      ...(hasSmiles ? [{ value: 'SMILES', label: 'SMILES' }] : []),
+      ...(!showCompoundId && showSampleColumn ? [{ value: 'COMPOUND_ID', label: 'Sample' }] : []),
       ...structureColumnsToRender.map((column) => ({
         value: `structure:${column}`,
         label: STRUCTURE_COLUMN_LABELS[column] ?? column,
@@ -1480,7 +1486,7 @@ const App: React.FC = () => {
       seen.add(option.value);
       return true;
     });
-  }, [assayColumnNames, structureColumnsToRender, showSequenceId, showChain, showStructures, showSampleColumn]);
+  }, [assayColumnNames, structureColumnsToRender, showSequenceId, showChain, showCompoundId, hasSmiles, showSampleColumn]);
   const availableFieldKey=reviewColumnFilterOptions.map(field=>field.value).join('\n');
   React.useEffect(()=>{
     if(!editedStructures.length||pendingResultRestores.size)return;
@@ -5462,7 +5468,7 @@ const App: React.FC = () => {
                     </label>
                     <label><span>Density</span><select aria-label="Result density" value={reviewDensity} onChange={(event) => setReviewDensity(event.target.value)}><option value="compact">Compact</option><option value="roomy">Comfortable</option></select></label>
                     <label className="review-page-thumbs-option"><input type="checkbox" checked={showPageThumbnails} onChange={(event) => setShowPageThumbnails(event.target.checked)} /> Page thumbnails</label>
-                    <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>
+                    {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>                    <div className="review-toolbar__views" role="group" aria-label="Result view">
                     <button type="button"
@@ -5501,15 +5507,15 @@ const App: React.FC = () => {
                       <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} onMoveColumn={moveGridColumn} onResizeColumn={(column, width) => gridLayout.update({ widths: { ...gridLayout.widths, [column]: width } })}>
                         <th data-column="page">Page</th>
                         <th data-column="preview" className="review-column--page-preview">PDF preview</th>
-                        {showStructures && <th data-column="id">Compound ID</th>}
+                        {showCompoundId && <th data-column="id">Compound ID</th>}
                         {showSequenceId && <th data-column="seq-id">Seq ID</th>}
                         {showSequenceLabel && <th data-column="sequence-label">Source label</th>}
                         {showSampleColumn && <th data-column="sample">Sample</th>}
                         {showChain && <th data-column="chain">Chain</th>}
                         {showPeptideSequence && <th data-column={sequenceGridKey}>{gridColumnLabel(sequenceGridKey)}</th>}
-                        {showStructures && <th data-column="source">Source structure</th>}
-                        {showStructures && <th data-column="structure">Extracted structure</th>}
-                        {showStructures && <th data-column="smiles" className="review-column--smiles">SMILES</th>}
+                        {showSourceStructure && <th data-column="source">Source structure</th>}
+                        {showExtractedStructure && <th data-column="structure">Extracted structure</th>}
+                        {hasSmiles && <th data-column="smiles" className="review-column--smiles">SMILES</th>}
                         {otherStructureColumns.map((column) => (
                           <th
                             key={column} data-column={`meta:${column}`}
@@ -5575,7 +5581,7 @@ const App: React.FC = () => {
                         const compoundIdValue =
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
                         const canEditStructure = index < editedStructures.length;
-                        const molecularRow = record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true';
+                        const molecularRow = isMolecularReviewRow(record);
                         const isRowVisible = visibleRowIndices.has(index);
 const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
@@ -5654,7 +5660,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 </div>
                               </div>
                             </td>
-                            {showStructures && <td data-column="id" className="review-table__cell review-table__cell--id">
+                            {showCompoundId && <td data-column="id" className="review-table__cell review-table__cell--id">
                               {molecularRow && <CompoundIdInput
                                 initialValue={compoundIdValue}
                                 rowIndex={index}
@@ -5671,8 +5677,8 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 {peptideSequence(record) || <span className="muted">—</span>}
                               </td>
                             )}
-                            {showStructures && <td data-column="source" className="review-table__cell review-table__cell--structure">
-                              {isMarkushAssembled ? (
+                            {showSourceStructure && <td data-column="source" className="review-table__cell review-table__cell--structure">
+                              {hasSourceStructure(row) && (isMarkushAssembled ? (
                                 <div className="structure-cell-content structure-cell-content--assembly" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                                   {(displayedScaffoldImage || (pdfInfo?.pdf_id && row.scaffoldPageNumber)) ? (
                                     <button
@@ -5714,10 +5720,10 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <button type="button" className="review-source-link" onClick={() => void locateRowInPdf(row)} title="Open the source page; this result has no dedicated structure crop">View source · {primaryPageNumber}</button>
                               ) : (
                                 <span className="muted">Source not linked</span>
-                              )}
+                              ))}
                             </td>}
-                            {showStructures && <td data-column="structure" className="review-table__cell review-table__cell--structure">
-                              {molecularRow && <div className="structure-cell-content">
+                            {showExtractedStructure && <td data-column="structure" className="review-table__cell review-table__cell--structure">
+                              {hasExtractedStructure(row) && <div className="structure-cell-content">
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
@@ -5746,7 +5752,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 </button>
                               </div>}
                             </td>}
-                            {showStructures && <td data-column="smiles"
+                            {hasSmiles && <td data-column="smiles"
                               className="review-table__cell review-table__cell--smiles"
                               title={smilesValue || undefined}
                             >
@@ -5781,7 +5787,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                             <td data-column="actions" className="review-table__cell review-table__cell--actions">
                               {canEditStructure ? (
                                 <div className="review-row-actions">
-                                <button type="button" className="small-btn" aria-label="Edit structure" title="Edit structure" onClick={() => handleOpenStructureEditor(index)}>Edit structure</button>
+                                {molecularRow && <button type="button" className="small-btn" aria-label="Edit structure" title="Edit structure" onClick={() => handleOpenStructureEditor(index)}>Edit structure</button>}
                                 <button
                                   type="button"
                                   className="small-btn danger"
