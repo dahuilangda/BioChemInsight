@@ -447,7 +447,8 @@ def _verify_source_graph(row, audit_path):
     return {**result, 'status': status}
 
 
-def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None):
+def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None,
+                     filtered_structures=(), markush_groups=None):
     """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
     only independent verification can promote a decoded structure to resolved."""
     from utils.measurement_evidence import review_structure_regions, read_measurement_page
@@ -564,7 +565,16 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                 elif operation == 'assemble_fragments':
                     from pipeline import plan_markush_relationships_for_group, _build_markush_assembled_structure_records
                     page = int(action['page'])
-                    payload = plan_markush_relationships_for_group(pdf_file, [page], records, [], str(Path(output_dir) / f'assembly_recovery_{page}'), audit_path=audit_path)
+                    local = [item for item in filtered_structures if str(item.get('PAGE_NUM')) == str(page)]
+                    prior = [
+                        item for group in markush_groups or ()
+                        for item in group.get('structure_candidates', ())
+                        if str(item.get('page')).isdigit() and int(item['page']) < page
+                    ]
+                    payload = plan_markush_relationships_for_group(
+                        pdf_file, [page], records, local, str(Path(output_dir) / f'assembly_recovery_{page}'),
+                        audit_path=audit_path, prior_markush_candidates=prior,
+                    )
                     additions = _build_markush_assembled_structure_records(payload or {})
                     known = {(str(item.get('COMPOUND_ID') or ''), str(item.get('SMILES') or '')) for item in records}
                     for addition in additions:
