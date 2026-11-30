@@ -2991,6 +2991,12 @@ TASK_KWARGS_BUILDERS = {
 
 def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
                    params: dict) -> None:
+    if params.get("goal") == "SAR evidence recovery":
+        task = task_manager.get(task_id)
+        if task is not None:
+            _enqueue_work_item(task, "sar_recovery", "default",
+                               args=[params["source_task_id"], params["max_actions"]])
+        return
     builder = TASK_KWARGS_BUILDERS.get(task_type)
     if builder is None:
         task_manager.update(task_id, status="failed",
@@ -3641,6 +3647,8 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             task_manager.update(task_id, status="failed" if blocked else "completed", progress=1, data=updated, result_path=str(path), params=params,
                 error="Model planning service unavailable; partial records and checkpoint were preserved" if blocked else None,
                 message="Recovery stopped: model service unavailable; saved evidence preserved" if blocked else f"Recovery finished: {len(updated)} records, {report['coverage']['open_gaps']} evidence gaps require review")
+        except PerceptionPromptNeeded as exc:
+            _mark_awaiting_perception(task_id, exc)
         except TaskCanceled:
             _mark_task_canceled(task_id)
         except Exception as exc:

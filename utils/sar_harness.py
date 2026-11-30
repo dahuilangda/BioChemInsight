@@ -466,8 +466,13 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     attempt.update(status='recovered' if result['records'] else 'no_extractable_records', gaps=result['gaps'])
                 elif operation == 'locate_boxes':
                     from utils.sar_regions import locate_structure_regions
+                    subjects = next((
+                        item["missing_subjects"] for item in report["page_inventory"]
+                        if str(item["page"]) == str(action["page"])
+                    ), [])
                     additions = locate_structure_regions(pdf_file, int(action['page']),
-                        str(Path(output_dir) / f"region_recovery_{action['page']}"), records)
+                        str(Path(output_dir) / f"region_recovery_{action['page']}"), records,
+                        subjects=subjects, audit_path=audit_path)
                     records.extend(additions)
                     attempt.update(status='geometry_acquired' if additions else 'no_new_regions', detector_confidence=.15)
                 elif operation == 'assemble_fragments':
