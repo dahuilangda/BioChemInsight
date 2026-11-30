@@ -1,9 +1,4 @@
-"""Turn grounded table-cell names into attachment fragments without a drawn crop.
-
-Every member retains its own compound-row assignment. Local OPSIN (or the
-shared, conservative PubChem fallback) supplies the fragment graph. Chemical
-assembly and the pipeline's final visual review remain independent gates.
-"""
+"""Assemble explicitly assigned text substituents with independent visual verification."""
 from __future__ import annotations
 import hashlib
 import json

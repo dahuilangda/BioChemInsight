@@ -265,33 +265,6 @@ def _opsin_attachment_smiles(name):
         return ''
 
 
-def pubchem_radical_to_attachment_fragment(record):
-    """A unique single radical center is an explicit attachment; a saturated
-    molecule or multiple radical sites are not enough to choose a bond."""
-    mol = Chem.MolFromSmiles(str(record.get('isomeric_smiles') or ''))
-    if mol is None or len(Chem.GetMolFrags(mol)) != 1:
-        return None
-    if any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms()):
-        return None
-    sites = [atom for atom in mol.GetAtoms() if atom.GetNumRadicalElectrons()]
-    if len(sites) != 1 or sites[0].GetNumRadicalElectrons() != 1:
-        return None
-    anchor = sites[0].GetIdx()
-    editable = Chem.RWMol(mol)
-    editable.GetAtomWithIdx(anchor).SetNumRadicalElectrons(0)
-    dummy = editable.AddAtom(Chem.Atom(0))
-    editable.AddBond(anchor, dummy, Chem.BondType.SINGLE)
-    try:
-        fragment = editable.GetMol(); Chem.SanitizeMol(fragment)
-    except Exception:
-        return None
-    if parse_attachment_fragment_smiles(Chem.MolToSmiles(fragment)) is None:
-        return None
-    fragment.SetProp('_LookupCID', str(record.get('cid') or ''))
-    fragment.SetProp('_LookupSource', 'pubchem_single_radical_attachment')
-    return fragment
-
-
 _FIXED_SUBSTITUENT_SMILES = {
     'H': '*[H]', 'F': '*F', 'Cl': '*Cl', 'Br': '*Br', 'I': '*I',
     'Me': '*C', 'Et': '*CC', 'Ph': '*c1ccccc1', 'Bn': '*Cc1ccccc1',
@@ -302,8 +275,7 @@ _FIXED_SUBSTITUENT_SMILES = {
 
 
 def substituent_text_to_attachment_fragment(substituent_text, audit_path=None, series_id=''):
-    """Local wildcard-aware name parsing first; PubChem is a conservative
-    fallback only when its unique record has an unambiguous radical anchor."""
+    """Resolve a printed substituent to a locally validated attachment fragment."""
     token = unicodedata.normalize('NFKC', str(substituent_text or '')).translate(_NAME_DASH_TRANSLATION)
     token = re.sub(r'\s*-\s*', '-', token.strip())
     if token in {'', '-'}:
@@ -320,10 +292,7 @@ def substituent_text_to_attachment_fragment(substituent_text, audit_path=None, s
     fragment = parse_attachment_fragment_smiles(_opsin_attachment_smiles(name))
     if fragment is not None:
         fragment.SetProp('_LookupSource', 'opsin_wildcard_radicals')
-        return fragment
-    from utils.pubchem_client import pubchem_lookup_name
-    record = pubchem_lookup_name(name)
-    return pubchem_radical_to_attachment_fragment(record) if record else None
+    return fragment
 
 
 def _connectivity_smiles(mol):
@@ -755,8 +724,6 @@ def synthesize_series_members(
                     )
                 continue
             candidate_mols[compound_id] = (member, assembled, 'substituent_assembly')
-            if fragment.HasProp('_LookupCID'):
-                lookup_evidence[compound_id] = 'PubChem CID ' + fragment.GetProp('_LookupCID') + '; unique radical attachment'
 
         kept_mols, quarantined = quarantine_core_outliers(candidate_mols)
         for compound_id, reason in quarantined.items():
