@@ -915,6 +915,47 @@ def attach_reviewed_structure_types(records, page_entities):
             }, ensure_ascii=False)
 
 
+def reconcile_inventoried_structure_regions(records, page_entities):
+    from utils.sar_regions import source_region_bounds, source_region_overlap
+
+    labels_by_page = {}
+    for page in page_entities or ():
+        labels_by_page[str(page['page_num'])] = {
+            item['label_in_page'] for item in page.get('compounds', ())
+            if item.get('evidence_kind') == 'drawn_structure' and item.get('label_in_page')
+        }
+    verified_by_page = {}
+    for row in records:
+        page = str(row.get('PAGE_NUM'))
+        label = row.get('COMPOUND_ID')
+        if (
+            label in labels_by_page.get(page, set()) and row.get('EXPECTED_COMPOUND_ID') == label
+            and row.get('LOCAL_EVIDENCE_STATUS') == 'verified' and (box := source_region_bounds(row))
+        ):
+            verified_by_page.setdefault(page, []).append((row, box))
+    retained = []
+    for row in records:
+        page = str(row.get('PAGE_NUM'))
+        label = row.get('COMPOUND_ID')
+        graph, variable = _graph(row.get('SMILES'))
+        if (
+            label and label not in labels_by_page.get(page, set()) and (not graph or variable)
+            and row.get('ID_SOURCE') == 'local_region_evidence'
+            and not any(row.get(field) for field in ('EXPECTED_COMPOUND_ID', 'SEQUENCE_REF', 'SEQUENCE_TEXT',
+                                                     'STRUCTURE_REVIEW_SOURCE', 'STRUCTURE_IMAGE_VERIFIED', 'NAME_STRUCTURE_CANDIDATE'))
+            and not any(_json(row.get(field), []) for field in ('BIOACTIVITY_OBSERVATIONS', 'USER_LOCKED_FIELDS', 'USER_MEASUREMENT_EDITS'))
+            and (box := source_region_bounds(row))
+        ):
+            matches = [target for target, region in verified_by_page.get(page, ()) if source_region_overlap(box, region) >= .7]
+            if len(matches) == 1:
+                target = matches[0]
+                evidence = _json(target.get('REGION_RECOVERY_EVIDENCE'), [])
+                target['REGION_RECOVERY_EVIDENCE'] = json.dumps([*evidence, row], ensure_ascii=False)
+                continue
+        retained.append(row)
+    return retained
+
+
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None,
                      filtered_structures=(), markush_groups=None):
     """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
@@ -926,6 +967,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
 
     records = [structure_result_fields(row) for row in deepcopy(records)]
     attach_reviewed_structure_types(records, page_entities)
+    records = reconcile_inventoried_structure_regions(records, page_entities)
     records = reconcile_reviewed_template_regions(records)
     records = link_assembled_result_rows(records)
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
