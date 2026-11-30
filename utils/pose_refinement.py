@@ -291,7 +291,7 @@ def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffo
         matches = {tuple(group.GetAtoms()): group for group in Chem.GetMolSubstanceGroups(annotated)}
         labels = {
             definition.label: {
-                unicodedata.normalize('NFKC', label.replace('<sub>', '').replace('</sub>', ''))
+                unicodedata.normalize('NFKC', label.replace('<sub>', '').replace('</sub>', '')): label
                 for label in (definition.label, definition.displayLabel, definition.displayLabelW)
             }
             for definition in available
@@ -306,12 +306,16 @@ def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffo
             if not isinstance(indices, list) or not all(type(index) is int for index in indices):
                 return None
             group = matches.get(tuple(indices))
-            if group is None or unicodedata.normalize('NFKC', abbreviation['label']) not in labels[group.GetProp('LABEL')]:
+            if group is None:
+                return None
+            display_label = labels[group.GetProp('LABEL')].get(unicodedata.normalize('NFKC', abbreviation['label']))
+            if not display_label:
                 return None
             if set(indices) & grouped or any(positions[index] is not None for index in indices[1:]):
                 return None
             grouped.update(indices)
             hidden.update(indices[1:])
+            group.SetProp('LABEL', display_label)
             retained.append(group)
         visible = [point for index, point in enumerate(positions) if index not in hidden]
         if not _valid_trace_coordinates(visible):
