@@ -1000,7 +1000,7 @@ def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
 
 
 def _include_markush_fragment_sources(records, relationships, output_dir):
-    from utils.markush_evidence import recorded_fragment_sources
+    from utils.markush_evidence import fragment_source_key, recorded_fragment_sources
 
     archived = recorded_fragment_sources(relationships)
     for record in records:
@@ -1010,8 +1010,9 @@ def _include_markush_fragment_sources(records, relationships, output_dir):
         if isinstance(stored, str) and stored:
             stored = json.loads(stored)
         if not stored:
-            refs = tuple(str(record.get("MARKUSH_FRAGMENT_REFS") or "").split(","))
-            stored = archived.get((record.get("MARKUSH_SCAFFOLD_REF"), refs), [])
+            refs = str(record.get("MARKUSH_FRAGMENT_REFS") or "").split(",")
+            key = fragment_source_key(record.get("COMPOUND_ID"), record.get("MARKUSH_SCAFFOLD_REF"), refs)
+            stored = archived.get(key, [])
         record["MARKUSH_FRAGMENT_SOURCES"] = json.dumps([
             {
                 **source,
