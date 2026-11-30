@@ -2235,7 +2235,6 @@ def extract_activity_data_multi(
                     if len(chunks_for_page) > 1
                     else ""
                 )
-                assay_route = {assay_name: True for assay_name in assay_names}
                 try:
                     assay_route = route_assays_for_content(
                         model_chunk_content,
@@ -2260,23 +2259,14 @@ def extract_activity_data_multi(
                         },
                     )
                 except Exception as exc:
-                    if isinstance(exc, ModelCapacityError):
-                        return candidate_ids, chunk_results, [{
-                            'scope': 'page_assay', 'page': page_number, 'chunk_index': chunk_index,
-                            'error_type': classify_exception(exc), 'error': str(exc),
-                        }]
-                    print(
-                        f"Warning: assay routing failed for page {page_number}"
-                        f"{chunk_label}; extracting all requested assays: {exc}"
-                    )
-                    chunk_warnings.append({
+                    return candidate_ids, chunk_results, [{
                         'scope': 'page_assay_route',
                         'page': page_number,
                         'chunk_index': chunk_index,
                         'chunk_count': len(chunks_for_page),
                         'error_type': classify_exception(exc),
                         'error': str(exc),
-                    })
+                    }]
                 for assay_name in assay_names:
                     if assay_route.get(assay_name) is False:
                         continue
