@@ -31,3 +31,21 @@ def test_missing_residue_leaves_the_transcribed_spans_incomplete():
     records = sequence_evidence([first, second])
     assert [row["status"] for row in records] == ["incomplete", "incomplete"]
     assert [row["sequence_one_letter"] for row in records] == ["AC", "EF"]
+
+
+def test_chain_role_uses_explicit_sequence_reference_and_keeps_its_page():
+    sequence = _page(4, "ACD", 1, 3, 3)
+    annotation = {
+        "page_num": 2,
+        "sequences": [],
+        "sequence_annotations": [{
+            "seq_id": "7",
+            "chain_role": "Heavy chain",
+            "source_label": "",
+            "evidence": "The heavy chain is sequence 7.",
+        }],
+    }
+    record, = sequence_evidence([annotation, sequence])
+    assert record["chain_role"] == "Heavy chain"
+    assert record["annotation_pages"] == [2]
+    assert record["source_pages"] == [4]

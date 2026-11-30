@@ -535,6 +535,9 @@ def detect_structure_pages_with_vision_contact_sheets(
 
         _run_in_rounds(detect_batch, enumerate(_chunked(page_numbers, batch_size), start=1))
 
+    missing = set(page_numbers) - decisions_by_page.keys()
+    if missing:
+        raise RuntimeError(f"{task_name} has no validated decisions for pages {sorted(missing)}")
     return sorted(detected_pages), decisions_by_page
 
 

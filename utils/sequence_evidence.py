@@ -4,7 +4,12 @@ from collections import defaultdict
 def sequence_evidence(page_entities):
     records = []
     indexed = defaultdict(list)
+    annotations = defaultdict(list)
     for page in page_entities:
+        for annotation in page.get("sequence_annotations", ()):
+            annotations[annotation["seq_id"].strip().casefold()].append({
+                **annotation, "page": page["page_num"],
+            })
         for entry in page["sequences"]:
             record = {
                 **entry,
@@ -22,6 +27,17 @@ def sequence_evidence(page_entities):
             records.extend({**part, "status": "incomplete"} for part in parts)
         else:
             records.append(merged)
+    for record in records:
+        refs = annotations.get(record["seq_id"].strip().casefold(), ())
+        for key in ("source_label", "chain_role"):
+            values = {record.get(key, "").strip(), *(ref[key].strip() for ref in refs)}
+            values.discard("")
+            if len(values) == 1:
+                record[key] = next(iter(values))
+            elif values:
+                record[key] = ""
+                record["annotation_conflict"] = True
+        record["annotation_pages"] = sorted({ref["page"] for ref in refs})
     return sorted(records, key=lambda record: record["page"])
 
 

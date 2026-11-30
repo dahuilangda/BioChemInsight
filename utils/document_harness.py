@@ -139,7 +139,7 @@ class DocumentHarness:
                 "SEQUENCE_TEXT": notation,
                 "CHAIN_ROLE": entry.get("chain_role", "").strip(),
                 "SEQUENCE_STATUS": entry.get("status", ""),
-                "source_pages": json.dumps(entry["source_pages"]),
+                "source_pages": json.dumps(sorted(set(entry["source_pages"]) | set(entry["annotation_pages"]))),
             })
         return rows
 
@@ -418,12 +418,13 @@ class DocumentHarness:
             with open(seq_path, 'w', encoding='utf-8', newline='') as fh:
                 writer = csv.writer(fh)
                 writer.writerow(('SEQ_ID', 'PAGE_NUM', 'KIND', 'CYCLIC', 'CONFIDENCE', 'SEQUENCE',
-                                 'SOURCE_NOTATION', 'SOURCE_PAGES', 'SUBJECT', 'CHAIN_ROLE', 'STATUS'))
+                                 'SOURCE_NOTATION', 'SOURCE_PAGES', 'SUBJECT', 'CHAIN_ROLE', 'STATUS',
+                                 'ANNOTATION_PAGES'))
                 for record in sequences:
                     writer.writerow((record['seq_id'], record['page'], 'aa', record['cyclic'], '',
                                      record['sequence_one_letter'], record['sequence_text'], json.dumps(record['source_pages']),
                                      record.get('source_label', ''), record.get('chain_role', ''),
-                                     record.get('status', '')))
+                                     record.get('status', ''), json.dumps(record['annotation_pages'])))
             paths['sequences'] = seq_path
         report = self.coverage_report(rows)
         listing_totals = sorted({
