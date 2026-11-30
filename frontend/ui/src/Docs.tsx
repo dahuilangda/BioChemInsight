@@ -61,6 +61,7 @@ export default function Docs() {
               <li>Select <strong>Scaffold</strong>, <strong>R5</strong> or <strong>R6</strong> to open its source page. R5 is printed as Me in the table and R6 has a structure drawing.</li>
               <li>Check both attachment sites in the assembled structure before exporting.</li>
             </ol>
+            <p>For compound 18, the full drawing on PDF page 8 and the R6 fragment on page 14 differ at a ring nitrogen. The result preserves both structures and links the Table 1 measurements to the page 14 assembly.</p>
             <p><a className="landing-button landing-primary" href={markushExample}>Open Markush result</a></p>
             <Screenshot src={markush} title="Markush scaffold, two substituents and assembled structure" alt="Compound 17 is shown with its scaffold, R5 and R6 fragments and assembled structure next to the source page." />
           </section>
