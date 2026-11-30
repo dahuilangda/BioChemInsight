@@ -322,10 +322,8 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
             image = Path(temporary) / 'page.png'
             page.get_pixmap(dpi=MEASUREMENT_DISCOVERY_DPI, alpha=False).save(image)
             text = page.get_text()
-            preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
             result = read_evidence(image, 'discover_measurement_page', audit_path=audit_path,
-                metadata={'page': page_number, 'scope': 'measurement_page_discovery'},
-                preceding_text=preceding_text, preceding_image=preceding_image)
+                metadata={'page': page_number, 'scope': 'measurement_page_discovery'})
         endpoints = result['endpoints']
         return {
             'has_assay_data': result['has_result_records'],
