@@ -13,7 +13,7 @@ import tempfile
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
-MARKUSH_ASSEMBLY_REVISION = 'exact_table_scaffold_sites'
+MARKUSH_ASSEMBLY_REVISION = 'scoped_table_cell_perception'
 
 OPERATIONS = {
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},

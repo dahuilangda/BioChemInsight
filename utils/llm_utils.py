@@ -793,10 +793,12 @@ def read_markush_definitions_from_page(image_file, known_variables=None,
     """
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file not found: {image_file}")
+    variables = list(known_variables or [])
     payload = run_vision_json_task(
         task_name='read_markush_definitions_from_page',
         image_file=image_file,
-        prompt=build_read_markush_definitions_prompt(list(known_variables or [])),
+        prompt=build_read_markush_definitions_prompt(variables),
+        context={'variables': variables, 'contract': 'table_cell_coordinates'},
         parser=parse_read_markush_definitions_payload,
         audit_path=audit_path,
         metadata=metadata,
