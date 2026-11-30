@@ -51,7 +51,7 @@ body { margin: 0; }
 .landing-nav-workbench { padding: .45rem .85rem; border: 1px solid #9eb8a980; border-radius: .5rem; }
 
 .landing-hero { padding-block: clamp(2.75rem, 5vw, 4.5rem); }
-.landing-hero h1 { text-wrap: initial; }
+.landing-hero h1 { max-width: 17ch; }
 .landing-hero .landing-lead { max-width: 45rem; }
 .landing .landing-eyebrow {
   color: var(--green);
@@ -92,7 +92,6 @@ body { margin: 0; }
 .landing .landing-primary:hover { background: #e1f6cc; }
 .landing .landing-secondary { border-color: #a9c9b18c; }
 .landing .landing-secondary:hover { background: #ffffff13; }
-.landing .landing-access { margin-top: .9rem; color: #bdd0c4; font-size: .9rem; }
 
 .landing-preview {
   min-width: 0;
@@ -155,48 +154,97 @@ body { margin: 0; }
 }
 
 .landing-cases { padding-block: clamp(2.5rem, 5vw, 4.25rem); }
-.landing-cases h2 { margin-bottom: 1.6rem; }
+
+.landing-cases-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding-bottom: clamp(1.2rem, 3vw, 2rem);
+}
+
+.landing-cases-heading nav { gap: .4rem 1.15rem; }
+.landing-cases-heading nav a {
+  padding-block: .3rem;
+  color: #35594d;
+  text-decoration: underline;
+  text-decoration-color: #86a699;
+}
+
 .landing-case-list article {
   display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.95fr) minmax(0, 1fr);
   grid-template-areas: "preview copy";
   align-items: center;
-  gap: clamp(1.5rem, 5vw, 5rem);
-  padding-block: clamp(1.75rem, 4vw, 3.5rem);
-  border-top: 1px solid #cedbd4;
+  gap: clamp(1.25rem, 4.5vw, 4.5rem);
+  padding-block: clamp(1.5rem, 3.3vw, 3rem);
+  border-top: 1px solid #cfdbd5;
+  scroll-margin-top: 1rem;
 }
 
 .landing-case-list article:nth-child(even) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.85fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.95fr);
   grid-template-areas: "copy preview";
 }
 
 .landing-case-copy {
   grid-area: copy;
-  max-width: 31rem;
+  min-width: 0;
+  max-width: 30rem;
 }
 
+.landing-case-copy .landing-case-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem .8rem;
+  margin-bottom: .65rem;
+  color: #3b6052;
+  font-size: .85rem;
+  font-weight: 650;
+}
+
+.landing-case-source a { font-weight: 450; }
 .landing-case-copy h3 {
   font-family: Georgia, "Times New Roman", serif;
-  font-size: clamp(1.65rem, 2.5vw, 2.45rem);
+  font-size: clamp(1.7rem, 2.85vw, 2.65rem);
   font-weight: 500;
-  line-height: 1.12;
+  line-height: 1.1;
   letter-spacing: -.035em;
-  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
-.landing-case-copy p { margin-top: .8rem; color: #3d5951; }
-.landing-case-copy .landing-actions { gap: .55rem 1.25rem; margin-top: 1.2rem; }
+.landing-case-copy .landing-case-description { margin-top: .75rem; color: #3d5951; }
+.landing-case-copy .landing-actions { align-items: center; gap: .55rem 1.15rem; margin-top: 1.2rem; }
+.landing .landing-case-open { gap: .65rem; padding: .55rem .8rem; background: #254e41; color: #fff; font-size: .9rem; }
+.landing .landing-case-open:hover { background: #346653; }
+.landing .landing-case-guide { padding-block: .45rem; color: #31584b; font-size: .9rem; font-weight: 650; }
 
-.landing-case-list .landing-preview {
-  grid-area: preview;
-  background: #fff;
-  box-shadow: 0 10px 28px #193d2810;
+.landing-case-figure { position: relative; grid-area: preview; min-width: 0; }
+.landing-case-figure picture img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid #becfc7;
+  border-radius: .65rem;
+  background: #e7efeb;
+  box-shadow: 0 8px 20px #183c2310;
 }
 
-.landing-case-list figcaption { color: #294c41; }
+.landing-case-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .75rem;
+  margin-top: .45rem;
+  color: #486257;
+  font-size: .84rem;
+}
+.landing-case-caption a { margin-left: auto; color: #31584b; font-weight: 650; white-space: nowrap; }
 
-@media (max-width: 48rem) {
+@media (max-width: 54rem) {
   .landing-case-list article,
   .landing-case-list article:nth-child(even) {
     grid-template-columns: minmax(0, 1fr);
