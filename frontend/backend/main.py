@@ -3624,12 +3624,13 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             except (OSError, ValueError): coverage = {}
             (folder / "sar_harness.json").write_text(json.dumps(source_report, ensure_ascii=False))
             inventory = coverage.get("page_entities") or []
-            inventory_cache = folder / "recovery_page_inventory.json"
-            if inventory and any(int(item.get("inventory_version") or 0) < 2 for item in inventory):
+            from utils.page_extractor import PAGE_INVENTORY_VERSION, PageEntityExtractor
+
+            inventory_cache = folder / f"recovery_page_inventory_v{PAGE_INVENTORY_VERSION}.json"
+            if inventory and any(int(item.get("inventory_version") or 0) < PAGE_INVENTORY_VERSION for item in inventory):
                 if inventory_cache.exists():
                     inventory = json.loads(inventory_cache.read_text())
                 else:
-                    from utils.page_extractor import PageEntityExtractor
                     task_manager.update(task_id, status="running", progress=.03, message="Refreshing document evidence inventory")
                     inventory = await _run_interruptible_step(task_id, "Refreshing evidence inventory",
                         lambda: PageEntityExtractor(check_cancel=lambda: _raise_if_task_canceled(task_id)).extract_pages(

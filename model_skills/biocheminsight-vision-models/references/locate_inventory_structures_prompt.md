@@ -5,5 +5,7 @@ are {{SUBJECTS}}.
 Return a JSON object with a regions array containing one region per requested subject.
 Use subject for the exact requested name and box for the crop bounds with four integer coordinates ordered left, top, right, bottom on a
 0–1000 grid relative to the entire supplied image. Include the complete drawing
-with its labels and bonds, excluding neighboring compounds. Use an empty box when
-the printed ownership or drawing boundary cannot be established.
+with a small margin outside the outermost bonds and atom labels, excluding neighboring compounds.
+Return a box only for a drawing that depicts the requested subject independently. A shared
+template and its substitution legend do not constitute separate drawings. Use an empty box
+when the requested subject lacks an independent drawing or ownership cannot be established.
