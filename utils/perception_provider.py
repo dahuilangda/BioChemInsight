@@ -816,6 +816,16 @@ def _required_keys(task_name) -> set:
 
 def _answer_problem(task_name, submitted, *, an_object=False) -> str:
     """What a reply lacks against the task's output contract."""
+    if task_name in {"extract_page_entities", "extract_sequence_table"}:
+        from utils.model_harness import ModelContractError
+        from utils.page_extractor import parse_page_entities, parse_sequence_entries
+
+        parser = parse_page_entities if task_name == "extract_page_entities" else parse_sequence_entries
+        try:
+            parser(json.dumps(submitted, ensure_ascii=False))
+        except ModelContractError as exc:
+            return str(exc)
+        return ""
     if not isinstance(submitted, dict):
         return f"answer for {task_name} must be a JSON object" if an_object else ""
     missing = _required_keys(task_name) - set(submitted)
