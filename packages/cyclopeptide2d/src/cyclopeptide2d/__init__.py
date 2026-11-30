@@ -8,7 +8,9 @@ from .api import (
     depict_sequence,
     depict_sequences,
     render_drawing,
+    render_png,
     render_svg,
+    render_small_molecule,
     validate_input,
 )
 
@@ -21,6 +23,8 @@ __all__ = [
     "depict_sequence",
     "depict_sequences",
     "render_svg",
+    "render_small_molecule",
     "render_drawing",
+    "render_png",
     "validate_input",
 ]

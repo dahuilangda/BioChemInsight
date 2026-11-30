@@ -96,6 +96,17 @@ start the pipeline, answer perception requests in bounded batches (the task
 waits at `awaiting_perception` while you answer and goes on by itself), watch
 progress in the frontend.
 
+### Molecular depiction
+
+The Workbench and Harness use `packages/cyclopeptide2d` for drawing and
+`packages/peptidecore` for peptide graphs and HELM. Cyclic peptide previews
+use the validated package layout. Small-molecule previews use the same
+drawing style after bounded refinement of the source Molfile coordinates.
+Supply a Molfile to retain a small molecule's original pose.
+
+Set `PEPTIDE_LAYOUT_DEVICE` to choose CPU or CUDA for cyclic peptide layout
+scoring. Small-molecule pose refinement and final image generation run on CPU.
+
 ### CLI
 
 ```bash

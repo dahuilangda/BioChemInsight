@@ -40,7 +40,7 @@ for _ek, _ev in [
 
 import torch
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Literal
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -107,7 +107,7 @@ from .schemas import (
     UpdateStructuresRequest,
     UploadPDFResponse,
 )
-from .render_utils import apply_atom_render_labels, get_atom_render_label
+from .render_utils import get_atom_render_label
 from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions
 from .task_manager import Task, create_task_manager
 
@@ -245,6 +245,7 @@ class RenderSmilesRequest(BaseModel):
     width: int | None = None
     height: int | None = None
     molblock: str | None = None
+    image_format: Literal["png", "svg"] | None = None
 
 
 class RenderSmilesResponse(BaseModel):
@@ -432,11 +433,14 @@ class BuildMoleculeResponse(BaseModel):
 
 _RENDER_IMAGE_CACHE: "OrderedDict[str, str]" = OrderedDict()
 _RENDER_IMAGE_CACHE_MAX = 512
+_RENDER_IMAGE_CACHE_LOCK = threading.Lock()
 
 
-def _render_cache_key(smiles: str, width: int, height: int, molblock: str | None = None) -> str:
+def _render_cache_key(
+    smiles: str, width: int, height: int, molblock: str | None = None, image_format: str | None = None,
+) -> str:
     hasher = hashlib.sha256()
-    hasher.update(b"bounded-source-pose-v1")
+    hasher.update(f"shared-depiction-v3:{image_format or 'auto'}:".encode())
     hasher.update(str(width).encode("utf-8"))
     hasher.update(b"x")
     hasher.update(str(height).encode("utf-8"))
@@ -545,7 +549,42 @@ def normalize_molblock(molblock: str, smiles: str = "") -> tuple[str, bool]:
     return normalized_molblock, False
 
 
-def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, molblock: str | None = None) -> str:
+def _image_data_url(drawing: bytes | str, image_format: str) -> str:
+    mime_type = "image/svg+xml" if image_format == "svg" else "image/png"
+    encoded = base64.b64encode(drawing.encode() if isinstance(drawing, str) else drawing).decode("ascii")
+    return f"data:{mime_type};base64,{encoded}"
+
+
+def _render_cyclic_peptide(mol: Chem.Mol, width: int, height: int, image_format: str) -> str | None:
+    ring_info = mol.GetRingInfo()
+    if not any(len(ring) >= 6 for ring in ring_info.AtomRings()):
+        return None
+    if sum(atom.GetAtomicNum() == 7 and atom.IsInRing() for atom in mol.GetAtoms()) < 2:
+        return None
+
+    from packages.cyclopeptide2d.src.cyclopeptide2d import depict, render_png, render_svg
+    from packages.cyclopeptide2d.src.cyclopeptide2d.chemistry import peptide_macroring
+
+    if not peptide_macroring(mol):
+        return None
+    try:
+        layout = depict(
+            Chem.MolToSmiles(mol, isomericSmiles=True),
+            time_budget=2.0,
+            device=os.getenv("PEPTIDE_LAYOUT_DEVICE", "cpu"),
+        )
+    except ValueError:
+        return None
+    if not layout.accepted:
+        return None
+    render = render_png if image_format == "png" else render_svg
+    return _image_data_url(render(layout, width=width, height=height), image_format)
+
+
+def render_smiles_to_image(
+    smiles: str, width: int = 280, height: int = 220, molblock: str | None = None,
+    image_format: Literal["png", "svg"] | None = None,
+) -> str:
     if Chem is None or Draw is None:
         raise HTTPException(status_code=503, detail="结构图像生成服务不可用")
 
@@ -553,11 +592,12 @@ def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, mol
     normalized_molblock = (molblock or "").strip()
     normalized_width = int(width or 280)
     normalized_height = int(height or 220)
-    cache_key = _render_cache_key(normalized_smiles, normalized_width, normalized_height, normalized_molblock)
-    cached = _RENDER_IMAGE_CACHE.get(cache_key)
-    if cached:
-        _RENDER_IMAGE_CACHE.move_to_end(cache_key)
-        return cached
+    cache_key = _render_cache_key(normalized_smiles, normalized_width, normalized_height, normalized_molblock, image_format)
+    with _RENDER_IMAGE_CACHE_LOCK:
+        cached = _RENDER_IMAGE_CACHE.get(cache_key)
+        if cached:
+            _RENDER_IMAGE_CACHE.move_to_end(cache_key)
+            return cached
 
     if normalized_molblock:
         try:
@@ -584,19 +624,29 @@ def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, mol
         except Exception:  # pragma: no cover - coordinates may already exist
             pass
 
-    mol = _prepare_mol_for_render(mol)
-    optimize_2d_layout(mol)
+    image = _render_cyclic_peptide(mol, normalized_width, normalized_height, image_format or "svg")
+    if image is None:
+        from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
 
-    drawer = Draw.MolDraw2DCairo(normalized_width, normalized_height)
-    apply_atom_render_labels(drawer, mol)
-    drawer.DrawMolecule(mol)
-    drawer.FinishDrawing()
-    png_bytes = drawer.GetDrawingText()
-    encoded = base64.b64encode(png_bytes).decode("utf-8")
-    image = f"data:image/png;base64,{encoded}"
-    _RENDER_IMAGE_CACHE[cache_key] = image
-    if len(_RENDER_IMAGE_CACHE) > _RENDER_IMAGE_CACHE_MAX:
-        _RENDER_IMAGE_CACHE.popitem(last=False)
+        mol = _prepare_mol_for_render(mol)
+        conformer = mol.GetConformer()
+        if conformer.Is3D():
+            if any(abs(point[2]) > 1e-6 for point in conformer.GetPositions()):
+                rdDepictor.Compute2DCoords(mol)
+            else:
+                conformer.Set3D(False)
+        optimize_2d_layout(mol)
+        labels = {atom.GetIdx(): label for atom in mol.GetAtoms() if (label := get_atom_render_label(atom))}
+        small_format = image_format or "png"
+        drawing = render_small_molecule(
+            mol, width=normalized_width, height=normalized_height, atom_labels=labels, image_format=small_format,
+        )
+        image = _image_data_url(drawing, small_format)
+
+    with _RENDER_IMAGE_CACHE_LOCK:
+        _RENDER_IMAGE_CACHE[cache_key] = image
+        if len(_RENDER_IMAGE_CACHE) > _RENDER_IMAGE_CACHE_MAX:
+            _RENDER_IMAGE_CACHE.popitem(last=False)
     return image
 
 
@@ -696,8 +746,10 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
 
 
 @app.post("/api/chem/render", response_model=RenderSmilesResponse)
-async def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
-    image = render_smiles_to_image(payload.smiles, payload.width or 280, payload.height or 220, payload.molblock)
+def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
+    image = render_smiles_to_image(
+        payload.smiles, payload.width or 280, payload.height or 220, payload.molblock, payload.image_format,
+    )
     return RenderSmilesResponse(smiles=payload.smiles.strip(), image=image)
 
 
@@ -714,7 +766,7 @@ async def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResp
 
 
 @app.post("/api/chem/build", response_model=BuildMoleculeResponse)
-async def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeResponse:
+def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeResponse:
     mol = graph_to_mol(payload)
     smiles = Chem.MolToSmiles(mol)
     image = render_smiles_to_image(smiles, 280, 220)
@@ -722,7 +774,7 @@ async def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMolecul
 
 
 @app.post("/api/chem/render-batch", response_model=RenderSmilesBatchResponse)
-async def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmilesBatchResponse:
+def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmilesBatchResponse:
     results: List[RenderSmilesBatchResult] = []
     for item in (payload.items or [])[:32]:
         try:
