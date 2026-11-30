@@ -18,6 +18,12 @@ export function sequenceSourceLabel(record: StructureRecord): string {
   return record.STRUCTURE_TYPE === 'sequence_only' ? formatCellValue(record.COMPOUND_ID).trim() : '';
 }
 
+export function structureIdentityIssue(record: StructureRecord): string | null {
+  return record.STRUCTURE_RECOVERY_STATUS === 'source_name_graph_conflict'
+    ? 'The source drawing differs from the printed chemical name.'
+    : null;
+}
+
 export function hasSourceStructure(row: ReviewEvidenceRow): boolean {
   return isMolecularReviewRow(row.record) && Boolean(
     row.isMarkushAssembled || row.boxCoordsPath || row.segmentImage ||

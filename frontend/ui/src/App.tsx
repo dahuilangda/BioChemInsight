@@ -9,7 +9,7 @@ import CompoundIdInput from './components/CompoundIdInput';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureReviewIssue } from './utils/reviewEvidence';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewAddDialog from './components/ReviewAddDialog';
@@ -5581,6 +5581,7 @@ const App: React.FC = () => {
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
                         const canEditStructure = index < editedStructures.length;
                         const molecularRow = isMolecularReviewRow(record);
+                        const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
 const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
@@ -5666,6 +5667,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 disabled={!canEditStructure}
                                 onSave={handleCompoundIdSave}
                               />}
+                              {identityIssue && <div className="muted">{identityIssue}</div>}
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{formatCellValue(record.SEQUENCE_REF)}</td>}
                             {showSequenceLabel && <td data-column="sequence-label">{sequenceSourceLabel(record)}</td>}
