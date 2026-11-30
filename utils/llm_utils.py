@@ -646,7 +646,10 @@ def parse_read_fragment_smiles_payload(response_text):
     smiles = str(payload.get('smiles') or '').strip()
     confidence = str(payload.get('confidence') or '').strip().lower()
     evidence = str(payload.get('evidence') or '').strip()
-    return {'smiles': smiles, 'confidence': confidence, 'evidence': evidence}
+    positions = payload['atom_positions']
+    if not isinstance(positions, list):
+        raise ValueError('atom_positions must be a list of coordinate pairs')
+    return {'smiles': smiles, 'atom_positions': positions, 'confidence': confidence, 'evidence': evidence}
 
 
 def read_fragment_smiles(image_file, audit_path=None, metadata=None):

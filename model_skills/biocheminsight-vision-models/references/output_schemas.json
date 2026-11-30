@@ -457,10 +457,11 @@
     "type": "object",
     "required_keys": [
       "smiles",
+      "atom_positions",
       "confidence",
       "evidence"
     ],
-    "description": "SMILES notation read directly from a fragment structure image.",
+    "description": "Fragment graph and atom positions traced on the source crop.",
     "payload_non_empty_string_keys": [
       "confidence",
       "evidence"
