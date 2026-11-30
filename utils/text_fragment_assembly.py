@@ -285,6 +285,10 @@ def crosscheck_assembly_captions(records, page_entities, pdf_file, *, audit_path
             review['status'] = 'exact_match' if Chem.MolToSmiles(molecule) in expected else 'conflict'
         if review['status'] == 'exact_match':
             row['LOCAL_EVIDENCE_STATUS'] = 'verified'
+            names = {item['name'] for item in evidence if item['smiles'] in expected}
+            if len(names) == 1 and not row.get('COMPOUND_NAME'):
+                name = names.pop()
+                row.update(COMPOUND_NAME=name, SOURCE_NAME_EVIDENCE=name)
         row['INDEPENDENT_NAME_REVIEW'] = json.dumps(review, ensure_ascii=False)
 
 
