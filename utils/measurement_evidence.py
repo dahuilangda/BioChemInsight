@@ -236,7 +236,7 @@ def apply_local_evidence(record, evidence):
 _CROP_RANK = {2: 0, 1: 1, 0: 2}
 
 
-def review_structure_regions(jobs, *, audit_path=None):
+def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
     from PIL import Image, ImageDraw
     import tempfile
     from utils.model_harness import ModelCapacityError, ModelCircuitOpen
@@ -315,6 +315,8 @@ def review_structure_regions(jobs, *, audit_path=None):
             row['LOCAL_EVIDENCE_ATTEMPTS'] = json.dumps(attempts, ensure_ascii=False)
             reviewed += 1
         except perception_provider._Deferred:
+            if require_answers:
+                raise
             continue
         except Exception as exc:
             row['LOCAL_EVIDENCE_STATUS'] = 'failed'

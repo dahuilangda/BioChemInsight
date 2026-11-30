@@ -852,7 +852,10 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     report['measurement_discovery'] = {'pages': result_pages, 'names': names, 'decisions': decisions}
                     attempt['status'] = 'reviewed'
                 elif operation == 'read_region_evidence' and row is not None:
-                    review_structure_regions([{'row': row, 'page_num': action.get('page'), 'box_json_path': row.get('BOX_COORDS_FILE'), 'page_image_path': row.get('PAGE_IMAGE_FILE')}], audit_path=audit_path)
+                    review_structure_regions([{
+                        'row': row, 'page_num': action.get('page'), 'box_json_path': row.get('BOX_COORDS_FILE'),
+                        'page_image_path': row.get('PAGE_IMAGE_FILE'),
+                    }], audit_path=audit_path, require_answers=True)
                     attempt['status'] = row.get('LOCAL_EVIDENCE_STATUS', 'unresolved')
                 elif operation in {'opsin_resolve', 'pubchem_lookup'}:
                     result = asyncio.run(resolve_gap_name({**report, 'attempts': list(report.get('attempts', []))}, action))
