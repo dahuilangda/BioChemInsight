@@ -68,6 +68,7 @@ function OpenIcon() {
 }
 function reviewNotice(record: StructureRecord): string | null {
   if (record.STRUCTURE_TYPE === 'sequence_only') return record.SEQUENCE_STATUS === 'incomplete' ? 'The full sequence could not be verified.' : null;
+  if (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected' && record.STRUCTURE_REVIEW_SOURCE !== 'user') return 'The extracted graph disagrees with the source drawing.';
   if (!record.SMILES && record.NAME_STRUCTURE_CANDIDATE) return 'Review the proposed structure.';
   if (!record.SMILES && String(record.RESULT_ONLY).toLowerCase() === 'true') return 'No linked structure.';
   if (record.MEASUREMENT_LINK_STATUS === 'identifier_unverified' || !formatCellValue(record.COMPOUND_ID)) return 'Verify the compound ID.';
