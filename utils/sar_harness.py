@@ -46,7 +46,7 @@ def _graph(smiles):
     return Chem.MolToSmiles(mol), any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())
 
 
-def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=None, table_gaps=None, previous=None):
+def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=None, table_gaps=None, previous=None, markush_groups=()):
     previous = previous or {}
     attempts = list(previous.get('attempts') or [])
     units, gaps, identities, assembled_by_page = [], [], {}, {}
@@ -155,6 +155,28 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                 'field': 'coverage', 'expected_subject': label, 'evidence_kind': 'template_member' if template_member else 'drawing',
                 'reason': ('Source template member has no verified assembly' if template_member
                            else 'Page inventory subject is not represented by an extracted unit'), 'status': 'open'})
+    known_gaps = {gap['gap_id'] for gap in gaps}
+    for group in markush_groups:
+        for candidate in group.get('structure_candidates') or ():
+            review = candidate.get('fragment_visual_review') or {}
+            subject = str(review.get('compound_id') or '').strip()
+            page = candidate.get('page')
+            if (
+                not page or not subject or subject.lower() == 'none'
+                or review.get('compound_id_source') != 'row_label'
+                or review.get('visual_role') not in {'fragment', 'substituent'}
+                or not review.get('has_attachment_evidence')
+                or subject in assembled_by_page.get(str(page), set())
+            ):
+                continue
+            gap_id = f'page:{page}:subject:{subject}'
+            if gap_id not in known_gaps:
+                known_gaps.add(gap_id)
+                gaps.append({
+                    'gap_id': gap_id, 'unit_id': None, 'page': page, 'field': 'coverage',
+                    'expected_subject': subject, 'evidence_kind': 'template_member',
+                    'reason': 'A row-owned source fragment has no verified assembly', 'status': 'open',
+                })
     for index, item in enumerate(table_gaps if table_gaps is not None else previous.get('table_gaps', ())):
         gaps.append({
             'gap_id': f"page:{item['page']}:table:{index}", 'unit_id': None, 'page': item['page'],
@@ -483,7 +505,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     records = [structure_result_fields(row) for row in deepcopy(records)]
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
     checkpoint_path = Path(output_dir) / 'recovery_checkpoint.json'
-    report = save_sar_report(output_dir, records, page_entities=page_entities, result_pages=result_pages)
+    report = save_sar_report(output_dir, records, page_entities=page_entities, result_pages=result_pages,
+                             markush_groups=markush_groups or ())
     try:
         checkpoint = json.loads(checkpoint_path.read_text())
         if checkpoint.get('input_digest') == input_digest:
@@ -502,7 +525,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
 
     used = int(report.get('recovery_actions_used') or 0)
     for round_index in range(3):
-        report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report)
+        report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report,
+                            markush_groups=markush_groups or ())
         if not report['gaps'] or used >= max_actions or report['planning_failures']: break
         try:
             actions = select_recovery_actions(report, max_actions=min(4, max_actions-used), audit_path=audit_path)
@@ -621,7 +645,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             report.setdefault('attempts', []).append(attempt)
             report['recovery_actions_used'] = used
             checkpoint()
-    report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report)
+    report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report,
+                        markush_groups=markush_groups or ())
     report['next_actions'] = plan_recovery(report)
     report['recovery_actions_used'] = used
     report['execution_status'] = 'blocked_provider' if report['planning_failures'] else 'partial' if report['gaps'] else 'finished'
