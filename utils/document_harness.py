@@ -143,6 +143,36 @@ class DocumentHarness:
             })
         return rows
 
+    def _attach_sequence_evidence(self, rows: list[dict]) -> None:
+        by_id = {}
+        by_label = {}
+        for entry in sequence_evidence(self.page_entities):
+            if entry.get("status") == "incomplete":
+                continue
+            if ref := entry["seq_id"].strip().casefold():
+                by_id.setdefault(ref, []).append(entry)
+            if label := entry.get("source_label", "").strip().casefold():
+                by_label.setdefault(label, []).append(entry)
+        for row in rows:
+            ref = str(row.get("SEQUENCE_REF") or "").strip().casefold()
+            label = str(row.get("COMPOUND_ID") or "").strip().casefold()
+            matches = by_id.get(ref, []) if ref else by_label.get(label, [])
+            variants = {
+                (entry["seq_id"].strip().casefold(),
+                 entry["sequence_text"].strip() or entry["sequence_one_letter"])
+                for entry in matches
+            }
+            if len(variants) != 1:
+                continue
+            entry = matches[0]
+            if not row.get("SEQUENCE_REF") and entry["seq_id"].strip():
+                row["SEQUENCE_REF"] = entry["seq_id"].strip()
+            if not (row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")):
+                row["SEQUENCE_TEXT"] = variants.pop()[1]
+            row["SEQUENCE_EVIDENCE_PAGES"] = json.dumps(sorted({
+                page for match in matches for page in (*match["source_pages"], *match["annotation_pages"])
+            }))
+
     def _link_sequence_entries(self, rows: list[dict]) -> list[dict]:
         """Link sequence_entries from VLM table reads to structure rows via SEQ ID."""
         entries_by_id: dict[str, list[dict]] = {}
@@ -216,6 +246,7 @@ class DocumentHarness:
         seq_ids = self.by_id()
         labels = self._label_index()
         rows = self._link_sequence_entries(rows)
+        self._attach_sequence_evidence(rows)
         for row_index, row in enumerate(rows):
             if not str(row.get('COMPOUND_NAME') or '').strip():
                 page = row.get('PAGE_NUM')
