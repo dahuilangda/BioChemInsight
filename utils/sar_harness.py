@@ -470,7 +470,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     result = read_measurement_page(pdf_file, int(action['page']), audit_path=audit_path)
                     _append_observations(records, result)
                     from utils.text_fragment_assembly import attach_source_name_candidates
-                    attach_source_name_candidates(records, pdf_file)
+                    attach_source_name_candidates(records, page_entities)
                     if result['records']:
                         page = int(action['page'])
                         report['table_gaps'] = [
