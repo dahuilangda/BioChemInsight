@@ -215,14 +215,19 @@ def plan_recovery(report, max_actions=8):
             elif unit.get('name') and any(item['operation'] == 'opsin_resolve' and item.get('status') == 'unresolved' for item in previous): operation = 'pubchem_lookup'
             else: operation = 'human_review'
         else: operation = 'human_review'
-        if operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'}:
-            scope_attempts = [item for item in attempts if item.get('operation') == operation and (str(item.get('page')) == str(gap.get('page')) or str(item.get('gap_id', '')).startswith(f"page:{gap.get('page')}:"))]
+        page_scoped = operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'}
+        page_key = str(gap.get('page'))
+        if page_scoped:
+            scope_attempts = [
+                item for item in attempts if item.get('operation') == operation
+                and (str(item.get('page')) == page_key or str(item.get('gap_id', '')).startswith(f"page:{page_key}:"))
+            ]
             if operation == 'read_result_table':
                 revision = measurement_reader_revision()
                 scope_attempts = [attempt for attempt in scope_attempts if attempt.get('reader_revision') == revision]
             if scope_attempts:
                 operation = 'human_review'
-        fingerprint = (gap.get('page') if operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'} else gap.get('unit_id') or gap['page'], operation)
+        fingerprint = (page_key if page_scoped and operation != 'human_review' else gap.get('unit_id') or page_key, operation)
         if fingerprint in seen: continue
         seen.add(fingerprint)
         actions.append({'operation': operation, 'gap_id': gap['gap_id'], 'unit_id': gap.get('unit_id'),
