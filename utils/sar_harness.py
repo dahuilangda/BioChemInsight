@@ -257,18 +257,19 @@ async def resolve_gap_name(report, action):
 
 def select_recovery_actions(report, max_actions=8, audit_path=None):
     """A semantic planner ranks only host-eligible actions; it cannot fabricate inputs."""
-    eligible = plan_recovery(report, max_actions=64)
-    if not eligible: return []
+    eligible = [action for action in plan_recovery(report, max_actions=64) if not action['requires_review']]
+    if not eligible:
+        return []
+    by_id = {str(index): action for index, action in enumerate(eligible, 1)}
     from utils import perception_provider
     from utils.model_harness import run_json_task, extract_json_content
     from utils.skill_prompt_loader import render_skill_reference
-    projection = {'goal': report['goal'], 'coverage': report['coverage'], 'eligible_actions': eligible,
+    projection = {'goal': report['goal'], 'coverage': report['coverage'], 'eligible_actions': [{'action_id': action_id, **action} for action_id, action in by_id.items()],
         'operations': OPERATIONS, 'measurement_inventory': report.get('measurement_discovery'), 'recent_attempts': [{key: item.get(key) for key in ('gap_id', 'operation', 'status', 'error')} for item in report.get('attempts', [])[-12:]]}
     prompt = render_skill_reference(
         'biocheminsight-text-models', 'references/plan_sar_recovery_prompt.md',
         {'STATE_JSON': json.dumps(projection, ensure_ascii=False), 'MAX_ACTIONS': str(max_actions)},
     )
-    by_key = {(item['gap_id'], item['operation']): item for item in eligible}
     def parse(text):
         payload = json.loads(extract_json_content(text))
         actions = payload.get('actions')
@@ -276,10 +277,11 @@ def select_recovery_actions(report, max_actions=8, audit_path=None):
             raise ValueError('Invalid recovery action budget')
         selected, seen = [], set()
         for item in actions:
-            key = (item.get('gap_id'), item.get('operation'))
-            if key not in by_key or key in seen:
-                raise ValueError('Planner chose an ineligible or repeated operation')
-            seen.add(key); selected.append({**by_key[key], 'planning_reason': str(item.get('reason') or '')})
+            action_id = item.get('action_id') if isinstance(item, dict) else None
+            if not isinstance(action_id, str) or action_id not in by_id or action_id in seen:
+                raise ValueError('Select each action using a distinct supplied action_id')
+            seen.add(action_id)
+            selected.append({**by_id[action_id], 'planning_reason': str(item.get('reason') or '')})
         return selected
     if perception_provider.provider() == 'agent':
         from utils.llm_utils import ask_agent
