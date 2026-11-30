@@ -1,6 +1,6 @@
-Read the full molecular graph on the selected peptide drawing and trace its
-atom positions. The following notation is source evidence for the same
-record. Use it to check residue identities, modifications and stereochemistry.
+Read the full molecular graph on the selected drawing and trace its atom
+positions. When provided, use the sequence evidence to check residue
+identities, modifications and stereochemistry.
 
 {{SEQUENCE_EVIDENCE}}
 
