@@ -14,7 +14,7 @@ import redis
 
 from utils.model_harness import append_jsonl
 
-from .task_manager import TASK_KEY_PREFIX
+from .task_manager import TASK_KEY_PREFIX, create_redis_client
 
 if TYPE_CHECKING:
     from .task_manager import RedisTaskManager
@@ -180,7 +180,7 @@ def get_redis() -> redis.Redis:
     if _REDIS_CLIENT is None:
         with _REDIS_CLIENT_LOCK:
             if _REDIS_CLIENT is None:
-                _REDIS_CLIENT = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+                _REDIS_CLIENT = create_redis_client(REDIS_URL, decode_responses=True)
     return _REDIS_CLIENT
 
 
@@ -452,10 +452,11 @@ def inflight_jobs() -> list[dict]:
     return [json.loads(raw) for raw in get_redis().mget([job_key(task_id) for task_id in ids]) if raw]
 
 
-def get_queue_positions() -> Dict[str, int]:
+def get_queue_positions(*, task_id: str | None = None) -> Dict[str, int]:
     global _QUEUE_POSITIONS_CACHE
     cached = _QUEUE_POSITIONS_CACHE
-    if cached is not None and time.monotonic() - cached[0] < _QUEUE_POSITIONS_TTL_SECONDS:
+    if (cached is not None and time.monotonic() - cached[0] < _QUEUE_POSITIONS_TTL_SECONDS
+            and (task_id is None or task_id in cached[1])):
         return cached[1]
     active_partitions = {job["partition_id"] for job in inflight_jobs()}
     queues = _read_partition_queues()

@@ -13,6 +13,13 @@ import redis
 TASK_KEY_PREFIX = os.getenv("TASK_KEY_PREFIX", "biocheminsight")
 
 
+def create_redis_client(url: str, *, decode_responses: bool) -> redis.Redis:
+    return redis.Redis.from_url(
+        url, decode_responses=decode_responses,
+        socket_connect_timeout=2, socket_timeout=5,
+    )
+
+
 _BACKFILL_SUMMARY_SCRIPT = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   redis.call('SET', KEYS[2], ARGV[2])
@@ -269,7 +276,7 @@ class RedisTaskManager:
     def __init__(self, redis_url: str, key_prefix: str = TASK_KEY_PREFIX) -> None:
         self.redis_url = redis_url
         self.key_prefix = key_prefix
-        self.redis = redis.Redis.from_url(redis_url, decode_responses=False)
+        self.redis = create_redis_client(redis_url, decode_responses=False)
 
     @property
     def index_key(self) -> str:

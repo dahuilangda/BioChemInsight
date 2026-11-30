@@ -18,6 +18,7 @@ import zipfile
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import lru_cache, partial, wraps
 
 try:
     import constants as project_constants
@@ -47,12 +48,14 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import fitz
+from anyio import CapacityLimiter, to_thread
 import pandas as pd
 from PIL import Image
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 try:
     from rdkit import Chem
@@ -195,6 +198,23 @@ def _perception_resume_sweeper() -> None:
             continue
 
 
+def limit_request_work(capacity: CapacityLimiter):
+    def decorate(function):
+        @wraps(function)
+        async def endpoint(*args, **kwargs):
+            return await to_thread.run_sync(partial(function, *args, **kwargs), limiter=capacity)
+
+        return endpoint
+
+    return decorate
+
+
+render_capacity = CapacityLimiter(2)
+upload_capacity = CapacityLimiter(2)
+search_capacity = CapacityLimiter(2)
+metering_capacity = CapacityLimiter(1)
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
     threading.Thread(target=_perception_resume_sweeper,
@@ -203,6 +223,13 @@ async def _lifespan(_: FastAPI):
 
 
 app = FastAPI(title="BioChemInsight API", version="0.1.0", lifespan=_lifespan)
+
+
+@app.exception_handler(RedisConnectionError)
+@app.exception_handler(RedisTimeoutError)
+async def task_store_unavailable(_: Request, exc: Exception) -> JSONResponse:
+    logging.getLogger(__name__).warning("Task store unavailable: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": "Task storage is temporarily unavailable"})
 
 app.add_middleware(
     CORSMiddleware,
@@ -250,7 +277,7 @@ class RenderSmilesBatchItem(BaseModel):
 
 
 class RenderSmilesBatchRequest(BaseModel):
-    items: List[RenderSmilesBatchItem]
+    items: List[RenderSmilesBatchItem] = Field(max_length=32)
 
 
 class RenderSmilesBatchResult(BaseModel):
@@ -748,6 +775,7 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
 
 
 @app.post("/api/chem/render", response_model=RenderSmilesResponse)
+@limit_request_work(render_capacity)
 def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
     image = render_smiles_to_image(
         payload.smiles, payload.width or 280, payload.height or 220, payload.molblock, payload.image_format, payload.structure_type, payload.preserve_source_pose,
@@ -756,18 +784,21 @@ def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse
 
 
 @app.post("/api/chem/normalize-molblock", response_model=NormalizeMolblockResponse)
+@limit_request_work(render_capacity)
 def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
     molblock, changed = normalize_molblock(payload.molblock, payload.smiles)
     return NormalizeMolblockResponse(molblock=molblock, changed=changed)
 
 
 @app.post("/api/chem/parse", response_model=ParseSmilesResponse)
+@limit_request_work(render_capacity)
 def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResponse:
     graph = smiles_to_graph(payload.smiles)
     return ParseSmilesResponse(smiles=payload.smiles.strip(), atoms=graph.atoms, bonds=graph.bonds)
 
 
 @app.post("/api/chem/build", response_model=BuildMoleculeResponse)
+@limit_request_work(render_capacity)
 def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeResponse:
     mol = graph_to_mol(payload)
     smiles = Chem.MolToSmiles(mol)
@@ -776,9 +807,10 @@ def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeRespo
 
 
 @app.post("/api/chem/render-batch", response_model=RenderSmilesBatchResponse)
+@limit_request_work(render_capacity)
 def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmilesBatchResponse:
     results: List[RenderSmilesBatchResult] = []
-    for item in (payload.items or [])[:32]:
+    for item in payload.items:
         try:
             image = render_smiles_to_image(item.smiles, item.width or 220, item.height or 170, item.molblock, structure_type=item.structure_type, preserve_source_pose=item.preserve_source_pose)
             results.append(RenderSmilesBatchResult(key=item.key, smiles=item.smiles.strip(), image=image))
@@ -1044,7 +1076,7 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
         item["params"] = _compact_task_params_for_detail(item.get("params") or {})
     item["filename"] = _resolve_task_filename(item)
     if task.status == "pending":
-        positions = get_queue_positions()
+        positions = get_queue_positions(task_id=task.id)
         position = positions.get(task.id)
         item.update(queue_position=position, queue_size=len(positions))
         if position is not None:
@@ -1359,7 +1391,7 @@ def _ensure_pdf_or_404(pdf_id: str):
         raise HTTPException(status_code=404, detail=f"PDF '{pdf_id}' not found")
 
 
-async def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> str:
+def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> str:
     if page_num < 1:
         raise HTTPException(status_code=400, detail="Page numbers are 1-based")
     zoom = max(0.1, min(float(zoom), MAX_ZOOM))
@@ -2232,6 +2264,7 @@ async def _download_patent(number: str) -> UploadPDFResponse:
 
 
 @app.post("/api/pdfs", response_model=UploadPDFResponse)
+@limit_request_work(upload_capacity)
 def upload_pdf(file: UploadFile = File(...)) -> UploadPDFResponse:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
@@ -2273,6 +2306,7 @@ def get_pdf_file(pdf_id: str) -> FileResponse:
 
 
 @app.get("/api/pdfs/{pdf_id}/search/pages")
+@limit_request_work(search_capacity)
 def get_pdf_search_pages(
     pdf_id: str, numbers: str = Query(..., max_length=128)
 ) -> dict:
@@ -2300,6 +2334,7 @@ def get_pdf_search_pages(
 
 
 @app.get("/api/pdfs/{pdf_id}/search/pages/{page_num}")
+@limit_request_work(search_capacity)
 def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
     from .pdf_search import SearchBusy, page_text
 
@@ -2330,14 +2365,12 @@ def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
 
 
 @app.get("/api/pdfs/{pdf_id}/pages/{page_num}")
-async def get_pdf_page(pdf_id: str, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> dict:
+@limit_request_work(render_capacity)
+def get_pdf_page(pdf_id: str, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> dict:
     pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
     pdf_doc = _ensure_pdf_or_404(pdf_id)
-    encoded = await render_pdf_page(pdf_doc.stored_path, page_num, zoom, max_width)
+    encoded = render_pdf_page(pdf_doc.stored_path, page_num, zoom, max_width)
     return {"page": page_num, "image": encoded}
-
-
-from functools import lru_cache
 
 
 @lru_cache(maxsize=24)
@@ -2353,6 +2386,7 @@ def _pdf_preview_image(path: str, modified: int, page_num: int) -> bytes:
 
 
 @app.get("/api/pdfs/{pdf_id}/preview/{page_num}")
+@limit_request_work(render_capacity)
 def get_pdf_preview(pdf_id: str, page_num: int) -> Response:
     """Readable first paint while the PDF.js module and vector page load."""
     document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
@@ -2371,6 +2405,7 @@ class ManualRegionRequest(BaseModel):
 
 
 @app.post("/internal/structures/recognize", include_in_schema=False)
+@limit_request_work(render_capacity)
 def recognize_structure_image(
     file: UploadFile = File(...), include_image_pose: bool = False, unique_pose_cells: bool = False,
 ) -> dict:
@@ -2565,7 +2600,7 @@ def get_region_extraction(task_id: str):
     return FileResponse(task.result_path, media_type="application/json")
 
 
-@app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse)
+@app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse, status_code=202)
 def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse:
     if not (payload.detect_structure_pages or payload.detect_assay_pages or payload.detect_assay_names):
         raise HTTPException(status_code=400, detail="Enable at least one automatic detection target")
@@ -2590,11 +2625,10 @@ def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/structures", response_model=TaskStatusResponse)
+@app.post("/api/tasks/structures", response_model=TaskStatusResponse, status_code=202)
 def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
@@ -2624,11 +2658,10 @@ def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/assays", response_model=TaskStatusResponse)
+@app.post("/api/tasks/assays", response_model=TaskStatusResponse, status_code=202)
 def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
@@ -2663,11 +2696,10 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/merge", response_model=TaskStatusResponse)
+@app.post("/api/tasks/merge", response_model=TaskStatusResponse, status_code=202)
 def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
     structure_task = _get_task_or_404(payload.structure_task_id)
     task = task_manager.create(
@@ -2683,8 +2715,7 @@ def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
         "data_merge",
         args=[payload.structure_task_id, payload.assay_task_ids],
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
 def _failed_extraction_pages(output_dir: Path, stage: str, scopes=None) -> list[int]:
@@ -3031,11 +3062,12 @@ async def meter_api_requests(request: Request, call_next):
             return response
         from utils.metering import record_api
         route_path = request.scope.get("route")
-        record_api(route_path.path if route_path else request.url.path,
-                   request.method,
-                   response.status_code,
-                   int((time.monotonic() - started) * 1000),
-                   caller=request.client.host if request.client else "")
+        record = partial(
+            record_api, route_path.path if route_path else request.url.path,
+            request.method, response.status_code, int((time.monotonic() - started) * 1000),
+            caller=request.client.host if request.client else "",
+        )
+        await to_thread.run_sync(record, limiter=metering_capacity)
     except Exception:
         pass
     return response
@@ -3203,7 +3235,7 @@ def task_perception_answer(task_id: str, request_id: str,
             "resumed": resumed}
 
 
-@app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse)
+@app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse, status_code=202)
 def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
@@ -3224,8 +3256,7 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
 @app.get("/api/tasks", response_model=TaskListResponse)
@@ -3656,7 +3687,7 @@ def structure_revision_history(task_id: str, record_id: Optional[str] = None):
 
 
 @app.post("/api/tasks/{task_id}/structures/restore", response_model=StructuresResultResponse)
-async def restore_structure_revision(task_id: str, payload: dict = Body(...)):
+def restore_structure_revision(task_id: str, payload: dict = Body(...)):
     from utils.review_audit import restore_records
     if not isinstance(payload.get('base_revision'), str):
         raise HTTPException(status_code=400, detail="A current revision is required")
@@ -3668,16 +3699,16 @@ async def restore_structure_revision(task_id: str, payload: dict = Body(...)):
             scope=payload.get('scope', 'version'), record_id=payload.get('record_id'),
             field=payload.get('field'), side=payload.get('side', 'before'))
     except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
-    return await update_task_structures(task_id, UpdateStructuresRequest(records=records,
+    return update_task_structures(task_id, UpdateStructuresRequest(records=records,
         base_revision=payload['base_revision'], actor_session=payload.get('actor_session'),
         reason='restore_' + payload.get('scope', 'version'), restore_of=event['revision']))
 
 
 @app.post("/api/tasks/{task_id}/structures/undo", response_model=StructuresResultResponse)
-async def undo_last_structure_edit(task_id: str, payload: dict = Body(default={})):
+def undo_last_structure_edit(task_id: str, payload: dict = Body(default={})):
     events = _review_events(_get_task_or_404(task_id))
     if not events: raise HTTPException(status_code=404, detail="No saved edit to restore")
-    return await restore_structure_revision(task_id, {**payload, 'revision': events[-1]['revision'], 'side': 'before'})
+    return restore_structure_revision(task_id, {**payload, 'revision': events[-1]['revision'], 'side': 'before'})
 
 
 class SARRecoveryRequest(BaseModel):
@@ -3685,7 +3716,7 @@ class SARRecoveryRequest(BaseModel):
     perception_provider: PerceptionProvider | None = None
 
 
-@app.post("/api/tasks/{task_id}/sar/recover", response_model=TaskStatusResponse)
+@app.post("/api/tasks/{task_id}/sar/recover", response_model=TaskStatusResponse, status_code=202)
 def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
     source = _get_task_or_404(task_id)
     if source.status != "completed" or source.type not in {"structure_extraction", "full_pipeline"}:
@@ -3704,7 +3735,7 @@ def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
     output.mkdir(parents=True, exist_ok=True)
     (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))
     _enqueue_work_item(task, "sar_recovery", args=[task_id, payload.max_actions])
-    return TaskStatusResponse(**_get_task_or_404(task.id).to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
 async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_actions: int):
@@ -4048,6 +4079,7 @@ def delete_task(task_id: str) -> TaskStatusResponse:
 
 
 @app.get("/api/tasks/{task_id}/annotations/export")
+@limit_request_work(upload_capacity)
 def export_task_annotations(task_id: str):
     task = _get_task_or_404(task_id)
     items = {item["row_key"]: item for item in _load_annotation_items(task)}
