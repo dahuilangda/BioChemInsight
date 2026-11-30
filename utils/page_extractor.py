@@ -257,13 +257,23 @@ class PageEntityExtractor:
         self, pdf_file: str, page_num: int, ledger_digest: str = ""
     ) -> dict:
         from utils.llm_utils import run_vision_json_task
-        from utils.skill_prompt_loader import load_skill_reference
+        from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 
         image = _render_page(pdf_file, page_num)
         try:
             prompt = load_skill_reference("biocheminsight-vision-models", "references/extract_page_entities_prompt.md")
             if ledger_digest:
                 prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
+            if Path(pdf_file).is_file():
+                import fitz
+
+                with fitz.open(pdf_file) as document:
+                    page_text = document[page_num - 1].get_text(sort=True)
+                if page_text.strip():
+                    prompt += "\n\n" + render_skill_reference(
+                        "biocheminsight-vision-models", "references/sequence_page_text_context.md",
+                        {"PAGE_TEXT": page_text},
+                    )
             payload = run_vision_json_task(
                 task_name="extract_page_entities",
                 image_file=image,
