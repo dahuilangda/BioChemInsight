@@ -1141,7 +1141,8 @@ const App: React.FC = () => {
 
   const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
     if (preferSource && record.STRUCTURE_RECOVERY_STATUS !== 'source_graph_verified' && typeof record.SOURCE_MOLBLOCK === 'string') {
-      return record.SOURCE_MOLBLOCK;
+      const source = record.SOURCE_MOLBLOCK.trimEnd();
+      if (source) return source;
     }
     const raw =
       (record.MOLBLOCK as string | null | undefined) ??
@@ -1152,7 +1153,7 @@ const App: React.FC = () => {
   const requiresSourcePose = (record: StructureRecord) => Boolean(
     record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
     (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
-      (!record.STRUCTURE_TYPE && !peptideSequence(record)))
+      !record.STRUCTURE_TYPE)
   );
   const getStructurePreviewKey = React.useCallback((smilesValue: string, molblockValue: string, type?: unknown, preservePose = false) => {
     const prefix = preservePose ? 'source:' : type === 'complete_compound' ? 'complete:' : '';
