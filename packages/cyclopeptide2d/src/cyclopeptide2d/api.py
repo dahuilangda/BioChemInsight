@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import numpy as np
 from rdkit import Chem
+from rdkit.Chem import rdAbbreviations
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Geometry import Point3D
 from threadpoolctl import threadpool_limits
@@ -564,16 +565,23 @@ def render_small_molecule(
 ) -> bytes | str:
     if not molecule.GetNumConformers() or molecule.GetConformer().Is3D():
         raise ValueError("small molecule drawing requires a planar conformer")
+    work = Chem.Mol(molecule)
+    for index, label in (atom_labels or {}).items():
+        work.GetAtomWithIdx(index).SetProp("_source_render_label", label)
+    if any(group.GetProp("TYPE") == "SUP" for group in Chem.GetMolSubstanceGroups(work)):
+        work = rdAbbreviations.CondenseAbbreviationSubstanceGroups(work)
+        work.UpdatePropertyCache(strict=False)
     try:
-        work = rdMolDraw2D.PrepareMolForDrawing(molecule, addChiralHs=False)
+        work = rdMolDraw2D.PrepareMolForDrawing(work, addChiralHs=False)
     except ValueError:
-        work = rdMolDraw2D.PrepareMolForDrawing(molecule, kekulize=False, addChiralHs=False)
+        work = rdMolDraw2D.PrepareMolForDrawing(work, kekulize=False, addChiralHs=False)
     renderer = rdMolDraw2D.MolDraw2DSVG if image_format == "svg" else rdMolDraw2D.MolDraw2DCairo
     drawer = renderer(width, height)
     options = drawer.drawOptions()
     _apply_drawing_style(options, 30.0)
-    for index, label in (atom_labels or {}).items():
-        options.atomLabels[index] = label
+    for atom in work.GetAtoms():
+        if atom.HasProp("_source_render_label"):
+            options.atomLabels[atom.GetIdx()] = atom.GetProp("_source_render_label")
     drawer.DrawMolecule(work)
     drawer.FinishDrawing()
     return drawer.GetDrawingText()
