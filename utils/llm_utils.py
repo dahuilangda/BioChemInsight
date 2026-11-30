@@ -437,11 +437,11 @@ def build_border_review_prompt(border_sides_text, strictness='strict'):
     return f"{base_prompt}\n\n{build_strictness_instruction(strictness)}".strip()
 
 
-def build_review_page_scheme_roles_prompt():
+def build_review_page_scheme_roles_prompt(box_markers=()):
     return render_skill_reference(
         'biocheminsight-vision-models',
         'references/review_page_scheme_roles_prompt.md',
-        {},
+        {'BOX_MARKERS': json.dumps(list(box_markers))},
     )
 
 
@@ -474,11 +474,12 @@ def review_page_scheme_roles(image_file, audit_path=None, metadata=None):
     """Collectively assign roles to every boxed structure on one page."""
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file for review_page_scheme_roles not found: {image_file}")
+    box_markers = (metadata or {}).get('box_markers', ())
     payload = run_vision_json_task(
         task_name='review_page_scheme_roles',
         image_file=image_file,
-        prompt=build_review_page_scheme_roles_prompt(),
-        parser=lambda reply: parse_review_page_scheme_roles_payload(reply, (metadata or {}).get("box_markers", ())),
+        prompt=build_review_page_scheme_roles_prompt(box_markers),
+        parser=lambda reply: parse_review_page_scheme_roles_payload(reply, box_markers),
         audit_path=audit_path,
         metadata=metadata,
     )
