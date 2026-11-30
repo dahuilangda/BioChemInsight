@@ -261,7 +261,7 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
     return target
 
 
-def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffold_sites=()):
+def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffold_sites=(), abbreviations=()):
     from rdkit import Chem
 
     fragment = Chem.MolFromSmiles(smiles)
@@ -280,13 +280,49 @@ def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffo
         return None
     if not isinstance(positions, list) or len(positions) != fragment.GetNumAtoms():
         return None
-    if any(
-        not isinstance(point, list) or len(point) != 2
-        or any(type(value) not in (int, float) or not 0 <= value <= 1000 for value in point)
-        for point in positions
-    ):
-        return None
-    if len({tuple(point) for point in positions}) != len(positions):
+    if abbreviations:
+        from rdkit.Chem import rdAbbreviations
+        import unicodedata
+
+        if not isinstance(abbreviations, list):
+            return None
+        available = rdAbbreviations.GetDefaultAbbreviations()
+        annotated = rdAbbreviations.LabelMolAbbreviations(fragment, available, maxCoverage=1.0)
+        matches = {tuple(group.GetAtoms()): group for group in Chem.GetMolSubstanceGroups(annotated)}
+        labels = {
+            definition.label: {
+                unicodedata.normalize('NFKC', label.replace('<sub>', '').replace('</sub>', ''))
+                for label in (definition.label, definition.displayLabel, definition.displayLabelW)
+            }
+            for definition in available
+        }
+        hidden = set()
+        grouped = set()
+        retained = []
+        for abbreviation in abbreviations:
+            if not isinstance(abbreviation, dict) or not isinstance(abbreviation.get('label'), str):
+                return None
+            indices = abbreviation.get('atom_indices')
+            if not isinstance(indices, list) or not all(type(index) is int for index in indices):
+                return None
+            group = matches.get(tuple(indices))
+            if group is None or unicodedata.normalize('NFKC', abbreviation['label']) not in labels[group.GetProp('LABEL')]:
+                return None
+            if set(indices) & grouped or any(positions[index] is not None for index in indices[1:]):
+                return None
+            grouped.update(indices)
+            hidden.update(indices[1:])
+            retained.append(group)
+        visible = [point for index, point in enumerate(positions) if index not in hidden]
+        if not _valid_trace_coordinates(visible):
+            return None
+        positions = list(positions)
+        for group in retained:
+            anchor, *members = group.GetAtoms()
+            for member in members:
+                positions[member] = positions[anchor]
+            Chem.AddMolSubstanceGroup(fragment, group)
+    elif not _valid_trace_coordinates(positions):
         return None
 
     width, height = image_size
@@ -295,7 +331,19 @@ def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffo
     for index, (x, y) in enumerate(positions):
         conformer.SetAtomPosition(index, (x * width / 1000, -y * height / 1000, 0.0))
     fragment.AddConformer(conformer)
+    if abbreviations:
+        return fragment
     return transfer_source_pose(smiles, fragment, minimum_coverage=1.0)
+
+
+def _valid_trace_coordinates(positions):
+    if any(
+        not isinstance(point, list) or len(point) != 2
+        or any(type(value) not in (int, float) or not 0 <= value <= 1000 for value in point)
+        for point in positions
+    ):
+        return False
+    return len({tuple(point) for point in positions}) == len(positions)
 
 
 def trace_fragment_pose(smiles, positions, image_size):
