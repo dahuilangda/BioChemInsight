@@ -2960,6 +2960,16 @@ def review_markush_relationships_with_visual_evidence(
         fragment_refs = [str(ref or '').strip() for ref in relationship.get('fragment_refs') or [] if str(ref or '').strip()]
         fragment_candidate = next((candidates_by_ref.get(ref) for ref in fragment_refs if candidates_by_ref.get(ref)), None)
         scaffold_ref = str(relationship.get('scaffold_ref') or '').strip()
+        if scaffold_ref in fragment_refs:
+            _downgrade_markush_relationship(
+                relationship, 'needs_context', 'unknown', 'low',
+                'The scaffold reference cannot provide fragment evidence for its own attachment site',
+            )
+            relationship['visual_review'] = {
+                'model_call_ok': False,
+                'evidence': 'scaffold reused as fragment',
+            }
+            return
         scaffold_candidate = candidates_by_ref.get(scaffold_ref) if scaffold_ref else None
         if not scaffold_candidate:
             _downgrade_markush_relationship(
