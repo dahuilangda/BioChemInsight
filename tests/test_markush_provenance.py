@@ -1,3 +1,5 @@
+import json
+
 from rdkit import Chem
 
 import pipeline
@@ -43,6 +45,10 @@ def test_table_continuation_assembles_at_the_printed_sites():
     record, = pipeline._build_markush_assembled_structure_records(payload)
     assert (record["MARKUSH_SCAFFOLD_PAGE"], record["MARKUSH_SCAFFOLD_BOX_COORDS_FILE"]) == (13, "highlight_13_0.json")
     assert (record["MARKUSH_FRAGMENT_PAGE"], record["BOX_COORDS_FILE"]) == (14, "highlight_14_3.json")
+    r5, r6 = json.loads(record["MARKUSH_FRAGMENT_SOURCES"])
+    assert (r5["position"], r5["source_text"], r5["smiles"]) == ("R5", "Me", "*C")
+    assert (r6["position"], r6["page"], r6["box_path"]) == ("R6", 14, "highlight_14_3.json")
+
 
     fragment["molblock_full"] = Chem.MolToMolBlock(Chem.MolFromSmiles("[1*]=CC"))
     rejected, = build_markush_assembly_candidates(plan, [core, fragment])

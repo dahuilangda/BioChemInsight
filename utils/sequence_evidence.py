@@ -1,0 +1,60 @@
+from collections import defaultdict
+
+
+def sequence_evidence(page_entities):
+    records = []
+    indexed = defaultdict(list)
+    for page in page_entities:
+        for entry in page["sequences"]:
+            record = {
+                **entry,
+                "page": page["page_num"],
+                "source_pages": [page["page_num"]],
+            }
+            ref = entry["seq_id"].strip().casefold()
+            if ref and any(entry.get(key) for key in ("first_residue", "last_residue", "declared_length")):
+                indexed[ref].append(record)
+            else:
+                records.append(record)
+    for parts in indexed.values():
+        merged = _complete_numbered_sequence(parts)
+        if merged is None:
+            records.extend({**part, "status": "incomplete"} for part in parts)
+        else:
+            records.append(merged)
+    return sorted(records, key=lambda record: record["page"])
+
+
+def _complete_numbered_sequence(parts):
+    lengths = {part["declared_length"] for part in parts if part.get("declared_length")}
+    labels = {part["source_label"] for part in parts if part.get("source_label")}
+    roles = {part["chain_role"] for part in parts if part.get("chain_role")}
+    if len(lengths) != 1 or len(labels) > 1 or len(roles) > 1:
+        return None
+    length = next(iter(lengths))
+    if any(part.get("first_residue") is None or part.get("last_residue") is None for part in parts):
+        return None
+    ordered = sorted(parts, key=lambda part: part["first_residue"])
+    position = 1
+    for part in ordered:
+        sequence = part["sequence_one_letter"]
+        if (
+            part["first_residue"] != position
+            or not sequence
+            or len(sequence) != part["last_residue"] - position + 1
+        ):
+            return None
+        position = part["last_residue"] + 1
+    if position != length + 1:
+        return None
+    return {
+        **ordered[0],
+        "sequence_one_letter": "".join(part["sequence_one_letter"] for part in ordered),
+        "sequence_text": "\n".join(part["sequence_text"] for part in ordered if part["sequence_text"]),
+        "source_label": next(iter(labels), ""),
+        "chain_role": next(iter(roles), ""),
+        "last_residue": length,
+        "declared_length": length,
+        "source_pages": [part["page"] for part in ordered],
+        "status": "complete",
+    }

@@ -1,11 +1,13 @@
 """Document-level evidence and capability coordination."""
 from __future__ import annotations
 
+import csv
 import importlib.util
 import json
 import os
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
+from utils.sequence_evidence import sequence_evidence
 
 class DocumentHarness:
     """Document-level state shared by every capability. Sequences come from
@@ -13,10 +15,12 @@ class DocumentHarness:
     are filed in the per-document DocumentLedger."""
 
     def __init__(self, pdf_file: str, output_dir: str = '',
-                 structure_pages: list[int] | None = None, *, check_cancel=None, failed_structure_pages=()):
+                 structure_pages: list[int] | None = None, *, sequence_pages=(),
+                 check_cancel=None, failed_structure_pages=()):
         self.pdf_file = pdf_file
         self.output_dir = output_dir
         self.structure_pages = [int(p) for p in (structure_pages or [])]
+        self.sequence_pages = sorted(set(sequence_pages))
         self.failed_structure_pages = sorted(set(failed_structure_pages))
         self.check_cancel = check_cancel
         self.page_entities: list[dict] = []
@@ -80,18 +84,18 @@ class DocumentHarness:
         self._sequences_filed = True
 
     def ensure_page_entities(self) -> list[dict]:
-        if not self.structure_pages:
+        expected = set(self.structure_pages) | set(self.sequence_pages)
+        if not expected:
             return []
         if not self.page_entities:
             from utils.page_extractor import PageEntityExtractor
             audit_path = os.path.join(self.output_dir, 'model_calls.jsonl') if self.output_dir else None
             extractor = PageEntityExtractor(audit_path=audit_path, check_cancel=self.check_cancel)
-            records = extractor.extract_pages(self.pdf_file, self.structure_pages)
+            records = extractor.extract_pages(self.pdf_file, sorted(expected))
         else:
             records = self.page_entities
         if not isinstance(records, list):
             raise ModelContractError('Page evidence must be a list')
-        expected = set(self.structure_pages)
         seen = set()
         for record in records:
             if not isinstance(record, dict):
@@ -113,6 +117,31 @@ class DocumentHarness:
         records.sort(key=lambda record: record['page_num'])
         self.page_entities = records
         return self.page_entities
+
+    def sequence_rows(self, structure_rows: list[dict]) -> list[dict]:
+        linked = {
+            (str(row.get("SEQUENCE_REF") or "").strip().casefold(),
+             str(row.get("SEQUENCE_TEXT") or "").strip())
+            for row in structure_rows
+        }
+        rows = []
+        for entry in sequence_evidence(self.page_entities):
+            ref = entry["seq_id"].strip()
+            notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
+            if ref and (ref.casefold(), notation) in linked:
+                continue
+            rows.append({
+                "COMPOUND_ID": entry.get("source_label", "").strip(),
+                "PAGE_NUM": entry["page"],
+                "STRUCTURE_TYPE": "sequence_only",
+                "SMILES": "",
+                "SEQUENCE_REF": ref,
+                "SEQUENCE_TEXT": notation,
+                "CHAIN_ROLE": entry.get("chain_role", "").strip(),
+                "SEQUENCE_STATUS": entry.get("status", ""),
+                "source_pages": json.dumps(entry["source_pages"]),
+            })
+        return rows
 
     def _link_sequence_entries(self, rows: list[dict]) -> list[dict]:
         """Link sequence_entries from VLM table reads to structure rows via SEQ ID."""
@@ -245,8 +274,8 @@ class DocumentHarness:
                     figure.resolution = Resolution.REVIEW_QUEUED
                 continue
             record = page_records[0]
-            if record.source_span and not (row.get('SEQUENCE_TEXT') or row.get('PEPTIDE_NOTATION')):
-                row['SEQUENCE_TEXT'] = record.source_span
+            if not (row.get('SEQUENCE_TEXT') or row.get('PEPTIDE_NOTATION')):
+                row['SEQUENCE_TEXT'] = record.source_span or record.sequence
             if figure is not None:
                 figure.seq_residues = list(record.sequence)
             smiles = str(row.get('SMILES') or '').strip()
@@ -299,7 +328,7 @@ class DocumentHarness:
         pages = {}
         invalid_smiles = []
         rows_with_smiles = 0
-        for page in self.structure_pages:
+        for page in sorted(set(self.structure_pages) | set(self.sequence_pages)):
             pages[page] = {'structures_total': 0, 'structures_with_smiles': 0,
                            'structures_with_invalid_smiles': 0, 'filtered': 0, 'sequences': 0}
         for row in rows:
@@ -334,6 +363,7 @@ class DocumentHarness:
         return {
             'pdf': os.path.abspath(self.pdf_file),
             'failed_structure_pages': self.failed_structure_pages,
+            'sequence_pages': self.sequence_pages,
             'pages': {str(k): v for k, v in sorted(pages.items())},
             'total_rows': len(rows),
             'rows_with_smiles': rows_with_smiles,
@@ -382,17 +412,22 @@ class DocumentHarness:
             return {}
         os.makedirs(self.output_dir, exist_ok=True)
         paths = {}
-        page_seqs = self.by_id()
-        if page_seqs:
+        sequences = sequence_evidence(self.page_entities)
+        if sequences:
             seq_path = os.path.join(self.output_dir, 'sequences.csv')
-            with open(seq_path, 'w', encoding='utf-8') as fh:
-                fh.write('SEQ_ID,PAGE_NUM,KIND,CYCLIC,CONFIDENCE,SEQUENCE\n')
-                for ref, records in sorted(page_seqs.items()):
-                    for record in records:
-                        fh.write(f"{record.seq_id},{record.page_num},{record.kind},"
-                                 f"{record.cyclic},{record.confidence},{record.sequence}\n")
+            with open(seq_path, 'w', encoding='utf-8', newline='') as fh:
+                writer = csv.writer(fh)
+                writer.writerow(('SEQ_ID', 'PAGE_NUM', 'KIND', 'CYCLIC', 'CONFIDENCE', 'SEQUENCE',
+                                 'SOURCE_NOTATION', 'SOURCE_PAGES', 'SUBJECT', 'CHAIN_ROLE', 'STATUS'))
+                for record in sequences:
+                    writer.writerow((record['seq_id'], record['page'], 'aa', record['cyclic'], '',
+                                     record['sequence_one_letter'], record['sequence_text'], json.dumps(record['source_pages']),
+                                     record.get('source_label', ''), record.get('chain_role', ''),
+                                     record.get('status', '')))
             paths['sequences'] = seq_path
         report = self.coverage_report(rows)
+        report['sequence_records_complete'] = sum(record.get('status') == 'complete' for record in sequences)
+        report['sequence_records_incomplete'] = sum(record.get('status') == 'incomplete' for record in sequences)
         report['services'] = self.service_report()
         report['page_entities'] = self.page_entities
         report_path = os.path.join(self.output_dir, 'coverage_report.json')

@@ -28,6 +28,7 @@ def _object_schema(properties):
 _STRING = {"type": "string"}
 _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
+_RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
@@ -43,6 +44,11 @@ _SEQUENCE_SCHEMA = _object_schema({
     "seq_id": _STRING,
     "sequence_one_letter": _STRING,
     "sequence_text": _STRING,
+    "source_label": _STRING,
+    "chain_role": _STRING,
+    "first_residue": _RESIDUE_INDEX,
+    "last_residue": _RESIDUE_INDEX,
+    "declared_length": _RESIDUE_INDEX,
     "cyclic": _BOOLEAN,
 })
 _VARIABLE_SCHEMA = _object_schema({
@@ -71,36 +77,6 @@ _SEQUENCE_TABLE_SCHEMA = _object_schema({
     "sequence_entries": {"type": "array", "items": _TABLE_ROW_SCHEMA},
 })
 
-
-_SEQUENCE_TABLE_PROMPT = """Read the sequence/analytical table actually visible on this page.
-Return every printed row as STRICT JSON:
-{"sequence_entries": [{"seq_id": str, "sequence_text": str, "procedure": str,
-  "molecular_weight": float, "molecular_formula": str, "exact_mass": float,
-  "purity_percent": float, "measured_mass": float, "observed_ion": str}]}
-Put only the explicit sequence-listing identifier in seq_id. Leave it empty when absent.
-Preserve residue modifications, terminal groups, ring-closure annotations and stereochemical
-notation verbatim in sequence_text. Do not convert modified sequences into unmodified
-one-letter strings. Never reinterpret a non-sequence results table as peptide sequences.
-Do not invent missing rows, molecular formulas, residue identities or attachment positions.
-Use null for absent numerical fields and empty strings for absent text fields. Return JSON only."""
-
-_PAGE_SCHEMA_INSTRUCTION = """You are the document-level page reader of a chemical SAR harness.
-Read the ENTIRE page image and return STRICT JSON:
-{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member", "evidence": str, "sequence_one_letter": str}],
- "sequences": [{"seq_id": str, "sequence_one_letter": str, "sequence_text": str, "cyclic": bool}],
- "has_sequence_table": bool,
- "rgroup_definitions": [{"variable": str, "substituents": [str]}],
- "page_summary": str}
-Transcribe local identifiers and names exactly as printed. In seq_id, return only the explicit
-sequence-listing identifier, without its label. Leave seq_id empty when absent. Classify HOW each subject appears using evidence_kind. Use unknown for structure_type when a result row or template member has no separate structure drawing. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
-may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
-use uppercase ASCII residue codes without whitespace or modification notation. Use an empty
-sequence_one_letter when the notation is modified or cannot be represented unambiguously;
-preserve every modification and closure annotation in sequences[].sequence_text. Do not infer a missing cyclic linkage or residue.
-R-group definitions require actual variable-definition evidence. has_sequence_table is true
-only when a visible table actually contains peptide/biopolymer sequences or their typed
-residue notation. Assay/ADMET tables alone are not sequence tables.
-Unknown string fields are empty, unknown lists are empty. Do not invent entities."""
 
 _LEDGER_HEADER = """ENTITIES ALREADY KNOWN IN THIS DOCUMENT (resolve references against these):
 {ledger}
@@ -172,11 +148,20 @@ def parse_page_entities(response_text: str) -> dict:
             raise ModelContractError(f"{context}.evidence_kind is invalid")
         if not compound["evidence"].strip():
             raise ModelContractError(f"{context}.evidence must not be empty")
-    sequence_keys = _SEQUENCE_SCHEMA["required"]
+    sequence_keys = ("seq_id", "sequence_one_letter", "sequence_text", "cyclic")
+    string_metadata = ("source_label", "chain_role")
+    index_metadata = ("first_residue", "last_residue", "declared_length")
     for index, sequence in enumerate(payload["sequences"]):
         context = f"page.sequences[{index}]"
-        _require_keys(sequence, sequence_keys, context)
-        _require_strings(sequence, sequence_keys[:-1], context)
+        if not isinstance(sequence, dict):
+            raise ModelContractError(f"{context} must be an object")
+        allowed_metadata = tuple(field for field in (*string_metadata, *index_metadata) if field in sequence)
+        _require_keys(sequence, (*sequence_keys, *allowed_metadata), context)
+        _require_strings(sequence, (*sequence_keys[:-1], *(field for field in string_metadata if field in sequence)), context)
+        for field in index_metadata:
+            value = sequence.get(field)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ModelContractError(f"{context}.{field} must be a positive integer or null")
         validate_one_letter_sequence(
             sequence["sequence_one_letter"], f"{context}.sequence_one_letter"
         )
@@ -244,10 +229,11 @@ class PageEntityExtractor:
         self, pdf_file: str, page_num: int, ledger_digest: str = ""
     ) -> dict:
         from utils.llm_utils import run_vision_json_task
+        from utils.skill_prompt_loader import load_skill_reference
 
         image = _render_page(pdf_file, page_num)
         try:
-            prompt = _PAGE_SCHEMA_INSTRUCTION
+            prompt = load_skill_reference("biocheminsight-vision-models", "references/extract_page_entities_prompt.md")
             if ledger_digest:
                 prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
             payload = run_vision_json_task(
@@ -271,7 +257,7 @@ class PageEntityExtractor:
                 table = run_vision_json_task(
                     task_name="extract_sequence_table",
                     image_file=image,
-                    prompt=_SEQUENCE_TABLE_PROMPT,
+                    prompt=load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md"),
                     parser=parse_sequence_entries,
                     response_schema=_SEQUENCE_TABLE_SCHEMA,
                     preserve_response=True,
@@ -320,7 +306,10 @@ class PageEntityExtractor:
             for sequence in record["sequences"]:
                 if sequence["seq_id"].strip():
                     entities.append(
-                        f"page {page_num}: {sequence['seq_id']} sequence recorded"
+                        f"page {page_num}: sequence {sequence['seq_id']}, "
+                        f"last position {sequence.get('last_residue')}, "
+                        f"declared length {sequence.get('declared_length')}, "
+                        f"subject {sequence.get('source_label', '')}, role {sequence.get('chain_role', '')}"
                     )
         if self.check_cancel:
             self.check_cancel()

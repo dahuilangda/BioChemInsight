@@ -5,6 +5,7 @@ import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence'
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
 import ReviewValueInput from './ReviewValueInput';
+import MarkushFragmentPreview, { markushFragmentSources } from './MarkushFragmentPreview';
 import SourcePosePreview from './SourcePosePreview';
 
 const PdfThumbnail = React.lazy(() => import('./PdfThumbnail'));
@@ -65,6 +66,7 @@ function OpenIcon() {
   return <svg className="button-icon button-icon--small" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14M20 14v6H4V4h6" /></svg>;
 }
 function reviewNotice(record: StructureRecord): string | null {
+  if (record.STRUCTURE_TYPE === 'sequence_only') return record.SEQUENCE_STATUS === 'incomplete' ? 'The full sequence could not be verified.' : null;
   if (!record.SMILES && record.NAME_STRUCTURE_CANDIDATE) return 'Review the proposed structure.';
   if (!record.SMILES && String(record.RESULT_ONLY).toLowerCase() === 'true') return 'No linked structure.';
   if (record.MEASUREMENT_LINK_STATUS === 'identifier_unverified' || !formatCellValue(record.COMPOUND_ID)) return 'Verify the compound ID.';
@@ -80,7 +82,9 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   const { index, record, segmentImage, segmentSource, structurePreview, displayedScaffoldImage } = row;
   const compoundId = formatCellValue(record.COMPOUND_ID);
   const sequence = peptideSequence(record);
-  const label = compoundId || String(index + 1);
+  const sequenceOnly = record.STRUCTURE_TYPE === 'sequence_only';
+  const fragments = markushFragmentSources(record.MARKUSH_FRAGMENT_SOURCES);
+  const label = compoundId || formatCellValue(record.SEQUENCE_REF) || String(index + 1);
   const notice = reviewNotice(record);
   const edits = React.useMemo(() => measurementEdits(record), [record]);
   const columns = React.useMemo(() => measurementColumns.filter(column => (
@@ -121,8 +125,10 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       onFocusCapture={handleFocus} onClick={handleClick} onKeyDown={handleKey}>
       <div className="review-card__header">
         <div className="review-card__identity">
-          <span className="review-card__eyebrow">Compound ID</span>
-          <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
+          <span className="review-card__eyebrow">{sequenceOnly ? 'Sequence record' : 'Compound ID'}</span>
+          {sequenceOnly ? <strong>{compoundId || formatCellValue(record.SEQUENCE_REF) || 'Sequence'}</strong> : (
+            <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
+          )}
         </div>
         <button type="button" className="review-card__page review-card__page-button" disabled={!row.primaryPageNumber}
           aria-label={`Open source page ${row.primaryPageNumber || ''}`} onClick={() => onLocate(row)}>
@@ -130,10 +136,10 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
         </button>
       </div>
       {notice && <p className="review-card__notice">{notice}</p>}
-      <div className="review-card__images">
+      <div className={`review-card__images${sequenceOnly ? ' review-card__images--sequence' : ''}`}>
         <figure className="review-card__figure">
-          <figcaption className="review-card__figure-heading">{row.isMarkushAssembled ? 'Scaffold + fragment' : 'Source evidence'}</figcaption>
-          {segmentImage || pdfId && row.primaryPageNumber ? (
+          <figcaption className="review-card__figure-heading">{row.isMarkushAssembled ? 'Assembly sources' : 'Source evidence'}</figcaption>
+          {segmentImage || pdfId && row.primaryPageNumber || row.isMarkushAssembled && (fragments.length || displayedScaffoldImage) ? (
             <>
               {row.isMarkushAssembled ? <div className="review-card__assembly-source">
                 {(row.scaffoldPageNumber || displayedScaffoldImage) && (
@@ -147,11 +153,17 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
                     <span className="review-card__source-kind">Scaffold</span>
                   </button>
                 )}
-                <button type="button" className="review-card__image-surface" aria-label={`Locate fragment for compound ${label}`} onClick={openSource}>
-                  <SourcePreview pdfId={pdfId} page={row.primaryPageNumber} boxPath={row.boxCoordsPath || undefined}
-                    image={segmentImage} path={segmentSource} label="Source structure" />
-                  <span className="review-card__source-kind">Fragment</span>
-                </button>
+                {fragments.map(source => (
+                  <button key={source.ref} type="button" className="review-card__image-surface"
+                    aria-label={`Locate ${source.position} fragment for compound ${label}`}
+                    onClick={() => {
+                      if (pdfId && source.page) onLocate(row, { page: source.page, boxPath: source.box_path });
+                      else onOpenArtifact(source.image_path, `${source.position} fragment — ${label}`);
+                    }}>
+                    <MarkushFragmentPreview source={source} pdfId={pdfId} />
+                    <span className="review-card__source-kind" title={source.source_text ? `Table text: ${source.source_text}` : undefined}>{source.position}{source.source_text ? ` · ${source.source_text}` : ''}</span>
+                  </button>
+                ))}
               </div> : (
                 <button type="button" className="review-card__image-surface" title="Show source in PDF" aria-label={`Locate source for compound ${label}`} onClick={openSource}>
                   <SourcePreview pdfId={pdfId} page={row.primaryPageNumber} boxPath={row.boxCoordsPath || undefined}
@@ -171,7 +183,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
             </button>
           )}
         </figure>
-        <figure className="review-card__figure">
+        {!sequenceOnly && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
             title="Edit molecular structure" aria-label={`Edit structure for compound ${label}`} disabled={!canEdit} onClick={() => onEdit(index)}>
@@ -181,7 +193,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
               </span>
             )}
           </button>
-        </figure>
+        </figure>}
       </div>
       {segmentImage && segmentSource === record.SEGMENT_FILE &&
         <SourcePosePreview image={segmentImage} value={record.STRUCTURE_IMAGE_POSE} />}
@@ -194,7 +206,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       )}
       {sequence && (
         <dl className="review-card__sequence">
-          <dt>{peptideSequenceLabel}</dt>
+          <dt>{formatCellValue(record.CHAIN_ROLE) || peptideSequenceLabel}</dt>
           <dd>{sequence}</dd>
         </dl>
       )}
@@ -202,7 +214,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {columns.length > 0 && renderValues(columns.slice(0, 4))}
       {columns.length > 4 && <details className="review-card__more-values"><summary>+{columns.length - 4} values</summary>{renderValues(columns.slice(4))}</details>}
       <div className="review-card__actions">
-        <button type="button" className="small-btn" aria-label="Edit structure" disabled={!canEdit} onClick={() => onEdit(index)}>Edit structure</button>
+        {!sequenceOnly && <button type="button" className="small-btn" aria-label="Edit structure" disabled={!canEdit} onClick={() => onEdit(index)}>Edit structure</button>}
         <button type="button" className="small-btn danger" disabled={!canEdit} onClick={() => onDelete(index)}>Delete</button>
       </div>
     </article>

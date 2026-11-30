@@ -29,8 +29,8 @@ export default function Landing() {
             <div className="landing-case-grid">
               <article>
                 <h3>Small molecule · Markush assembly</h3>
-                <p>Review the shared scaffold, the substituent drawn in the patent, and the assembled structure for compound 17.</p>
-                <Screenshot src={markush} title="Compound 17 · PARP inhibitors" alt="The Review card shows a Markush scaffold and fragment alongside the assembled compound, with the fragment highlighted in the patent." detail={<a href={patent}>US20190062302A1</a>} />
+                <p>Review the scaffold, the R5 and R6 substituents, and the assembled structure for compound 17.</p>
+                <Screenshot src={markush} title="Compound 17 · PARP inhibitors" alt="The Review card shows a scaffold, both substituents and the assembled compound, with R6 highlighted in the patent." detail={<a href={patent}>US20190062302A1</a>} />
                 <div className="landing-actions">
                   <a className="landing-text-link" href={markushExample}>Open Markush result</a>
                   <a className="landing-text-link" href="/docs#markush">Walkthrough</a>

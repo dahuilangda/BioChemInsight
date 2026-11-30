@@ -77,6 +77,7 @@ from pipeline import (
     auto_detect_assay_pages_cached,
     extract_assays,
     extract_structures,
+    detect_sequence_pages,
     get_total_pages,
     load_assay_name_sources,
     verify_assay_names_for_pages,
@@ -968,6 +969,31 @@ def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
     except (OSError, ValueError, TypeError):
         return []
     return payload if isinstance(payload, list) else []
+
+
+def _include_markush_fragment_sources(records, relationships, output_dir):
+    from utils.markush_evidence import recorded_fragment_sources
+
+    archived = recorded_fragment_sources(relationships)
+    for record in records:
+        if record.get("STRUCTURE_TYPE") != "markush_assembled":
+            continue
+        stored = record.get("MARKUSH_FRAGMENT_SOURCES")
+        if isinstance(stored, str) and stored:
+            stored = json.loads(stored)
+        if not stored:
+            refs = tuple(str(record.get("MARKUSH_FRAGMENT_REFS") or "").split(","))
+            stored = archived.get((record.get("MARKUSH_SCAFFOLD_REF"), refs), [])
+        record["MARKUSH_FRAGMENT_SOURCES"] = json.dumps([
+            {
+                **source,
+                **{
+                    key: _normalize_artifact_path(source[key], output_dir)
+                    for key in ("box_path", "image_path") if source.get(key)
+                },
+            }
+            for source in stored
+        ], ensure_ascii=False)
 
 
 def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskStatusResponse:
@@ -2606,7 +2632,15 @@ async def launch_full_pipeline_task(
                 task_manager.update(task_id, progress=min(progress, 0.12), message=str((event or {}).get("message") or "Detecting bioactivity pages"))
 
             audit_path = str(output_dir / "model_calls.jsonl")
-            (detected_structure_pages, _), (detected_assay_pages, assay_diagnostics) = await _run_parallel_steps(
+            sequence_pages, (detected_structure_pages, _), (detected_assay_pages, assay_diagnostics) = await _run_parallel_steps(
+                _run_interruptible_step(
+                    task_id,
+                    "Detecting sequence pages",
+                    lambda: detect_sequence_pages(
+                        str(pdf_doc.stored_path), audit_path=audit_path,
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    ),
+                ),
                 _run_interruptible_step(
                     task_id,
                     "Auto-detecting structure pages",
@@ -2683,6 +2717,7 @@ async def launch_full_pipeline_task(
                     audit_path=str(output_dir / "model_calls.jsonl"),
                     check_cancel=lambda: _raise_if_task_canceled(task_id),
                     include_table_measurements=False,
+                    sequence_pages=sequence_pages,
                 )
 
             (raw_detected_assay_names, detected_assay_names), structures_df = await _run_parallel_steps(
@@ -2693,6 +2728,7 @@ async def launch_full_pipeline_task(
             params = dict(_get_task_or_404(task_id).params or {})
             params.update(
                 detected_structure_pages=detected_structure_pages,
+                detected_sequence_pages=sequence_pages,
                 detected_assay_pages=detected_assay_pages,
                 raw_detected_assay_names=raw_detected_assay_names,
                 detected_assay_names=detected_assay_names,
@@ -2793,14 +2829,22 @@ async def launch_full_pipeline_task(
             missing_assays = [name for name in detected_assay_names if not (assay_results or {}).get(name)]
             failed_structure_pages = _failed_extraction_pages(output_dir, "structure")
             failed_assay_pages = _failed_extraction_pages(output_dir, "assay", ASSAY_FAILURE_SCOPES)
-            outcome = "Pipeline finished with incomplete coverage" if failed_structure_pages or failed_assay_pages else "Pipeline complete"
-            message = f"{outcome}: {len(structure_records)} structures, {len(assay_records)} assay records"
+            coverage_path = output_dir / "coverage_report.json"
+            coverage = json.loads(coverage_path.read_text(encoding="utf-8")) if coverage_path.is_file() else {}
+            incomplete_sequences = coverage.get("sequence_records_incomplete", 0)
+            sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
+            structure_count = len(structure_records) - sequence_count
+            incomplete = failed_structure_pages or failed_assay_pages or missing_assays or incomplete_sequences
+            outcome = "Pipeline finished with incomplete coverage" if incomplete else "Pipeline complete"
+            message = f"{outcome}: {structure_count} structures, {sequence_count} sequence records, {len(assay_records)} assay records"
             if failed_structure_pages:
                 message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
             if failed_assay_pages:
                 message += f". Assay processing incomplete on {len(failed_assay_pages)} pages"
             if missing_assays:
                 message += f". No records for {len(missing_assays)} detected endpoints"
+            if incomplete_sequences:
+                message += f". {incomplete_sequences} sequence records could not be verified in full"
             task_manager.update(
                 task_id,
                 status="completed",
@@ -2815,6 +2859,8 @@ async def launch_full_pipeline_task(
                     "detected_assay_names": detected_assay_names,
                     "structure_task_id": task_id,
                     "structure_records_count": len(structure_records),
+                    "sequence_records_count": sequence_count,
+                    "sequence_records_incomplete": incomplete_sequences,
                     "assay_records_count": len(assay_records),
                     "missing_assay_names": missing_assays,
                     "failed_structure_pages": failed_structure_pages,
@@ -3240,6 +3286,7 @@ async def get_task_structures(task_id: str) -> StructuresResultResponse:
 
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
+    _include_markush_fragment_sources(records, markush_relationships, output_dir)
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
