@@ -84,7 +84,9 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                 assembled_by_page.setdefault(str(source_page), set()).add(identifier)
         unit = {'unit_id': key, 'row_index': index, 'page': page, 'compound_id': identifier,
             'result_only': str(row.get('RESULT_ONLY') or '').lower() == 'true' or typ == 'measurement_record',
-            'kind': 'template' if is_template else 'peptide' if has_peptide else 'compound', 'peptide_notation': peptide_notation, 'graph_valid': graph is not None,
+            'kind': 'template' if is_template else 'peptide' if has_peptide else 'compound', 'peptide_notation': peptide_notation,
+            'graph_valid': graph is not None and not variable,
+            'source_graph_verified': row.get('STRUCTURE_RECOVERY_STATUS') == 'source_graph_verified',
             'source_crop': str(row.get('SEGMENT_FILE') or ''), 'source_box': str(row.get('BOX_COORDS_FILE') or ''),
             'recognition_allowed': not row.get('EXPECTED_COMPOUND_ID') or (
                 local_status == 'verified' and identifier == row['EXPECTED_COMPOUND_ID']
@@ -95,7 +97,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             entry = {'gap_id': f'{key}:{field}', 'unit_id': key, 'row_index': index, 'page': page,
                      'field': field, 'reason': reason, 'status': 'open'}
             gaps.append(entry); unit['gaps'].append(entry['gap_id'])
-        if has_peptide and graph and _json(row.get('PEPTIDE_GRAPH_VALIDATION'), {}).get('status') != 'resolved':
+        if has_peptide and graph and not variable and _json(row.get('PEPTIDE_GRAPH_VALIDATION'), {}).get('status') != 'resolved':
             gap('peptide_structure', 'Typed residues, modifications and cyclization connections require complete graph accounting')
         if is_template:
             if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled': gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
@@ -250,7 +252,13 @@ def plan_recovery(report, max_actions=8):
         elif field == 'coverage': operation = 'assemble_fragments' if gap.get('evidence_kind') == 'template_member' else 'locate_boxes'
         elif field == 'result_records': operation = 'read_result_table'
         elif field == 'assembly': operation = 'assemble_fragments'
-        elif field == 'peptide_structure': operation = 'peptide_graph_validate' if not previous else 'human_review'
+        elif field == 'peptide_structure':
+            can_reread = (
+                unit.get('peptide_notation') and unit.get('source_crop') and unit.get('recognition_allowed')
+                and not unit.get('source_graph_verified')
+                and not any(item.get('recognition_revision') == PEPTIDE_SOURCE_RECOGNITION_REVISION for item in previous)
+            )
+            operation = 'peptide_graph_validate' if not previous else 'recognize_smiles' if can_reread else 'human_review'
         elif field == 'identity_conflict' and unit.get('has_name_candidate') and unit.get('graph_valid') and unit.get('source_crop'):
             operation = 'human_review' if any(item['operation'] == 'verify_source_graph' for item in previous) else 'verify_source_graph'
         elif field in {'measurement_ownership', 'independent_name'}: operation = 'human_review'
@@ -581,7 +589,9 @@ def _recognize_source_region(row, audit_path):
     from utils.skill_prompt_loader import render_skill_reference
 
     crop = Path(row['SEGMENT_FILE'])
-    row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
+    had_graph = bool(row.get('SMILES'))
+    if not had_graph:
+        row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
     metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
     sequence = row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')
     if sequence:
@@ -627,8 +637,18 @@ def _recognize_source_region(row, audit_path):
     block = Chem.MolToMolBlock(pose)
     proposal = {**row, 'SMILES': candidate, 'MOLBLOCK': block, 'SOURCE_MOLBLOCK': block}
     review = _verify_source_graph(proposal, audit_path)
-    if review['status'] == 'source_graph_verified':
-        row.update(proposal, STRUCTURE_POSE_SOURCE='source_image_coordinate_graph_mapping')
+    if review['status'] != 'source_graph_verified':
+        return review
+    if sequence:
+        from skills.name_resolution.skill import peptide_graph_validate
+
+        validation = asyncio.run(peptide_graph_validate({'smiles': candidate}))
+        status = validation['status']
+        if had_graph and status != 'resolved':
+            return {**review, 'status': 'peptide_graph_unresolved', 'peptide_validation': validation}
+        proposal.update(PEPTIDE_GRAPH_VALIDATION=json.dumps(validation, ensure_ascii=False),
+                        PEPTIDE_GRAPH_STATUS=status)
+    row.update(proposal, STRUCTURE_POSE_SOURCE='source_image_coordinate_graph_mapping')
     return review
 
 
@@ -751,7 +771,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     if row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT'):
                         attempt['recognition_revision'] = PEPTIDE_SOURCE_RECOGNITION_REVISION
                     result = _recognize_source_region(row, audit_path)
-                    attempt.update(status=row['STRUCTURE_RECOVERY_STATUS'], result=result)
+                    attempt.update(status=result['status'], result=result)
                 elif operation == 'verify_source_graph' and row is not None:
                     result = _verify_source_graph(row, audit_path)
                     attempt.update(status=result['status'], result=result)
