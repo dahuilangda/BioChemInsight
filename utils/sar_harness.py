@@ -32,6 +32,7 @@ OPERATIONS = {
     'opsin_resolve': {'purpose': 'Parse a source-supported full name or attachment fragment locally', 'cost': 'local'},
     'pubchem_lookup': {'purpose': 'Resolve a failed local name or cross-check a documented identity conflict', 'cost': 'external'},
     'assemble_fragments': {'purpose': 'Bind row-owned substituents to explicit template sites, then verify the assembly', 'cost': 'chemistry+vision', 'revision': MARKUSH_ASSEMBLY_REVISION},
+    'review_template_scope': {'purpose': 'Read template scope and explicitly enumerated members from the source page', 'cost': 'vision'},
     'read_result_table': {'purpose': 'Recover unaccounted compound/result rows and grouped headers from a discovered result region', 'cost': 'vision'},
     'check_assembly_names': {'purpose': 'Check printed synthesis headings against assemblies verified from the source', 'cost': 'text'},
     'check_assembly_captions': {'purpose': 'Check visually bound chemical captions when a synthesis heading cannot be parsed', 'cost': 'vision'},
@@ -62,6 +63,8 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
     previous = previous or {}
     attempts = list(previous.get('attempts') or [])
     units, gaps, identities, assembled_by_page = [], [], {}, {}
+    enumerated_templates = []
+    verified_scaffold_members = {}
     for index, row in enumerate(records):
         identifier = str(row.get('COMPOUND_ID') or '').strip()
         key = unit_id(row, index)
@@ -83,6 +86,8 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             has_peptide = len(molecule.GetSubstructMatches(Chem.MolFromSmarts('[N]-[C;X4]-[C](=O)-[N]'))) >= 2
         page = row.get('PAGE_NUM') or row.get('page_num') or row.get('page')
         if identifier and graph and not variable and row.get('MARKUSH_ASSEMBLY_STATUS') == 'assembled':
+            if row.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed' and (scaffold_box := row.get('MARKUSH_SCAFFOLD_BOX_COORDS_FILE')):
+                verified_scaffold_members.setdefault(scaffold_box, set()).add(identifier)
             source_pages = row.get('source_pages')
             if isinstance(source_pages, str):
                 source_pages = _json(source_pages, [])
@@ -108,7 +113,14 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         if has_peptide and graph and not variable and _json(row.get('PEPTIDE_GRAPH_VALIDATION'), {}).get('status') != 'resolved':
             gap('peptide_structure', 'Typed residues, modifications and cyclization connections require complete graph accounting')
         if is_template:
-            if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled': gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
+            scope = _json(row.get('MARKUSH_SCOPE_EVIDENCE'), {})
+            if typ == 'markush' and unit['source_box'] and row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled':
+                if scope.get('scope') == 'enumerated_members':
+                    enumerated_templates.append((unit, scope))
+                elif scope.get('scope') != 'open_scope' or not scope.get('evidence'):
+                    gap('template_scope', 'Source template needs a review of its variable scope and explicitly enumerated members')
+            elif row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled':
+                gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
         elif typ != 'sequence_only' and not unit['result_only']:
             if not graph or variable: gap('smiles', 'No chemically parseable complete structure')
             if graph and not variable and not user_owned and typ not in {'markush_assembled', 'peptide'} and (
@@ -159,6 +171,16 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         if identifier and graph and not is_template:
             identities.setdefault(identifier, {}).setdefault(graph, []).append(key)
         units.append(unit)
+    for unit, scope in enumerated_templates:
+        missing = sorted(set(scope['member_ids']) - verified_scaffold_members.get(unit['source_box'], set()))
+        if missing:
+            gap_id = f"{unit['unit_id']}:assembly"
+            gaps.append({
+                'gap_id': gap_id, 'unit_id': unit['unit_id'], 'row_index': unit['row_index'], 'page': unit['page'],
+                'field': 'assembly', 'reason': 'Explicitly enumerated members lack verified assemblies',
+                'missing_members': missing, 'status': 'open',
+            })
+            unit['gaps'].append(gap_id)
     by_unit = {item['unit_id']: item for item in units}
     for identifier, graphs in identities.items():
         if len(graphs) > 1:
@@ -309,6 +331,7 @@ def plan_recovery(report, max_actions=8):
         elif field == 'measurement_discovery': operation = 'discover_measurements'
         elif field == 'coverage': operation = 'assemble_fragments' if gap.get('evidence_kind') == 'template_member' else 'locate_boxes'
         elif field == 'result_records': operation = 'read_result_table'
+        elif field == 'template_scope': operation = 'review_template_scope'
         elif field == 'source_pose': operation = 'human_review' if previous else 'trace_source_pose'
         elif field == 'assembly': operation = 'assemble_fragments'
         elif field == 'peptide_structure':
@@ -357,7 +380,7 @@ def plan_recovery(report, max_actions=8):
             elif unit.get('name') and any(item['operation'] == 'opsin_resolve' and item.get('status') == 'unresolved' for item in previous): operation = 'pubchem_lookup'
             else: operation = 'human_review'
         else: operation = 'human_review'
-        page_scoped = operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'}
+        page_scoped = operation in {'locate_boxes', 'assemble_fragments', 'read_result_table', 'review_template_scope'}
         page_key = str(gap.get('page'))
         if page_scoped:
             scope_attempts = [
@@ -1107,6 +1130,15 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         recovered_compound_ids=recovered,
                         table_assembly_corrections=corrections,
                     )
+                elif operation == 'review_template_scope':
+                    from utils.sar_regions import review_template_scope
+
+                    page = int(action['page'])
+                    rows = [
+                        records[gap['row_index']] for gap in report['gaps']
+                        if gap['field'] == 'template_scope' and str(gap['page']) == str(page)
+                    ]
+                    attempt.update(status='reviewed', reviewed=review_template_scope(pdf_file, page, rows, audit_path=audit_path))
                 else: attempt['status'] = 'not_executable'
             except Exception as exc:
                 attempt.update(status='failed', error=f'{type(exc).__name__}: {str(exc)[:200]}')
