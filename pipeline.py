@@ -4462,13 +4462,18 @@ def _trace_table_scaffold_sites(page_contexts, candidates, audit_path):
         )
         with Image.open(image_file) as source:
             size = source.size
-        pose = (
-            trace_source_pose(reading['smiles'], reading['atom_positions'], size, scaffold_sites=sites)
-            if reading['confidence'] == 'high' else None
-        )
+        source_graph = Chem.MolFromSmiles(reading['smiles']) if reading['smiles'] else None
+        if source_graph is None or reading['confidence'] != 'high':
+            continue
+        attachments = [atom for atom in source_graph.GetAtoms() if atom.GetAtomicNum() == 0]
+        source_sites = {f'R{atom.GetIsotope()}' for atom in attachments if atom.GetIsotope()}
+        if len(source_sites) != len(attachments) or not source_sites.intersection(assigned_sites.get(candidate.get('page'), ())):
+            continue
+        pose = trace_source_pose(reading['smiles'], reading['atom_positions'], size, scaffold_sites=source_sites,
+                                 abbreviations=reading.get('abbreviations', ()))
         if pose is None:
             continue
-        block = Chem.MolToMolBlock(pose)
+        block = Chem.MolToMolBlock(pose, forceV3000=bool(Chem.GetMolSubstanceGroups(pose)))
         candidate.update(smiles=Chem.MolToSmiles(pose), molblock=block, molblock_full=block,
                          candidate_source='source_scaffold_trace', scaffold_trace=reading)
 
