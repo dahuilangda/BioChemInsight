@@ -211,6 +211,39 @@ export async function getPreviewPageRaster(pdfId: string, page: number, signal?:
   }
 }
 
+export async function renderPreviewRegion(
+  pdfId: string, page: number, rect: { x: number; y: number; w: number; h: number },
+  canvas: HTMLCanvasElement, signal: AbortSignal,
+) {
+  throwIfAborted(signal);
+  await waitForReaderIdle(signal);
+  retainDocument(pdfId);
+  let render: pdfjsLib.RenderTask | undefined;
+  const cancel = () => render?.cancel();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const document = await withAbort(loadDocument(pdfId), signal);
+    const source = await withAbort(document.getPage(page), signal);
+    const size = source.getViewport({ scale: 1 });
+    const scale = Math.min(6, 480 / (size.width * rect.w), 600 / (size.height * rect.h));
+    const viewport = source.getViewport({ scale });
+    canvas.width = Math.ceil(viewport.width * rect.w);
+    canvas.height = Math.ceil(viewport.height * rect.h);
+    throwIfAborted(signal);
+    render = source.render({
+      canvasContext: canvas.getContext('2d', { alpha: false })!,
+      viewport,
+      transform: [1, 0, 0, 1, -viewport.width * rect.x, -viewport.height * rect.y],
+    });
+    render.onContinue = (resume: () => void) => { void waitForReaderIdle(signal).then(resume).catch(cancel); };
+    await render.promise;
+    throwIfAborted(signal);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    releaseDocument(pdfId);
+  }
+}
+
 let readerBusyUntil = 0;
 export function prioritizeReader(milliseconds = 180) {
   readerBusyUntil = Math.max(readerBusyUntil, performance.now() + milliseconds);

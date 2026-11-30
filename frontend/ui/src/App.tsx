@@ -8,6 +8,7 @@ import ReviewValueInput from './components/ReviewValueInput';
 import CompoundIdInput from './components/CompoundIdInput';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import { formatCellValue } from './utils/format';
+import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewAddDialog from './components/ReviewAddDialog';
 import ReviewHistory from './components/ReviewHistory';
@@ -77,7 +78,7 @@ const stepDefinitions: Array<{ id: StepId; label: string; icon: StepKey }> = [
   { id: 4, label: 'Review', icon: 'review' },
 ];
 
-const preferredColumnOrder = ['COMPOUND_ID', 'SMILES', 'source_pages', 'IMAGE_FILE', 'SEGMENT_FILE'];
+const preferredColumnOrder = ['COMPOUND_ID', peptideSequenceColumn, 'SMILES', 'source_pages', 'IMAGE_FILE', 'SEGMENT_FILE'];
 const markdownImageRegex = /!\[[^\]]*\]\((data:image\/[^)]+)\)/i;
 const isDataImage = (value: string) => value.startsWith('data:image');
 const ARTIFACT_CACHE_TARGET_ENTRIES = 80;
@@ -121,6 +122,7 @@ function hashPreviewInput(value: string): string {
 
 const STRUCTURE_IGNORED_COLUMNS = new Set([
   'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
+  'PEPTIDE_NOTATION',
   'Structure',
   'Segment',
   'structure',
@@ -191,6 +193,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'STRUCTURE_POSE_SOURCE',
 ]);
 const STRUCTURE_COLUMN_LABELS: Record<string, string> = {
+  [peptideSequenceColumn]: peptideSequenceLabel,
   COMPOUND_ID: 'Compound ID',
   COMPOUND_NAME: 'Compound name',
   ANNOTATION_TEXT: 'Source annotation',
@@ -512,6 +515,7 @@ function storeJson(key: string, value: unknown): void {
 
 const REVIEW_VIEW_STORAGE_KEY = 'bci:review:view';
 const REVIEW_COLUMNS_STORAGE_KEY = 'bci:review:columns';
+const PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY = 'bci:review:peptide-sequence-default';
 
 function buildAddonStorageKey(kind: 'structure' | 'assay', pdfId?: string, taskId?: string): string | null {
   if (!isUsableId(pdfId) || !isUsableId(taskId)) return null;
@@ -828,6 +832,9 @@ const App: React.FC = () => {
   // available through the "Columns" picker in the review toolbar
   const [activeMetadataColumns, setActiveMetadataColumns] = React.useState<Set<string>>(() => {
     const stored = readStoredJson<string[]>(REVIEW_COLUMNS_STORAGE_KEY, []);
+    if (Array.isArray(stored) && !readStoredJson(PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY, false)) {
+      return new Set([...stored, peptideSequenceColumn]);
+    }
     return new Set(Array.isArray(stored) ? stored : []);
   });
   const reviewToolbarRef = React.useRef<ReviewToolbarHandle>(null);
@@ -1038,6 +1045,8 @@ const App: React.FC = () => {
     editedStructures.forEach((record) => Object.keys(measurementValues(record)).forEach((column) => keys.delete(column)));
     assayRecords.forEach((record) => Object.keys(record).filter((key) => key !== 'COMPOUND_ID').forEach((column) => keys.delete(column)));
     keys.delete('SMILES');
+    if (editedStructures.some(peptideSequence)) keys.add(peptideSequenceColumn);
+    else keys.delete(peptideSequenceColumn);
     const baseOrder = ['COMPOUND_ID'];
     const preferred = preferredColumnOrder.filter((col) => keys.has(col));
     const rest = Array.from(keys).filter((col) => !baseOrder.includes(col) && !preferred.includes(col));
@@ -1381,7 +1390,14 @@ const App: React.FC = () => {
     });
   }, [structureRows, showAssemblyEvidence, editedStructures.length, assayDataMap, unverifiedAssayDataMap]);
 
-  const gridColumnKeys = ['page', 'preview', 'id', 'source', 'structure', 'smiles', ...structureColumnsToRender.map((column) => `meta:${column}`), ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
+  const sequenceGridKey = `meta:${peptideSequenceColumn}`;
+  const showPeptideSequence = activeStructureColumns.includes(peptideSequenceColumn);
+  const otherStructureColumns = activeStructureColumns.filter((column) => column !== peptideSequenceColumn);
+  const gridColumnKeys = ['page', 'preview', 'id',
+    ...(structureColumnsToRender.includes(peptideSequenceColumn) ? [sequenceGridKey] : []),
+    'source', 'structure', 'smiles',
+    ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn).map((column) => `meta:${column}`),
+    ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
   const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
   const arrangedGridColumns = [...gridLayout.columns.filter((key) => displayedGridColumns.includes(key)), ...displayedGridColumns.filter((key) => !gridLayout.columns.includes(key))];
   const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions' }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
@@ -1451,13 +1467,14 @@ const App: React.FC = () => {
       return row.assayData[columnKey.slice('assay:'.length)];
     }
     if (columnKey.startsWith('structure:')) {
-      return record[columnKey.slice('structure:'.length)];
+      const column = columnKey.slice('structure:'.length);
+      return column === peptideSequenceColumn ? peptideSequence(row.record) : record[column];
     }
     return record[columnKey];
   }, []);
   const normalizedReviewSearch = reviewSearch.trim().toLowerCase();
   const filteredReviewRows = React.useMemo(() => {
-    const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SMILES,...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
+    const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SMILES,peptideSequence(row.record),...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
     return applyReviewQuery(matching,activeQuery,getReviewColumnValue,(a,b)=>{
       const keys=gridLayout.rows;const ai=keys.indexOf(reviewRowKey(a)),bi=keys.indexOf(reviewRowKey(b));
       return (ai<0?keys.length+a.index:ai)-(bi<0?keys.length+b.index:bi);
@@ -1570,6 +1587,7 @@ const App: React.FC = () => {
   }, [reviewView]);
   React.useEffect(() => {
     storeJson(REVIEW_COLUMNS_STORAGE_KEY, Array.from(activeMetadataColumns));
+    storeJson(PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY, true);
   }, [activeMetadataColumns]);
 
   React.useEffect(() => { storeJson('bci:review:density', reviewDensity); }, [reviewDensity]);
@@ -4585,7 +4603,7 @@ const App: React.FC = () => {
     <div className={`container container--workspace${currentStep === 1 ? ' container--upload' : ''}${currentStep === 2 || currentStep === 3 ? ' container--workflow' : ''}${currentStep === 4 ? ` container--review${reviewFocusMode ? ' container--review-focus' : ''}` : ''}`}>
       <header className="app-header">
         <div className="app-header__copy">
-          <h1><img className="brand-logo" src="/brand-mark.svg" width="26" height="26" alt="" aria-hidden="true" />BioChemInsight <span>Workbench</span></h1>
+          <h1><a href="/" className="workbench-home-link"><img className="brand-logo" src="/brand-mark.svg" width="26" height="26" alt="" />BioChemInsight</a> <span>Workbench</span></h1>
           <p>
             Structures, activity, and source evidence — side by side.
           </p>
@@ -5455,10 +5473,11 @@ const App: React.FC = () => {
                         <th data-column="page">Page</th>
                         <th data-column="preview" className="review-column--page-preview">PDF preview</th>
                         <th data-column="id">Compound ID</th>
+                        {showPeptideSequence && <th data-column={sequenceGridKey}>{peptideSequenceLabel}</th>}
                         <th data-column="source">Source structure</th>
                         <th data-column="structure">Extracted structure</th>
                         <th data-column="smiles" className="review-column--smiles">SMILES</th>
-                        {activeStructureColumns.map((column) => (
+                        {otherStructureColumns.map((column) => (
                           <th
                             key={column} data-column={`meta:${column}`}
                             className="column-header column-header--structure"
@@ -5607,6 +5626,11 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 onSave={handleCompoundIdSave}
                               />
                             </td>
+                            {showPeptideSequence && (
+                              <td data-column={sequenceGridKey} className="review-table__cell">
+                                {peptideSequence(record) || <span className="muted">—</span>}
+                              </td>
+                            )}
                             <td data-column="source" className="review-table__cell review-table__cell--structure">
                               {isMarkushAssembled ? (
                                 <div className="structure-cell-content structure-cell-content--assembly" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -5682,8 +5706,8 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                             >
                               {smilesValue || <span className="muted">—</span>}
                             </td>
-                            {activeStructureColumns.map((column) => {
-                              const value = record[column as keyof StructureRecord];
+                            {otherStructureColumns.map((column) => {
+                              const value = record[column];
                               const editable = isEditableColumn(column, value) && canEditStructure;
                               return (
                                 <td data-column={`meta:${column}`} key={column} className="review-table__cell review-table__cell--structure">

@@ -1,0 +1,68 @@
+import markush from './assets/markush-review.webp';
+import peptide from './assets/peptide-review.webp';
+import PublicLayout, {
+  Screenshot, harness, markushExample, patent, peptideExample, peptidePatent, workbench,
+} from './PublicLayout';
+
+export default function Landing() {
+  return (
+    <PublicLayout>
+      <main>
+        <section className="landing-hero landing-width" aria-labelledby="landing-title">
+          <div className="landing-intro">
+            <h1 id="landing-title">Extract chemical data from PDFs</h1>
+            <p className="landing-lead">
+              BioChemInsight extracts structures, peptide sequences, bioactivity and ADME data from papers and patents.
+              Review each record alongside the source PDF, then export your results.
+            </p>
+            <div className="landing-actions">
+              <a className="landing-button landing-primary" href={workbench}>Open workbench</a>
+              <a className="landing-button landing-secondary" href="/docs#harness">Try the Harness</a>
+            </div>
+            <p className="landing-access">No account required.</p>
+          </div>
+        </section>
+
+        <section className="landing-review" aria-labelledby="landing-cases-title">
+          <div className="landing-width landing-cases">
+            <h2 id="landing-cases-title">Example results</h2>
+            <div className="landing-case-grid">
+              <article>
+                <h3>Small molecule · Markush assembly</h3>
+                <p>Review the shared scaffold, the substituent drawn in the patent, and the assembled structure for compound 17.</p>
+                <Screenshot src={markush} title="Compound 17 · PARP inhibitors" alt="The Review card shows a Markush scaffold and fragment alongside the assembled compound, with the fragment highlighted in the patent." detail={<a href={patent}>US20190062302A1</a>} />
+                <div className="landing-actions">
+                  <a className="landing-text-link" href={markushExample}>Open Markush result</a>
+                  <a className="landing-text-link" href="/docs#markush">Walkthrough</a>
+                </div>
+              </article>
+              <article>
+                <h3>Cyclic peptide · Cilengitide</h3>
+                <p>Review the peptide sequence alongside its structure and the patent table. The sequence shows the ring closure, D-Phe and N-methylvaline.</p>
+                <Screenshot src={peptide} title="Cilengitide · Table 1" alt="The workbench shows Cilengitide’s cyclic peptide sequence and reference structure beside its patent table." detail={<a href={peptidePatent}>US20200283483A1</a>} />
+                <div className="landing-actions">
+                  <a className="landing-text-link" href={peptideExample}>Open cyclic peptide result</a>
+                  <a className="landing-text-link" href="/docs#peptide">Walkthrough</a>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section id="harness" className="landing-harness landing-width" aria-labelledby="landing-harness-title">
+          <div>
+            <p className="landing-eyebrow">MCP integration</p>
+            <h2 id="landing-harness-title">Run extractions from your coding agent</h2>
+          </div>
+          <div>
+            <p>Use the Harness in Codex, Claude Code or another MCP client. Give it a PDF and tell it what to extract. Ask for a table or report with source pages, then open the job in the workbench for review.</p>
+            <div className="landing-actions">
+              <a className="landing-button landing-primary" href="/docs#harness">Set up the Harness</a>
+              <a className="landing-button landing-secondary" href={harness}>Harness on GitHub</a>
+            </div>
+          </div>
+        </section>
+      </main>
+    </PublicLayout>
+  );
+}

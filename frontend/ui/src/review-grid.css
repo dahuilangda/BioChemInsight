@@ -100,3 +100,11 @@
 .review-field-order button:disabled { opacity:.35; cursor:default; }
 .review-field-order button:hover:not(:disabled) { background:#eef4fb; }
 .container--review .columns-picker__panel .review-field-search { width:100%; min-height:30px; padding:6px 8px; border:1px solid #dfe6ee; border-radius:5px; background:#f8fafc; font-size:12px; color:#526b84; margin:0 0 8px; }
+
+.review-table td[data-column="meta:SEQUENCE_TEXT"] {
+  min-width: 12rem;
+  max-width: 20rem;
+  font-family: ui-monospace, monospace;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

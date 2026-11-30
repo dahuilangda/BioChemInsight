@@ -61,7 +61,7 @@ class DocumentHarness:
                 index.setdefault(key, []).append(SequenceRecord(
                     sequence=sequence, kind='aa', seq_id=key,
                     page_num=page, cyclic=seq['cyclic'],
-                    confidence=0.9))
+                    confidence=0.9, source_span=str(seq.get('sequence_text') or '').strip()))
         if self._ledger is not None and not self._sequences_filed:
             self._file_sequences_in_ledger(index)
         return index
@@ -118,27 +118,28 @@ class DocumentHarness:
 
     def _link_sequence_entries(self, rows: list[dict]) -> list[dict]:
         """Link sequence_entries from VLM table reads to structure rows via SEQ ID."""
+        entries_by_id: dict[str, list[dict]] = {}
+        for entity in self.page_entities:
+            for entry in entity.get('sequence_entries', []):
+                seq_id = re.fullmatch(r'(?:SEQ\s*(?:ID\s*)?(?:NO[.:]?\s*)?[:.]?\s*)?(\d+)',
+                                      str(entry.get('seq_id') or '').strip(), re.IGNORECASE)
+                if seq_id and str(entry.get('sequence_text') or '').strip():
+                    entries_by_id.setdefault(seq_id.group(1), []).append(entry)
         for row in rows:
-            ref = str(row.get('SEQUENCE_REF') or '').strip()
             compound_id = str(row.get('COMPOUND_ID') or '').strip()
-            import re as _re
-            match = _re.match(r'^SEQ(\d+)$', compound_id, flags=_re.IGNORECASE)
-            ref = ref or (match.group(1) if match else '')
-            if not ref:
+            match = re.fullmatch(r'SEQ(\d+)', compound_id, re.IGNORECASE)
+            ref = str(row.get('SEQUENCE_REF') or '').strip() or (match.group(1) if match else '')
+            entries = entries_by_id.get(ref, [])
+            variants = {entry['sequence_text'].strip() for entry in entries}
+            if len(variants) != 1:
                 continue
-            for entity in self.page_entities:
-                for entry in entity.get('sequence_entries', []):
-                    entry_id = str(entry.get('seq_id') or '').strip()
-                    import re as _re2
-                    m = _re2.search(r'(\d+)', entry_id)
-                    if m and m.group(1) == ref:
-                        row['SEQUENCE_TEXT'] = entry.get('sequence_text', '')
-                        row['MOLECULAR_WEIGHT'] = entry.get('molecular_weight', '')
-                        row['MOLECULAR_FORMULA'] = entry.get('molecular_formula', '')
-                        row['EXACT_MASS'] = entry.get('exact_mass', '')
-                        row['PURITY_PERCENT'] = entry.get('purity_percent', '')
-                        row['OBSERVED_ION'] = entry.get('observed_ion', '')
-                        break
+            row['SEQUENCE_TEXT'] = next(iter(variants))
+            for field in ('molecular_weight', 'molecular_formula', 'exact_mass',
+                          'purity_percent', 'observed_ion'):
+                values = {entry[field] for entry in entries
+                          if entry.get(field) not in (None, '')}
+                if len(values) == 1:
+                    row[field.upper()] = next(iter(values))
         return rows
 
     def _label_index(self) -> dict[str, dict]:
@@ -264,6 +265,11 @@ class DocumentHarness:
                     figure.resolution = Resolution.REVIEW_QUEUED
                 continue
             record = page_records[0]
+            source_notations = {candidate.source_span for candidate in candidates if candidate.source_span}
+            if not (row.get('SEQUENCE_TEXT') or row.get('PEPTIDE_NOTATION')) and len(source_notations) <= 1:
+                row['SEQUENCE_TEXT'] = next(iter(source_notations), (
+                    f'cyclo({record.sequence})' if record.cyclic else record.sequence
+                ))
             if figure is not None:
                 figure.seq_residues = list(record.sequence)
             smiles = str(row.get('SMILES') or '').strip()

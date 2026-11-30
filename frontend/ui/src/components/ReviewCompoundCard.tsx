@@ -1,6 +1,7 @@
 import React from 'react';
 import type { StructureRecord } from '../types';
 import { formatCellValue } from '../utils/format';
+import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
 import ReviewValueInput from './ReviewValueInput';
@@ -66,7 +67,8 @@ function OpenIcon() {
 function reviewNotice(record: StructureRecord): string | null {
   if (!record.SMILES && record.NAME_STRUCTURE_CANDIDATE) return 'Review the proposed structure.';
   if (!record.SMILES && String(record.RESULT_ONLY).toLowerCase() === 'true') return 'No linked structure.';
-  if (['needs_review', 'failed'].includes(String(record.LOCAL_EVIDENCE_STATUS)) || record.MEASUREMENT_LINK_STATUS === 'identifier_unverified') return 'Verify the compound ID.';
+  if (record.MEASUREMENT_LINK_STATUS === 'identifier_unverified' || !formatCellValue(record.COMPOUND_ID)) return 'Verify the compound ID.';
+  if (['needs_review', 'failed'].includes(String(record.LOCAL_EVIDENCE_STATUS))) return 'Review source evidence.';
   return null;
 }
 
@@ -77,6 +79,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
 }: Props) {
   const { index, record, segmentImage, segmentSource, structurePreview, displayedScaffoldImage } = row;
   const compoundId = formatCellValue(record.COMPOUND_ID);
+  const sequence = peptideSequence(record);
   const label = compoundId || String(index + 1);
   const notice = reviewNotice(record);
   const edits = React.useMemo(() => measurementEdits(record), [record]);
@@ -118,7 +121,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       onFocusCapture={handleFocus} onClick={handleClick} onKeyDown={handleKey}>
       <div className="review-card__header">
         <div className="review-card__identity">
-          <span className="review-card__eyebrow">Compound</span>
+          <span className="review-card__eyebrow">Compound ID</span>
           <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
         </div>
         <button type="button" className="review-card__page review-card__page-button" disabled={!row.primaryPageNumber}
@@ -129,7 +132,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {notice && <p className="review-card__notice">{notice}</p>}
       <div className="review-card__images">
         <figure className="review-card__figure">
-          <figcaption className="review-card__figure-heading"><span>{row.isMarkushAssembled ? 'Scaffold + fragment' : 'Source'}</span><span>PDF ↗</span></figcaption>
+          <figcaption className="review-card__figure-heading">{row.isMarkushAssembled ? 'Scaffold + fragment' : 'Source evidence'}</figcaption>
           {segmentImage || pdfId && row.primaryPageNumber ? (
             <>
               {row.isMarkushAssembled ? <div className="review-card__assembly-source">
@@ -169,7 +172,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           )}
         </figure>
         <figure className="review-card__figure">
-          <figcaption className="review-card__figure-heading"><span>Extracted</span><span>Edit ↗</span></figcaption>
+          <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
             title="Edit molecular structure" aria-label={`Edit structure for compound ${label}`} disabled={!canEdit} onClick={() => onEdit(index)}>
             {structurePreview ? <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" /> : (
@@ -188,6 +191,12 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
             <img src={displayedScaffoldImage} alt="Scaffold" loading="lazy" decoding="async" />
           </button>
         </details>
+      )}
+      {sequence && (
+        <dl className="review-card__sequence">
+          <dt>{peptideSequenceLabel}</dt>
+          <dd>{sequence}</dd>
+        </dl>
       )}
       {record.ANNOTATION_TEXT && <details className="review-card__source-note"><summary>Original caption</summary><p>{formatCellValue(record.ANNOTATION_TEXT)}</p></details>}
       {columns.length > 0 && renderValues(columns.slice(0, 4))}
