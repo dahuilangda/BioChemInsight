@@ -106,8 +106,10 @@ def test_partial_result_page_reports_only_missing_printed_subjects():
     inventory = [{
         'page_num': 5,
         'compounds': [
-            {'evidence_kind': 'result_row', 'label_in_page': label, 'result_value_evidence': evidence}
-            for label, evidence in [('A', '8'), ('B', '10'), ('Control', '')]
+            {'evidence_kind': kind, 'label_in_page': label, 'result_value_evidence': evidence}
+            for kind, label, evidence in [
+                ('result_row', 'A', '8'), ('template_member', 'B', '10'), ('result_row', 'Control', ''),
+            ]
         ],
     }]
     report = assess_sar(records, page_entities=inventory, result_pages=[5])
