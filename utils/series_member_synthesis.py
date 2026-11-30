@@ -252,6 +252,7 @@ def _opsin_attachment_smiles(name):
 _FIXED_SUBSTITUENT_SMILES = {
     'H': '*[H]', 'F': '*F', 'Cl': '*Cl', 'Br': '*Br', 'I': '*I',
     'Me': '*C', 'Et': '*CC', 'Ph': '*c1ccccc1', 'Bn': '*Cc1ccccc1',
+    'CF3': '*C(F)(F)F',
     '3-F-Ph': '*c1cc(F)ccc1', '3-Cl-Ph': '*c1cc(Cl)ccc1',
     '3-Me-Ph': '*c1cc(C)ccc1', '3-CF3-Ph': '*c1cc(C(F)(F)F)ccc1',
     '3-Ac-Ph': '*c1cc(C(C)=O)ccc1',
