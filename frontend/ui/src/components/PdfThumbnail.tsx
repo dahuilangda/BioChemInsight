@@ -1,6 +1,6 @@
 import React from 'react';
 import { fetchArtifact, fetchBoxArtifact } from '../api/client';
-import { getPreviewPageRaster } from '../utils/pdfDocument';
+import { getPreviewPageRaster, renderPreviewRegion } from '../utils/pdfDocument';
 import { observeVisibility } from '../utils/visibility';
 
 let active = 0;
@@ -72,11 +72,15 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
         if (canceled) return;
         const source = pageRaster.canvas;
         const sw = source.width * rect.w, sh = source.height * rect.h;
-        const scale = Math.min(1, 480 / sw, 600 / sh);
-        raster.width = Math.max(1, Math.ceil(sw * scale - 1e-6));
-        raster.height = Math.max(1, Math.ceil(sh * scale - 1e-6));
-        raster.getContext('2d', { alpha: false })!.drawImage(source,
-          source.width * rect.x, source.height * rect.y, sw, sh, 0, 0, raster.width, raster.height);
+        if (boxPath && Math.max(sw, sh) < 240) {
+          await renderPreviewRegion(pdfId, page, rect, raster, controller.signal);
+        } else {
+          const scale = Math.min(1, 480 / sw, 600 / sh);
+          raster.width = Math.max(1, Math.ceil(sw * scale - 1e-6));
+          raster.height = Math.max(1, Math.ceil(sh * scale - 1e-6));
+          raster.getContext('2d', { alpha: false })!.drawImage(source,
+            source.width * rect.x, source.height * rect.y, sw, sh, 0, 0, raster.width, raster.height);
+        }
         if (!canceled) { remember(cache, key, raster, boxPath ? 3_000_000 : 1_000_000); paint(raster); }
       } finally {
         if (cache.get(key) !== raster) raster.width = raster.height = 0;

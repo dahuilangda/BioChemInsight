@@ -1,14 +1,18 @@
-import './polyfills';
-import React from 'react';
-import ReactDOM from 'react-dom/client';
-import App from './App';
-import './styles.css';
-import './product-theme.css';
-import './review-workspace.css';
-import './resizable-split.css';
-import './review-grid.css';
+const { pathname, search, hash } = window.location;
+const params = new URLSearchParams(search);
+const legacyWorkbenchParams = [
+  'pdf', 'step', 'mode', 'debug', 'structPages', 'assayPages', 'assayNames',
+  'structureTask', 'assayTask', 'structureAddonTask', 'assayAddonTask',
+  'autoDetectTask', 'fullPipelineTask',
+];
+const isHome = pathname === '/' || pathname === '/index.html';
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(<App />);
+if (isHome && legacyWorkbenchParams.some((key) => params.has(key))) {
+  window.history.replaceState(window.history.state, '', `/workbench${search}${hash}`);
+}
 
-import './experience.css';
-import './review-cards.css';
+if (/^\/(?:index\.html|docs\/?)?$/.test(window.location.pathname)) {
+  void import('./home');
+} else {
+  void import('./workbench');
+}

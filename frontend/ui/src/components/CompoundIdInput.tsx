@@ -37,6 +37,7 @@ const CompoundIdInput = React.memo(function CompoundIdInput({ initialValue, rowI
       type="text"
       className="page-cell__id-input"
       value={value}
+      title={value || undefined}
       placeholder="Compound ID" aria-label={`Compound ID for row ${rowIndex + 1}`}
       onKeyDown={handleKeyDown}
       onFocus={() => {canceled.current = false;}}
