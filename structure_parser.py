@@ -1615,6 +1615,7 @@ def process_segment(
         row_data = {
             'PAGE_NUM': i,
             'SMILES': smiles,
+            'SOURCE_MOLBLOCK': '',
             'IMAGE_FILE': output_name,
             'SEGMENT_FILE': segment_name,
             'STRUCTURE_TYPE': structure_type,
@@ -1633,7 +1634,8 @@ def process_segment(
             row_data.update(molnextr_meta)
         if molblock:
             row_data['MOLBLOCK'] = molblock
-            row_data['SOURCE_MOLBLOCK'] = molblock
+            if row_data.get('STRUCTURE_POSE_SOURCE') != 'constrained_source_core':
+                row_data['SOURCE_MOLBLOCK'] = molblock
             row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
     except (ModelCapacityError, PerceptionPromptNeeded, perception_provider._Deferred):

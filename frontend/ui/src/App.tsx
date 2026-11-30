@@ -1137,7 +1137,7 @@ const App: React.FC = () => {
   }, [editableTaskId, performAutoSave, saveStatus]);
 
   const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
-    if (preferSource && typeof record.SOURCE_MOLBLOCK === 'string' && record.SOURCE_MOLBLOCK) {
+    if (preferSource && typeof record.SOURCE_MOLBLOCK === 'string') {
       return record.SOURCE_MOLBLOCK;
     }
     const raw =
