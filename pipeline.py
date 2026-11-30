@@ -4444,6 +4444,7 @@ def plan_markush_relationships_for_group(
     progress_pages_completed=0,
     progress_total_pages=1,
     *,
+    page_markdown_cache=None,
     check_cancel=None,
 ):
     from utils.structure_mode import markush_assembly_enabled
@@ -4470,7 +4471,7 @@ def plan_markush_relationships_for_group(
     if progress_callback:
         progress_callback(progress_pages_completed, progress_total_pages,
                           f'Reading Markush context (pages {min(group_pages)}-{max(group_pages)})')
-    page_markdowns = {}
+    page_markdowns = page_markdown_cache if page_markdown_cache is not None else {}
     context_pages = list(dict.fromkeys([
         *[
             _safe_int(context.get('page'))
@@ -4484,11 +4485,13 @@ def plan_markush_relationships_for_group(
         ],
         *group_pages,
     ]))
+    unread_pages = [page for page in context_pages if not page_markdowns.get(page)]
     try:
-        page_markdowns = load_auto_detect_page_markdowns(pdf_file, context_pages, lang=lang, check_cancel=check_cancel)
+        page_markdowns.update(load_auto_detect_page_markdowns(
+            pdf_file, unread_pages, lang=lang, check_cancel=check_cancel,
+        ))
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"Warning: Markush context OCR failed for pages {group_pages}: {exc}")
-        page_markdowns = {}
 
     if check_cancel:
         check_cancel()
@@ -4771,6 +4774,7 @@ def extract_structures(
     pages_completed_so_far = 0
     prior_markush_context_candidates = []
     prior_markush_contexts = []
+    markush_page_markdowns = {}
 
     for group_idx, group in enumerate(page_groups):
         if check_cancel:
@@ -4828,6 +4832,7 @@ def extract_structures(
             prior_markush_candidates=prior_markush_context_candidates[-8:],
             prior_page_contexts=prior_markush_contexts[-8:],
             progress_callback=progress_callback,
+            page_markdown_cache=markush_page_markdowns,
             progress_pages_completed=pages_completed_so_far,
             progress_total_pages=total_pages_in_task,
             check_cancel=check_cancel,
