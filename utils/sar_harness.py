@@ -434,11 +434,19 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     result = client.image('resolve-figure', Path(row['SEGMENT_FILE']), {'document_id': Path(pdf_file).stem, **({'sequence_text': row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')} if row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT') else {})}, {})
                     attempt.update(status=result.get('state'), result=result)
                     selected = result.get('selected') or {}
-                    if result.get('state') == 'RESOLVED' and selected.get('verdict') == 'verified' and _graph(selected.get('smiles'))[0]:
-                        row['SMILES'] = selected['smiles']; row['STRUCTURE_RECOVERY_STATUS'] = 'verified'
+                    candidate = selected.get('smiles')
+                    graph, variable = _graph(candidate)
+                    source_pose = None
+                    if result.get('state') == 'RESOLVED' and selected.get('verdict') == 'verified' and graph and not variable:
+                        from utils.pose_refinement import recover_source_coordinates
+
+                        source_pose = recover_source_coordinates(candidate, Path(row['SEGMENT_FILE']))
+                    if source_pose:
+                        row.update(SMILES=candidate, MOLBLOCK=source_pose, SOURCE_MOLBLOCK=source_pose,
+                                   STRUCTURE_RECOVERY_STATUS='verified')
                     else:
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
-                        row['STRUCTURE_RECOVERY_CANDIDATE'] = selected.get('smiles') or ''
+                        row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate or ''
                 elif operation == 'peptide_graph_validate' and row is not None:
                     from skills.name_resolution.skill import peptide_graph_validate
                     result = asyncio.run(peptide_graph_validate({'smiles': row.get('SMILES')}))
