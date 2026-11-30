@@ -114,7 +114,11 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             ):
                 gap('source_pose', 'The extracted graph has no coordinates aligned to the source drawing')
             if row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
-                gap('identity_conflict', 'The source drawing and independently parsed name disagree')
+                recovery = _json(row.get('STRUCTURE_RECOVERY_EVIDENCE'), {})
+                if recovery.get('pose_status') == 'source_coordinates_unavailable' and recovery.get('evidence'):
+                    gap('identity_conflict', recovery['evidence'])
+                else:
+                    gap('identity_conflict', 'The source drawing and independently parsed name disagree')
             if not identifier: gap('compound_id', 'No source-supported compound identifier')
             reviewed_assembly = (
                 typ == 'markush_assembled' and row.get('ID_SOURCE') == 'markush_table_evidence'
@@ -728,9 +732,10 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
         size = image.size
     pose = trace_source_pose(candidate, reading['atom_positions'], size) if reading['confidence'] == 'high' else None
     row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate
-    row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps(reading, ensure_ascii=False)
     if pose is None:
-        return {'status': 'source_coordinates_unavailable'}
+        status = 'source_coordinates_unavailable'
+        row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps({**reading, 'pose_status': status}, ensure_ascii=False)
+        return {'status': status, 'evidence': reading['evidence']}
     block = Chem.MolToMolBlock(pose)
     proposal = {**row, 'SMILES': candidate, 'MOLBLOCK': block, 'SOURCE_MOLBLOCK': block}
     review = _verify_source_graph(proposal, audit_path)
