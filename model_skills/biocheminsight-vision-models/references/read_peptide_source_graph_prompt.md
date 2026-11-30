@@ -4,10 +4,15 @@ record. Use it to check residue identities, modifications and stereochemistry.
 
 {{SEQUENCE_EVIDENCE}}
 
+Prior source-image review issues: {{PRIOR_REVIEW_ISSUES}}
+
 Follow the drawn backbone through each residue and closure. Include each
 visible linker, side chain, modified residue and stereochemical bond. Do
 not infer an attachment, ring closure or stereoisomer that the drawing and
 sequence evidence cannot establish.
+Check each stereocenter against the direction of the source wedge and the
+neighbor order in the returned SMILES. A wedge on an implicit hydrogen
+represents the opposite direction from a wedge on the corresponding side chain.
 
 Return smiles, atom_positions, confidence and evidence in a JSON object.
 Use one [x,y] pair per atom in SMILES parse order, excluding implicit

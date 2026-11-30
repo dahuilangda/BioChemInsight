@@ -16,7 +16,7 @@ from utils.measurement_evidence import measurement_reader_revision
 from utils.sequence_evidence import sequence_evidence
 from pathlib import Path
 
-PEPTIDE_SOURCE_RECOGNITION_REVISION = 'source_verified_peptide_graph'
+PEPTIDE_SOURCE_RECOGNITION_REVISION = 'stereochemical_source_graph_review'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 REGION_EVIDENCE_REVISION = 'marked_source_page'
 SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
@@ -742,9 +742,12 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
     metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
     sequence = row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')
     if sequence and graph_candidate is None:
+        prior_evidence = _json(row.get('STRUCTURE_RECOVERY_EVIDENCE'), {})
+        prior_review = prior_evidence.get('source_graph_review') or {}
         prompt = render_skill_reference(
             'biocheminsight-vision-models', 'references/read_peptide_source_graph_prompt.md',
-            {'SEQUENCE_EVIDENCE': str(sequence)},
+            {'SEQUENCE_EVIDENCE': str(sequence),
+             'PRIOR_REVIEW_ISSUES': json.dumps(prior_review.get('issues') or [], ensure_ascii=False)},
         )
         reading = run_vision_json_task(
             task_name='read_peptide_source_graph', image_file=str(crop), prompt=prompt,
