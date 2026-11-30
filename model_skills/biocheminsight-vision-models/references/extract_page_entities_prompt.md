@@ -32,11 +32,13 @@ and empty sequence strings. Use null for unavailable coordinates or length. A th
 residue listing can be transcribed in sequence_one_letter without position numbers.
 Transcribe numbered residues in separate short spans wherever they are printed, including
 figures, panels, tables and formal sequence listings. Repeat the same seq_id for each span.
-Each object covers one printed residue line or two adjacent lines. Never return an entire
-multiline chain as a single object. Do not omit a line or combine disjoint spans. Each printed position number labels its aligned residue.
+Each object covers exactly one printed residue line. Keep the sequence identifier on every
+line and follow the source reading order within each column. A line of position labels belongs
+to the aligned residue line and is not another sequence line. Use the source line’s first and
+last residue positions, counting across the entire line from the aligned position labels.
 Count the residues before and after that position on the line to establish the span. A
-page’s last printed position number may precede the last residue. Confirm each block's
-residue count against its span before submitting. Repeat an explicitly printed declared
+page’s last printed position number may precede the last residue. Check that every transcribed line contains exactly last_residue minus first_residue plus one
+residues. If the line does not match, inspect the source line again before submitting. Repeat an explicitly printed declared
 length only when it applies to the same entry.
 If the printed annotations identify modified residues, retain their positions and
 names in sequence_text.
