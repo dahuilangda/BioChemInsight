@@ -1,6 +1,6 @@
 import { useLayoutEffect } from 'react';
 import markush from './assets/markush-review.webp';
-import peptide from './assets/peptide-table.webp';
+import peptide from './assets/peptide-review.webp';
 import upload from './assets/parp-upload.webp';
 import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
@@ -9,7 +9,7 @@ import antibody from './assets/antibody-review.webp';
 import smallMolecule from './assets/small-molecule-review.webp';
 import PublicLayout, {
   Screenshot, antibodyExample, antibodyPatent, example, harness, markushExample, patent, peptideExample,
-  peptidePatent, peptideReference, smallMoleculeExample, smallMoleculePaper, workbench,
+  peptidePatent, smallMoleculeExample, smallMoleculePaper, workbench,
 } from './PublicLayout';
 import './docs.css';
 
@@ -68,13 +68,13 @@ export default function Docs() {
 
           <section id="peptide">
             <h2>Cyclic peptide</h2>
-            <p>Cilengitide is listed in Table 1 of <a href={peptidePatent}>US20200283483A1</a>. This curated example uses the patent sequence and a structure cross-checked against <a href={peptideReference}>PubChem</a>.</p>
+            <p>Harness reviewed all 51 pages of <a href={peptidePatent}>US20200283483A1</a>. AR372 links the drawing in Figure 22 to Seq ID 15 and 28 measurements. The sequence listing and the example text differ on its Hoc substitution, so both source pages remain available.</p>
             <ol>
-              <li>Open the result and select the source crop in <strong>Cards</strong> to locate the patent row.</li>
-              <li>Switch to <strong>Table</strong> to see the <strong>Sequence</strong> column. The sequence is also shown on the card and included in the results ZIP. The cyclic peptide layout is drawn from its structure.</li>
+              <li>Open <strong>Cards</strong>, find AR372 and select its source crop to locate Figure 22.</li>
+              <li>Compare the extracted structure with the source drawing. Open a link under <strong>Sequence evidence</strong> to check the source text. Switch to <strong>Table</strong> to compare measurements across compounds.</li>
             </ol>
             <p><a className="landing-button landing-primary" href={peptideExample}>Open cyclic peptide result</a></p>
-            <Screenshot src={peptide} title="Peptide sequence in Table view" alt="The Cilengitide result shows the cyclic sequence in its own table column beside the patent PDF." />
+            <Screenshot src={peptide} title="AR372 in Cards view" alt="The full patent shows the selected AR372 drawing beside its extracted structure, sequence and permeability values." />
           </section>
 
           <section id="small-molecule">

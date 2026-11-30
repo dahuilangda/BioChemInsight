@@ -58,9 +58,9 @@ export default function Landing() {
                 </div>
               </article>
               <article>
-                <h3>Cyclic peptide · Cilengitide</h3>
-                <p>Review the peptide sequence alongside its structure and the patent table. The sequence shows the ring closure, D-Phe and N-methylvaline.</p>
-                <Screenshot src={peptide} title="Cilengitide · Table 1" alt="The workbench shows Cilengitide’s cyclic peptide sequence and reference structure beside its patent table." detail={<a href={peptidePatent}>US20200283483A1</a>} />
+                <h3>Cyclic peptide · Integrin ligands</h3>
+                <p>Compare the patent drawing, redrawn structure and sequence reference. Open AR372 to review its 28 permeability results.</p>
+                <Screenshot src={peptide} title="AR372 · Figure 22" alt="The workbench shows the AR372 source crop and extracted structure, Seq ID 15, and permeability results." detail={<a href={peptidePatent}>US20200283483A1</a>} />
                 <div className="landing-actions">
                   <a className="landing-text-link" href={peptideExample}>Open cyclic peptide result</a>
                   <a className="landing-text-link" href="/docs#peptide">Walkthrough</a>
