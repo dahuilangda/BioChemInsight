@@ -4474,6 +4474,9 @@ def plan_markush_relationships_for_group(
     if not current_markush_candidates and not prior_markush_candidates:
         return None
 
+    if progress_callback:
+        progress_callback(progress_pages_completed, progress_total_pages,
+                          f'Reading Markush context (pages {min(group_pages)}-{max(group_pages)})')
     page_markdowns = {}
     context_pages = list(dict.fromkeys([
         *[
@@ -4831,7 +4834,7 @@ def extract_structures(
             audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),
             prior_markush_candidates=prior_markush_context_candidates[-8:],
             prior_page_contexts=prior_markush_contexts[-8:],
-            progress_callback=group_progress_callback if progress_callback else None,
+            progress_callback=progress_callback,
             progress_pages_completed=pages_completed_so_far,
             progress_total_pages=total_pages_in_task,
             check_cancel=check_cancel,
