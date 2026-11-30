@@ -20,6 +20,14 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
         candidate['ref']: candidate for candidate in candidates
         if candidate.get('ref') and candidate.get('structure_type') == 'markush'
     }
+    scaffold_molecules = {
+        ref: _load_mol(candidate.get('molblock_full') or candidate.get('molblock') or '')
+        for ref, candidate in scaffolds_by_ref.items()
+    }
+    scaffold_labels = {
+        ref: {_dummy_variable_label(molecule.GetAtomWithIdx(site)) for site in _dummy_atoms(molecule)}
+        for ref, molecule in scaffold_molecules.items() if molecule is not None
+    }
     drawn_rows = {
         (candidate.get('page'), str(review.get('compound_id') or '').strip())
         for candidate in candidates
@@ -51,33 +59,23 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
             if (page, cid) in drawn_rows:
                 continue
             refs_for_row = row_scaffold_refs.get((page, cid), local_refs)
-            if len(refs_for_row) != 1:
-                gaps.append({'page': page, 'compound_id': cid, 'reason': 'No unique scaffold in the table scope'})
+            matching = [ref for ref in refs_for_row if scaffold_labels.get(ref) == assignments.keys()]
+            if len(matching) != 1:
+                gaps.append({'page': page, 'compound_id': cid, 'reason': 'No unique scaffold with exactly the assigned sites'})
                 continue
-            scaffold = scaffolds_by_ref[next(iter(refs_for_row))]
+            ref = matching[0]
+            scaffold = scaffolds_by_ref[ref]
+            molecule = scaffold_molecules[ref]
             block = scaffold.get('molblock_full') or scaffold.get('molblock') or ''
-            molecule = _load_mol(block)
-            if molecule is None:
-                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Scaffold molblock unavailable'})
-                continue
-            sites = _dummy_atoms(molecule)
-            if not sites:
-                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Scaffold has no explicit attachment sites'})
-                continue
             if any(len(texts) != 1 for texts in assignments.values()):
-                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Conflicting text for the same row and variable'}); continue
-            if len(assignments) != len(sites):
-                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Not every scaffold site has a row-owned substituent'}); continue
-            labels = [_dummy_variable_label(molecule.GetAtomWithIdx(site)) for site in sites]
-            if len(sites) > 1 and set(labels) != set(assignments):
-                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Multi-site variable mapping is ambiguous'}); continue
+                gaps.append({'page': page, 'compound_id': cid, 'reason': 'Conflicting text for the same row and variable'})
+                continue
             members, refs, variables, evidence = [], [], [], []
             for position, (variable, texts) in enumerate(sorted(assignments.items())):
                 text = next(iter(texts))
                 fragment = substituent_text_to_attachment_fragment(text, audit_path=audit_path)
                 if fragment is None:
                     gaps.append({'page': page, 'compound_id': cid, 'variable': variable, 'reason': 'No unambiguous name-derived attachment fragment'}); break
-                mapped = labels[0] or variable if len(sites) == 1 else variable
                 AllChem.Compute2DCoords(fragment)
                 fragment_smiles = Chem.MolToSmiles(fragment)
                 digest = hashlib.sha256(json.dumps([page, cid, variable, text], ensure_ascii=False).encode()).hexdigest()[:20]
@@ -95,8 +93,8 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
                     'smiles': fragment_smiles, 'molblock': Chem.MolToMolBlock(fragment), 'molblock_full': Chem.MolToMolBlock(fragment),
                     'image_file': str(image_path), 'segment_file': str(image_path),
                     'text_evidence': {'compound_id': cid, 'variable': variable, 'substituent_text': text, 'page': page}})
-                members.append((mapped, fragment)); refs.append(ref); variables.append(mapped)
-                evidence.append({'compound_id': cid, 'variable': variable, 'mapped_site': mapped, 'text': text, 'page': page})
+                members.append((variable, fragment)); refs.append(ref); variables.append(variable)
+                evidence.append({'compound_id': cid, 'variable': variable, 'mapped_site': variable, 'text': text, 'page': page})
             else:
                 if len(members) == 1:
                     product, reason = assemble_member_on_scaffold(block, Chem.MolToSmiles(members[0][1]), members[0][0])

@@ -275,3 +275,24 @@ def test_claim_drawings_do_not_create_experimental_coverage_gaps():
     assert report["page_inventory"][0]["claim_subjects"] == 2
     assert report["page_inventory"][0]["missing_subjects"] == ["A"]
     assert [gap["gap_id"] for gap in report["gaps"]] == ["page:2:subject:A"]
+
+
+def test_text_rows_select_scaffold_by_exact_site_labels(tmp_path):
+    from utils.text_fragment_assembly import build_text_fragment_assemblies
+
+    scaffolds = [
+        {"ref": "first", "page": 2, "structure_type": "markush",
+         "molblock": Chem.MolToMolBlock(Chem.MolFromSmiles("[2*]c1ccccc1"))},
+        {"ref": "second", "page": 2, "structure_type": "markush",
+         "molblock": Chem.MolToMolBlock(Chem.MolFromSmiles("[5*]c1ccncc1"))},
+    ]
+    contexts = [{"page": 2, "text_assignments": [
+        {"compound_id": "A", "variable_position": "R2", "substituent_text": "F"},
+        {"compound_id": "B", "variable_position": "R5", "substituent_text": "F"},
+        {"compound_id": "C", "variable_position": "R3", "substituent_text": "F"},
+    ]}]
+    assemblies, _, gaps = build_text_fragment_assemblies(contexts, scaffolds, tmp_path)
+    assert [(row["compound_id"], row["scaffold_ref"]) for row in assemblies] == [
+        ("A", "first"), ("B", "second"),
+    ]
+    assert [gap["compound_id"] for gap in gaps] == ["C"]
