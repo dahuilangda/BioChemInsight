@@ -182,10 +182,6 @@ def attach_source_name_candidates(records, page_entities):
                 if not row.get('COMPOUND_NAME'):
                     row.update(COMPOUND_NAME=name, SOURCE_NAME_EVIDENCE=name)
                 continue
-            row['MODEL_STRUCTURE_CANDIDATE'] = current
-            row['SMILES'] = ''
-            row['MOLBLOCK'] = ''
-            row['STRUCTURE_IMAGE_VERIFIED'] = False
             row['STRUCTURE_RECOVERY_STATUS'] = 'source_name_graph_conflict'
         row.update(COMPOUND_NAME=name, NAME_STRUCTURE_CANDIDATE=proposal,
             NAME_STRUCTURE_SOURCE='source_full_name_local_parse', SOURCE_NAME_EVIDENCE=name)

@@ -1942,7 +1942,9 @@ async def launch_assay_task(
             else:
                 pd.DataFrame().to_csv(csv_path, index=False, encoding="utf-8-sig")
 
-            missing_assays = [name for name in selected_assay_names if not (raw_results or {}).get(name)]
+            from utils.measurement_evidence import missing_result_endpoints
+
+            missing_assays = missing_result_endpoints(selected_assay_names, raw_results)
             message = f"Extracted assay data for {len(records)} compounds"
             if missing_assays:
                 message += f". No records for {len(missing_assays)} requested endpoints"
@@ -2862,7 +2864,9 @@ async def launch_full_pipeline_task(
             )
 
             _raise_if_task_canceled(task_id)
-            missing_assays = [name for name in detected_assay_names if not (assay_results or {}).get(name)]
+            from utils.measurement_evidence import missing_result_endpoints
+
+            missing_assays = missing_result_endpoints(detected_assay_names, assay_results)
             failed_structure_pages = _failed_extraction_pages(output_dir, "structure")
             failed_assay_pages = _failed_extraction_pages(output_dir, "assay", ASSAY_FAILURE_SCOPES)
             coverage_path = output_dir / "coverage_report.json"
