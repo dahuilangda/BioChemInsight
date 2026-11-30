@@ -198,7 +198,9 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                     'expected_subject': subject, 'evidence_kind': 'template_member',
                     'reason': 'A row-owned source fragment has no verified assembly', 'status': 'open',
                 })
-    for index, item in enumerate(table_gaps if table_gaps is not None else previous.get('table_gaps', ())):
+    result_gaps = table_gaps if table_gaps is not None else previous.get('table_gaps', [])
+    pages_with_result_gaps = {str(item['page']) for item in result_gaps}
+    for index, item in enumerate(result_gaps):
         gaps.append({
             'gap_id': f"page:{item['page']}:table:{index}", 'unit_id': None, 'page': item['page'],
             'field': 'result_records', 'reason': item['reason'], 'status': 'open',
@@ -224,11 +226,18 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         if attempt.get('operation') == 'read_result_table' and attempt.get('status') == 'no_results_verified'
         and attempt.get('no_result_evidence')
     }
+    reviewed_result_gaps = {
+        str(attempt['page']): attempt.get('gaps')
+        for attempt in attempts
+        if attempt.get('operation') == 'read_result_table' and attempt.get('page')
+    }
     for page in sorted(set(result_pages or ()) | set(table_pages)):
         covered = table_source_pages if page in table_pages and result_pages is None else represented_result_pages
-        if str(page) not in covered and str(page) not in reviewed_without_results:
+        if str(page) not in covered | reviewed_without_results | pages_with_result_gaps:
+            reasons = reviewed_result_gaps.get(str(page))
             gaps.append({'gap_id': f'page:{page}:results', 'unit_id': None, 'page': page, 'field': 'result_records',
-                'reason': 'Result page discovered but compound-level cells have not been accounted for', 'status': 'open'})
+                'reason': ' '.join(reasons) if reasons else 'Result page discovered but compound-level cells have not been accounted for',
+                'status': 'open'})
     return {'goal': 'Recover traceable compound–structure–measurement relationships from the document',
         'units': units, 'gaps': gaps, 'result_pages': result_pages, 'measurement_discovery': previous.get('measurement_discovery'), 'page_inventory': inventory, 'attempts': attempts, 'table_gaps': table_gaps if table_gaps is not None else previous.get('table_gaps', []), 'recovery_actions_used': int(previous.get('recovery_actions_used') or 0),
         'coverage': {'units': len(units), 'open_gaps': len(gaps), 'gaps_by_field': dict(Counter(gap['field'] for gap in gaps)),
@@ -830,12 +839,18 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     _append_observations(records, result, page_entities)
                     from utils.text_fragment_assembly import attach_source_name_candidates
                     attach_source_name_candidates(records, page_entities)
-                    if result['records']:
-                        page = int(action['page'])
+                    page = int(action['page'])
+                    absence = result.get('no_result_evidence')
+                    if result['records'] or absence:
                         report['table_gaps'] = [
-                            gap for gap in report.get('table_gaps', ()) if gap['page'] != page
-                        ] + [{'page': page, 'reason': gap} for gap in result['gaps']]
-                    if absence := result.get('no_result_evidence'):
+                            gap for gap in report.get('table_gaps', ()) if int(gap['page']) != page
+                        ]
+                    table_gaps = report.setdefault('table_gaps', [])
+                    for reason in result['gaps']:
+                        entry = {'page': page, 'reason': reason}
+                        if entry not in table_gaps:
+                            table_gaps.append(entry)
+                    if absence:
                         attempt.update(status='no_results_verified', no_result_evidence=absence)
                     else:
                         attempt.update(status='recovered' if result['records'] else 'no_extractable_records', gaps=result['gaps'])
