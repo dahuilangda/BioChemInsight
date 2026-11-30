@@ -54,6 +54,14 @@ def _complete_numbered_sequence(parts):
         return None
     if len(residues) == 1:
         part = residues[0]
+        if (
+            part.get("in_sequence_listing") is False
+            and part.get("first_residue") is None
+            and part.get("last_residue") is None
+            and len(part["sequence_one_letter"]) == length
+        ):
+            return {**part, "status": "complete",
+                    "source_pages": sorted({item["page"] for item in parts})}
         if (part.get("first_residue") == 1 and part.get("last_residue") == length
                 and part["sequence_text"] and not part["sequence_one_letter"]):
             return {**part, "declared_length": length, "status": "complete",

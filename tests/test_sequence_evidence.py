@@ -84,3 +84,17 @@ def test_compound_keeps_the_sequence_printed_beside_its_source():
     harness._attach_sequence_evidence(rows)
     assert rows[0]["SEQUENCE_TEXT"] == "Ala–Gly–Pro"
     assert rows[0]["SEQUENCE_EVIDENCE_PAGES"] == "[3]"
+
+
+def test_standalone_sequence_can_match_declared_length_without_printed_indices():
+    page = _page(3, "ACDEF", None, None, 5)
+    entry = page["sequences"][0]
+    entry["in_sequence_listing"] = False
+    record, = sequence_evidence([page])
+    assert record["status"] == "complete"
+    assert record["first_residue"] is None
+    assert record["last_residue"] is None
+
+    entry["sequence_one_letter"] = "ACDE"
+    record, = sequence_evidence([page])
+    assert record["status"] == "incomplete"
