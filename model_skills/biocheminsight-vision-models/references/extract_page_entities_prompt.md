@@ -8,7 +8,7 @@ Read the ENTIRE page image and return STRICT JSON:
  "rgroup_definitions": [{"variable": str, "substituents": [str]}],
  "page_summary": str}
 Transcribe local identifiers and names exactly as printed. In seq_id, return only the explicit
-sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when the identifier is unestablished. Classify HOW each subject appears using evidence_kind. Use unknown for structure_type when a result row or template member has no separate structure drawing. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
+sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when a sequence-listing identifier is unestablished. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Use unknown for structure_type when a result row or template member has no separate structure drawing. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
 use uppercase ASCII residue codes without whitespace or modification notation. Use an empty
 sequence_one_letter when the notation is modified or cannot be represented unambiguously;
@@ -19,7 +19,9 @@ For an antibody capture its explicitly identified chain role in chain_role. Leav
 labels and roles empty. Transcribe only the residues visible on this page when an entry continues.
 Use first_residue and last_residue for the one-based span of those visible residues when
 the source coordinates establish the span. Record any explicitly stated full length in
-declared_length. Use null for unavailable coordinates or length. A three-letter canonical
+declared_length. When a page prints a sequence header and length but the residues
+begin on the next page, use the explicit identifier and length with null coordinates
+and empty sequence strings. Use null for unavailable coordinates or length. A three-letter canonical
 residue listing can be transcribed in sequence_one_letter without position numbers.
 For a standard numbered listing with no modification annotations, leave sequence_text
 empty if printing the sequence in one-letter notation already captures all residue evidence.

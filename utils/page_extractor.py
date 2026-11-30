@@ -184,8 +184,10 @@ def parse_page_entities(response_text: str) -> dict:
         if (
             not sequence["sequence_one_letter"].strip()
             and not sequence["sequence_text"].strip()
+            and not (sequence["seq_id"].strip() and sequence.get("declared_length")
+                     and sequence.get("first_residue") is None and sequence.get("last_residue") is None)
         ):
-            raise ModelContractError(f"{context} requires sequence text")
+            raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
     annotations = payload.get("sequence_annotations", [])
     if not isinstance(annotations, list):
         raise ModelContractError("page.sequence_annotations must be a list")
