@@ -17,6 +17,7 @@ from utils.sequence_evidence import sequence_evidence
 from pathlib import Path
 
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'verified_crop_source_graph'
+PEPTIDE_VALIDATION_REVISION = 'protected_residue_library'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 REGION_EVIDENCE_REVISION = 'marked_source_page'
 SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
@@ -111,7 +112,10 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             entry = {'gap_id': f'{key}:{field}', 'unit_id': key, 'row_index': index, 'page': page,
                      'field': field, 'reason': reason, 'status': 'open'}
             gaps.append(entry); unit['gaps'].append(entry['gap_id'])
-        if has_peptide and graph and not variable and _json(row.get('PEPTIDE_GRAPH_VALIDATION'), {}).get('status') != 'resolved':
+        peptide_validation = _json(row.get('PEPTIDE_GRAPH_VALIDATION'), {})
+        if has_peptide and graph and not variable and (
+            peptide_validation.get('status') != 'resolved' and not peptide_validation.get('atomic_graph_verified')
+        ):
             gap('peptide_structure', 'Typed residues, modifications and cyclization connections require complete graph accounting')
         if is_template:
             scope = _json(row.get('MARKUSH_SCOPE_EVIDENCE'), {})
@@ -336,6 +340,11 @@ def plan_recovery(report, max_actions=8):
                 item for item in previous
                 if item.get('operation') != 'recognize_smiles'
                 or item.get('recognition_revision') == PEPTIDE_SOURCE_RECOGNITION_REVISION
+            ]
+        if field == 'peptide_structure':
+            previous = [
+                item for item in previous if item.get('operation') != 'peptide_graph_validate'
+                or item.get('validation_revision') == PEPTIDE_VALIDATION_REVISION
             ]
         if field == 'identity_conflict' and unit.get('has_name_candidate') and not unit.get('graph_valid'):
             previous = [item for item in previous if item.get('pose_revision') == SOURCE_POSE_REVISION]
@@ -1136,7 +1145,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     result = asyncio.run(peptide_graph_validate({'smiles': row.get('SMILES')}))
                     row['PEPTIDE_GRAPH_VALIDATION'] = json.dumps(result, ensure_ascii=False)
                     row['PEPTIDE_GRAPH_STATUS'] = str(result.get('status') or 'unresolved')
-                    attempt.update(status=result.get('status'), result=result)
+                    attempt.update(status=result.get('status'), result=result, validation_revision=PEPTIDE_VALIDATION_REVISION)
                 elif operation == 'read_result_table':
                     attempt['reader_revision'] = measurement_reader_revision()
                     result = read_measurement_page(pdf_file, int(action['page']), audit_path=audit_path)

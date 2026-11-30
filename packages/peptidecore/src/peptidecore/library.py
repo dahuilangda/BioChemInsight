@@ -264,6 +264,21 @@ def extended_library() -> MonomerLibrary:
                 natural_analog="V",
             ),
             Monomer(
+                "Arg-Hoc", "PEPTIDE", "Hexyloxycarbonyl arginine",
+                "CCCCCCOC(=O)N=C(N)NCCC[C@H](N[H:1])C([OH:2])=O", backbone_ports,
+                natural_analog="R",
+            ),
+            Monomer(
+                "Arg-Hoc2", "PEPTIDE", "Bis(hexyloxycarbonyl) arginine",
+                "CCCCCCOC(=O)N=C(NC(=O)OCCCCCC)NCCC[C@H](N[H:1])C([OH:2])=O", backbone_ports,
+                natural_analog="R",
+            ),
+            Monomer(
+                "dArg-Hoc2", "PEPTIDE", "Bis(hexyloxycarbonyl) D-arginine",
+                "CCCCCCOC(=O)N=C(NC(=O)OCCCCCC)NCCC[C@@H](N[H:1])C([OH:2])=O", backbone_ports,
+                natural_analog="R",
+            ),
+            Monomer(
                 "pentanoyl",
                 "PEPTIDE",
                 "Pentanoyl terminal cap",

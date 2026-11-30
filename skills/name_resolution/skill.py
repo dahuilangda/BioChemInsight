@@ -65,6 +65,7 @@ async def peptide_graph_validate(payload):
                                       max_solutions=4, max_states=4000)
             details = result.as_dict()
             return {'ok': result.unique, 'status': result.status, 'operation': 'peptide_graph_validate',
+                'atomic_graph_verified': bool(result.records),
                 'validation': details, 'image_identity_verified': False,
                 'note': 'Exact monomer/connection round trip checks the candidate graph, not its identity with the source image.'}
         except Exception as exc:
