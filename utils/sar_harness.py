@@ -82,6 +82,9 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             'result_only': str(row.get('RESULT_ONLY') or '').lower() == 'true' or typ == 'measurement_record',
             'kind': 'template' if is_template else 'peptide' if has_peptide else 'compound', 'peptide_notation': peptide_notation, 'graph_valid': graph is not None,
             'source_crop': str(row.get('SEGMENT_FILE') or ''), 'source_box': str(row.get('BOX_COORDS_FILE') or ''),
+            'recognition_allowed': not row.get('EXPECTED_COMPOUND_ID') or (
+                local_status == 'verified' and identifier == row['EXPECTED_COMPOUND_ID']
+            ),
             'name': str(row.get('COMPOUND_NAME') or ''), 'has_name_candidate': bool(row.get('NAME_STRUCTURE_CANDIDATE')), 'user_owned': user_owned, 'locked_fields': locked_fields,
             'observation_count': len(observations), 'manual_measurement_count': len(edits), 'gaps': []}
         def gap(field, reason):
@@ -215,7 +218,10 @@ def plan_recovery(report, max_actions=8):
         elif field == 'smiles':
             tried = {item['operation'] for item in previous}
             if unit.get('has_name_candidate'): operation = 'human_review'
-            elif unit.get('source_crop') and not unit.get('result_only') and 'recognize_smiles' not in tried: operation = 'recognize_smiles'
+            elif (
+                unit.get('source_crop') and unit.get('recognition_allowed', True)
+                and not unit.get('result_only') and 'recognize_smiles' not in tried
+            ): operation = 'recognize_smiles'
             elif unit.get('name') and 'opsin_resolve' not in tried: operation = 'opsin_resolve'
             elif unit.get('name') and any(item['operation'] == 'opsin_resolve' and item.get('status') == 'unresolved' for item in previous): operation = 'pubchem_lookup'
             else: operation = 'human_review'
@@ -575,12 +581,12 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                              'page_image_path': row['PAGE_IMAGE_FILE']}
                             for row in located
                         ], audit_path=audit_path)
-                    for row in located:
-                        if row.get('LOCAL_EVIDENCE_STATUS') == 'verified' and str(row.get('COMPOUND_ID')) == row['EXPECTED_COMPOUND_ID']:
-                            _recognize_source_region(row, pdf_file)
                     attempt.update(status='geometry_acquired' if additions else 'no_new_regions',
-                                   resolved=[row['COMPOUND_ID'] for row in located
-                                             if row['STRUCTURE_RECOVERY_STATUS'] == 'verified'])
+                                   verified_subjects=[
+                                       row['COMPOUND_ID'] for row in located
+                                       if row.get('LOCAL_EVIDENCE_STATUS') == 'verified'
+                                       and row.get('COMPOUND_ID') == row['EXPECTED_COMPOUND_ID']
+                                   ])
                 elif operation == 'assemble_fragments':
                     from pipeline import plan_markush_relationships_for_group, _build_markush_assembled_structure_records
                     page = int(action['page'])
