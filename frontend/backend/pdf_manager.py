@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import json
 import threading
 import uuid
 from dataclasses import dataclass, asdict, field
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -19,6 +21,11 @@ class PDFDocument:
     stored_path: Path
     total_pages: int
     uploaded_at: datetime = field(default_factory=datetime.utcnow)
+
+    @cached_property
+    def content_sha256(self) -> str:
+        with self.stored_path.open("rb") as source:
+            return hashlib.file_digest(source, "sha256").hexdigest()
 
     def to_dict(self) -> Dict[str, str]:
         payload = asdict(self)

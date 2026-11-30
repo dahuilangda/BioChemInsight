@@ -1021,6 +1021,9 @@ def _estimate_next_task_start(task_id: str) -> int | None:
         return None
     active = inflight_jobs()
     resources = []
+    same_document = [item for item in active if item["partition_id"] == job["partition_id"]]
+    if same_document and job["partition_id"].startswith("pdf:"):
+        resources.append(same_document)
     if len(active) >= MAX_RUNNING:
         resources.append(active)
     if job["task_name"] in STRUCTURE_HEAVY_TASKS:
@@ -1274,22 +1277,12 @@ def _compact_task_params_for_detail(params: Dict[str, Any]) -> Dict[str, Any]:
     return compact
 
 
-def _request_partition_id(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for", "")
-    if forwarded_for:
-        first = forwarded_for.split(",", 1)[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
-
-
-def _enqueue_work_item(task: Task, task_name: str, partition_id: str, args: list, kwargs: Optional[dict] = None) -> None:
-    metadata = dict(task.metadata or {})
-    metadata["queue_partition"] = partition_id
+def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
+    document = _ensure_pdf_or_404(task.pdf_id)
+    partition = f"pdf:{document.content_sha256}"
+    metadata = {**(task.metadata or {}), "queue_partition": partition}
     task_manager.update(task.id, metadata=metadata)
-    enqueue_task(task.id, task_name, partition_id, args=args, kwargs=kwargs or {})
+    enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs or {})
 
 
 VERIFICATION_ROOT = Path(os.getenv("VERIFICATION_ROOT", str(PROJECT_ROOT / "data" / "verification")))
@@ -2504,7 +2497,7 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
 
 
 @app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse)
-def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse:
     if not (payload.detect_structure_pages or payload.detect_assay_pages or payload.detect_assay_names):
         raise HTTPException(status_code=400, detail="Enable at least one automatic detection target")
 
@@ -2525,7 +2518,6 @@ def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Request) -> 
     _enqueue_work_item(
         task,
         "auto_detect_plan",
-        _request_partition_id(request),
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
@@ -2534,7 +2526,7 @@ def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Request) -> 
 
 
 @app.post("/api/tasks/structures", response_model=TaskStatusResponse)
-def queue_structure_task(payload: StructureTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -2560,7 +2552,6 @@ def queue_structure_task(payload: StructureTaskRequest, request: Request) -> Tas
     _enqueue_work_item(
         task,
         "structure_extraction",
-        _request_partition_id(request),
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
@@ -2569,7 +2560,7 @@ def queue_structure_task(payload: StructureTaskRequest, request: Request) -> Tas
 
 
 @app.post("/api/tasks/assays", response_model=TaskStatusResponse)
-def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -2600,7 +2591,6 @@ def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskStatusR
     _enqueue_work_item(
         task,
         "bioactivity_extraction",
-        _request_partition_id(request),
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
@@ -2609,9 +2599,11 @@ def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskStatusR
 
 
 @app.post("/api/tasks/merge", response_model=TaskStatusResponse)
-def queue_merge_task(payload: MergeTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
+    structure_task = _get_task_or_404(payload.structure_task_id)
     task = task_manager.create(
         "data_merge",
+        pdf_id=structure_task.pdf_id,
         params={
             "structure_task_id": payload.structure_task_id,
             "assay_task_ids": payload.assay_task_ids,
@@ -2620,7 +2612,6 @@ def queue_merge_task(payload: MergeTaskRequest, request: Request) -> TaskStatusR
     _enqueue_work_item(
         task,
         "data_merge",
-        _request_partition_id(request),
         args=[payload.structure_task_id, payload.assay_task_ids],
     )
     queued = _get_task_or_404(task.id)
@@ -3023,7 +3014,7 @@ def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
     if params.get("goal") == "SAR evidence recovery":
         task = task_manager.get(task_id)
         if task is not None:
-            _enqueue_work_item(task, "sar_recovery", (task.metadata or {}).get("queue_partition") or "unknown",
+            _enqueue_work_item(task, "sar_recovery",
                                args=[params["source_task_id"], params["max_actions"]])
         return
     builder = TASK_KWARGS_BUILDERS.get(task_type)
@@ -3034,7 +3025,7 @@ def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
     task = task_manager.get(task_id)
     if task is None:
         return
-    _enqueue_work_item(task, task_type, (task.metadata or {}).get("queue_partition") or "unknown",
+    _enqueue_work_item(task, task_type,
                        args=[], kwargs=builder(params, pdf_id))
 
 
@@ -3137,7 +3128,7 @@ def task_perception_answer(task_id: str, request_id: str,
 
 
 @app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse)
-def queue_full_pipeline_task(payload: FullPipelineRequest, request: Request) -> TaskStatusResponse:
+def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
     task = task_manager.create(
@@ -3154,7 +3145,6 @@ def queue_full_pipeline_task(payload: FullPipelineRequest, request: Request) -> 
     _enqueue_work_item(
         task,
         "full_pipeline",
-        _request_partition_id(request),
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
@@ -3606,7 +3596,7 @@ class SARRecoveryRequest(BaseModel):
 
 
 @app.post("/api/tasks/{task_id}/sar/recover", response_model=TaskStatusResponse)
-def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest, request: Request):
+def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
     source = _get_task_or_404(task_id)
     if source.status != "completed" or source.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=409, detail="Open a completed structure task before recovery")
@@ -3623,7 +3613,7 @@ def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest, request: Reque
     output = TASK_OUTPUT_ROOT / task.id
     output.mkdir(parents=True, exist_ok=True)
     (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))
-    _enqueue_work_item(task, "sar_recovery", _request_partition_id(request), args=[task_id, payload.max_actions])
+    _enqueue_work_item(task, "sar_recovery", args=[task_id, payload.max_actions])
     return TaskStatusResponse(**_get_task_or_404(task.id).to_dict())
 
 
