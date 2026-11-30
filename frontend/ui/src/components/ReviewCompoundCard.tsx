@@ -225,6 +225,12 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       )}
       {sequence && (
         <dl className="review-card__sequence">
+          {!sequenceOnly && sequenceRef && (
+            <>
+              <dt>Seq ID</dt>
+              <dd>{sequenceRef}</dd>
+            </>
+          )}
           <dt>{formatCellValue(record.CHAIN_ROLE) || peptideSequenceLabel}</dt>
           <dd>{sequence}</dd>
           {pdfId && sequencePages.length > 0 && (
