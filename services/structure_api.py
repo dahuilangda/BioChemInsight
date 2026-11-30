@@ -867,7 +867,7 @@ def ocr_page(file: UploadFile = File(...)):
 
 
 @app.post("/v1/sequences/extract")
-async def extract_sequences(
+def extract_sequences(
     text: str = Form(...),
     page_num: int = Form(default=0),
     to_smiles: bool = Query(True, alias="to_smiles"),
@@ -887,7 +887,7 @@ async def extract_sequences(
 
 
 @app.post("/v1/sequences/to-smiles")
-async def sequence_smiles(
+def sequence_smiles(
     sequence: str = Form(...),
     cyclic: bool = Form(default=True),
 ):
@@ -899,7 +899,7 @@ async def sequence_smiles(
 
 
 @app.post("/v1/sequences/build-cyclopeptide")
-async def build_cyclopeptide(
+def build_cyclopeptide(
     residues: str = Form(..., description="JSON list of residue codes, e.g. "
                                          '["Nle","4Pal","PipOH","W","NMeG"]'),
     n_methyl_positions: str = Form(default="[]",
@@ -1038,7 +1038,7 @@ async def cross_validate_bidirectional(
 
 
 @app.get("/v1/skills")
-async def skills_listing():
+def skills_listing():
     from skills.registry import listing, load_skills
     load_skills()
     return {"skills": listing()}

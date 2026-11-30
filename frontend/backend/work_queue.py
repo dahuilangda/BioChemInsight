@@ -47,10 +47,16 @@ for i = 6, #ARGV do
   restricted[ARGV[i]] = true
 end
 local restricted_running = 0
+local partition_running = {}
 for _, task_id in ipairs(redis.call('SMEMBERS', KEYS[3])) do
   local raw = redis.call('GET', ARGV[2] .. task_id)
-  if raw and restricted[cjson.decode(raw).task_name] then
-    restricted_running = restricted_running + 1
+  if raw then
+    local job = cjson.decode(raw)
+    local partition = job.partition_id
+    partition_running[partition] = (partition_running[partition] or 0) + 1
+    if restricted[job.task_name] then
+      restricted_running = restricted_running + 1
+    end
   end
 end
 local allow_restricted = restricted_running < tonumber(ARGV[4])
@@ -90,20 +96,26 @@ local function take_job(queue_key)
   end
 end
 
-for _, partition_id in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
-  local queue_key = ARGV[1] .. partition_id .. ':queue'
-  local task_id, raw = take_job(queue_key)
-  if redis.call('LLEN', queue_key) == 0 then
-    redis.call('LREM', KEYS[1], 0, partition_id)
-    redis.call('SREM', KEYS[2], partition_id)
-  elseif task_id then
-    redis.call('LREM', KEYS[1], 0, partition_id)
-    redis.call('RPUSH', KEYS[1], partition_id)
-  end
-  if task_id then
-    redis.call('HSET', KEYS[4], task_id, ARGV[5])
-    redis.call('SADD', KEYS[3], task_id)
-    return raw
+local partitions = redis.call('LRANGE', KEYS[1], 0, -1)
+for priority = 1, 2 do
+  for _, partition_id in ipairs(partitions) do
+    local is_idle = not partition_running[partition_id]
+    if (priority == 1 and is_idle) or (priority == 2 and not is_idle) then
+      local queue_key = ARGV[1] .. partition_id .. ':queue'
+      local task_id, raw = take_job(queue_key)
+      if redis.call('LLEN', queue_key) == 0 then
+        redis.call('LREM', KEYS[1], 0, partition_id)
+        redis.call('SREM', KEYS[2], partition_id)
+      elseif task_id then
+        redis.call('LREM', KEYS[1], 0, partition_id)
+        redis.call('RPUSH', KEYS[1], partition_id)
+      end
+      if task_id then
+        redis.call('HSET', KEYS[4], task_id, ARGV[5])
+        redis.call('SADD', KEYS[3], task_id)
+        return raw
+      end
+    end
   end
 end
 

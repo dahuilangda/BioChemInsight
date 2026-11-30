@@ -63,13 +63,12 @@ def set_task_id(task_id: str) -> None:
 
 _BLOCK_HOOK = None
 _UNBLOCK_HOOK = None
-_READER_HOOK = None
 _WAIT_ABORTED = threading.Event()
 
 
-def set_wait_hooks(block, unblock, reader_present=None) -> None:
-    global _BLOCK_HOOK, _UNBLOCK_HOOK, _READER_HOOK
-    _BLOCK_HOOK, _UNBLOCK_HOOK, _READER_HOOK = block, unblock, reader_present
+def set_wait_hooks(block, unblock) -> None:
+    global _BLOCK_HOOK, _UNBLOCK_HOOK
+    _BLOCK_HOOK, _UNBLOCK_HOOK = block, unblock
 
 
 def abort_waits() -> None:
@@ -77,10 +76,6 @@ def abort_waits() -> None:
     running out means the run stops and is redone once the answers land, so
     nothing else may block on the same missing answers."""
     _WAIT_ABORTED.set()
-
-
-def _reader_present(task_id: str) -> bool:
-    return _READER_HOOK is not None and bool(task_id) and bool(_READER_HOOK(task_id))
 
 
 def current_task_id() -> str:
@@ -277,13 +272,6 @@ def wait_for_answer(request_id: str, base: str, task_name: str = "") -> str:
 
 
 def wait_for_answers(requests) -> None:
-    """Block until every answer of the written requests has landed.
-
-    One window covers the whole set: it bounds the agent's silence, not
-    the wait. While the agent keeps polling, the calls stay here and go
-    on the moment the answers land. A request nobody answered stops the
-    run with ``PerceptionPromptNeeded`` for that request.
-    """
     waiting = {}
     started = time.monotonic()
     for request_id, base, task_name in requests:
@@ -305,8 +293,7 @@ def wait_for_answers(requests) -> None:
                 if _answered(base, request_id):
                     _meter_served(request_id, task_name, started)
                     del waiting[request_id]
-            if not waiting or not (time.monotonic() < deadline
-                                   or _reader_present(current_task_id())):
+            if not waiting or time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
     finally:
