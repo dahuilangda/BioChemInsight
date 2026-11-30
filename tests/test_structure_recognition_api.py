@@ -1,5 +1,8 @@
+import asyncio
+import threading
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import requests
 
@@ -67,3 +70,34 @@ def test_visual_review_supplied_by_caller_skips_deployed_perception(tmp_path, mo
     assert matching["verdict"] == "verified"
     assert uncertain["verdict"] == "unverified"
     assert different["verdict"] == "contradiction"
+
+
+def test_peptide_decode_leaves_api_responsive(monkeypatch):
+    from utils import residue_typer
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def decode(_smiles):
+        started.set()
+        assert release.wait(5)
+        return [], True, {}
+
+    monkeypatch.setattr(residue_typer, "smiles_to_sequence", decode)
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=structure_api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            request = asyncio.create_task(client.post(
+                "/v1/peptides/smiles-to-sequence", files={"file": ("input.smi", b"CCO")},
+            ))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                response = await asyncio.wait_for(client.get("/openapi.json"), timeout=2)
+                assert response.status_code == 200
+                assert not request.done()
+            finally:
+                release.set()
+            assert (await request).json()["ok"]
+
+    asyncio.run(exercise())

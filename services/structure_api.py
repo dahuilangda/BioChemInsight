@@ -443,7 +443,7 @@ def identify_compound_id(
 
 
 @app.post("/v1/structures/route")
-async def route_structure(
+def route_structure(
     file: UploadFile = File(...),
     smiles: str = Form(...),
     structure_type: str = Form(default=""),
@@ -453,7 +453,7 @@ async def route_structure(
     Combines the declared type, chemistry facts (dummy atoms on the decoded
     SMILES) and, when the image is readable, the VLM arbiter's judgment on
     whether the decode broke the macrocycle."""
-    contents = await file.read()
+    contents = file.file.read()
     tmp_path = None
     try:
         image = _decode_upload(contents)
@@ -926,7 +926,7 @@ def build_cyclopeptide(
 
 
 @app.post("/v1/peptides/smiles-to-sequence")
-async def smiles_to_sequence_endpoint(
+def smiles_to_sequence_endpoint(
     file: UploadFile = File(...),
 ):
     """Decode a cyclic-peptide SMILES into its ordered residue list.
@@ -934,7 +934,7 @@ async def smiles_to_sequence_endpoint(
     Uses amide-N segmentation + per-unit canonical substructure matching
     against the vocabulary (incl. non-standard: 4Pal, Trp7Cl, aMeS, ACPC,
     Nle, PipOH, Hyp, NMeG, 7azaTrp, Sbridge, Pseudoproline, ...)."""
-    contents = await file.read()
+    contents = file.file.read()
     smi = contents.decode('utf-8').strip()
     from utils.residue_typer import smiles_to_sequence
     codes, ok, detail = smiles_to_sequence(smi)
@@ -1011,7 +1011,7 @@ def decompose_peptide(payload: PeptideDecompositionRequest):
 
 
 @app.post("/v1/peptides/cross-validate")
-async def cross_validate_bidirectional(
+def cross_validate_bidirectional(
     file: UploadFile = File(...),
     sequence_text: str = Form(..., description="JSON list of anchor residue codes"),
 ):
@@ -1019,7 +1019,7 @@ async def cross_validate_bidirectional(
 
     Returns per-residue typed comparison after rotation alignment, naming
     which residues differ and whether the backbone atom count matches."""
-    contents = await file.read()
+    contents = file.file.read()
     smi = contents.decode('utf-8').strip()
     try:
         anchor = json.loads(sequence_text)
@@ -1565,7 +1565,7 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
 
 
 @app.post("/v1/harness/verify-structure")
-async def verify_structure(
+def verify_structure(
     file: UploadFile = File(...),
     smiles: str = Form(...),
     formula: str | None = Form(default=None),
@@ -1578,7 +1578,7 @@ async def verify_structure(
     SMILES validity, formula and mass agreement, sequence-text
     rebuild agreement, and visual review provide independent evidence.
     A supplied visual review is used directly."""
-    contents = await file.read()
+    contents = file.file.read()
     crop_path = None
     try:
         image = _decode_upload(contents)
@@ -1639,7 +1639,7 @@ def _file_figure_in_ledger(ledger: DocumentLedger, goal, crop_path: str) -> Figu
 
 
 @app.post("/v1/harness/resolve-figure")
-async def resolve_figure(
+def resolve_figure(
     file: UploadFile = File(...),
     sequence_text: str | None = Form(default=None),
     formula: str | None = Form(default=None),
@@ -1653,7 +1653,7 @@ async def resolve_figure(
     multi-signal verification -> deterministic rebuild from the sequence
     anchor; the best-verified candidate is selected and the figure — with
     its gaps and contradictions — is filed in the per-document ledger."""
-    contents = await file.read()
+    contents = file.file.read()
     try:
         image = _decode_upload(contents)
     except ValueError as exc:
@@ -1663,8 +1663,7 @@ async def resolve_figure(
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
             cv2.imwrite(tmp.name, image)
             crop_path = tmp.name
-        goal = await asyncio.to_thread(
-            _figure_fsm_goal, crop_path, sequence_text, formula, mw)
+        goal = _figure_fsm_goal(crop_path, sequence_text, formula, mw)
 
         try:
             ledger = _ledger_for_payload({"document_id": document_id})
