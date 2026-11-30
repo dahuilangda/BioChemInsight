@@ -1614,7 +1614,7 @@ const App: React.FC = () => {
     rows.forEach((row) => observer.observe(row));
 
     return () => observer.disconnect();
-  }, [paginatedRowIndexKey, reviewView, loadedStructureTaskId, collapsedGroups]);
+  }, [currentStep, paginatedRowIndexKey, reviewView, loadedStructureTaskId, collapsedGroups]);
 
   // ---- review workspace preferences (persisted per browser) ----
   React.useEffect(() => {
@@ -1925,7 +1925,7 @@ const App: React.FC = () => {
       });
 
     return () => undefined;
-  }, [currentStep, editedStructures, extractImageSource, getMolblockValue, getStructurePreviewKey, structurePreviewCache, visibleRowIndices]);
+  }, [currentStep, editedStructures, getMolblockValue, getStructurePreviewKey, loadingStructurePreviews, structurePreviewCache, visibleRowIndices]);
   const canViewResults = React.useMemo(
     () =>
       Boolean(
