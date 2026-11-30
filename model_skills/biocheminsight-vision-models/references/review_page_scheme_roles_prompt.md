@@ -7,6 +7,8 @@ Box legend
 Each structure on the page is framed by a colored rectangle; the colored marker at the
 box corner identifies it in the JSON you return. Copy the entire marker as the JSON key.
 The colored frame and its marker were added to the image. Neither is source text.
+The expected overlay keys are {{BOX_MARKERS}}. When this list is nonempty, return one
+entry for each key, even if its role is unknown or no identifier can be read.
 
 Procedure
 0) Context gate: if the page shows NO reaction arrow and NO plus sign, do not assign
