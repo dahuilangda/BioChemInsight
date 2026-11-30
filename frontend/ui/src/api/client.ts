@@ -301,7 +301,9 @@ export function getTaskDownloadUrl(taskId: string): string {
 export async function fetchTaskDownload(taskId: string): Promise<Blob> {
   assertUsableId(taskId, 'Task ID');
   try {
-    const response = await api.get<Blob>(`/tasks/${encodeURIComponent(taskId)}/download`, { responseType: 'blob' });
+    const { data: queued } = await api.post<TaskStatus>(`/tasks/${encodeURIComponent(taskId)}/exports`);
+    const task = await waitForQueuedTask(queued);
+    const response = await api.get<Blob>(`/tasks/${encodeURIComponent(task.task_id)}/download`, { responseType: 'blob' });
     return response.data;
   } catch (error) {
     if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {

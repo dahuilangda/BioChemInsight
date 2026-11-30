@@ -63,6 +63,8 @@ async def _run_job(job: dict) -> None:
         await main.launch_region_extraction(task_id, *args, **kwargs)
     elif task_name == "patent_import":
         await main.launch_patent_import(task_id, *args, **kwargs)
+    elif task_name == "results_export":
+        await main.launch_results_export(task_id, *args, **kwargs)
     else:
         main.task_manager.update(
             task_id,
