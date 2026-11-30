@@ -456,6 +456,9 @@ def parse_measurement_table(text):
     result = json.loads(extract_json_content(text))
     if not isinstance(result, dict) or not isinstance(result.get('tables'), list) or not isinstance(result.get('gaps'), list):
         raise ValueError('Missing table coverage contract')
+    absence = result.get('no_result_evidence', '')
+    if not isinstance(absence, str) or (absence.strip() and (result['tables'] or result['gaps'])):
+        raise ValueError('Absence evidence requires a readable page without result tables or gaps')
     for table in result['tables']:
         if not isinstance(table, dict):
             raise ValueError('Invalid table')
@@ -560,6 +563,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     from utils.table_regions import table_windows
     observations, all_tables, all_gaps = [], [], []
     window_errors = []
+    no_result_evidence = ''
     last_error = None
     with tempfile.TemporaryDirectory(prefix='bci-result-table-') as temporary:
         image=Path(temporary)/'page.png'
@@ -636,6 +640,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 continue
             all_tables.extend(payload['tables'])
             all_gaps.extend(payload['gaps'])
+            if not windows:
+                no_result_evidence = payload.get('no_result_evidence', '').strip()
             for local_index,table in enumerate(payload['tables']):
                 table_index=selection['table_index'] if selection['table_index'] is not None else local_index
                 for row in table['rows']:
@@ -652,6 +658,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     return {
         'records': observations, 'tables': all_tables, 'gaps': all_gaps,
         'window_count': len(selections), 'window_errors': window_errors,
+        'no_result_evidence': no_result_evidence,
     }
 
 

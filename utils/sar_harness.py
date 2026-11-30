@@ -173,9 +173,14 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         str(page)
         for row in records for page in _json(row.get('RESULT_SOURCE_PAGES'), [])
     }
+    reviewed_without_results = {
+        str(attempt['page']) for attempt in attempts
+        if attempt.get('operation') == 'read_result_table' and attempt.get('status') == 'no_results_verified'
+        and attempt.get('no_result_evidence')
+    }
     for page in sorted(set(result_pages or ()) | set(table_pages)):
         covered = table_source_pages if page in table_pages and result_pages is None else represented_result_pages
-        if str(page) not in covered:
+        if str(page) not in covered and str(page) not in reviewed_without_results:
             gaps.append({'gap_id': f'page:{page}:results', 'unit_id': None, 'page': page, 'field': 'result_records',
                 'reason': 'Result page discovered but compound-level cells have not been accounted for', 'status': 'open'})
     return {'goal': 'Recover traceable compound–structure–measurement relationships from the document',
@@ -543,7 +548,10 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         report['table_gaps'] = [
                             gap for gap in report.get('table_gaps', ()) if gap['page'] != page
                         ] + [{'page': page, 'reason': gap} for gap in result['gaps']]
-                    attempt.update(status='recovered' if result['records'] else 'no_extractable_records', gaps=result['gaps'])
+                    if absence := result.get('no_result_evidence'):
+                        attempt.update(status='no_results_verified', no_result_evidence=absence)
+                    else:
+                        attempt.update(status='recovered' if result['records'] else 'no_extractable_records', gaps=result['gaps'])
                 elif operation == 'locate_boxes':
                     from utils.sar_regions import locate_structure_regions
                     subjects = [
