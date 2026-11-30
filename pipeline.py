@@ -3241,7 +3241,6 @@ def review_markush_relationships_with_visual_evidence(
                 'evidence': 'scaffold red-box image not found',
             }
             return
-        _fragment_smiles = str(fragment_candidate.get('smiles') or '').strip()
         _fragment_molblock = str(fragment_candidate.get('molblock_full') or fragment_candidate.get('molblock') or '')
         _fragment_rendered = _render_structure_for_confidence_review(_fragment_molblock)
         _fragment_composite = (
@@ -3253,40 +3252,6 @@ def review_markush_relationships_with_visual_evidence(
             scratch.append(_fragment_composite)
         _pose_image_file = _fragment_composite if _fragment_composite is not None else image_file
 
-        _vlm_correction = None
-        if _fragment_composite is not None:
-            try:
-                from utils.llm_utils import read_fragment_smiles
-                from utils.fragment_smiles_correction import correct_fragment_smiles
-                _vlm_crop = _build_cropped_structure_image(
-                    fragment_candidate.get('page_image_file') or image_file,
-                    fragment_candidate.get('box_coords_file'),
-                    upscale=4,
-                )
-                try:
-                    _vlm_read = read_fragment_smiles(
-                        _vlm_crop if _vlm_crop else _fragment_composite,
-                        audit_path=audit_path,
-                        metadata={
-                            'fragment_ref': fragment_candidate.get('ref'),
-                            'molnextr_smiles': _fragment_smiles,
-                            'stage': 'vlm_correction',
-                        },
-                    )
-                finally:
-                    if _vlm_crop is not None:
-                        try:
-                            os.remove(_vlm_crop)
-                        except OSError:
-                            pass
-                _vlm_correction = correct_fragment_smiles(
-                    _fragment_smiles,
-                    _vlm_read.get('smiles', ''),
-                    molnextr_quality_issues=str(fragment_candidate.get('molnextr_quality_issues') or ''),
-                )
-                fragment_candidate['vlm_correction'] = _vlm_correction
-            except Exception as _exc:
-                print(f"Warning: VLM fragment correction failed for {fragment_candidate.get('ref')}: {_exc}")
         _pose_cache_key = (
             str(fragment_candidate.get('ref') or ''),
             str(scaffold_candidate.get('ref') or ''),
