@@ -5,6 +5,22 @@ import os
 import uuid
 
 
+def source_region_bounds(row):
+    try:
+        evidence = json.loads(Path(row['BOX_COORDS_FILE']).read_text())
+        x0, y0, x1, y1 = evidence['box']
+        width, height = evidence['page_width'], evidence['page_height']
+        return x0 / width, y0 / height, x1 / width, y1 / height
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+        return None
+
+
+def source_region_overlap(a, b):
+    intersection = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - intersection
+    return intersection / union if union > 0 else 0
+
+
 def _inventory_boxes(page_image, subjects, width, height, audit_path):
     from utils.llm_utils import run_vision_json_task
     from utils.model_harness import ModelContractError, require_json_object
@@ -71,15 +87,8 @@ def locate_structure_regions(
     known = []
     for row in records:
         if str(row.get('PAGE_NUM') or row.get('page_num') or row.get('page')) != str(page_number): continue
-        try:
-            evidence = json.loads(Path(row['BOX_COORDS_FILE']).read_text())
-            box = evidence['box']; w, h = evidence['page_width'], evidence['page_height']
-            known.append([box[0]/w, box[1]/h, box[2]/w, box[3]/h])
-        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError): continue
-    def overlap(a, b):
-        intersection = max(0, min(a[2],b[2])-max(a[0],b[0])) * max(0,min(a[3],b[3])-max(a[1],b[1]))
-        union = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - intersection
-        return intersection/union if union > 0 else 0
+        if region := source_region_bounds(row):
+            known.append(region)
     additions = []
     for item in detected:
         box = item.get('bbox')
@@ -88,7 +97,7 @@ def locate_structure_regions(
         if not 0 <= x0 < x1 <= pixmap.width or not 0 <= y0 < y1 <= pixmap.height: continue
         normalized = [x0/pixmap.width,y0/pixmap.height,x1/pixmap.width,y1/pixmap.height]
         subject = item.get('subject')
-        if any(overlap(normalized, previous) >= .6 for previous in known):
+        if any(source_region_overlap(normalized, previous) >= .6 for previous in known):
             continue
         known.append(normalized)
         region_id = uuid.uuid4().hex
