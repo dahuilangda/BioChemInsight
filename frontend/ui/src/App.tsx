@@ -138,6 +138,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'BOX_COORDS_FILE',
   'PAGE_IMAGE_FILE',
   'MOLBLOCK',
+  'SOURCE_MOLBLOCK',
   'molblock',
   'Molblock',
   'STRUCTURE_TYPE',
@@ -1135,7 +1136,10 @@ const App: React.FC = () => {
     return true;
   }, [editableTaskId, performAutoSave, saveStatus]);
 
-  const getMolblockValue = React.useCallback((record: StructureRecord) => {
+  const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
+    if (preferSource && typeof record.SOURCE_MOLBLOCK === 'string' && record.SOURCE_MOLBLOCK) {
+      return record.SOURCE_MOLBLOCK;
+    }
     const raw =
       (record.MOLBLOCK as string | null | undefined) ??
       (record.molblock as string | null | undefined) ??
@@ -1167,8 +1171,9 @@ const App: React.FC = () => {
         })
         .map(({ record, index }) => {
           const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
-        const molblockValue = getMolblockValue(record);
-        const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, requiresSourcePose(record));
+        const preservePose = requiresSourcePose(record);
+        const molblockValue = getMolblockValue(record, preservePose);
+        const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
         const rawPreview = previewKey ? structurePreviewCache[previewKey] : undefined;
         const structurePreview = rawPreview && rawPreview.length > 0 ? rawPreview : null;
         const structureImage =
@@ -1825,8 +1830,9 @@ const App: React.FC = () => {
     editedStructures.forEach((record, index) => {
       if (!visibleRowIndices.has(index)) return;
       const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
-      const molblockValue = getMolblockValue(record);
-      const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, requiresSourcePose(record));
+      const preservePose = requiresSourcePose(record);
+      const molblockValue = getMolblockValue(record, preservePose);
+      const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
       if (!previewKey) return;
       if (Object.prototype.hasOwnProperty.call(cacheSnapshot, previewKey)) return;
       if (loadingStructurePreviewsRef.current.has(previewKey)) return;
@@ -1836,7 +1842,7 @@ const App: React.FC = () => {
           molblock: molblockValue,
           previewKey,
           structureType: String(record.STRUCTURE_TYPE || ''),
-          preserveSourcePose: requiresSourcePose(record),
+          preserveSourcePose: preservePose,
         });
       }
     });
