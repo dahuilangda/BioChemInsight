@@ -92,6 +92,8 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled': gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
         elif typ != 'sequence_only' and not unit['result_only']:
             if not graph or variable: gap('smiles', 'No chemically parseable complete structure')
+            if row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
+                gap('identity_conflict', 'The source drawing and independently parsed name disagree')
             if not identifier: gap('compound_id', 'No source-supported compound identifier')
             if local_status in {'failed', 'needs_review'} and not user_owned and row.get('ID_SOURCE') != 'manual':
                 gap('ownership', 'Local identifier/value ownership is unresolved')

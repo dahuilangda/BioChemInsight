@@ -20,6 +20,14 @@ KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
 
 
+def missing_result_endpoints(requested, results):
+    populated = [label for label, records in (results or {}).items() if records]
+    return [
+        label for label in requested
+        if not any(result == label or result.startswith(f'{label} · ') for result in populated)
+    ]
+
+
 def is_result_label(value: object) -> bool:
     label = unicodedata.normalize('NFKC', str(value or '')).strip().split('__', 1)[0]
     parts = [part.strip() for part in label.split(' · ')]
