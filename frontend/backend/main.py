@@ -3781,7 +3781,12 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 markush_groups.append(json.loads(path_to_group.read_text(encoding="utf-8")))
             if markush_groups:
                 (folder / "markush_relationships.json").write_text(json.dumps(markush_groups, ensure_ascii=False), encoding="utf-8")
-            if coverage: (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
+            if coverage:
+                from utils.sequence_evidence import sequence_listing_coverage
+
+                if coverage.get("page_entities"):
+                    coverage["sequence_listing"] = sequence_listing_coverage(coverage["page_entities"])
+                (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
             params = dict(_get_task_or_404(task_id).params or {})
             params['sar_open_gaps'] = report['coverage']['open_gaps']
             params['sar_execution_status'] = report['execution_status']

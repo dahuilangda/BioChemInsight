@@ -1,6 +1,23 @@
 from collections import defaultdict
 
 
+def sequence_listing_coverage(page_entities):
+    declared_totals = sorted({
+        page["sequence_listing_total"] for page in page_entities if page.get("sequence_listing_total")
+    })
+    observed_ids = {
+        entry["seq_id"].strip().casefold()
+        for page in page_entities for entry in page.get("sequences", ())
+        if entry.get("in_sequence_listing") and entry["seq_id"].strip()
+        and (entry["sequence_one_letter"] or entry["sequence_text"])
+    }
+    return {
+        "declared_totals": declared_totals,
+        "observed_ids": len(observed_ids),
+        "count_mismatch": bool(declared_totals and declared_totals != [len(observed_ids)]),
+    }
+
+
 def sequence_evidence(page_entities):
     records = []
     indexed = defaultdict(list)

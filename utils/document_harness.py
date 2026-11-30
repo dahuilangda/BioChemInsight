@@ -7,7 +7,7 @@ import json
 import os
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
-from utils.sequence_evidence import sequence_evidence
+from utils.sequence_evidence import sequence_evidence, sequence_listing_coverage
 
 class DocumentHarness:
     """Document-level state shared by every capability. Sequences come from
@@ -494,19 +494,7 @@ class DocumentHarness:
                                      record.get('status', ''), json.dumps(record['annotation_pages'])))
             paths['sequences'] = seq_path
         report = self.coverage_report(rows)
-        listing_totals = sorted({
-            page['sequence_listing_total'] for page in self.page_entities if page.get('sequence_listing_total')
-        })
-        listing_ids = {
-            record['seq_id'].strip().casefold() for record in sequences
-            if record.get('in_sequence_listing') and record['seq_id'].strip()
-            and (record['sequence_one_letter'] or record['sequence_text'])
-        }
-        report['sequence_listing'] = {
-            'declared_totals': listing_totals,
-            'observed_ids': len(listing_ids),
-            'count_mismatch': bool(listing_totals and listing_totals != [len(listing_ids)]),
-        }
+        report['sequence_listing'] = sequence_listing_coverage(self.page_entities)
         report['sequence_records_complete'] = sum(record.get('status') == 'complete' for record in sequences)
         report['sequence_records_incomplete'] = sum(record.get('status') == 'incomplete' for record in sequences)
         report['services'] = self.service_report()
