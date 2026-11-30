@@ -1022,7 +1022,7 @@ def _estimate_next_task_start(task_id: str) -> int | None:
     active = inflight_jobs()
     resources = []
     same_document = [item for item in active if item["partition_id"] == job["partition_id"]]
-    if same_document and job["partition_id"].startswith("pdf:"):
+    if same_document and job["partition_id"].startswith(("pdf:", "patent:")):
         resources.append(same_document)
     if len(active) >= MAX_RUNNING:
         resources.append(active)
@@ -1031,7 +1031,7 @@ def _estimate_next_task_start(task_id: str) -> int | None:
         if len(structures) >= STRUCTURE_MAX_RUNNING:
             resources.append(structures)
     if not resources:
-        return None
+        return 0
     delays = []
     for jobs in resources:
         tasks = [task_manager.get(item["task_id"]) for item in jobs]
@@ -3335,6 +3335,11 @@ def list_tasks(
         item = dict(task)
         item["params"] = {}
         item["queue_position"] = queue_positions.get(str(item.get("task_id") or ""))
+        if position := item["queue_position"]:
+            item["queued_ahead"] = position - 1
+            item["queue_size"] = len(queue_positions)
+            if position == 1:
+                item["estimated_start_seconds"] = _estimate_next_task_start(str(item["task_id"]))
         item["filename"] = _resolve_task_filename(item)
         payload.append(TaskStatusResponse(**item))
     revision_source = "|".join(

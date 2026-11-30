@@ -4826,7 +4826,10 @@ const App: React.FC = () => {
                         </td>
                         <td>{formatTaskDateTime(job.updated_at)}</td>
                         <td>{formatTaskDateTime(job.created_at)}</td>
-                        <td>{job.queue_position ? `#${job.queue_position}` : '—'}</td>
+                        <td>
+                          {job.queue_position ? `#${job.queue_position} · ${job.queued_ahead ?? job.queue_position - 1} ahead` : '—'}
+                          {job.estimated_start_seconds != null && <div>{job.estimated_start_seconds === 0 ? 'Ready to start' : `About ${job.estimated_start_seconds}s`}</div>}
+                        </td>
                         <td>
                           <div className="jobs-table__actions">
                             {isCancelableTask(job) && (
