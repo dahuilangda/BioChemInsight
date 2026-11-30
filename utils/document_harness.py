@@ -132,27 +132,43 @@ class DocumentHarness:
         rows = []
         by_sequence = {}
         by_label = {}
+        for row in structure_rows:
+            if row.get("STRUCTURE_TYPE") != "sequence_only" or row.get("STRUCTURE_REVIEW_SOURCE") == "user":
+                continue
+            ref = str(row.get("SEQUENCE_REF") or "").strip().casefold()
+            label = str(row.get("COMPOUND_ID") or "").strip()
+            notation = str(row.get("SEQUENCE_TEXT") or "").strip()
+            if notation and (ref or label):
+                key = ("seq_id", ref, notation) if ref else ("source_label", label, notation)
+                by_sequence.setdefault(key, row)
         for entry in sequence_evidence(self.page_entities):
             ref = entry["seq_id"].strip()
             label = entry.get("source_label", "").strip()
             notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
             if not notation:
                 continue
-            if ref and (ref.casefold(), notation) in linked:
-                continue
-            if not ref and (label, notation) in linked_labels:
-                continue
             key = ("seq_id", ref.casefold(), notation) if ref else ("source_label", label, notation)
             identified = bool(ref or label)
             pages = set(entry["source_pages"]) | set(entry["annotation_pages"])
             if identified and key in by_sequence:
                 row = by_sequence[key]
-                row["source_pages"] = json.dumps(sorted(set(json.loads(row["source_pages"])) | pages))
-                if entry.get("status") == "complete":
+                existing = row.get("source_pages") or []
+                if isinstance(existing, str):
+                    try:
+                        existing = json.loads(existing)
+                    except ValueError:
+                        existing = []
+                previous = {int(value) for value in existing if str(value).isdecimal()} if isinstance(existing, list) else set()
+                if str(row.get("PAGE_NUM")).isdecimal():
+                    previous.add(int(row["PAGE_NUM"]))
+                row["source_pages"] = json.dumps(sorted(previous | pages))
+                if entry.get("status") == "complete" and row.get("SEQUENCE_STATUS") != "source_conflict":
                     row["SEQUENCE_STATUS"] = "complete"
                 for field, evidence in (("COMPOUND_ID", "source_label"), ("CHAIN_ROLE", "chain_role")):
-                    if not row[field]:
+                    if not row.get(field):
                         row[field] = entry.get(evidence, "").strip()
+                continue
+            if (ref and (ref.casefold(), notation) in linked) or (not ref and (label, notation) in linked_labels):
                 continue
             row = {
                 "COMPOUND_ID": label,
