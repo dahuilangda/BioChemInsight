@@ -24,6 +24,8 @@ def _inventory_boxes(page_image, subjects, width, height, audit_path):
         seen = set()
         detected = []
         for region in regions:
+            if not isinstance(region, dict):
+                raise ModelContractError("Each region must be an object")
             subject, box = region.get("subject"), region.get("box")
             if subject not in subjects or subject in seen or not isinstance(box, list):
                 raise ModelContractError("Each requested subject must have exactly one region")

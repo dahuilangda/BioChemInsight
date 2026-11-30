@@ -118,7 +118,11 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         gaps.append({'gap_id': 'document:measurement_discovery', 'unit_id': None, 'page': None, 'field': 'measurement_discovery', 'reason': 'Document-wide measurement coverage has not been inspected', 'status': 'open'})
     for page in page_entities or []:
         number = page.get('page_num')
-        observed = {item['compound_id'] for item in units if str(item['page']) == str(number)}
+        observed = {
+            item['compound_id'] for item in units
+            if str(item['page']) == str(number) and not item['result_only']
+            and (item['graph_valid'] or item['source_crop'] or item['source_box'])
+        }
         expected = {str(item.get('label_in_page') or '').strip() for item in page.get('compounds', []) if item.get('label_in_page') and item.get('evidence_kind') not in {'result_row', 'text_name', 'sequence'}}
         observed.update(item['compound_id'] for item in units if item['graph_valid'] and item['kind'] != 'template' and any(str(entry.get('label_in_page') or '') == item['compound_id'] and entry.get('evidence_kind') == 'template_member' for entry in page.get('compounds', [])))
         missing = sorted(expected - observed)
