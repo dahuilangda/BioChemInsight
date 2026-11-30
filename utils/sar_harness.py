@@ -158,6 +158,12 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         represented_result_pages.update(str(page) for page in _json(row.get('RESULT_SOURCE_PAGES'), []))
         represented_result_pages.update(str(item.get('page')) for item in _json(row.get('BIOACTIVITY_OBSERVATIONS'), []) if item.get('page'))
     represented_result_pages.update(str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in assay_records or [] if row.get('PAGE_NUM') or row.get('page_num'))
+    for row in assay_records or ():
+        represented_result_pages.update(
+            str(page) for key, page in row.items()
+            if key.endswith('__source_page') and page and row.get(key.removesuffix('__source_page')) is not None
+            and str(row[key.removesuffix('__source_page')]).strip()
+        )
     table_pages = inventory_result_pages(page_entities)
     table_source_pages = {
         str(page)
