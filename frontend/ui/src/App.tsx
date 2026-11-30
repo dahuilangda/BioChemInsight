@@ -15,6 +15,7 @@ import { useEventCallback } from './utils/useEventCallback';
 import ReviewAddDialog from './components/ReviewAddDialog';
 import ReviewHistory from './components/ReviewHistory';
 import ReviewPopover from './components/ReviewPopover';
+import ReviewEvidenceGaps, { type EvidenceGapReport } from './components/ReviewEvidenceGaps';
 import ReviewToolbar, {type ReviewToolbarHandle} from './components/ReviewToolbar';
 import {applyReviewQuery, groupPath, activeFilter} from './utils/reviewQuery';
 import WorkbenchShortcuts from './components/WorkbenchShortcuts';
@@ -855,7 +856,7 @@ const App: React.FC = () => {
   React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);},[editableTaskId]);
   const [reviewAddKind, setReviewAddKind] = React.useState<'compound' | 'measurement' | null>(null);
   const [sarOpen, setSarOpen] = React.useState(false);
-  const [sarReport, setSarReport] = React.useState<{ coverage: { open_gaps: number; complete: boolean }; gaps: Array<{ gap_id: string; row_index?: number; page?: number; reason: string }>; next_actions: Array<{ operation: string; reason: string }> } | null>(null);
+  const [sarReport, setSarReport] = React.useState<EvidenceGapReport | null>(null);
   const [assembleMarkush, setAssembleMarkush] = React.useState(false);
   const [showAssemblyEvidence, setShowAssemblyEvidence] = React.useState(false);
   const [assemblyAvailability, setAssemblyAvailability] = React.useState<AssemblyAvailability>('checking');
@@ -5855,7 +5856,19 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         </div>
       )}
 
-      {sarOpen&&<ReviewPopover anchor={reviewToolbarRef.current?.anchor('more')||null} title="Needs review" width={420} onClose={()=>setSarOpen(false)}><div className="review-gap-content">{sarReport?<><p>{sarReport.coverage.open_gaps} items need review.</p><ul>{sarReport.gaps.slice(0,20).map(gap=><li key={gap.gap_id}><button type="button" onClick={()=>{const row=processedStructureRows.find(item=>item.index===gap.row_index);if(row)void locateRowInPdf(row);else if(gap.page)setDocumentPage(gap.page);}}>{gap.page?`Page ${gap.page} · `:''}{gap.reason}</button></li>)}</ul></>:<p>The review report is unavailable.</p>}<button type="button" className="review-text-button" disabled={!editableTaskId||reviewRestoring} onClick={()=>void startSarRecovery()}>Find missing data</button></div></ReviewPopover>}
+      {sarOpen && (
+        <ReviewPopover anchor={reviewToolbarRef.current?.anchor('more') || null} title="Needs review" width={420}
+          onClose={() => setSarOpen(false)} actions={
+            <button type="button" className="review-text-button" disabled={!editableTaskId || reviewRestoring}
+              onClick={() => void startSarRecovery()}>Find missing data</button>
+          }>
+          <ReviewEvidenceGaps report={sarReport} locate={(gap) => {
+            const row = processedStructureRows.find(item => item.index === gap.row_index);
+            if (row) void locateRowInPdf(row);
+            else if (gap.page) setDocumentPage(Number(gap.page));
+          }} />
+        </ReviewPopover>
+      )}
       {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); setToast('Restored. Your previous changes remain in history.'); }} />}
       {reviewAddKind && <ReviewAddDialog kind={reviewAddKind} returnFocus={reviewToolbarRef.current?.anchor('add') ?? null} onClose={() => setReviewAddKind(null)} onAdd={handleAddReviewData} />}
       {modalArtifact && (

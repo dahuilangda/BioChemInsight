@@ -503,3 +503,38 @@
   border-color: #e2e7ee;
   color: #6883a0;
 }
+
+.review-gap-content label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.review-gap-content ul {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+
+.review-gap-content li {
+  border-bottom: 1px solid #e7ebf0;
+}
+
+.review-gap-content li > * {
+  display: block;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  text-align: left;
+  background: transparent;
+}
+
+.review-gap-content li > button:hover {
+  background: #f2f6fa;
+}
+
+.review-gap-content li strong {
+  display: block;
+  margin-bottom: 2px;
+}
