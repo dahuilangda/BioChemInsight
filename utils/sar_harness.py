@@ -18,6 +18,7 @@ from pathlib import Path
 
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'sequence_grounded_source_graph'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
+REGION_EVIDENCE_REVISION = 'marked_source_page'
 
 OPERATIONS = {
     'trace_source_pose': {'purpose': 'Trace the existing graph on the source crop and verify the resulting coordinates', 'cost': 'vision'},
@@ -305,7 +306,11 @@ def plan_recovery(report, max_actions=8):
             operation = 'human_review' if any(item['operation'] == 'verify_source_graph' for item in previous) else 'verify_source_graph'
         elif field in {'measurement_ownership', 'independent_name'}: operation = 'human_review'
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
-            operation = 'human_review' if any(item.get('operation') == 'read_region_evidence' for item in previous) else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
+            region_reviewed = any(
+                item.get('operation') == 'read_region_evidence' and item.get('region_revision') == REGION_EVIDENCE_REVISION
+                for item in previous
+            )
+            operation = 'human_review' if region_reviewed else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
         elif field == 'smiles':
             tried = {
                 item['operation'] for item in previous
@@ -852,6 +857,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     report['measurement_discovery'] = {'pages': result_pages, 'names': names, 'decisions': decisions}
                     attempt['status'] = 'reviewed'
                 elif operation == 'read_region_evidence' and row is not None:
+                    attempt['region_revision'] = REGION_EVIDENCE_REVISION
                     review_structure_regions([{
                         'row': row, 'page_num': action.get('page'), 'box_json_path': row.get('BOX_COORDS_FILE'),
                         'page_image_path': row.get('PAGE_IMAGE_FILE'),
