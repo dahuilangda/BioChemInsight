@@ -65,20 +65,16 @@ Review rules
     and consistent attachment site.
 13. If row ID, variable position, structure consistency, or attachment evidence
     is unclear, use low/medium confidence. Do not guess.
+14. For scaffold, text_cell, noise and unknown, all four fragment-evidence
+    booleans must be false and confidence must be low or medium.
 
 Output contract
-Return only one JSON object:
-```json
-{
-  "visual_role": "fragment|substituent|scaffold|text_cell|noise|unknown",
-  "compound_id": "row/example id or None",
-  "compound_id_source": "row_label|local_label|none|unknown",
-  "variable_position": "R4",
-  "molnextr_consistent": true,
-  "has_attachment_evidence": true,
-  "molnextr_has_attachment_atom": true,
-  "attachment_site_consistent": true,
-  "confidence": "high|medium|low",
-  "evidence": "short visual evidence summary"
-}
-```
+Return one JSON object containing:
+- visual_role: fragment, substituent, scaffold, text_cell, noise or unknown.
+- compound_id: printed identifier or the string None.
+- compound_id_source: row_label, local_label, none or unknown.
+- variable_position: printed variable label or an empty string.
+- molnextr_consistent, has_attachment_evidence, molnextr_has_attachment_atom and
+  attachment_site_consistent: booleans for fragment evidence.
+- confidence: high, medium or low.
+- evidence: a short description of the source evidence.
