@@ -294,6 +294,8 @@ def plan_recovery(report, max_actions=8):
             continue
         previous = [item for item in attempts if item.get('gap_id') == gap['gap_id']]
         field = gap['field']
+        if field == 'identity_conflict' and unit.get('has_name_candidate') and not unit.get('graph_valid'):
+            previous = [item for item in previous if item.get('pose_revision') == SOURCE_POSE_REVISION]
         if len(previous) >= 3:
             operation = 'human_review'
         elif field == 'measurement_discovery': operation = 'discover_measurements'
