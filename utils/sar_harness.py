@@ -410,7 +410,9 @@ def plan_recovery(report, max_actions=8):
         seen.add(fingerprint)
         actions.append({'operation': operation, 'gap_id': gap['gap_id'], 'unit_id': gap.get('unit_id'),
             'row_index': unit.get('row_index'), 'page': gap.get('page'), 'reason': gap['reason'],
-            'evidence': {'source_crop': unit.get('source_crop'), 'source_box': unit.get('source_box'), 'name': unit.get('name')},
+            'evidence': {'source_crop': unit.get('source_crop'), 'source_box': unit.get('source_box'),
+                         'name': unit.get('name'), 'compound_id': unit.get('compound_id'),
+                         'peptide_notation': unit.get('peptide_notation')},
             'requires_review': operation == 'human_review'})
         if len(actions) >= max_actions: break
     return actions
