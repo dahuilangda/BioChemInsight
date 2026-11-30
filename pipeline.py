@@ -4442,6 +4442,7 @@ def plan_markush_relationships_for_group(
     *,
     page_markdown_cache=None,
     check_cancel=None,
+    definition_pages=None,
 ):
     from utils.structure_mode import markush_assembly_enabled
     if not markush_assembly_enabled():
@@ -4460,7 +4461,10 @@ def plan_markush_relationships_for_group(
         if isinstance(candidate, dict) and str(candidate.get('structure_type') or '').strip() == 'markush'
     ]
     prior_page_contexts = [context for context in (prior_page_contexts or []) if isinstance(context, dict)]
-    markush_candidates = [*prior_markush_candidates, *current_markush_candidates]
+    candidates_by_ref = {
+        candidate['ref']: candidate for candidate in [*prior_markush_candidates, *current_markush_candidates]
+    }
+    markush_candidates = list(candidates_by_ref.values())
     if not current_markush_candidates and not prior_markush_candidates:
         return None
 
@@ -4497,8 +4501,9 @@ def plan_markush_relationships_for_group(
         candidates=markush_candidates,
     )
     try:
-        page_contexts = _augment_text_assignments_from_page_image(
-            page_contexts,
+        definition_scope = set(definition_pages) if definition_pages is not None else set(context_pages)
+        _augment_text_assignments_from_page_image(
+            [context for context in page_contexts if context['page'] in definition_scope],
             pdf_file,
             markush_candidates,
             audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),

@@ -13,7 +13,7 @@ import tempfile
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
-MARKUSH_ASSEMBLY_REVISION = 'scoped_table_cell_perception'
+MARKUSH_ASSEMBLY_REVISION = 'scoped_table_definition_read'
 
 OPERATIONS = {
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
@@ -701,7 +701,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     ]
                     payload = plan_markush_relationships_for_group(
                         pdf_file, [page], records, local, str(Path(output_dir) / f'assembly_recovery_{page}'),
-                        audit_path=audit_path, prior_markush_candidates=prior,
+                        audit_path=audit_path, prior_markush_candidates=prior, definition_pages=[page],
                     )
                     additions = _build_markush_assembled_structure_records(payload or {})
                     known = {(str(item.get('COMPOUND_ID') or ''), str(item.get('SMILES') or '')) for item in records}
