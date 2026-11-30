@@ -206,9 +206,16 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             'field': 'result_records', 'reason': item['reason'], 'status': 'open',
         })
     represented_result_pages = {str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in records if _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])}
+    observed_result_subjects = {}
     for row in records:
         represented_result_pages.update(str(page) for page in _json(row.get('RESULT_SOURCE_PAGES'), []))
-        represented_result_pages.update(str(item.get('page')) for item in _json(row.get('BIOACTIVITY_OBSERVATIONS'), []) if item.get('page'))
+        for item in _json(row.get('BIOACTIVITY_OBSERVATIONS'), []):
+            if item.get('page'):
+                page = str(item['page'])
+                represented_result_pages.add(page)
+                subject = _result_subject(item.get('source_subject') or row.get('COMPOUND_ID'))
+                if subject:
+                    observed_result_subjects.setdefault(page, set()).add(subject)
     represented_result_pages.update(str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in assay_records or [] if row.get('PAGE_NUM') or row.get('page_num'))
     for row in assay_records or ():
         represented_result_pages.update(
@@ -238,6 +245,23 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             gaps.append({'gap_id': f'page:{page}:results', 'unit_id': None, 'page': page, 'field': 'result_records',
                 'reason': ' '.join(reasons) if reasons else 'Result page discovered but compound-level cells have not been accounted for',
                 'status': 'open'})
+    for entity in page_entities or ():
+        page = entity.get('page_num')
+        if not page or str(page) not in represented_result_pages:
+            continue
+        observed_subjects = observed_result_subjects.get(str(page), set())
+        missing = {
+            label.strip() for item in entity.get('compounds', ())
+            if item.get('evidence_kind') == 'result_row' and item.get('result_value_evidence', '').strip()
+            and (label := item.get('label_in_page'))
+            and _result_subject(label) and _result_subject(label) not in observed_subjects
+        }
+        for label in sorted(missing):
+            gaps.append({
+                'gap_id': f'page:{page}:result-subject:{label}', 'unit_id': None, 'page': page,
+                'field': 'result_records', 'expected_subject': label,
+                'reason': f'No measured value was bound to the inventoried result subject {label}', 'status': 'open',
+            })
     return {'goal': 'Recover traceable compound–structure–measurement relationships from the document',
         'units': units, 'gaps': gaps, 'result_pages': result_pages, 'measurement_discovery': previous.get('measurement_discovery'), 'page_inventory': inventory, 'attempts': attempts, 'table_gaps': table_gaps if table_gaps is not None else previous.get('table_gaps', []), 'recovery_actions_used': int(previous.get('recovery_actions_used') or 0),
         'coverage': {'units': len(units), 'open_gaps': len(gaps), 'gaps_by_field': dict(Counter(gap['field'] for gap in gaps)),
@@ -395,6 +419,10 @@ def select_recovery_actions(report, max_actions=8, audit_path=None):
         retry=2, audit_path=audit_path, metadata={'scope': 'document_sar_recovery', 'eligible_actions': len(eligible)})
 
 
+def _result_subject(label):
+    return unicodedata.normalize('NFKC', str(label or '')).strip().casefold()
+
+
 def _attach_result_sequence(target, result, page_entities):
     ref = str(result.get('sequence_ref') or '').strip()
     citation = str(result.get('sequence_reference_evidence') or '').strip()
@@ -453,7 +481,9 @@ def _append_observations(records, extracted, page_entities=None):
         incoming = result['observations']
         by_source = {(item.get('page'), item.get('table_index'), item.get('column'), item.get('source_region'), item.get('value')): item for item in existing}
         for observation in incoming:
-            by_source[(observation['page'], observation['table_index'], observation['column'], observation.get('source_region'), observation.get('value'))] = observation
+            by_source[(observation['page'], observation['table_index'], observation['column'], observation.get('source_region'), observation.get('value'))] = {
+                **observation, 'source_subject': subject,
+            }
         target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(list(by_source.values()), ensure_ascii=False)
         notes=result.get('notes') or []
         if isinstance(notes,list) and notes: target['MEASUREMENT_NOTES'] = '\n'.join(str(note) for note in notes)
