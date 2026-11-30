@@ -258,3 +258,20 @@ def test_agent_reviews_dense_structure_pages_individually(monkeypatch):
         ([2], {"columns": 1, "thumb_width": 1400, "render_scale": 2.0}),
         ([3], {"columns": 1, "thumb_width": 1400, "render_scale": 2.0}),
     ]
+
+
+def test_claim_drawings_do_not_create_experimental_coverage_gaps():
+    from utils.sar_harness import assess_sar
+
+    page_entities = [{
+        "page_num": 2,
+        "compounds": [
+            {"label_in_page": "", "evidence_kind": "claim_subject"},
+            {"label_in_page": "Formula I", "evidence_kind": "claim_subject"},
+            {"label_in_page": "A", "evidence_kind": "drawn_structure"},
+        ],
+    }]
+    report = assess_sar([], page_entities=page_entities, result_pages=[])
+    assert report["page_inventory"][0]["claim_subjects"] == 2
+    assert report["page_inventory"][0]["missing_subjects"] == ["A"]
+    assert [gap["gap_id"] for gap in report["gaps"]] == ["page:2:subject:A"]

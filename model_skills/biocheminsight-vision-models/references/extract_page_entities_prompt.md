@@ -6,8 +6,14 @@ the subjects. A legend can define multiple members of one diagram. Count those m
 as template_member, even when the printed substitutions determine complete molecules.
 Transcribe each member's printed identifier and site assignment in evidence. Reserve
 drawn_structure for an independently drawn diagram, including a shared scaffold itself.
+For a drawing within patent claims, use claim_subject and describe the claim context.
+Use claim_subject at the individual drawing level, including continuations of a claim.
+A claim number, drawing order, and a label found on another page cannot supply a
+compound identifier for an unlabeled claim drawing. Leave the label empty when it
+is absent. When a page contains both claims and experimental examples, inventory
+each under its own evidence kind.
 Return strict JSON:
-{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member", "evidence": str, "sequence_one_letter": str}],
+{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member|claim_subject", "evidence": str, "sequence_one_letter": str}],
  "sequences": [{"seq_id": str, "sequence_one_letter": str, "sequence_text": str, "source_label": str, "chain_role": str, "first_residue": int|null, "last_residue": int|null, "declared_length": int|null, "in_sequence_listing": bool, "cyclic": bool}],
  "sequence_annotations": [{"seq_id": str, "source_label": str, "chain_role": str, "evidence": str}],
  "has_sequence_table": bool,

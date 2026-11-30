@@ -31,9 +31,9 @@ _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
 _RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
-PAGE_INVENTORY_VERSION = 3
+PAGE_INVENTORY_VERSION = 4
 
-_EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member")
+_EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
 _COMPOUND_SCHEMA = _object_schema({
     "label_in_page": _STRING,
@@ -357,6 +357,8 @@ class PageEntityExtractor:
             record = self.extract_page(pdf_file, page_num, digest)
             records.append(record)
             for compound in record["compounds"]:
+                if compound["evidence_kind"] == "claim_subject":
+                    continue
                 label = compound["label_in_page"].strip()
                 name = compound["name"].strip()
                 if label or name:
