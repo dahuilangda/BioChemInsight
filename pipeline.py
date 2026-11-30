@@ -3017,19 +3017,6 @@ def review_markush_relationships_with_visual_evidence(
                 'markush_cell': fragment_candidate.get('markush_cell') or {},
             }
             return
-        if not str(fragment_candidate.get('molblock_full') or fragment_candidate.get('molblock') or '').strip():
-            _downgrade_markush_relationship(
-                relationship,
-                'needs_context',
-                'unknown',
-                'low',
-                'downgraded because fragment candidate has no MolNexTR MOLBLOCK; no SMILES fallback is allowed',
-            )
-            relationship['visual_review'] = {
-                'model_call_ok': False,
-                'evidence': 'fragment MOLBLOCK missing',
-            }
-            return
         relationship_id = str(relationship.get('compound_id') or '').strip()
         if relationship_id.lower() == 'none':
             relationship_id = ''
@@ -3159,8 +3146,8 @@ def review_markush_relationships_with_visual_evidence(
                 reviewed += 1
             from rdkit import Chem
             from utils.llm_utils import read_fragment_smiles
-            from utils.pose_preserving_render import mol_from_molblock_tolerant
-            from utils.pose_refinement import map_fragment_attachment_pose
+            from PIL import Image
+            from utils.pose_refinement import trace_fragment_pose
 
             fragment_crop = _resolve_app_path(fragment_candidate.get('segment_file') or '')
             if not fragment_crop or not os.path.isfile(fragment_crop):
@@ -3171,8 +3158,12 @@ def review_markush_relationships_with_visual_evidence(
                 fragment_crop, audit_path=audit_path,
                 metadata={'fragment_ref': fragment_candidate.get('ref'), 'stage': 'attachment_graph'},
             )
-            reference = mol_from_molblock_tolerant(fragment_candidate.get('molblock_full') or fragment_candidate['molblock'])
-            mapped = map_fragment_attachment_pose(reading['smiles'], reference) if reading['confidence'] == 'high' else None
+            with Image.open(fragment_crop) as image:
+                image_size = image.size
+            mapped = (
+                trace_fragment_pose(reading['smiles'], reading['atom_positions'], image_size)
+                if reading['confidence'] == 'high' else None
+            )
             if mapped is None:
                 _downgrade_markush_relationship(relationship, 'needs_context', 'unknown', 'low',
                                               'Fragment graph could not be mapped to the source attachment')
