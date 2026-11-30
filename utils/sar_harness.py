@@ -307,12 +307,14 @@ def plan_recovery(report, max_actions=8):
     return actions
 
 
-def save_sar_report(output_dir, records, **context):
+def save_sar_report(output_dir, records, *, persist=True, **context):
     path = Path(output_dir) / 'sar_harness.json'
     try: previous = json.loads(path.read_text())
     except (OSError, ValueError): previous = {}
     report = assess_sar(records, previous=previous, **context)
     report['next_actions'] = plan_recovery(report)
+    if not persist:
+        return report
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, suffix='.json.tmp')
     try:

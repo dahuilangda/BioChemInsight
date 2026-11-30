@@ -3584,7 +3584,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     )
 
 
-def _write_sar_review_report(task, records):
+def _write_sar_review_report(task, records, *, persist=True):
     from utils.sar_harness import save_sar_report
     folder = _task_output_dir(task)
     try:
@@ -3598,7 +3598,7 @@ def _write_sar_review_report(task, records):
     assay_records = _load_csv_records(folder / "assays.csv", folder) if task.type == "full_pipeline" else None
     return save_sar_report(
         folder, records, page_entities=coverage.get("page_entities"),
-        result_pages=pages, assay_records=assay_records,
+        result_pages=pages, assay_records=assay_records, persist=persist,
     )
 
 
@@ -3608,8 +3608,13 @@ def get_sar_review_report(task_id: str):
     from skills.registry import canonical_skill_name
     from utils.measurement_evidence import structure_result_fields
 
-    records = [structure_result_fields(row) for row in _structure_records_for_task(task)]
-    report = _write_sar_review_report(task, records)
+    try:
+        report = json.loads((_task_output_dir(task) / 'sar_harness.json').read_text())
+    except (OSError, ValueError):
+        report = None
+    if not isinstance(report, dict) or not isinstance(report.get('gaps'), list):
+        records = [structure_result_fields(row) for row in _structure_records_for_task(task)]
+        report = _write_sar_review_report(task, records, persist=False)
     for key in ("attempts", "next_actions"):
         report[key] = [
             {**entry, "operation": canonical_skill_name(entry["operation"])}
@@ -3713,7 +3718,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
         try:
             records = json.loads((folder / "source_records.json").read_text())
             from utils.sar_harness import new_recovery_session
-            source_report = new_recovery_session(_write_sar_review_report(source, records))
+            source_report = new_recovery_session(_write_sar_review_report(source, records, persist=False))
             try:
                 coverage = json.loads((_task_output_dir(source) / "coverage_report.json").read_text())
             except (OSError, ValueError): coverage = {}
