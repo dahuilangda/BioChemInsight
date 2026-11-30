@@ -664,7 +664,7 @@ def link_assembled_result_rows(records):
             if not matches and sequence_ref:
                 matches = [
                     candidate for _, candidate in candidates
-                    if candidate.get('STRUCTURE_IMAGE_VERIFIED') is True
+                    if str(candidate.get('STRUCTURE_IMAGE_VERIFIED') or '').lower() == 'true'
                     and candidate.get('STRUCTURE_CONFIDENCE_REVIEW') == 'verified'
                     and str(candidate.get('SEQUENCE_REF') or '').strip() == sequence_ref
                 ]
