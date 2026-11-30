@@ -8,7 +8,7 @@ Return compact JSON:
  {"endpoint": "printed scientific endpoint symbol/name", "target": "visible target or empty",
   "unit": "printed unit or empty", "source_kind": "experimental|predicted|calculated|unknown",
   "conditions": "printed result conditions that distinguish columns, or empty",
-  "header_evidence": "verbatim header and relevant group heading"}],
+  "header_evidence": "verbatim source wording that establishes the endpoint, including a grouped header, figure axis or caption as applicable"}],
  "rows": [{"compound_id": "complete identifier from the same record", "values": ["verbatim cell value without unit"],
  "row_evidence": "visible identifier/record anchor"}]}], "gaps": ["illegible or ambiguous record"]}
 If the source prints subjects across columns and endpoints down rows, transpose the
