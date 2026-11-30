@@ -18,6 +18,10 @@ export interface TaskStatus {
   created_at: string;
   updated_at: string;
   queue_position?: number | null;
+  queued_ahead?: number | null;
+  queue_size?: number | null;
+  estimated_start_seconds?: number | null;
+  estimated_remaining_seconds?: number | null;
 }
 
 export interface TaskListResponse {
