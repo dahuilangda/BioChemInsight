@@ -577,10 +577,17 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     )
                     additions = _build_markush_assembled_structure_records(payload or {})
                     known = {(str(item.get('COMPOUND_ID') or ''), str(item.get('SMILES') or '')) for item in records}
+                    recovered = []
                     for addition in additions:
                         key = (str(addition.get('COMPOUND_ID') or ''), str(addition.get('SMILES') or ''))
-                        if key not in known: records.append(addition); known.add(key)
-                    attempt['status'] = 'verified_members' if additions else 'assembly_needs_evidence'
+                        if key not in known:
+                            records.append(addition)
+                            known.add(key)
+                            recovered.append(key[0])
+                    attempt.update(
+                        status='verified_members' if recovered else 'no_new_members' if additions else 'assembly_needs_evidence',
+                        recovered_compound_ids=recovered,
+                    )
                 else: attempt['status'] = 'not_executable'
             except Exception as exc:
                 attempt.update(status='failed', error=f'{type(exc).__name__}: {str(exc)[:200]}')
