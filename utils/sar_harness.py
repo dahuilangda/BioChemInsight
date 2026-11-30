@@ -14,7 +14,7 @@ from collections import Counter
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
-MARKUSH_ASSEMBLY_REVISION = 'versioned_assembly_review'
+MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 
 OPERATIONS = {
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
@@ -402,6 +402,65 @@ def _append_observations(records, extracted):
         target['RESULT_SOURCE_PAGES'] = json.dumps(sorted(set(pages + [result['page']])))
 
 
+def reconcile_table_assembly(records, fresh):
+    from utils.measurement_evidence import user_measurement_edits
+
+    assignments = _json(fresh.get('MARKUSH_TEXT_ASSIGNMENTS'), [])
+    identity = fresh.get('COMPOUND_ID')
+    page = str(fresh.get('PAGE_NUM'))
+    scaffold = fresh.get('MARKUSH_SCAFFOLD_REF')
+    if (
+        not identity or not scaffold or not assignments
+        or fresh.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled'
+        or fresh.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') != 'passed'
+    ):
+        return None
+    if any(
+        item.get('source') != 'page_image_vision' or item.get('compound_id') != identity
+        or str(item.get('page')) != page for item in assignments
+    ):
+        return None
+
+    def scoped(row):
+        return row.get('COMPOUND_ID') == identity and str(row.get('PAGE_NUM')) == page and (
+            row.get('MARKUSH_SCAFFOLD_REF') == scaffold
+            and row.get('MARKUSH_ASSEMBLY_METHOD') == 'name_parser_explicit_attachment'
+        )
+
+    candidates = [row for row in records if scoped(row)]
+    if any(row.get('STRUCTURE_REVIEW_SOURCE') == 'user' or row.get('USER_LOCKED_FIELDS')
+           or user_measurement_edits(row) for row in candidates):
+        return None
+    graph, variable = _graph(fresh.get('SMILES'))
+    if not graph or variable:
+        return None
+    matches = [row for row in candidates if _graph(row.get('SMILES'))[0] == graph]
+    conflicts = [row for row in candidates if _graph(row.get('SMILES'))[0] != graph]
+    if len(matches) > 1 or len(conflicts) != 1:
+        return None
+    previous = conflicts[0]
+    if _json(previous.get('INDEPENDENT_NAME_REVIEW'), {}).get('status') == 'exact_match':
+        return None
+    if _json(previous.get('MARKUSH_TEXT_ASSIGNMENTS'), []):
+        return None
+    if matches and _json(matches[0].get('BIOACTIVITY_OBSERVATIONS'), []):
+        return None
+    old_fragments = _json(previous.get('MARKUSH_FRAGMENT_SOURCES'), [])
+    old_sites = {item.get('position') for item in old_fragments if item.get('source_text')}
+    if old_sites != {item.get('variable') for item in assignments} or len(old_fragments) != len(old_sites):
+        return None
+
+    audit = {
+        'compound_id': identity, 'page': page, 'previous_smiles': previous.get('SMILES'),
+        'previous_fragments': old_fragments, 'replacement_smiles': fresh['SMILES'],
+        'verified_assignments': assignments,
+    }
+    previous.update({key: value for key, value in fresh.items() if key != 'RECORD_ID'})
+    if matches:
+        records.remove(matches[0])
+    return audit
+
+
 def link_assembled_result_rows(records):
     from utils.measurement_evidence import observation_values, user_measurement_edits
 
@@ -741,9 +800,14 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         and item.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed'
                     }
                     recovered = []
+                    corrections = []
                     for addition in additions:
                         key = member_key(addition)
-                        if key not in known:
+                        correction = reconcile_table_assembly(records, addition)
+                        if correction:
+                            corrections.append(correction)
+                            recovered.append(key[0])
+                        elif key not in known:
                             records.append(addition)
                             known.add(key)
                             recovered.append(key[0])
@@ -752,6 +816,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     attempt.update(
                         status='verified_members' if recovered else 'no_new_members' if additions else 'assembly_needs_evidence',
                         recovered_compound_ids=recovered,
+                        table_assembly_corrections=corrections,
                     )
                 else: attempt['status'] = 'not_executable'
             except Exception as exc:

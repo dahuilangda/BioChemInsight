@@ -328,3 +328,21 @@ def test_verified_row_and_independent_name_are_distinct_evidence():
     report = assess_sar([row], result_pages=[])
     assert report["coverage"]["gaps_by_field"] == {"independent_name": 1}
     assert plan_recovery(report)[0]["operation"] == "human_review"
+
+
+def test_reread_table_replaces_legacy_graph_and_keeps_observations():
+    from utils.sar_harness import reconcile_table_assembly
+
+    source = {"COMPOUND_ID": "A", "PAGE_NUM": 2, "MARKUSH_SCAFFOLD_REF": "source-scaffold",
+              "MARKUSH_ASSEMBLY_METHOD": "name_parser_explicit_attachment",
+              "MARKUSH_ASSEMBLY_STATUS": "assembled", "MARKUSH_ASSEMBLY_VISUAL_REVIEW": "passed"}
+    legacy = {**source, "SMILES": "CC", "RECORD_ID": "original", "BIOACTIVITY_OBSERVATIONS": "[]",
+              "MARKUSH_FRAGMENT_SOURCES": json.dumps([{"position": "R5", "source_text": "H"}])}
+    fresh = {**source, "SMILES": "CCO", "RECORD_ID": "new",
+             "MARKUSH_TEXT_ASSIGNMENTS": json.dumps([{
+                 "variable": "R5", "source": "page_image_vision", "compound_id": "A", "page": 2,
+             }])}
+    records = [legacy, {**source, "SMILES": "CCO"}]
+    correction = reconcile_table_assembly(records, fresh)
+    assert correction["previous_smiles"] == "CC"
+    assert records == [{**legacy, "RECORD_ID": "original", "SMILES": "CCO", "BIOACTIVITY_OBSERVATIONS": "[]"}]
