@@ -213,7 +213,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             if item.get('page'):
                 page = str(item['page'])
                 represented_result_pages.add(page)
-                subject = _result_subject(item.get('source_subject') or row.get('COMPOUND_ID'))
+                subject = _result_subject(item.get('subject_id') or item.get('source_subject') or row.get('COMPOUND_ID'))
                 if subject:
                     observed_result_subjects.setdefault(page, set()).add(subject)
     represented_result_pages.update(str(row.get('PAGE_NUM') or row.get('page_num') or '') for row in assay_records or [] if row.get('PAGE_NUM') or row.get('page_num'))
@@ -481,9 +481,7 @@ def _append_observations(records, extracted, page_entities=None):
         incoming = result['observations']
         by_source = {(item.get('page'), item.get('table_index'), item.get('column'), item.get('source_region'), item.get('value')): item for item in existing}
         for observation in incoming:
-            by_source[(observation['page'], observation['table_index'], observation['column'], observation.get('source_region'), observation.get('value'))] = {
-                **observation, 'source_subject': subject,
-            }
+            by_source[(observation['page'], observation['table_index'], observation['column'], observation.get('source_region'), observation.get('value'))] = observation
         target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(list(by_source.values()), ensure_ascii=False)
         notes=result.get('notes') or []
         if isinstance(notes,list) and notes: target['MEASUREMENT_NOTES'] = '\n'.join(str(note) for note in notes)

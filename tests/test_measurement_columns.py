@@ -99,7 +99,7 @@ def test_partial_result_page_reports_only_missing_printed_subjects():
     records = [{
         'COMPOUND_ID': 'Canonical A',
         'BIOACTIVITY_OBSERVATIONS': json.dumps([
-            {'page': 5, 'value': '8', 'source_subject': 'A'},
+            {'page': 5, 'value': '8', 'subject_id': 'A'},
         ]),
         'RESULT_ONLY': True,
     }]
