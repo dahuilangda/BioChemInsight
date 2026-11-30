@@ -159,6 +159,10 @@ class DocumentHarness:
             ref = str(row.get("SEQUENCE_REF") or "").strip().casefold()
             label = str(row.get("COMPOUND_ID") or "").strip().casefold()
             matches = by_id.get(ref, []) if ref else by_label.get(label, [])
+            row_page = str(row.get("PAGE_NUM") or "")
+            local = [entry for entry in matches if any(str(page) == row_page for page in entry["source_pages"])]
+            if local:
+                matches = local
             variants = {
                 (entry["seq_id"].strip().casefold(),
                  entry["sequence_text"].strip() or entry["sequence_one_letter"])

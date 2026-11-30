@@ -70,3 +70,17 @@ def test_header_only_page_supplies_length_for_residues_on_the_next_page():
     sequence = _page(5, "ACDEF", 1, 5)
     merged, = sequence_evidence([header, sequence])
     assert (merged["status"], merged["source_pages"]) == ("complete", [4, 5])
+
+
+def test_compound_keeps_the_sequence_printed_beside_its_source():
+    from utils.document_harness import DocumentHarness
+
+    pages = [_page(3, "", 1, 3, 3), _page(4, "", 1, 3, 3)]
+    for page, notation in zip(pages, ("Ala–Gly–Pro", "A–G–P"), strict=True):
+        page["sequences"][0].update(seq_id="", source_label="Example compound", sequence_text=notation)
+    harness = DocumentHarness("source.pdf")
+    harness.page_entities = pages
+    rows = [{"COMPOUND_ID": "Example compound", "PAGE_NUM": "3"}]
+    harness._attach_sequence_evidence(rows)
+    assert rows[0]["SEQUENCE_TEXT"] == "Ala–Gly–Pro"
+    assert rows[0]["SEQUENCE_EVIDENCE_PAGES"] == "[3]"
