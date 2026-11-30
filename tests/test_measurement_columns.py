@@ -89,3 +89,28 @@ def test_legacy_result_fields_filter_flattened_and_embedded_columns():
     assert visible["Target A · IC50 (µM)"] == "0.71"
     assert len(json.loads(visible["BIOACTIVITY_OBSERVATIONS"])) == 1
     assert "0.71" in records
+
+
+def test_partial_result_page_reports_only_missing_printed_subjects():
+    import json
+
+    from utils.sar_harness import assess_sar, plan_recovery
+
+    records = [{
+        'COMPOUND_ID': 'Canonical A',
+        'BIOACTIVITY_OBSERVATIONS': json.dumps([
+            {'page': 5, 'value': '8', 'source_subject': 'A'},
+        ]),
+        'RESULT_ONLY': True,
+    }]
+    inventory = [{
+        'page_num': 5,
+        'compounds': [
+            {'evidence_kind': 'result_row', 'label_in_page': label, 'result_value_evidence': evidence}
+            for label, evidence in [('A', '8'), ('B', '10'), ('Control', '')]
+        ],
+    }]
+    report = assess_sar(records, page_entities=inventory, result_pages=[5])
+    gaps = [gap for gap in report['gaps'] if gap['field'] == 'result_records']
+    assert [gap['expected_subject'] for gap in gaps] == ['B']
+    assert any(action['operation'] == 'read_result_table' and action['page'] == 5 for action in plan_recovery(report))

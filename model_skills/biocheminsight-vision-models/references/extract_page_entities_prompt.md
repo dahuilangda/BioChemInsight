@@ -13,14 +13,14 @@ compound identifier for an unlabeled claim drawing. Leave the label empty when i
 is absent. When a page contains both claims and experimental examples, inventory
 each under its own evidence kind.
 Return strict JSON:
-{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member|claim_subject", "evidence": str, "sequence_one_letter": str}],
+{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member|claim_subject", "evidence": str, "result_value_evidence": str, "sequence_one_letter": str}],
  "sequences": [{"seq_id": str, "sequence_one_letter": str, "sequence_text": str, "source_label": str, "chain_role": str, "first_residue": int|null, "last_residue": int|null, "declared_length": int|null, "in_sequence_listing": bool, "cyclic": bool}],
  "sequence_annotations": [{"seq_id": str, "source_label": str, "chain_role": str, "evidence": str}],
  "has_sequence_table": bool,
  "sequence_listing_total": int|null,
  "rgroup_definitions": [{"variable": str, "substituents": [str]}],
  "page_summary": str}
-Transcribe local identifiers and names exactly as printed. In seq_id, return only the explicit
+Transcribe local identifiers and names exactly as printed. For result_row, quote a printed measurement bound to the subject in result_value_evidence. Leave it empty when the subject only appears in a legend or an unlabelled plot, or has no reported value. Leave it empty for other evidence kinds. In seq_id, return only the explicit
 sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when a sequence-listing identifier is unestablished. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Record the shared drawing once as a markush structure when it has a printed identifier. Use unknown for structure_type when a result row or template member has no separate structure drawing. Interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
 use uppercase ASCII residue codes without whitespace or modification notation. Use an empty

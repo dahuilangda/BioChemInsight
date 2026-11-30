@@ -31,7 +31,7 @@ _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
 _RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
-PAGE_INVENTORY_VERSION = 4
+PAGE_INVENTORY_VERSION = 5
 
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
@@ -41,6 +41,7 @@ _COMPOUND_SCHEMA = _object_schema({
     "structure_type": {"type": "string", "enum": list(_STRUCTURE_TYPES)},
     "evidence_kind": {"type": "string", "enum": list(_EVIDENCE_KINDS)},
     "evidence": _STRING,
+    "result_value_evidence": _STRING,
     "sequence_one_letter": _STRING,
 })
 _SEQUENCE_SCHEMA = _object_schema({
@@ -148,11 +149,13 @@ def parse_page_entities(response_text: str) -> dict:
     if type(payload["has_sequence_table"]) is not bool:
         raise ModelContractError("page.has_sequence_table must be a boolean")
     _require_strings(payload, ("page_summary",), "page")
-    compound_keys = _COMPOUND_SCHEMA["required"]
+    compound_keys = tuple(key for key in _COMPOUND_SCHEMA["required"] if key != "result_value_evidence")
     for index, compound in enumerate(payload["compounds"]):
         context = f"page.compounds[{index}]"
         _require_keys(compound, compound_keys, context)
         _require_strings(compound, compound_keys, context)
+        if "result_value_evidence" in compound:
+            _require_strings(compound, ("result_value_evidence",), context)
         validate_one_letter_sequence(
             compound["sequence_one_letter"], f"{context}.sequence_one_letter"
         )
