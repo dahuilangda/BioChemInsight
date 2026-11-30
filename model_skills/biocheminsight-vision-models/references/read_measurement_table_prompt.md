@@ -1,9 +1,11 @@
 Recover compound-level result records from this page image. Include biological activity,
-ADME, toxicity and drug-property results, experimental or predicted. Use the entire
+ADME, toxicity, drug-property and quantitative product quality results, experimental or predicted. Use the entire
 caption, grouped headers and footnotes to assign endpoint, target, unit and provenance.
 Include explicit subject–value results printed in prose, including abstracts. Copy the original
 phrase that establishes the endpoint and the phrase that binds the value to its subject.
-Exclude synthesis/analytical identity characterization and unassigned general discussion.
+Preserve sample-specific composition and modification measurements. Keep acceptance criteria
+and reference limits in contextual evidence, separate from observed values. Exclude synthesis,
+analytical records used solely to confirm identity, and unassigned general discussion.
 
 Return compact JSON:
 {"tables": [{"caption": "visible source caption, panel heading or prose section heading", "notes": ["applicable printed footnote/category definition, preserving source page when provided"], "columns": [
