@@ -1163,7 +1163,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     attach_source_name_candidates(records, page_entities)
                     page = int(action['page'])
                     absence = result.get('no_result_evidence')
-                    if result['records'] or absence:
+                    if not result.get('window_errors') and (result['records'] or absence or result['gaps']):
                         report['table_gaps'] = [
                             gap for gap in report.get('table_gaps', ()) if int(gap['page']) != page
                         ]
