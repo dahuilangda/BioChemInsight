@@ -53,7 +53,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         key = unit_id(row, index)
         graph, variable = _graph(row.get('SMILES'))
         typ = str(row.get('STRUCTURE_TYPE') or '')
-        is_template = typ in {'markush', 'fragment', 'text_substituent'} or variable
+        is_template = typ in {'markush', 'fragment', 'text_substituent'} or (not typ and variable)
         user_owned = row.get('STRUCTURE_REVIEW_SOURCE') == 'user'
         locked_fields = _json(row.get('USER_LOCKED_FIELDS'), [])
         local_status = row.get('LOCAL_EVIDENCE_STATUS')
@@ -83,7 +83,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
         if is_template:
             if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled': gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
         else:
-            if not graph: gap('smiles', 'No chemically parseable complete structure')
+            if not graph or variable: gap('smiles', 'No chemically parseable complete structure')
             if not identifier: gap('compound_id', 'No source-supported compound identifier')
             if local_status in {'failed', 'needs_review'} and not user_owned and row.get('ID_SOURCE') != 'manual':
                 gap('ownership', 'Local identifier/value ownership is unresolved')

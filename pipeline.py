@@ -3973,6 +3973,13 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
         structure_type = str(record.get('STRUCTURE_TYPE') or '').strip()
         if structure_type in ('fragment', 'markush', 'markush_assembled'):
             continue
+        from rdkit import Chem
+
+        graph = Chem.MolFromSmiles(smiles)
+        if graph is None or any(atom.GetAtomicNum() == 0 for atom in graph.GetAtoms()):
+            record['STRUCTURE_CONFIDENCE_REVIEW'] = 'incomplete_molecular_graph'
+            record['STRUCTURE_IMAGE_VERIFIED'] = False
+            continue
 
         if reviewed >= review_cap:
             record['STRUCTURE_CONFIDENCE_REVIEW'] = 'review_limit_reached'
@@ -4029,7 +4036,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
             optimize_2d_layout,
             smiles_molblock_consistent,
         )
-        from rdkit import Chem
 
         molblock = str(record.get('MOLBLOCK') or '')
         image_file = _resolve_app_path(record.get('SEGMENT_FILE') or record.get('IMAGE_FILE'))

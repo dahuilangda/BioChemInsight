@@ -91,18 +91,6 @@ STRUCTURE_ID_VERIFIER_SCHEME_SOURCES = set(getattr(
 STRUCTURE_PRIMARY_ID_REVIEW_ENABLED = bool(getattr(project_constants, 'STRUCTURE_PRIMARY_ID_REVIEW_ENABLED', True))
 
 
-_DUMMY_ATTACHMENT_PATTERN = re.compile(r'\[\d*\*\]')
-
-
-def _smiles_has_attachment_dummy(smiles: str) -> bool:
-    """True when a decoded SMILES carries a dummy attachment atom (R-group site).
-
-    A dummy atom like [*], [1*], [4*] means MolNexTR decoded a variable
-    attachment point, which is the chemical signature of a Markush scaffold.
-    """
-    return bool(smiles and _DUMMY_ATTACHMENT_PATTERN.search(smiles))
-
-
 def _molnextr_issue_reason(prediction):
     issues = tuple(getattr(prediction, 'quality_issues', ()) or ())
     if not issues:
@@ -1624,16 +1612,6 @@ def process_segment(
             except Exception as _route_exc:
                 print(f"Warning: MolSight route failed on segment {idx}/{i}: {_route_exc}")
 
-        if smiles and structure_type != 'markush' and _smiles_has_attachment_dummy(smiles):
-            if not markush_assembly_enabled():
-                return None
-            structure_type = 'markush'
-            is_complete_compound = False
-            if structure_filter_reason:
-                structure_filter_reason = f"{structure_filter_reason}; reclassified as markush (dummy attachment atom in decoded SMILES)"
-            else:
-                structure_filter_reason = 'reclassified as markush (dummy attachment atom in decoded SMILES)'
-
         row_data = {
             'PAGE_NUM': i,
             'SMILES': smiles,
@@ -1655,6 +1633,7 @@ def process_segment(
             row_data.update(molnextr_meta)
         if molblock:
             row_data['MOLBLOCK'] = molblock
+            row_data['SOURCE_MOLBLOCK'] = molblock
             row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
     except (ModelCapacityError, PerceptionPromptNeeded, perception_provider._Deferred):
