@@ -34,6 +34,7 @@ OPERATIONS = {
     'assemble_fragments': {'purpose': 'Bind row-owned substituents to explicit template sites, then verify the assembly', 'cost': 'chemistry+vision', 'revision': MARKUSH_ASSEMBLY_REVISION},
     'read_result_table': {'purpose': 'Recover unaccounted compound/result rows and grouped headers from a discovered result region', 'cost': 'vision'},
     'check_assembly_names': {'purpose': 'Check printed synthesis headings against assemblies verified from the source', 'cost': 'text'},
+    'check_assembly_captions': {'purpose': 'Check visually bound chemical captions when a synthesis heading cannot be parsed', 'cost': 'vision'},
     'peptide_graph_validate': {'purpose': 'Account for typed residues, noncanonical modifications, stereochemistry and ring connections without replacing the native model graph', 'cost': 'local_chemistry'},
     'human_review': {'purpose': 'Resolve missing or contradictory evidence after bounded attempts', 'cost': 'human'},
 }
@@ -133,6 +134,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                     gap('independent_name', 'The name evidence conflicts with the assembly or another printed name')
                 elif name_review == 'unresolved':
                     gap('independent_name', 'An independently printed name could not be reconciled with the assembly')
+                    gaps[-1]['name_status'] = name_review
                 elif name_review != 'exact_match' and not (
                     name_review == 'no_named_heading' and name_evidence.get('searched_pages')
                 ) and local_status in {'failed', 'needs_review'}:
@@ -326,7 +328,8 @@ def plan_recovery(report, max_actions=8):
             )
             operation = 'human_review' if attempted else check
         elif field == 'independent_name':
-            operation = 'human_review' if any(item.get('operation') == 'check_assembly_names' for item in attempts) else 'check_assembly_names'
+            check = 'check_assembly_captions' if gap.get('name_status') == 'unresolved' else 'check_assembly_names'
+            operation = 'human_review' if any(item.get('operation') == check for item in attempts) else check
         elif field == 'measurement_ownership': operation = 'human_review'
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             region_reviewed = any(
@@ -367,7 +370,7 @@ def plan_recovery(report, max_actions=8):
             if scope_attempts:
                 operation = 'human_review'
         fingerprint = (page_key if page_scoped and operation != 'human_review' else gap.get('unit_id') or page_key, operation)
-        if operation == 'check_assembly_names':
+        if operation in {'check_assembly_names', 'check_assembly_captions'}:
             fingerprint = ('document', operation)
         if fingerprint in seen: continue
         seen.add(fingerprint)
@@ -952,6 +955,17 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                             target['LOCAL_EVIDENCE_STATUS'] = 'verified'
                     attempt.update(status='reviewed', name_review_counts=dict(Counter(
                         assembly['independent_name_review']['status'] for assembly in assemblies
+                    )))
+                elif operation == 'check_assembly_captions':
+                    from utils.text_fragment_assembly import crosscheck_assembly_captions
+
+                    targets = [
+                        records[gap['row_index']] for gap in report['gaps']
+                        if gap.get('name_status') == 'unresolved'
+                    ]
+                    crosscheck_assembly_captions(targets, page_entities or (), pdf_file, audit_path=audit_path)
+                    attempt.update(status='reviewed', name_review_counts=dict(Counter(
+                        _json(target['INDEPENDENT_NAME_REVIEW'], {})['status'] for target in targets
                     )))
                 elif operation in {'opsin_resolve', 'pubchem_lookup'}:
                     result = asyncio.run(resolve_gap_name({**report, 'attempts': list(report.get('attempts', []))}, action))
