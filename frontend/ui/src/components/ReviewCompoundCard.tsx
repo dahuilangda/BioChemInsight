@@ -202,16 +202,9 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
         {showExtracted && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
-            title={structurePreview ? 'Open extracted structure' : 'Review structure'}
-            aria-label={`Open extracted structure for compound ${label}`} disabled={!structurePreview && !canEdit}
-            onClick={() => {
-              if (!structurePreview) {
-                onEdit(index);
-                return;
-              }
-              onLocate(row);
-              onOpenArtifact(structurePreview, 'Extracted structure');
-            }}>
+            title="Open in structure editor"
+            aria-label={`Open extracted structure for compound ${label}`} disabled={!canEdit}
+            onClick={() => onEdit(index)}>
             {structurePreview ? <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" /> : (
               <span className="review-card__empty-structure"><span aria-hidden="true">＋</span>
                 {record.SMILES ? previewUnavailable ? 'Review structure' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}

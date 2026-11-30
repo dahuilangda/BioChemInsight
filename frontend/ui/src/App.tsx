@@ -3989,7 +3989,7 @@ const App: React.FC = () => {
     if (!record) return;
     void locateRowInPdf({ index: rowIndex, record });
     const smiles = String(record.SMILES || record.NAME_STRUCTURE_CANDIDATE || '');
-    const molblock = getMolblockValue(record);
+    const molblock = getMolblockValue(record, requiresSourcePose(record));
     setEditorState({ open: true, rowIndex, smiles, molblock });
   };
 
@@ -5728,16 +5728,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
-                                  title={structurePreview ? "Open extracted structure" : "Review structure"}
-                                  disabled={!structurePreview && !canEditStructure}
-                                  onClick={() => {
-                                    if (!structurePreview) {
-                                      handleOpenStructureEditor(index);
-                                      return;
-                                    }
-                                    void locateRowInPdf(row);
-                                    void openArtifact(structurePreview, 'Extracted structure');
-                                  }}
+                                  title="Open in structure editor"
+                                  disabled={!canEditStructure}
+                                  onClick={() => handleOpenStructureEditor(index)}
                                 >
                                   {structurePreview ? (
                                     <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" />
