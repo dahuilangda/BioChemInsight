@@ -74,7 +74,13 @@ export default function HarnessGuide() {
         <details lang="zh-CN">
           <summary>中文快速上手</summary>
           <ol>
-            <li>在终端运行下方的安装命令，再选 Codex 或 Claude Code，复制对应的注册命令。安装需要 Python 3.11 或更新版本及 Git。</li>
+            <li>
+              在终端安装 Harness。需要 Python 3.11 或更新版本及 Git。
+              <CopyBlock label="终端 · 安装 Harness" text={install} />
+              安装完成后，按你使用的 Agent 选择下面一组命令，在终端运行。
+              <CopyBlock label="终端 · 注册到 Codex" text={clients.Codex} />
+              <CopyBlock label="终端 · 注册到 Claude Code" text={clients['Claude Code']} />
+            </li>
             <li>重新打开 Agent，在聊天框发送「请调用 BioChemInsight Harness 的 deployment_status，检查 pipeline 是否连接成功」。看到 <code>pipeline: true</code> 就可以开始。</li>
             <li>下载下面的示例 PDF，保存成 <code>sample.pdf</code>，放进 Agent 打开的目录。切换到中文提示词并复制到聊天框，等待它返回 ZIP 和复核链接。</li>
           </ol>
