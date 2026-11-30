@@ -2879,16 +2879,19 @@ async def launch_full_pipeline_task(
                 gap["field"] in {"coverage", "smiles", "identity_conflict"}
                 for gap in sar_report["gaps"]
             )
+            result_evidence_gaps = sum(gap["field"] == "result_records" for gap in sar_report["gaps"])
             sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
             structure_count = len(structure_records) - sequence_count
             incomplete = (
                 failed_structure_pages or failed_assay_pages or missing_assays
-                or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps
+                or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps or result_evidence_gaps
             )
             outcome = "Pipeline finished with incomplete coverage" if incomplete else "Pipeline complete"
             message = f"{outcome}: {structure_count} structures, {sequence_count} sequence records, {len(assay_records)} assay records"
             if structure_evidence_gaps:
                 message += f". {structure_evidence_gaps} structure evidence gaps require review"
+            if result_evidence_gaps:
+                message += f". {result_evidence_gaps} result evidence gaps require review"
             if failed_structure_pages:
                 message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
             if failed_assay_pages:
@@ -2917,6 +2920,7 @@ async def launch_full_pipeline_task(
                     "sequence_records_incomplete": incomplete_sequences,
                     "sequence_listing": sequence_listing,
                     "structure_evidence_gaps": structure_evidence_gaps,
+                    "result_evidence_gaps": result_evidence_gaps,
                     "assay_records_count": len(assay_records),
                     "missing_assay_names": missing_assays,
                     "failed_structure_pages": failed_structure_pages,
