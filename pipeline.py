@@ -1827,7 +1827,20 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             for item in context.get('text_assignments') or []
             if isinstance(item, dict)
         }
-        missing_variables = [item for item in features['variables'] if item not in existing]
+        scaffold_site_sets = {
+            tuple(sorted(_extract_markush_variable_positions(candidate)))
+            for candidate in page_candidates
+            if candidate.get('structure_type') == 'markush'
+        }
+        multiple_scaffold_scopes = len(scaffold_site_sets - {()}) > 1
+        if multiple_scaffold_scopes:
+            context['text_assignments'] = [
+                item for item in context.get('text_assignments') or []
+                if not item.get('compound_id')
+            ]
+        missing_variables = [
+            item for item in features['variables'] if multiple_scaffold_scopes or item not in existing
+        ]
         if not missing_variables:
             continue
         definitions_cache_path = None
