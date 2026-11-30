@@ -278,22 +278,27 @@ def map_fragment_attachment_pose(smiles, reference):
     anchor = dummies[0].GetNeighbors()[0].GetIdx()
     core = Chem.RWMol(target)
     core.RemoveAtom(dummy)
-    matches = reference.GetSubstructMatches(core, useChirality=True, uniquify=False, maxMatches=2)
-    if len(matches) != 1:
+    match_limit = 256
+    matches = reference.GetSubstructMatches(core, useChirality=True, uniquify=False, maxMatches=match_limit)
+    if len(matches) == match_limit:
         return None
-    match = matches[0]
-    external = [
-        (index, neighbor.GetIdx()) for index in match
-        for neighbor in reference.GetAtomWithIdx(index).GetNeighbors()
-        if neighbor.GetIdx() not in match
-    ]
-    if len(external) != 1 or external[0][0] != match[anchor - (anchor > dummy)]:
+    attachment_mappings = {}
+    for match in matches:
+        external = [
+            (index, neighbor.GetIdx()) for index in match
+            for neighbor in reference.GetAtomWithIdx(index).GetNeighbors()
+            if neighbor.GetIdx() not in match
+        ]
+        if len(external) == 1 and external[0][0] == match[anchor - (anchor > dummy)]:
+            attachment_mappings.setdefault(external[0], match)
+    if len(attachment_mappings) != 1:
         return None
+    (_, endpoint), match = next(iter(attachment_mappings.items()))
     source_coordinates = reference.GetConformer()
     coordinates = Chem.Conformer(target.GetNumAtoms())
     coordinates.Set3D(False)
     for index in range(target.GetNumAtoms()):
-        original = external[0][1] if index == dummy else match[index - (index > dummy)]
+        original = endpoint if index == dummy else match[index - (index > dummy)]
         coordinates.SetAtomPosition(index, source_coordinates.GetAtomPosition(original))
     target.AddConformer(coordinates, assignId=True)
     return transfer_source_pose(smiles, target, minimum_coverage=1.0)
