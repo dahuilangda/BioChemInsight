@@ -1371,28 +1371,14 @@ def process_segment(
                                             fragment_molnextr_meta['markushglyph_backend'] = True
                                 except Exception as _glyph_exc:
                                     print(f"Warning: MarkushGlyph backend failed on segment {idx}/{i}: {_glyph_exc}")
-                        elif (STRUCTURE_TTA_SECOND_PASS_ENABLED
-                              and page_image is not None
-                              and segment_bbox is not None
-                              and structure_type in ('fragment', 'markush')):
-                            try:
-                                tta_smiles = _tta_second_pass_smiles(
-                                    recognizer, page_image, segment_bbox,
-                                    recognition_type)
-                                if tta_smiles:
-                                    fragment_smiles = tta_smiles
-                                    fragment_molblock = ''
-                                    structure_filter_reason = (
-                                        f"{structure_filter_reason}; tta_second_pass_recovered"
-                                        if structure_filter_reason else 'tta_second_pass_recovered')
-                            except Exception as tta_error:
-                                print(f"Warning: TTA second pass failed for segment {idx} on page {i}: {tta_error}")
                         elif structure_type == 'markush' and prediction is not None and prediction.smiles:
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
                         elif (structure_type == 'fragment'
-                              and 'missing_expected_fragment_attachment_evidence'
-                              in str(quality_reason)
+                              and any(issue in str(quality_reason) for issue in (
+                                  'missing_expected_fragment_attachment_evidence',
+                                  'missing_expected_markush_attachment_evidence',
+                              ))
                               and prediction.smiles):
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
