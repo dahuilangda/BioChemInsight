@@ -699,7 +699,10 @@ function isEditableColumn(key: string, value: unknown): boolean {
 
 
 function isAssayMetadataColumn(key: string): boolean {
-  return key === 'RECORD_ID' || /__(method|description|confidence|reason|source_kind)$/i.test(key);
+  const field = key.toLowerCase();
+  return key === 'RECORD_ID' || [
+    'method', 'description', 'confidence', 'reason', 'source_kind', 'source_page', 'structure_id_supported',
+  ].some(suffix => field.endsWith(`__${suffix}`));
 }
 
 function getRecordPrimaryPageNumber(record: Record<string, unknown>): number | null {
