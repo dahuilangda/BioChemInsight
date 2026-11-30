@@ -653,6 +653,7 @@ def link_assembled_result_rows(records):
 
         remaining = []
         linked = []
+        sequence_ref = str(row.get('SEQUENCE_REF') or '').strip()
         for page, observations in by_page.items():
             matches = [
                 candidate for _, candidate in candidates
@@ -660,8 +661,17 @@ def link_assembled_result_rows(records):
                 and candidate.get('MARKUSH_ASSEMBLY_STATUS') == 'assembled'
                 and candidate.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed'
             ]
+            if not matches and sequence_ref:
+                matches = [
+                    candidate for _, candidate in candidates
+                    if candidate.get('STRUCTURE_IMAGE_VERIFIED') is True
+                    and candidate.get('STRUCTURE_CONFIDENCE_REVIEW') == 'verified'
+                    and str(candidate.get('SEQUENCE_REF') or '').strip() == sequence_ref
+                ]
             table_ids = {(item.get('table_index'), item.get('table_caption')) for item in observations}
-            if not page.isdecimal() or len(matches) != 1 or len(table_ids) != 1 or any(
+            if not page.isdecimal() or len(matches) != 1 or (
+                len(table_ids) != 1 and matches[0].get('MARKUSH_ASSEMBLY_STATUS') == 'assembled'
+            ) or any(
                 item.get('subject_id') != identifier or item.get('association_status') == 'needs_review'
                 for item in observations
             ):
@@ -674,6 +684,13 @@ def link_assembled_result_rows(records):
             target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(existing, ensure_ascii=False)
             result_pages = _json(target.get('RESULT_SOURCE_PAGES'), [])
             target['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(value) for value in result_pages} | {int(page)}))
+            for field in ('SEQUENCE_EVIDENCE_PAGES', 'SEQUENCE_REFERENCE_EVIDENCE'):
+                source_items = _json(target.get(field), [])
+                for item in _json(row.get(field), []):
+                    if item not in source_items:
+                        source_items.append(item)
+                if source_items:
+                    target[field] = json.dumps(source_items, ensure_ascii=False)
             target.update(observation_values(target))
             target.update(user_measurement_edits(target))
             linked.append(target)
@@ -1195,6 +1212,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             report.setdefault('attempts', []).append(attempt)
             report['recovery_actions_used'] = used
             checkpoint()
+    records = link_assembled_result_rows(records)
     report = assess_sar(records, page_entities=page_entities, result_pages=result_pages, previous=report,
                         markush_groups=markush_groups or ())
     report['next_actions'] = plan_recovery(report)
