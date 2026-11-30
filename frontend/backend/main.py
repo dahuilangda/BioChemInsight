@@ -3724,7 +3724,8 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             from utils.page_extractor import PAGE_INVENTORY_VERSION, PageEntityExtractor
 
             inventory_cache = folder / f"recovery_page_inventory_v{PAGE_INVENTORY_VERSION}.json"
-            if inventory and any(int(item.get("inventory_version") or 0) < PAGE_INVENTORY_VERSION for item in inventory):
+            inventory_refreshed = any(int(item.get("inventory_version") or 0) < PAGE_INVENTORY_VERSION for item in inventory)
+            if inventory_refreshed:
                 if inventory_cache.exists():
                     inventory = json.loads(inventory_cache.read_text())
                 else:
@@ -3787,6 +3788,8 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 harness = DocumentHarness(str(pdf.stored_path))
                 harness.page_entities = inventory
                 harness.attach_sequence_evidence(records)
+                if inventory_refreshed or missing_pages:
+                    records.extend(harness.sequence_rows(records))
             task_manager.update(task_id, status="running", progress=.05, message="Inspecting document-wide SAR evidence gaps")
             from skills.registry import canonical_skill_name
             from utils.sar_harness import recover_sar_rows

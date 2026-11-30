@@ -125,6 +125,10 @@ class DocumentHarness:
              str(row.get("SEQUENCE_TEXT") or "").strip())
             for row in structure_rows
         }
+        linked_labels = {
+            (str(row.get("COMPOUND_ID") or "").strip(), str(row.get("SEQUENCE_TEXT") or "").strip())
+            for row in structure_rows if not row.get("SEQUENCE_REF") and row.get("COMPOUND_ID")
+        }
         rows = []
         by_sequence = {}
         by_label = {}
@@ -135,6 +139,8 @@ class DocumentHarness:
             if not notation:
                 continue
             if ref and (ref.casefold(), notation) in linked:
+                continue
+            if not ref and (label, notation) in linked_labels:
                 continue
             key = ("seq_id", ref.casefold(), notation) if ref else ("source_label", label, notation)
             identified = bool(ref or label)
