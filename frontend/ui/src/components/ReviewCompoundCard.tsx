@@ -67,6 +67,7 @@ function OpenIcon() {
   return <svg className="button-icon button-icon--small" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14M20 14v6H4V4h6" /></svg>;
 }
 function reviewNotice(record: StructureRecord): string | null {
+  if (record.SEQUENCE_STATUS === 'source_conflict') return 'The source gives different sequence notations for this label.';
   if (record.STRUCTURE_TYPE === 'sequence_only') return record.SEQUENCE_STATUS === 'incomplete' ? 'The full sequence could not be verified.' : null;
   if (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected' && record.STRUCTURE_REVIEW_SOURCE !== 'user') return 'The extracted graph disagrees with the source drawing.';
   if (!record.SMILES && record.NAME_STRUCTURE_CANDIDATE) return 'Review the proposed structure.';

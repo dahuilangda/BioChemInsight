@@ -126,6 +126,7 @@ class DocumentHarness:
         }
         rows = []
         by_sequence = {}
+        by_label = {}
         for entry in sequence_evidence(self.page_entities):
             ref = entry["seq_id"].strip()
             label = entry.get("source_label", "").strip()
@@ -160,6 +161,18 @@ class DocumentHarness:
             rows.append(row)
             if identified:
                 by_sequence[key] = row
+            if label and entry.get("cyclic") and entry["sequence_text"]:
+                by_label.setdefault(label, []).append(row)
+        for variants in by_label.values():
+            notations = {
+                row["SEQUENCE_TEXT"][2:-1]
+                if row["SEQUENCE_TEXT"].startswith("c(") and row["SEQUENCE_TEXT"].endswith(")")
+                else row["SEQUENCE_TEXT"]
+                for row in variants
+            }
+            if len(notations) > 1:
+                for row in variants:
+                    row["SEQUENCE_STATUS"] = "source_conflict"
         return rows
 
     def _attach_sequence_evidence(self, rows: list[dict]) -> None:
