@@ -343,7 +343,12 @@ def plan_recovery(report, max_actions=8):
                 if item['operation'] != 'recognize_smiles' or not unit.get('peptide_notation')
                 or item.get('recognition_revision') == PEPTIDE_SOURCE_RECOGNITION_REVISION
             }
-            if unit.get('has_name_candidate'): operation = 'human_review'
+            if unit.get('has_name_candidate'):
+                can_verify = unit.get('source_crop') and unit.get('recognition_allowed') and not any(
+                    item.get('operation') == 'verify_name_candidate' and item.get('pose_revision') == SOURCE_POSE_REVISION
+                    for item in previous
+                )
+                operation = 'verify_name_candidate' if can_verify else 'human_review'
             elif (
                 unit.get('source_crop') and unit.get('recognition_allowed', True)
                 and not unit.get('result_only') and 'recognize_smiles' not in tried
@@ -768,12 +773,11 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
     proposal['STRUCTURE_RECOVERY_EVIDENCE'] = evidence
     if review['status'] != 'source_graph_verified':
         return review
-    if row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
-        if graph_candidate and graph_candidate == row.get('NAME_STRUCTURE_CANDIDATE'):
-            independent = _json(row.get('INDEPENDENT_NAME_REVIEW'), {})
-            proposal['INDEPENDENT_NAME_REVIEW'] = json.dumps({**independent, 'status': 'exact_match'}, ensure_ascii=False)
-        else:
-            proposal['STRUCTURE_RECOVERY_STATUS'] = row['STRUCTURE_RECOVERY_STATUS']
+    if graph_candidate and graph_candidate == row.get('NAME_STRUCTURE_CANDIDATE'):
+        independent = _json(row.get('INDEPENDENT_NAME_REVIEW'), {})
+        proposal['INDEPENDENT_NAME_REVIEW'] = json.dumps({**independent, 'status': 'exact_match'}, ensure_ascii=False)
+    elif row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
+        proposal['STRUCTURE_RECOVERY_STATUS'] = row['STRUCTURE_RECOVERY_STATUS']
     if sequence and graph_candidate is None:
         from skills.name_resolution.skill import peptide_graph_validate
 
