@@ -109,7 +109,7 @@ from .schemas import (
     UploadPDFResponse,
 )
 from .render_utils import get_atom_render_label
-from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs
+from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
 from .task_manager import Task, create_task_manager
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -173,11 +173,7 @@ def _resume_after_perception(task_id: str) -> bool:
     task = task_manager.get(task_id)
     if task is None or task.status != "awaiting_perception":
         return False
-    params = dict(task.params or {})
-    task_manager.update(task_id, status="pending",
-                        message="Resuming after perception answers")
-    enqueue_resume(task_id, task.type, task.pdf_id, params)
-    return True
+    return enqueue_resume(task)
 
 
 def _resume_unblocked_awaiting_tasks() -> int:
@@ -1277,12 +1273,15 @@ def _compact_task_params_for_detail(params: Dict[str, Any]) -> Dict[str, Any]:
     return compact
 
 
-def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
+def _work_partition(task: Task) -> str:
     if task.type == "patent_import":
-        partition = f"patent:{task.params['number']}"
-    else:
-        document = _ensure_pdf_or_404(task.pdf_id)
-        partition = f"pdf:{document.content_sha256}"
+        return f"patent:{task.params['number']}"
+    document = _ensure_pdf_or_404(task.pdf_id)
+    return f"pdf:{document.content_sha256}"
+
+
+def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
+    partition = _work_partition(task)
     metadata = {**(task.metadata or {}), "queue_partition": partition}
     task_manager.update(task.id, metadata=metadata)
     enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs or {})
@@ -3088,24 +3087,22 @@ TASK_KWARGS_BUILDERS = {
     ),
 }
 
-def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
-                   params: dict) -> None:
+def enqueue_resume(task: Task) -> bool:
+    params = task.params or {}
+    partition = _work_partition(task)
     if params.get("goal") == "SAR evidence recovery":
-        task = task_manager.get(task_id)
-        if task is not None:
-            _enqueue_work_item(task, "sar_recovery",
-                               args=[params["source_task_id"], params["max_actions"]])
-        return
-    builder = TASK_KWARGS_BUILDERS.get(task_type)
+        return queue_perception_resume(
+            task_manager, task.id, "sar_recovery", partition,
+            args=[params["source_task_id"], params["max_actions"]],
+        )
+    builder = TASK_KWARGS_BUILDERS.get(task.type)
     if builder is None:
-        task_manager.update(task_id, status="failed",
-                            message=f"no resume path for task type {task_type}")
-        return
-    task = task_manager.get(task_id)
-    if task is None:
-        return
-    _enqueue_work_item(task, task_type,
-                       args=[], kwargs=builder(params, pdf_id))
+        task_manager.update(task.id, status="failed", message=f"no resume path for task type {task.type}")
+        return False
+    return queue_perception_resume(
+        task_manager, task.id, task.type, partition,
+        args=[], kwargs=builder(params, task.pdf_id),
+    )
 
 
 def _mark_awaiting_perception(task_id: str, exc) -> None:
