@@ -221,6 +221,73 @@ def crosscheck_assembly_names(assemblies, contexts, *, audit_path=None):
             assembly['blocked_reasons'] = list(dict.fromkeys([*(assembly.get('blocked_reasons') or []), 'independent_source_name_graph_conflict']))
 
 
+def crosscheck_assembly_captions(records, page_entities, pdf_file, *, audit_path=None):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    import fitz
+    from rdkit import Chem
+    from utils.llm_utils import run_vision_json_task
+    from utils.model_harness import require_json_object
+    from utils.opsin_local import name_to_smiles
+    from utils.skill_prompt_loader import render_skill_reference
+
+    identifiers = sorted({str(record['COMPOUND_ID']) for record in records})
+    matches = {identifier: [] for identifier in identifiers}
+    with fitz.open(pdf_file) as document, TemporaryDirectory(prefix='bci-caption-names-') as folder:
+        for entity in page_entities:
+            captions = {
+                item['label_in_page']: item['name'] for item in entity.get('compounds', ())
+                if item.get('evidence_kind') == 'drawn_structure' and item.get('label_in_page') and item.get('name')
+            }
+            if not captions:
+                continue
+            page_number = entity['page_num']
+            image = Path(folder) / f'page-{page_number}.png'
+            document[page_number - 1].get_pixmap(dpi=170, alpha=False).save(image)
+            task = 'match_compound_captions'
+            prompt = render_skill_reference('biocheminsight-vision-models', 'references/match_compound_captions_prompt.md',
+                                            {'IDENTIFIERS': json.dumps(identifiers), 'CAPTIONS': json.dumps(captions)})
+
+            def parse(response):
+                payload = require_json_object(response, task)
+                entries = payload.get('matches')
+                if not isinstance(entries, list) or any(
+                    not isinstance(item, dict) or item.get('compound_id') not in identifiers
+                    or item.get('source_label') not in captions for item in entries
+                ):
+                    raise ValueError('Caption matches must use the supplied identifiers and labels')
+                return entries
+
+            entries = run_vision_json_task(task_name=task, image_file=str(image), prompt=prompt, parser=parse,
+                                           audit_path=audit_path, metadata={'page': page_number, 'identifiers': identifiers},
+                                           context={'identifiers': identifiers, 'captions': captions})
+            for entry in entries:
+                label = entry['source_label']
+                name = captions[label]
+                smiles = name_to_smiles(name)
+                molecule = Chem.MolFromSmiles(smiles) if smiles else None
+                matches[entry['compound_id']].append({
+                    'page': page_number, 'source_label': label, 'name': name,
+                    'smiles': Chem.MolToSmiles(molecule) if molecule else None,
+                })
+    for row in records:
+        evidence = matches[str(row['COMPOUND_ID'])]
+        if not evidence:
+            continue
+        expected = {item['smiles'] for item in evidence if item['smiles']}
+        molecule = Chem.MolFromSmiles(row['SMILES'])
+        review = json.loads(row['INDEPENDENT_NAME_REVIEW'])
+        review['source_captions'] = evidence
+        if len(expected) > 1:
+            review['status'] = 'source_conflict'
+        elif expected and molecule:
+            review['status'] = 'exact_match' if Chem.MolToSmiles(molecule) in expected else 'conflict'
+        if review['status'] == 'exact_match':
+            row['LOCAL_EVIDENCE_STATUS'] = 'verified'
+        row['INDEPENDENT_NAME_REVIEW'] = json.dumps(review, ensure_ascii=False)
+
+
 def attach_source_name_candidates(records, page_entities):
     from rdkit import Chem
     from utils.opsin_local import name_to_smiles
