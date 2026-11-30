@@ -17,7 +17,8 @@ def sequence_evidence(page_entities):
                 "source_pages": [page["page_num"]],
             }
             ref = entry["seq_id"].strip().casefold()
-            if ref and any(entry.get(key) for key in ("first_residue", "last_residue", "declared_length")):
+            header_only = not (entry["sequence_one_letter"] or entry["sequence_text"])
+            if ref and (header_only or any(entry.get(key) for key in ("first_residue", "last_residue", "declared_length"))):
                 indexed[ref].append(record)
             else:
                 records.append(record)

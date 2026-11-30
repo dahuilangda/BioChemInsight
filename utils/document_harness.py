@@ -467,7 +467,10 @@ class DocumentHarness:
         listing_totals = sorted({
             page['sequence_listing_total'] for page in self.page_entities if page.get('sequence_listing_total')
         })
-        listing_ids = {record['seq_id'].strip().casefold() for record in sequences if record['seq_id'].strip()}
+        listing_ids = {
+            record['seq_id'].strip().casefold() for record in sequences
+            if record['seq_id'].strip() and (record['sequence_one_letter'] or record['sequence_text'])
+        }
         report['sequence_listing'] = {
             'declared_totals': listing_totals,
             'observed_ids': len(listing_ids),
