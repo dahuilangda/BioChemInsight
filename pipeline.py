@@ -4643,8 +4643,9 @@ def plan_markush_relationships_for_group(
         plan['assembly_error'] = str(exc)
     try:
         from utils.text_fragment_assembly import build_text_fragment_assemblies
+        member_contexts = [context for context in page_contexts if context.get('page') in group_pages]
         text_assemblies, text_fragments, text_gaps = build_text_fragment_assemblies(
-            page_contexts, markush_candidates, output_dir, audit_path=audit_path,
+            member_contexts, markush_candidates, output_dir, audit_path=audit_path,
             relationships=plan.get('relationships') or [])
         markush_candidates.extend(text_fragments)
         text_keys = {(item['compound_id'], item['scaffold_ref']) for item in text_assemblies}
