@@ -47,6 +47,12 @@ def sequence_evidence(page_entities):
             records.append(merged)
     for record in records:
         refs = annotations.get(record["seq_id"].strip().casefold(), ())
+        record["source_labels"] = sorted({
+            label for label in (
+                record.get("source_label", "").strip(),
+                *(ref["source_label"].strip() for ref in refs),
+            ) if label
+        })
         for key in ("source_label", "chain_role"):
             values = {record.get(key, "").strip(), *(ref[key].strip() for ref in refs)}
             values.discard("")

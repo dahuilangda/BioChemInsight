@@ -183,7 +183,7 @@ class DocumentHarness:
                 continue
             if ref := entry["seq_id"].strip().casefold():
                 by_id.setdefault(ref, []).append(entry)
-            if label := entry.get("source_label", "").strip().casefold():
+            for label in {value.casefold() for value in entry["source_labels"]}:
                 by_label.setdefault(label, []).append(entry)
         for row in rows:
             ref = str(row.get("SEQUENCE_REF") or "").strip().casefold()
