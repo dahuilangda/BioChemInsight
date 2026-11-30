@@ -316,3 +316,15 @@ def test_assembled_measurements_keep_their_source_page():
     linked = link_assembled_result_rows([*assemblies, measure])
     assert [row["IC50"] for row in linked] == ["1.1", "2.2", "3.3"]
     assert [json.loads(row["RESULT_SOURCE_PAGES"]) for row in linked] == [[14], [17], [19]]
+
+
+def test_verified_row_and_independent_name_are_distinct_evidence():
+    from utils.sar_harness import assess_sar, plan_recovery
+
+    row = {"COMPOUND_ID": "A", "SMILES": "CCO", "STRUCTURE_TYPE": "markush_assembled",
+           "MARKUSH_ASSEMBLY_STATUS": "assembled", "MARKUSH_ASSEMBLY_VISUAL_REVIEW": "passed",
+           "ID_SOURCE": "markush_table_evidence", "LOCAL_EVIDENCE_STATUS": "needs_review",
+           "INDEPENDENT_NAME_REVIEW": json.dumps({"status": "unavailable"})}
+    report = assess_sar([row], result_pages=[])
+    assert report["coverage"]["gaps_by_field"] == {"independent_name": 1}
+    assert plan_recovery(report)[0]["operation"] == "human_review"
