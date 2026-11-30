@@ -47,7 +47,7 @@ def _graph(smiles):
 def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=None, table_gaps=None, previous=None):
     previous = previous or {}
     attempts = list(previous.get('attempts') or [])
-    units, gaps, identities = [], [], {}
+    units, gaps, identities, assembled_by_page = [], [], {}, {}
     for index, row in enumerate(records):
         identifier = str(row.get('COMPOUND_ID') or '').strip()
         key = unit_id(row, index)
@@ -68,6 +68,14 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             molecule = Chem.MolFromSmiles(graph)
             has_peptide = len(molecule.GetSubstructMatches(Chem.MolFromSmarts('[N]-[C;X4]-[C](=O)-[N]'))) >= 2
         page = row.get('PAGE_NUM') or row.get('page_num') or row.get('page')
+        if identifier and graph and not variable and row.get('MARKUSH_ASSEMBLY_STATUS') == 'assembled':
+            source_pages = row.get('source_pages')
+            if isinstance(source_pages, str):
+                source_pages = _json(source_pages, [])
+            if not isinstance(source_pages, (list, tuple)):
+                source_pages = []
+            for source_page in (page, *source_pages):
+                assembled_by_page.setdefault(str(source_page), set()).add(identifier)
         unit = {'unit_id': key, 'row_index': index, 'page': page, 'compound_id': identifier,
             'result_only': str(row.get('RESULT_ONLY') or '').lower() == 'true' or typ == 'measurement_record',
             'kind': 'template' if is_template else 'peptide' if has_peptide else 'compound', 'peptide_notation': peptide_notation, 'graph_valid': graph is not None,
@@ -123,13 +131,23 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             if str(item['page']) == str(number) and not item['result_only']
             and (item['graph_valid'] or item['source_crop'] or item['source_box'])
         }
-        expected = {str(item.get('label_in_page') or '').strip() for item in page.get('compounds', []) if item.get('label_in_page') and item.get('evidence_kind') not in {'result_row', 'text_name', 'sequence'}}
-        observed.update(item['compound_id'] for item in units if item['graph_valid'] and item['kind'] != 'template' and any(str(entry.get('label_in_page') or '') == item['compound_id'] and entry.get('evidence_kind') == 'template_member' for entry in page.get('compounds', [])))
+        expected, template_members = set(), set()
+        for item in page.get('compounds', []):
+            label = str(item.get('label_in_page') or '').strip()
+            kind = item.get('evidence_kind')
+            if label and kind not in {'result_row', 'text_name', 'sequence'}:
+                expected.add(label)
+                if kind == 'template_member':
+                    template_members.add(label)
+        observed = (observed - template_members) | (template_members & assembled_by_page.get(str(number), set()))
         missing = sorted(expected - observed)
         inventory.append({'page': number, 'expected_subjects': len(expected), 'represented_subjects': len(expected & observed), 'missing_subjects': missing, 'page_read_ok': page.get('ok', True)})
         for label in missing:
+            template_member = label in template_members
             gaps.append({'gap_id': f'page:{number}:subject:{label}', 'unit_id': None, 'page': number,
-                'field': 'coverage', 'reason': 'Page inventory subject is not represented by an extracted unit', 'expected_subject': label, 'status': 'open'})
+                'field': 'coverage', 'expected_subject': label, 'evidence_kind': 'template_member' if template_member else 'drawing',
+                'reason': ('Source template member has no verified assembly' if template_member
+                           else 'Page inventory subject is not represented by an extracted unit'), 'status': 'open'})
     for index, item in enumerate(table_gaps if table_gaps is not None else previous.get('table_gaps', ())):
         gaps.append({
             'gap_id': f"page:{item['page']}:table:{index}", 'unit_id': None, 'page': item['page'],
@@ -171,7 +189,7 @@ def plan_recovery(report, max_actions=8):
         if len(previous) >= 3:
             operation = 'human_review'
         elif field == 'measurement_discovery': operation = 'discover_measurements'
-        elif field == 'coverage': operation = 'locate_boxes'
+        elif field == 'coverage': operation = 'assemble_fragments' if gap.get('evidence_kind') == 'template_member' else 'locate_boxes'
         elif field == 'result_records': operation = 'read_result_table'
         elif field == 'assembly': operation = 'assemble_fragments'
         elif field == 'peptide_structure': operation = 'peptide_graph_validate' if not previous else 'human_review'
@@ -453,10 +471,11 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     attempt.update(status='recovered' if result['records'] else 'no_extractable_records', gaps=result['gaps'])
                 elif operation == 'locate_boxes':
                     from utils.sar_regions import locate_structure_regions
-                    subjects = next((
-                        item["missing_subjects"] for item in report["page_inventory"]
-                        if str(item["page"]) == str(action["page"])
-                    ), [])
+                    subjects = [
+                        gap['expected_subject'] for gap in report['gaps']
+                        if gap['field'] == 'coverage' and gap.get('evidence_kind') == 'drawing'
+                        and str(gap['page']) == str(action['page'])
+                    ]
                     additions = locate_structure_regions(pdf_file, int(action['page']),
                         str(Path(output_dir) / f"region_recovery_{action['page']}"), records,
                         subjects=subjects, audit_path=audit_path)

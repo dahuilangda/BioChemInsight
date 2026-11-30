@@ -31,6 +31,8 @@ _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
 _RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
+PAGE_INVENTORY_VERSION = 3
+
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
 _COMPOUND_SCHEMA = _object_schema({
@@ -336,7 +338,7 @@ class PageEntityExtractor:
                 "rgroup_definitions": payload["rgroup_definitions"],
                 "page_summary": payload["page_summary"],
                 "ok": True,
-                "inventory_version": 2,
+                "inventory_version": PAGE_INVENTORY_VERSION,
             }
         finally:
             try:
