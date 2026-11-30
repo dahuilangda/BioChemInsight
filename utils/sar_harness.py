@@ -959,6 +959,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         'row': row, 'page_num': action.get('page'), 'box_json_path': row.get('BOX_COORDS_FILE'),
                         'page_image_path': row.get('PAGE_IMAGE_FILE'),
                     }], audit_path=audit_path, require_answers=True)
+                    attach_reviewed_structure_types([row], page_entities)
                     attempt['status'] = row.get('LOCAL_EVIDENCE_STATUS', 'unresolved')
                 elif operation == 'check_assembly_names':
                     import fitz
@@ -1057,6 +1058,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                              'page_image_path': row['PAGE_IMAGE_FILE']}
                             for row in located
                         ], audit_path=audit_path)
+                        attach_reviewed_structure_types(located, page_entities)
                     attempt.update(status='geometry_acquired' if additions else 'no_new_regions',
                                    verified_subjects=[
                                        row['COMPOUND_ID'] for row in located
