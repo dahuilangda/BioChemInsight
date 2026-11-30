@@ -2433,6 +2433,7 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
             and source_pose.get("rgb_sha256") == hashlib.sha256(pixmap.samples).hexdigest()):
         pose_fields["STRUCTURE_IMAGE_POSE"] = json.dumps(source_pose, allow_nan=False)
     return {**pose_fields, "COMPOUND_ID": "", "SMILES": smiles, "MOLBLOCK": pose_block or "",
+            "SOURCE_MOLBLOCK": pose_block or "",
             "STRUCTURE_POSE_SOURCE": "source_image_coordinate_graph_mapping" if pose_block else "source_coordinates_unavailable", "page_num": payload.page,
             "source_pages": str(payload.page), "SEGMENT_FILE": str(segment),
             "BOX_COORDS_FILE": str(box_file), "SOURCE": "manual",
