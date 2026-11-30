@@ -490,6 +490,13 @@ def parse_measurement_table(text):
             evidence = row.get('row_evidence')
             if not isinstance(subject, str) or not subject.strip() or not isinstance(evidence, str) or not evidence.strip():
                 raise ValueError('Missing source-owned row identifier')
+            sequence_ref = row.get('sequence_ref', '')
+            sequence_evidence = row.get('sequence_reference_evidence', '')
+            if (
+                not isinstance(sequence_ref, str) or not isinstance(sequence_evidence, str)
+                or bool(sequence_ref.strip()) != bool(sequence_evidence.strip())
+            ):
+                raise ValueError('A sequence identifier requires a source association')
             subject_key = unicodedata.normalize('NFKC', subject).strip()
             if subject_key in seen:
                 raise ValueError('Duplicate subject within table; preserve replicate context explicitly')
@@ -651,7 +658,12 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                         for column,value in zip(table['columns'],row['values']) if value is not None]
                     if not cells:
                         continue
-                    observations.append({'compound_id':row['compound_id'],'page':page_number,'table_index':table_index,'observations':cells,'notes':table.get('notes') or []})
+                    observations.append({
+                        'compound_id': row['compound_id'], 'page': page_number, 'table_index': table_index,
+                        'observations': cells, 'notes': table.get('notes') or [],
+                        'sequence_ref': row.get('sequence_ref', ''),
+                        'sequence_reference_evidence': row.get('sequence_reference_evidence', ''),
+                    })
     if len(window_errors) == len(selections):
         raise last_error
     all_gaps.extend(f"Table region {item['source_region']}: {item['error']}" for item in window_errors)

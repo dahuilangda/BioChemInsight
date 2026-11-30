@@ -10,8 +10,10 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 from collections import Counter
 from utils.measurement_evidence import measurement_reader_revision
+from utils.sequence_evidence import sequence_evidence
 from pathlib import Path
 
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'sequence_grounded_source_graph'
@@ -384,7 +386,42 @@ def select_recovery_actions(report, max_actions=8, audit_path=None):
         retry=2, audit_path=audit_path, metadata={'scope': 'document_sar_recovery', 'eligible_actions': len(eligible)})
 
 
-def _append_observations(records, extracted):
+def _attach_result_sequence(target, result, page_entities):
+    ref = str(result.get('sequence_ref') or '').strip()
+    citation = str(result.get('sequence_reference_evidence') or '').strip()
+    page = result['page']
+    if not ref or not citation:
+        return
+    normalized_citation = ' '.join(unicodedata.normalize('NFKC', citation).split()).casefold()
+    matching = any(
+        str(annotation.get('seq_id') or '').strip() == ref
+        and ' '.join(unicodedata.normalize('NFKC', annotation.get('evidence') or '').split()).casefold() == normalized_citation
+        for entity in page_entities or () if str(entity.get('page_num')) == str(page)
+        for annotation in entity.get('sequence_annotations', ())
+    )
+    if not matching or str(target.get('SEQUENCE_REF') or '').strip() not in {'', ref}:
+        return
+    target['SEQUENCE_REF'] = ref
+    pages = {int(value) for value in [*_json(target.get('SEQUENCE_EVIDENCE_PAGES'), []), page]}
+    if not (target.get('SEQUENCE_TEXT') or target.get('PEPTIDE_NOTATION')):
+        listing = [
+            entry for entry in sequence_evidence(page_entities)
+            if entry['seq_id'].strip() == ref and entry.get('in_sequence_listing')
+            and entry.get('status') != 'incomplete'
+            and (entry['sequence_text'].strip() or entry['sequence_one_letter'])
+        ]
+        variants = {entry['sequence_text'].strip() or entry['sequence_one_letter'] for entry in listing}
+        if len(variants) == 1:
+            target['SEQUENCE_TEXT'] = variants.pop()
+            pages.update(int(source) for entry in listing for source in entry['source_pages'])
+    target['SEQUENCE_EVIDENCE_PAGES'] = json.dumps(sorted(pages))
+    readings = _json(target.get('SEQUENCE_REFERENCE_EVIDENCE'), [])
+    entry = {'page': page, 'source_subject': result['compound_id'], 'sequence_ref': ref, 'evidence': citation}
+    if entry not in readings:
+        target['SEQUENCE_REFERENCE_EVIDENCE'] = json.dumps([*readings, entry], ensure_ascii=False)
+
+
+def _append_observations(records, extracted, page_entities=None):
     """Only a unique ID/graph pair can claim table values. Ambiguity remains a separate row."""
     from utils.measurement_evidence import quarantine_ambiguous_prose_ownership
     quarantine_ambiguous_prose_ownership(records)
@@ -402,6 +439,7 @@ def _append_observations(records, extracted):
                 'COMPOUND_ID': subject, 'PAGE_NUM': result['page'], 'SMILES': '', 'RESULT_ONLY': 'true',
                 'MEASUREMENT_LINK_STATUS': 'needs_structure_identity'}
             records.append(target)
+        _attach_result_sequence(target, result, page_entities)
         existing = _json(target.get('BIOACTIVITY_OBSERVATIONS'), [])
         incoming = result['observations']
         by_source = {(item.get('page'), item.get('table_index'), item.get('column'), item.get('source_region'), item.get('value')): item for item in existing}
@@ -566,7 +604,7 @@ def attach_result_tables(records, pdf_file, page_entities, *, audit_path=None, c
         except Exception as exc:
             gaps.append({'page': page, 'reason': str(exc)})
             continue
-        _append_observations(records, result)
+        _append_observations(records, result, page_entities)
         gaps.extend({'page': page, 'reason': gap} for gap in result['gaps'])
     return result_pages, gaps
 
@@ -789,7 +827,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                 elif operation == 'read_result_table':
                     attempt['reader_revision'] = measurement_reader_revision()
                     result = read_measurement_page(pdf_file, int(action['page']), audit_path=audit_path)
-                    _append_observations(records, result)
+                    _append_observations(records, result, page_entities)
                     from utils.text_fragment_assembly import attach_source_name_candidates
                     attach_source_name_candidates(records, page_entities)
                     if result['records']:
