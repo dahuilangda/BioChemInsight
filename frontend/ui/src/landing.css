@@ -221,8 +221,8 @@ body { margin: 0; }
 .landing .landing-case-open:hover { background: #346653; }
 .landing .landing-case-guide { padding-block: .45rem; color: #31584b; font-size: .9rem; font-weight: 650; }
 
-.landing-case-figure { position: relative; grid-area: preview; min-width: 0; }
-.landing-case-figure picture img {
+.landing-case-visual { grid-area: preview; min-width: 0; }
+.landing-case-visual picture img {
   display: block;
   width: 100%;
   height: auto;
@@ -251,3 +251,30 @@ body { margin: 0; }
     grid-template-areas: "copy" "preview";
   }
 }
+
+
+.public-editor-trigger {
+  position: relative;
+  display: block;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.public-editor-trigger > span {
+  position: absolute;
+  bottom: .65rem;
+  right: .65rem;
+  padding: .4rem .65rem;
+  border-radius: .35rem;
+  background: #254e41;
+  color: #fff;
+  font-size: .82rem;
+  font-weight: 700;
+}
+
+.public-editor-trigger:hover > span { background: #346653; }
+.public-editor-trigger:focus-visible { outline: 2px solid #254e41; outline-offset: 4px; }

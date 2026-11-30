@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // https://vitejs.dev/config/
@@ -34,6 +35,9 @@ export default defineConfig({
     include: ['process', 'buffer'],
   },
   server: {
+    fs: {
+      allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL('../backend/public_examples.json', import.meta.url))],
+    },
     host: '0.0.0.0',
     port: 5173,
     proxy: {

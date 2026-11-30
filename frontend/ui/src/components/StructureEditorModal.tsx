@@ -16,6 +16,7 @@ interface StructureEditorModalProps {
   sourceImage?: string;
   proposalName?: string;
   compoundLabel?: string;
+  demo?: boolean;
   onCancel: () => void;
   onSave: (payload: { smiles: string; molblock?: string; image?: string }) => void;
 }
@@ -27,6 +28,19 @@ function viewportBounds() {
   return { margin, width, height, minWidth: Math.min(640, width), minHeight: Math.min(520, height) };
 }
 
+function initialPanelLayout() {
+  const bounds = viewportBounds();
+  const width = Math.min(960, bounds.width);
+  const height = Math.min(680, bounds.height);
+  return {
+    size: { width, height },
+    position: {
+      x: Math.max(bounds.margin, (window.innerWidth - width) / 2),
+      y: Math.max(bounds.margin, (window.innerHeight - height) / 2),
+    },
+  };
+}
+
 const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   open,
   initialSmiles,
@@ -34,6 +48,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   sourceImage,
   proposalName,
   compoundLabel,
+  demo = false,
   onCancel,
   onSave,
 }) => {
@@ -56,11 +71,15 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   const editorIdRef = React.useRef(`jsme-editor-modal-${Math.random().toString(36).slice(2)}`);
   const MIN_WIDTH = 640;
   const MIN_HEIGHT = 520;
-  const [panelPosition, setPanelPosition] = React.useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [panelSize, setPanelSize] = React.useState<{ width: number; height: number }>({
-    width: MIN_WIDTH,
-    height: MIN_HEIGHT,
-  });
+  const [panelPosition, setPanelPosition] = React.useState(() => initialPanelLayout().position);
+  const [panelSize, setPanelSize] = React.useState(() => initialPanelLayout().size);
+
+  React.useLayoutEffect(() => {
+    if (!open) return;
+    const layout = initialPanelLayout();
+    setPanelPosition(layout.position);
+    setPanelSize(layout.size);
+  }, [open]);
 
   const applyEditorSize = React.useCallback(() => {
     const host = editorHostRef.current;
@@ -94,21 +113,8 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
       setIsLoading(true);
       setErrorMessage(null);
       dragRef.current = null;
-      setPanelPosition({ x: 0, y: 0 });
       return;
     }
-
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
-    const bounds = viewportBounds();
-    const availableWidth = bounds.width;
-    const availableHeight = bounds.height;
-    const defaultWidth = Math.min(960, availableWidth);
-    const defaultHeight = Math.min(680, availableHeight);
-    const nextX = Math.max(bounds.margin, (viewportWidth - defaultWidth) / 2);
-    const nextY = Math.max(bounds.margin, (viewportHeight - defaultHeight) / 2);
-    setPanelPosition({ x: nextX, y: nextY });
-    setPanelSize({ width: defaultWidth, height: defaultHeight });
 
     const mount = editorMountRef.current;
     if (!mount) return;
@@ -127,7 +133,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
 
         editorMountRef.current.innerHTML = '';
         editorMountRef.current.id = editorIdRef.current;
-        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblock ?? '');
+        const initialMolblockForEditor = demo ? initialMolblock : await prepareJSMEMolblock(initialMolblock ?? '');
         if (cancelled || !editorMountRef.current) return;
         const editor = new JSApplet.JSME(
           editorIdRef.current,
@@ -166,7 +172,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         mount.innerHTML = '';
       }
     };
-  }, [MIN_HEIGHT, MIN_WIDTH, applyEditorSize, initialMolblock, initialSmiles, open]);
+  }, [applyEditorSize, demo, initialMolblock, initialSmiles, open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -296,10 +302,12 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         return;
       }
       let image: string | undefined;
-      try {
-        image = await renderSmiles(smiles, { width: 240, height: 180, molblock });
-      } catch (renderError) {
-        console.warn('Failed to render structure preview; SMILES will still be saved.', renderError);
+      if (!demo) {
+        try {
+          image = await renderSmiles(smiles, { width: 240, height: 180, molblock });
+        } catch (renderError) {
+          console.warn('Failed to render structure preview; SMILES will still be saved.', renderError);
+        }
       }
       onSave({ smiles, molblock, image });
       dirtyRef.current = false;
@@ -314,7 +322,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     } finally {
       setIsSaving(false);
     }
-  }, [initialMolblock, initialSmiles, onSave]);
+  }, [demo, initialMolblock, initialSmiles, onSave]);
 
   React.useEffect(() => {
     if (!open) return undefined;
@@ -407,7 +415,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           </div>
           </div>
           <div className="floating-panel__footer">
-            <span className="structure-editor__hint">Changes are saved to this compound.</span>
+            <span className="structure-editor__hint">{demo ? 'Edits stay on this page until you refresh.' : 'Changes are saved to this compound.'}</span>
             <button className="primary" type="button" onClick={handleSave} disabled={isSaving || isLoading}>
               {isSaving ? 'Saving…' : 'Save structure'}
             </button>

@@ -1104,6 +1104,19 @@ def _ensure_usable_identifier(value: str, label: str) -> str:
     return value
 
 
+PUBLIC_EXAMPLES = json.loads(Path(__file__).with_name("public_examples.json").read_text(encoding="utf-8"))
+PROTECTED_EXAMPLE_TASKS = frozenset(
+    task_id
+    for example in PUBLIC_EXAMPLES.values()
+    for task_id in (example["taskId"], *example["artifactTasks"])
+)
+
+
+def _require_editable_task(task_id: str) -> None:
+    if task_id in PROTECTED_EXAMPLE_TASKS:
+        raise HTTPException(status_code=403, detail="Published examples are read-only")
+
+
 def _get_task_or_404(task_id: str) -> Task:
     task_id = _ensure_usable_identifier(task_id, "Task ID")
     task = task_manager.get(task_id)
@@ -3509,6 +3522,7 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
 def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
+    _require_editable_task(task_id)
     import fcntl
     folder = _task_output_dir(_get_task_or_404(task_id))
     folder.mkdir(parents=True, exist_ok=True)
@@ -3688,6 +3702,7 @@ def structure_revision_history(task_id: str, record_id: Optional[str] = None):
 
 @app.post("/api/tasks/{task_id}/structures/restore", response_model=StructuresResultResponse)
 def restore_structure_revision(task_id: str, payload: dict = Body(...)):
+    _require_editable_task(task_id)
     from utils.review_audit import restore_records
     if not isinstance(payload.get('base_revision'), str):
         raise HTTPException(status_code=400, detail="A current revision is required")
@@ -3706,6 +3721,7 @@ def restore_structure_revision(task_id: str, payload: dict = Body(...)):
 
 @app.post("/api/tasks/{task_id}/structures/undo", response_model=StructuresResultResponse)
 def undo_last_structure_edit(task_id: str, payload: dict = Body(default={})):
+    _require_editable_task(task_id)
     events = _review_events(_get_task_or_404(task_id))
     if not events: raise HTTPException(status_code=404, detail="No saved edit to restore")
     return restore_structure_revision(task_id, {**payload, 'revision': events[-1]['revision'], 'side': 'before'})
@@ -4025,6 +4041,7 @@ def get_task_annotations(task_id: str) -> AnnotationsResponse:
 
 @app.post("/api/tasks/{task_id}/annotations", response_model=AnnotationsResponse)
 def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> AnnotationsResponse:
+    _require_editable_task(task_id)
     task = _get_task_or_404(task_id)
     if payload.status not in {"confirmed", "wrong", "corrected"}:
         raise HTTPException(status_code=400, detail="status must be confirmed|wrong|corrected")
@@ -4067,6 +4084,7 @@ def delete_task(task_id: str) -> TaskStatusResponse:
     The task record itself is kept with status "deleted" so history stays
     auditable; only the (potentially large) artifacts are removed.
     """
+    _require_editable_task(task_id)
     task = _get_task_or_404(task_id)
     if task.status in ("running", "pending"):
         raise HTTPException(status_code=409, detail="Cancel the task before deleting it")
