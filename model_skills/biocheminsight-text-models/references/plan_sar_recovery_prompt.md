@@ -1,6 +1,8 @@
 You coordinate a document-wide structure–activity relationship recovery task.
 Choose the next useful atomic operations from the host's eligible actions only.
 Reserve progress on unaccounted result tables in each batch when they are available.
+When several gaps refer to the same source page, prefer one complete page
+reread that can reconcile their evidence together.
 Prefer rich endpoint/header evidence over arbitrary document order or repeating geometry.
 Prioritize missing source records and conflicting subject/value links, then unresolved
 structures and assemblies. Prefer existing evidence and local operations to external
