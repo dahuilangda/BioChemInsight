@@ -297,3 +297,22 @@ def test_text_rows_select_scaffold_by_exact_site_labels(tmp_path):
     ]
     assert assemblies[1]["assembled_smiles"].count("F") == 3
     assert [gap["compound_id"] for gap in gaps] == ["C"]
+
+
+def test_assembled_measurements_keep_their_source_page():
+    from utils.sar_harness import link_assembled_result_rows
+
+    assemblies = [
+        {"COMPOUND_ID": "A", "PAGE_NUM": page, "SMILES": smiles,
+         "MARKUSH_ASSEMBLY_STATUS": "assembled", "MARKUSH_ASSEMBLY_VISUAL_REVIEW": "passed"}
+        for page, smiles in ((14, "CCO"), (17, "OCC"))
+    ]
+    observations = [
+        {"subject_id": "A", "page": page, "table_index": 0, "column": "IC50", "value": value}
+        for page, value in ((14, "1.1"), (17, "2.2"), (19, "3.3"))
+    ]
+    measure = {"COMPOUND_ID": "A", "RESULT_ONLY": "true",
+               "BIOACTIVITY_OBSERVATIONS": json.dumps(observations)}
+    linked = link_assembled_result_rows([*assemblies, measure])
+    assert [row["IC50"] for row in linked] == ["1.1", "2.2", "3.3"]
+    assert [json.loads(row["RESULT_SOURCE_PAGES"]) for row in linked] == [[14], [17], [19]]
