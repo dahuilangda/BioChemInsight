@@ -3637,6 +3637,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                         str(pdf.stored_path), str(folder),
                         structure_pages=[int(item["page_num"]) for item in inventory],
                         sequence_pages=sequence_pages, check_cancel=check_cancel,
+                        failed_structure_pages=coverage.get("failed_structure_pages", ()) or (),
                     )
                     harness.ensure_sequences()
                     reconciled = harness.reconcile_structures(records)
