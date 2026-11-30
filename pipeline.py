@@ -3150,18 +3150,44 @@ def review_markush_relationships_with_visual_evidence(
             str(relationship.get('compound_id') or 'None'),
             tuple(sorted(relationship_variables or [])),
         )
+        reviewed_fragment = fragment_candidate
         if _review_cache_key in fragment_review_cache:
             fragment_review = dict(fragment_review_cache[_review_cache_key])
         else:
             if _review_cache_key not in reserved_reviews:
                 reserved_reviews.add(_review_cache_key)
                 reviewed += 1
+            from rdkit import Chem
+            from utils.llm_utils import read_fragment_smiles
+            from utils.pose_preserving_render import mol_from_molblock_tolerant
+            from utils.pose_refinement import map_fragment_attachment_pose
+
+            fragment_crop = _resolve_app_path(fragment_candidate.get('segment_file') or '')
+            if not fragment_crop or not os.path.isfile(fragment_crop):
+                _downgrade_markush_relationship(relationship, 'needs_context', 'unknown', 'low',
+                                              'Original fragment crop is unavailable')
+                return
+            reading = read_fragment_smiles(
+                fragment_crop, audit_path=audit_path,
+                metadata={'fragment_ref': fragment_candidate.get('ref'), 'stage': 'attachment_graph'},
+            )
+            reference = mol_from_molblock_tolerant(fragment_candidate.get('molblock_full') or fragment_candidate['molblock'])
+            mapped = map_fragment_attachment_pose(reading['smiles'], reference) if reading['confidence'] == 'high' else None
+            if mapped is None:
+                _downgrade_markush_relationship(relationship, 'needs_context', 'unknown', 'low',
+                                              'Fragment graph could not be mapped to the source attachment')
+                relationship['attachment_graph_evidence'] = reading
+                return
+            reviewed_fragment = {
+                **fragment_candidate, 'smiles': Chem.MolToSmiles(mapped),
+                'molblock': Chem.MolToMolBlock(mapped), 'molblock_full': Chem.MolToMolBlock(mapped),
+            }
             _review_rounds = []
             for _round_index in range(max(1, MARKUSH_RELATIONSHIP_REVIEW_ROUNDS)):
                 try:
                     _review_rounds.append(review_markush_fragment_candidate(
                         _candidate_image,
-                        fragment_candidate,
+                        reviewed_fragment,
                         page_context,
                         relationship=relationship,
                         audit_path=audit_path,
@@ -3181,8 +3207,7 @@ def review_markush_relationships_with_visual_evidence(
                  'molnextr_has_attachment_atom', 'attachment_site_consistent'),
                 ('visual_role', 'compound_id', 'variable_position', 'confidence'),
             )
-            fragment_review_cache[_review_cache_key] = dict(fragment_review)
-        fragment_review = _enforce_molnextr_attachment_atom_evidence(fragment_candidate, fragment_review)
+        fragment_review = _enforce_molnextr_attachment_atom_evidence(reviewed_fragment, fragment_review)
         fragment_candidate['fragment_visual_review'] = fragment_review
 
         fragment_review_id = str(fragment_review.get('compound_id') or '').strip()
@@ -3220,6 +3245,10 @@ def review_markush_relationships_with_visual_evidence(
                 'fragment_visual_review': fragment_review,
             }
             return
+        if reviewed_fragment is not fragment_candidate:
+            fragment_candidate.update(reviewed_fragment, attachment_graph_evidence=reading)
+            fragment_candidate['fragment_visual_review'] = fragment_review
+            fragment_review_cache[_review_cache_key] = dict(fragment_review)
         if fragment_review_id and not relationship_id:
             relationship['compound_id'] = fragment_review_id
             relationship_id = fragment_review_id
