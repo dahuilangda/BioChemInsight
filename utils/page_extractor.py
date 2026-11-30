@@ -149,13 +149,14 @@ def parse_page_entities(response_text: str) -> dict:
     if type(payload["has_sequence_table"]) is not bool:
         raise ModelContractError("page.has_sequence_table must be a boolean")
     _require_strings(payload, ("page_summary",), "page")
-    compound_keys = tuple(key for key in _COMPOUND_SCHEMA["required"] if key != "result_value_evidence")
     for index, compound in enumerate(payload["compounds"]):
         context = f"page.compounds[{index}]"
+        compound_keys = tuple(
+            key for key in _COMPOUND_SCHEMA["required"]
+            if key != "result_value_evidence" or (isinstance(compound, dict) and key in compound)
+        )
         _require_keys(compound, compound_keys, context)
         _require_strings(compound, compound_keys, context)
-        if "result_value_evidence" in compound:
-            _require_strings(compound, ("result_value_evidence",), context)
         validate_one_letter_sequence(
             compound["sequence_one_letter"], f"{context}.sequence_one_letter"
         )
