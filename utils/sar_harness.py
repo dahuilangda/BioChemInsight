@@ -819,6 +819,40 @@ def _verify_source_graph(row, audit_path):
     return {**result, 'status': status}
 
 
+def reconcile_reviewed_template_regions(records):
+    from utils.sar_regions import source_region_bounds, source_region_overlap
+
+    templates = [
+        (row, bounds) for row in records
+        if row.get('STRUCTURE_TYPE') == 'markush' and row.get('SMILES')
+        and not row.get('COMPOUND_ID') and (bounds := source_region_bounds(row))
+    ]
+    retained = []
+    for row in records:
+        evidence = _json(row.get('LOCAL_EVIDENCE_JSON'), {})
+        reviewed_region = (
+            row.get('STRUCTURE_RECOVERY_STATUS') == 'geometry_only'
+            and row.get('SOURCE') == 'inventory_review'
+            and not any(row.get(field) for field in ('COMPOUND_ID', 'SMILES', 'STRUCTURE_REVIEW_SOURCE', 'NAME_STRUCTURE_CANDIDATE'))
+            and not any(_json(row.get(field), []) for field in ('BIOACTIVITY_OBSERVATIONS', 'USER_LOCKED_FIELDS', 'USER_MEASUREMENT_EDITS'))
+            and evidence.get('confidence') == 'high' and not evidence.get('compound_id')
+            and evidence.get('gap') and not evidence.get('observations')
+        )
+        if reviewed_region and (bounds := source_region_bounds(row)):
+            candidates = [
+                template for template, region in templates
+                if str(template.get('PAGE_NUM')) == str(row.get('PAGE_NUM'))
+                and source_region_overlap(bounds, region) >= .8
+            ]
+            if len(candidates) == 1:
+                target = candidates[0]
+                sources = _json(target.get('REGION_RECOVERY_EVIDENCE'), [])
+                target['REGION_RECOVERY_EVIDENCE'] = json.dumps([*sources, row], ensure_ascii=False)
+                continue
+        retained.append(row)
+    return retained
+
+
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None,
                      filtered_structures=(), markush_groups=None):
     """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
@@ -829,6 +863,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     from utils.measurement_evidence import structure_result_fields
 
     records = [structure_result_fields(row) for row in deepcopy(records)]
+    records = reconcile_reviewed_template_regions(records)
     records = link_assembled_result_rows(records)
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
     checkpoint_path = Path(output_dir) / 'recovery_checkpoint.json'
