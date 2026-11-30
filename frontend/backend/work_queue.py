@@ -8,13 +8,16 @@ import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
 import redis
 
 from utils.model_harness import append_jsonl
 
 from .task_manager import TASK_KEY_PREFIX
+
+if TYPE_CHECKING:
+    from .task_manager import RedisTaskManager
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 WORK_QUEUE_KEY_PREFIX = os.getenv("WORK_QUEUE_KEY_PREFIX", f"{TASK_KEY_PREFIX}:work_queue")
@@ -225,15 +228,7 @@ def iter_job_task_ids() -> Iterable[str]:
             yield key[len(prefix):]
 
 
-def enqueue_task(
-    task_id: str,
-    task_name: str,
-    partition_id: str,
-    args: Optional[List[Any]] = None,
-    kwargs: Optional[Dict[str, Any]] = None,
-) -> None:
-    r = get_redis()
-    partition_id = partition_id or "unknown"
+def _enqueue(redis_connection, task_id, task_name, partition_id, args, kwargs):
     payload = {
         "task_id": task_id,
         "task_name": task_name,
@@ -242,18 +237,66 @@ def enqueue_task(
         "kwargs": kwargs or {},
         "created_at": datetime.utcnow().isoformat(),
     }
-    queue_key = partition_queue_key(partition_id)
-    r.eval(
+    return redis_connection.eval(
         _ENQUEUE_SCRIPT,
         4,
         partitions_key(),
         active_partitions_key(),
-        queue_key,
+        partition_queue_key(partition_id),
         job_key(task_id),
         task_id,
         json.dumps(payload, ensure_ascii=False),
         partition_id,
     )
+
+
+def enqueue_task(
+    task_id: str,
+    task_name: str,
+    partition_id: str,
+    args: Optional[List[Any]] = None,
+    kwargs: Optional[Dict[str, Any]] = None,
+) -> None:
+    _enqueue(get_redis(), task_id, task_name, partition_id or "unknown", args, kwargs)
+
+
+def queue_perception_resume(
+    manager: RedisTaskManager,
+    task_id: str,
+    task_name: str,
+    partition_id: str,
+    *,
+    args: List[Any],
+    kwargs: Optional[Dict[str, Any]] = None,
+) -> bool:
+    from .task_manager import _task_from_storage, _task_summary_payload, _task_to_storage
+
+    task_key = manager.task_key(task_id)
+    summary_key = manager.task_summary_key(task_id)
+    job = job_key(task_id)
+    lock = execution_lock_key(task_id)
+    while True:
+        with manager.redis.pipeline() as pipe:
+            try:
+                pipe.watch(task_key, job, lock)
+                raw = pipe.get(task_key)
+                if raw is None or pipe.exists(job, lock):
+                    return False
+                task = _task_from_storage(raw)
+                if task.status != "awaiting_perception":
+                    return False
+                task.status = "pending"
+                task.message = "Resuming after perception answers"
+                task.updated_at = datetime.utcnow()
+                task.metadata["queue_partition"] = partition_id
+                pipe.multi()
+                _enqueue(pipe, task_id, task_name, partition_id, args, kwargs)
+                pipe.set(task_key, _task_to_storage(task))
+                pipe.set(summary_key, json.dumps(_task_summary_payload(task), ensure_ascii=False))
+                queued, _, _ = pipe.execute()
+                return bool(queued)
+            except redis.exceptions.WatchError:
+                continue
 
 
 def get_job(task_id: str) -> Optional[Dict[str, Any]]:
