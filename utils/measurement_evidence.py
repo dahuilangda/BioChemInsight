@@ -840,29 +840,3 @@ def observation_values(record):
                 f"{item['value']} [{measurement_location(item)}]" for item in items
             )
     return result
-
-
-def quarantine_ambiguous_prose_ownership(records):
-    """Comparison prose with several known subjects is not row-scoped evidence.
-
-    Preserve the reading for review; do not assign a value by mention order.
-    This deliberately prefers an unresolved observation over an invented pairing.
-    """
-    subjects = {str(row.get('COMPOUND_ID') or '').strip() for row in records} - {''}
-    patterns = [re.compile(r'(?<!\w)' + re.escape(subject) + r'(?!\w)', re.I) for subject in subjects]
-    changed = 0
-    for row in records:
-        if not row.get('BIOACTIVITY_OBSERVATIONS'): continue
-        try: observations = json.loads(str(row.get('BIOACTIVITY_OBSERVATIONS') or '[]'))
-        except (ValueError, TypeError): continue
-        if not isinstance(observations, list): continue
-        for item in observations:
-            if not isinstance(item, dict) or item.get('association_status') == 'user_verified': continue
-            evidence = str(item.get('evidence') or '')
-            comparison = re.search(r'\b(respectively|compared|replacement|versus)\b', evidence, re.I)
-            if comparison and sum(bool(pattern.search(evidence)) for pattern in patterns) > 1:
-                if item.get('association_status') != 'needs_review': changed += 1
-                item['association_status'] = 'needs_review'
-                item['association_reason'] = 'Comparison prose mentions multiple subjects; individual value ownership requires verification'
-        row['BIOACTIVITY_OBSERVATIONS'] = json.dumps(observations, ensure_ascii=False)
-    return changed

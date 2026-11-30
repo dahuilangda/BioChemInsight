@@ -168,8 +168,11 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                 cells.setdefault(source, set()).add(str(observation.get('value') or ''))
         if any(len(values) > 1 and source[2] not in edits for source, values in cells.items()):
             gap('measurement_conflict', 'Different reads disagree about the same source cell; review the source before choosing a value')
-        if any(item.get('association_status') == 'needs_review' for item in observations):
+        review_pages = {item.get('page') for item in observations if item.get('association_status') == 'needs_review'}
+        if review_pages:
             gap('measurement_ownership', 'Comparison prose needs individual subject/value verification; quarantined readings are retained')
+            if len(review_pages) == 1 and str(review_page := next(iter(review_pages))).isdecimal():
+                gaps[-1].update(page=int(review_page), source_reread=True)
         if row.get('PREVIOUS_ANNOTATION_TEXT') and not observations and local_status in {'failed', 'needs_review'}:
             gap('measurement', 'Previous annotation could not be bound to the local subject')
         if identifier and graph and not is_template:
@@ -363,7 +366,7 @@ def plan_recovery(report, max_actions=8):
         elif field == 'independent_name':
             check = 'check_assembly_captions' if gap.get('name_status') == 'unresolved' else 'check_assembly_names'
             operation = 'human_review' if any(item.get('operation') == check for item in attempts) else check
-        elif field == 'measurement_ownership': operation = 'human_review'
+        elif field == 'measurement_ownership': operation = 'read_result_table' if gap.get('source_reread') else 'human_review'
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             region_reviewed = any(
                 item.get('operation') == 'read_region_evidence' and item.get('region_revision') == REGION_EVIDENCE_REVISION
@@ -540,8 +543,6 @@ def _attach_result_sequence(target, result, page_entities):
 
 def _append_observations(records, extracted, page_entities=None):
     """Only a unique ID/graph pair can claim table values. Ambiguity remains a separate row."""
-    from utils.measurement_evidence import quarantine_ambiguous_prose_ownership
-    quarantine_ambiguous_prose_ownership(records)
     for result in extracted['records']:
         subject = result['compound_id']
         matches = [row for row in records if str(row.get('COMPOUND_ID') or '') == subject and str(row.get('STRUCTURE_TYPE') or '') not in {'markush','fragment','text_substituent'}]
