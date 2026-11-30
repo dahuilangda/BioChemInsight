@@ -191,7 +191,7 @@ def parse_page_entities(response_text: str) -> dict:
         if first is not None and last is not None:
             if last < first or (codes and len(codes) != last - first + 1):
                 raise ModelContractError(
-                    f"{context} residue count must match the printed span {first}–{last}"
+                    f"{context} residue count must match the printed span {first}–{last}; received {len(codes)} one-letter codes"
                 )
         if (
             not sequence["sequence_one_letter"].strip()
@@ -274,6 +274,7 @@ class PageEntityExtractor:
         image = _render_page(pdf_file, page_num)
         try:
             prompt = load_skill_reference("biocheminsight-vision-models", "references/extract_page_entities_prompt.md")
+            skill_digest = hashlib.sha256(prompt.encode()).hexdigest()
             if ledger_digest:
                 prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
             if Path(pdf_file).is_file():
@@ -292,7 +293,8 @@ class PageEntityExtractor:
                 prompt=prompt,
                 parser=parse_page_entities,
                 response_schema=_PAGE_SCHEMA,
-                context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest()},
+                context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest(),
+                         "skill_sha256": skill_digest},
                 preserve_response=True,
                 audit_path=self.audit_path,
                 metadata={
