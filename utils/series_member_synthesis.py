@@ -51,35 +51,19 @@ def english_name_for_lookup(full_name, audit_path=None, series_id=''):
 
 
 def name_to_molecule(full_name, audit_path=None, series_id=''):
-    """Resolve a complete chemical name to a molecule.
-
-    Lookup order: local OPSIN, then rate-limited PubChem. A miss on both returns (None, reason).
-    """
-    from utils.pubchem_client import pubchem_lookup_name
+    import warnings
+    from utils.opsin_local import name_to_smiles
 
     name = english_name_for_lookup(full_name, audit_path=audit_path, series_id=series_id)
     if not name:
-        return None, 'name did not resolve to English'
-    try:
-        import warnings
-        from utils.opsin_local import name_to_smiles as opsin_convert
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            smiles = opsin_convert(name)
-        mol = parse_full_molecule_smiles(smiles)
-        if mol is not None:
-            mol.SetProp('_LookupSource', 'opsin')
-            return mol, ''
-    except Exception:
-        pass
-    record = pubchem_lookup_name(name)
-    if record is not None:
-        mol = parse_full_molecule_smiles(record.get('isomeric_smiles'))
-        if mol is not None:
-            mol.SetProp('_LookupCID', str(record.get('cid')))
-            mol.SetProp('_LookupSource', 'pubchem')
-            return mol, ''
-    return None, 'no unambiguous closed molecule resolved by OPSIN or PubChem'
+        return None, 'No definite chemical name in the source'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        smiles = name_to_smiles(name)
+    molecule = parse_full_molecule_smiles(smiles)
+    if molecule is None:
+        return None, 'OPSIN did not resolve the printed name to a complete molecule'
+    return molecule, ''
 
 
 def parse_full_molecule_smiles(smiles):
@@ -674,11 +658,7 @@ def synthesize_series_members(
                 AllChem.Compute2DCoords(mol)
             except Exception:
                 continue
-            source = mol.GetProp('_LookupSource') if mol.HasProp('_LookupSource') else ''
-            method = 'pubchem_lookup' if source == 'pubchem' else 'opsin_parse'
-            if mol.HasProp('_LookupCID'):
-                lookup_evidence[member['compound_id']] = f"PubChem CID {mol.GetProp('_LookupCID')}"
-            candidate_mols[member['compound_id']] = (member, mol, method)
+            candidate_mols[member['compound_id']] = (member, mol, 'opsin_parse')
 
         substituent_members = [
             m for m in members
