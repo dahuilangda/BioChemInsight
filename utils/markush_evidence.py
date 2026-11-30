@@ -27,6 +27,10 @@ def fragment_sources(assembly, candidates_by_ref, relationship=None):
     return sorted(sources, key=lambda source: source["position"])
 
 
+def fragment_source_key(compound_id, scaffold_ref, fragment_refs):
+    return str(compound_id or "").strip(), scaffold_ref, tuple(ref for ref in fragment_refs if ref)
+
+
 def recorded_fragment_sources(relationships):
     sources = {}
     for entry in relationships:
@@ -41,6 +45,8 @@ def recorded_fragment_sources(relationships):
         }
         for assembly in plan.get("assembly_candidates") or []:
             if assembly.get("assembly_status") == "assembled":
-                key = (assembly.get("scaffold_ref"), tuple(assembly.get("fragment_refs") or ()))
+                key = fragment_source_key(
+                    assembly.get("compound_id"), assembly.get("scaffold_ref"), assembly.get("fragment_refs") or (),
+                )
                 sources[key] = fragment_sources(assembly, candidates, relationships_by_id.get(assembly.get("record_id")))
     return sources
