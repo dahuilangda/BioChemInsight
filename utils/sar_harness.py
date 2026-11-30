@@ -19,6 +19,7 @@ from pathlib import Path
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'sequence_grounded_source_graph'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 REGION_EVIDENCE_REVISION = 'marked_source_page'
+SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
 
 OPERATIONS = {
     'trace_source_pose': {'purpose': 'Trace the existing graph on the source crop and verify the resulting coordinates', 'cost': 'vision'},
@@ -309,7 +310,13 @@ def plan_recovery(report, max_actions=8):
             operation = 'peptide_graph_validate' if not previous else 'recognize_smiles' if can_reread else 'human_review'
         elif field == 'identity_conflict' and unit.get('has_name_candidate') and unit.get('source_crop'):
             check = 'verify_source_graph' if unit.get('graph_valid') else 'verify_name_candidate'
-            operation = 'human_review' if any(item['operation'] == check for item in previous) else check
+            attempted = any(
+                item['operation'] == check and (
+                    check != 'verify_name_candidate' or item.get('pose_revision') == SOURCE_POSE_REVISION
+                )
+                for item in previous
+            )
+            operation = 'human_review' if attempted else check
         elif field in {'measurement_ownership', 'independent_name'}: operation = 'human_review'
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             region_reviewed = any(
@@ -726,17 +733,19 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
 
         reading = run_vision_json_task(
             task_name=task_name, image_file=str(crop), prompt=prompt,
-            parser=parse, audit_path=audit_path, metadata=metadata, context={'smiles': candidate},
+            parser=parse, audit_path=audit_path, metadata=metadata,
+            context={'smiles': candidate, 'pose_revision': SOURCE_POSE_REVISION},
         )
     with Image.open(crop) as image:
         size = image.size
-    pose = trace_source_pose(candidate, reading['atom_positions'], size) if reading['confidence'] == 'high' else None
+    pose = trace_source_pose(candidate, reading['atom_positions'], size,
+                             abbreviations=reading.get('abbreviations', ())) if reading['confidence'] == 'high' else None
     row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate
     if pose is None:
         status = 'source_coordinates_unavailable'
         row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps({**reading, 'pose_status': status}, ensure_ascii=False)
         return {'status': status, 'evidence': reading['evidence']}
-    block = Chem.MolToMolBlock(pose)
+    block = Chem.MolToMolBlock(pose, forceV3000=bool(Chem.GetMolSubstanceGroups(pose)))
     proposal = {**row, 'SMILES': candidate, 'MOLBLOCK': block, 'SOURCE_MOLBLOCK': block}
     review = _verify_source_graph(proposal, audit_path)
     evidence = json.dumps({**reading, 'source_graph_review': review}, ensure_ascii=False)
@@ -883,6 +892,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         row['NAME_STRUCTURE_SOURCE'] = operation
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
                 elif operation in {'recognize_smiles', 'trace_source_pose', 'verify_name_candidate'} and row is not None:
+                    attempt['pose_revision'] = SOURCE_POSE_REVISION
                     if operation == 'recognize_smiles' and (row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')):
                         attempt['recognition_revision'] = PEPTIDE_SOURCE_RECOGNITION_REVISION
                     graph_field = {'trace_source_pose': 'SMILES', 'verify_name_candidate': 'NAME_STRUCTURE_CANDIDATE'}.get(operation)
