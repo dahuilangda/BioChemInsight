@@ -2,7 +2,7 @@ import { useState } from 'react';
 import harnessEditors from '../assets/harness-editors.webp';
 import smallMolecule from '../assets/small-molecule-review.webp';
 import { publicExamples } from '../publicExamples';
-import { Screenshot, harness, smallMoleculeExample } from '../PublicLayout';
+import { Screenshot, harness, project, smallMoleculeExample } from '../PublicLayout';
 import './harness-guide.css';
 
 const executable = '"$HOME/.local/share/biocheminsight-harness/bin/biocheminsight-harness"';
@@ -17,6 +17,17 @@ const clients = {
   'Claude Code': `claude mcp add --transport stdio --scope user biocheminsight-harness --env ${endpoint} \\\n  -- ${executable}\nclaude mcp list`,
 };
 type Client = keyof typeof clients;
+
+const setupPrompt = [
+  `Use ${project} as the BioChemInsight project reference.`,
+  `Install ${harness} and register it as an MCP server in this agent.`,
+  'Connect it to https://www.biocheminsight.top and use deployment_status to verify that the pipeline is connected.',
+].join('\n\n');
+const setupPromptZh = [
+  `请参考 BioChemInsight 项目 ${project}。`,
+  `帮我安装 ${harness}，并把它注册为当前 Agent 的 MCP 服务。`,
+  '连接 https://www.biocheminsight.top，然后调用 deployment_status 确认 pipeline 已连接。',
+].join('\n\n');
 
 const checkPrompt = 'Call the BioChemInsight Harness deployment_status tool. Tell me whether the pipeline is connected.';
 const runPrompt = [
@@ -51,7 +62,7 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
 
 export default function HarnessGuide() {
   const [client, setClient] = useState<Client>('Codex');
-  const [chinese, setChinese] = useState(false);
+  const [chinese, setChinese] = useState(() => navigator.language.toLowerCase().startsWith('zh'));
 
   return (
     <>
@@ -59,7 +70,7 @@ export default function HarnessGuide() {
         <div className="docs-harness-intro">
           <div>
             <h2>Use BioChemInsight from your coding agent</h2>
-            <p>Give Codex or Claude Code a PDF in your working folder. The Harness submits the job, lets your agent review page evidence as needed, and brings back the results.</p>
+            <p>Install the Harness from the chat in Codex, Claude Code or WorkBuddy. Once connected, give your agent a PDF and ask for the records you need.</p>
             <a className="landing-button landing-primary" href={harness}>Harness on GitHub</a>
           </div>
           <img src={harnessEditors} width={1200} height={800} alt="" loading="lazy" decoding="async" />
@@ -71,33 +82,31 @@ export default function HarnessGuide() {
           <li><strong>Review and export</strong><span>Open the result beside the source PDF.</span></li>
         </ol>
 
-        <details lang="zh-CN">
-          <summary>中文快速上手</summary>
-          <ol>
-            <li>
-              在终端安装 Harness。需要 Python 3.11 或更新版本及 Git。
-              <CopyBlock label="终端 · 安装 Harness" text={install} />
-              安装完成后，按你使用的 Agent 选择下面一组命令，在终端运行。
-              <CopyBlock label="终端 · 注册到 Codex" text={clients.Codex} />
-              <CopyBlock label="终端 · 注册到 Claude Code" text={clients['Claude Code']} />
-            </li>
-            <li>重新打开 Agent，在聊天框发送「请调用 BioChemInsight Harness 的 deployment_status，检查 pipeline 是否连接成功」。看到 <code>pipeline: true</code> 就可以开始。</li>
-            <li>下载下面的示例 PDF，保存成 <code>sample.pdf</code>，放进 Agent 打开的目录。切换到中文提示词并复制到聊天框，等待它返回 ZIP 和复核链接。</li>
-          </ol>
-        </details>
-
-        <h3>Install and connect</h3>
-        <p>Open a macOS or Linux terminal with Python 3.11 or later and Git. Run these commands once to install the Harness in its own Python environment.</p>
-        <CopyBlock label="Terminal · Install" text={install} />
-        <p>Choose the agent you already use and run its registration commands in the terminal.</p>
-        <div className="harness-choice" role="group" aria-label="Coding agent">
-          {(Object.keys(clients) as Client[]).map((name) => (
-            <button key={name} type="button" aria-pressed={client === name} onClick={() => setClient(name)}>{name}</button>
-          ))}
+        <h3>Ask your agent to install the Harness</h3>
+        <p>Copy this message into your agent’s chat. If your client asks you to approve installation or reload its MCP tools, follow the on-screen instructions.</p>
+        <div className="harness-choice" role="group" aria-label="Setup prompt language">
+          <button type="button" aria-pressed={!chinese} onClick={() => setChinese(false)}>English</button>
+          <button type="button" aria-pressed={chinese} onClick={() => setChinese(true)}>中文</button>
         </div>
-        <CopyBlock label={`Terminal · ${client}`} text={clients[client]} />
-        <p>Start a new agent session so it can load the MCP server. Paste this check into the agent’s chat. The connection is ready when the response shows <code>pipeline: true</code>.</p>
-        <CopyBlock label="Agent chat · Test connection" text={checkPrompt} />
+        <div lang={chinese ? 'zh-CN' : 'en'}>
+          <CopyBlock label={chinese ? '粘贴到 Agent 对话框' : 'Agent chat · Install and connect'} text={chinese ? setupPromptZh : setupPrompt} />
+        </div>
+        <p>When the agent reports <code>pipeline: true</code>, <a href="#harness-run">try the sample PDF</a>.</p>
+
+        <details>
+          <summary>Manual installation and MCP registration</summary>
+          <p>In a macOS or Linux terminal with Python 3.11 or later and Git, install the Harness.</p>
+          <CopyBlock label="Terminal · Install" text={install} />
+          <div className="harness-choice" role="group" aria-label="Coding agent">
+            {(Object.keys(clients) as Client[]).map((name) => (
+              <button key={name} type="button" aria-pressed={client === name} onClick={() => setClient(name)}>{name}</button>
+            ))}
+          </div>
+          <CopyBlock label={`Terminal · ${client}`} text={clients[client]} />
+          <p>In WorkBuddy, add a local MCP connector pointing to the installed <code>biocheminsight-harness</code> executable. Set <code>{endpoint}</code> in its environment. <a href="https://docs.ardot.tencent.com/ardot-mcp/ide-integration.html">WorkBuddy connector setup</a></p>
+          <p>Start a new session and paste the connection check into chat.</p>
+          <CopyBlock label="Agent chat · Test connection" text={checkPrompt} />
+        </details>
       </section>
 
       <section id="harness-run">
