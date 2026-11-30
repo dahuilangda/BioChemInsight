@@ -93,7 +93,7 @@ export default function Docs() {
               <li>Use the page links to compare the figure with the formal sequence listing. The extraction combines identical sequences and retains their evidence pages.</li>
               <li>Scroll to the measurement records to compare the three samples. Select page 11 or 12 to read the tables for the reported values and reference criteria.</li>
             </ol>
-            <Screenshot src={antibody} title="Trastuzumab sequence evidence" alt="The extracted heavy-chain sequence and evidence links appear next to the patent figure." />
+            <Screenshot src={antibody} title="Trastuzumab sequence evidence" alt="The sequence and sample columns appear beside the patent’s chain figures." />
           </section>
 
           <section id="example">

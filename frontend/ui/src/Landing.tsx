@@ -51,7 +51,7 @@ export default function Landing() {
               <article>
                 <h3>Antibody · Trastuzumab</h3>
                 <p>Review heavy- and light-chain sequences alongside 22 measured attributes for each of three sample records.</p>
-                <Screenshot src={antibody} title="Trastuzumab · Chain sequences" alt="The workbench shows the extracted heavy chain beside the patent’s heavy- and light-chain figures." detail={<a href={antibodyPatent}>US20150104444A1</a>} />
+                <Screenshot src={antibody} title="Trastuzumab · Chain sequences" alt="The workbench lists Seq IDs, chain roles and sample measurements beside the patent page." detail={<a href={antibodyPatent}>US20150104444A1</a>} />
                 <div className="landing-actions">
                   <a className="landing-text-link" href={antibodyExample}>Open antibody result</a>
                   <a className="landing-text-link" href="/docs#antibody">Walkthrough</a>

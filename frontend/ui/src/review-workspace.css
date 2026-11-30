@@ -65,6 +65,13 @@
 .container--review .review-table__cell--id { width: 148px; min-width: 148px; }
 .container--review .review-table__cell--id input { width: 100%; height: 30px; padding: 3px 6px; font-size: 13px; background: transparent; border-color: transparent; font-weight: 650; text-overflow: ellipsis; }
 .container--review .review-table__cell--id input:focus { background: white; border-color: #a3b6d0; }
+.container--review .review-table__cell--sequence {
+  min-width: 16rem;
+  max-width: 27rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+}
 .container--review .review-table__cell--structure { min-width: 100px; width: 112px; }
 .container--review .review-table__cell--structure .structure-image-btn img, .container--review .structure-cell-content img { max-width: 108px; max-height: calc(var(--review-row-height, 104px) - 16px); object-fit: contain; }
 .container--review .review-table__cell--structure .page-cell__placeholder { min-height: 64px; }
