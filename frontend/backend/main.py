@@ -3679,11 +3679,12 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             if coverage: (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
             params = dict(_get_task_or_404(task_id).params or {})
             params['sar_open_gaps'] = report['coverage']['open_gaps']
+            params['sar_execution_status'] = report['execution_status']
             if report.get('result_pages') is not None: params['detected_assay_pages'] = report['result_pages']
             blocked = report.get('execution_status') == 'blocked_provider'
             task_manager.update(task_id, status="failed" if blocked else "completed", progress=1, data=updated, result_path=str(path), params=params,
-                error="Model planning service unavailable; partial records and checkpoint were preserved" if blocked else None,
-                message="Recovery stopped: model service unavailable; saved evidence preserved" if blocked else f"Recovery finished: {len(updated)} records, {report['coverage']['open_gaps']} evidence gaps require review")
+                error="Model recovery planning failed; saved evidence was preserved" if blocked else None,
+                message="Recovery stopped: model planning failed" if blocked else f"Recovery finished: {len(updated)} records, {report['coverage']['open_gaps']} evidence gaps require review")
         except PerceptionPromptNeeded as exc:
             _mark_awaiting_perception(task_id, exc)
         except TaskCanceled:
