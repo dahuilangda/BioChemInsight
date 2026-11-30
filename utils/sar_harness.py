@@ -325,7 +325,9 @@ def _append_observations(records, extracted):
     for result in extracted['records']:
         subject = result['compound_id']
         matches = [row for row in records if str(row.get('COMPOUND_ID') or '') == subject and str(row.get('STRUCTURE_TYPE') or '') not in {'markush','fragment','text_substituent'}]
-        valid = [row for row in matches if _graph(row.get('SMILES'))[0] and not _graph(row.get('SMILES'))[1] and row.get('MEASUREMENT_LINK_STATUS') != 'identifier_unverified']
+        valid = [row for row in matches if _graph(row.get('SMILES'))[0] and not _graph(row.get('SMILES'))[1]
+                 and row.get('MEASUREMENT_LINK_STATUS') != 'identifier_unverified'
+                 and row.get('STRUCTURE_CONFIDENCE_REVIEW') != 'source_graph_rejected']
         graphs = {_graph(row.get('SMILES'))[0] for row in valid}
         results = [row for row in matches if str(row.get('RESULT_ONLY') or '').lower() == 'true']
         target = valid[0] if valid and len(graphs) == 1 else results[0] if len(results) == 1 else matches[0] if len(matches) == 1 and not matches[0].get('SMILES') else None
@@ -454,7 +456,10 @@ def _verify_source_graph(row, audit_path):
         Path(composite).unlink(missing_ok=True)
     status = 'source_graph_verified' if result['consistent'] and result['confidence'] == 'high' else 'needs_review'
     if status == 'source_graph_verified':
-        row.update(MOLBLOCK=block, STRUCTURE_RECOVERY_STATUS=status, STRUCTURE_IMAGE_VERIFIED=True)
+        row.update(MOLBLOCK=block, STRUCTURE_RECOVERY_STATUS=status, STRUCTURE_IMAGE_VERIFIED=True,
+                   STRUCTURE_CONFIDENCE_REVIEW='verified')
+    elif result['confidence'] == 'high':
+        row.update(STRUCTURE_IMAGE_VERIFIED=False, STRUCTURE_CONFIDENCE_REVIEW='source_graph_rejected')
     return {**result, 'status': status}
 
 
