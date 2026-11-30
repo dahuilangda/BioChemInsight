@@ -115,13 +115,16 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             gap('peptide_structure', 'Typed residues, modifications and cyclization connections require complete graph accounting')
         if is_template:
             scope = _json(row.get('MARKUSH_SCOPE_EVIDENCE'), {})
-            if typ == 'markush' and unit['source_box'] and row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled':
-                if scope.get('scope') == 'enumerated_members':
+            if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled':
+                reviewed_scope = typ == 'markush' and scope.get('evidence') and str(scope.get('page')) == str(page)
+                if reviewed_scope and scope.get('scope') == 'enumerated_members':
                     enumerated_templates.append((unit, scope))
-                elif scope.get('scope') != 'open_scope' or not scope.get('evidence'):
+                elif reviewed_scope and scope.get('scope') == 'open_scope':
+                    pass
+                elif typ == 'markush' and unit['source_box']:
                     gap('template_scope', 'Source template needs a review of its variable scope and explicitly enumerated members')
-            elif row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled':
-                gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
+                else:
+                    gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
         elif typ != 'sequence_only' and not unit['result_only']:
             if not graph or variable: gap('smiles', 'No chemically parseable complete structure')
             if graph and not variable and not user_owned and typ not in {'markush_assembled', 'peptide'} and (
