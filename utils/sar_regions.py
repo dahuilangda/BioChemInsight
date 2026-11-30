@@ -5,7 +5,53 @@ import os
 import uuid
 
 
-def locate_structure_regions(pdf_file, page_number, output_dir, records, confidence=.15):
+def _inventory_boxes(page_image, subjects, width, height, audit_path):
+    from utils.llm_utils import run_vision_json_task
+    from utils.model_harness import ModelContractError, require_json_object
+    from utils.skill_prompt_loader import render_skill_reference
+
+    task = "locate_inventory_structures"
+    prompt = render_skill_reference(
+        "biocheminsight-vision-models", "references/locate_inventory_structures_prompt.md",
+        {"SUBJECTS": json.dumps(subjects, ensure_ascii=False)},
+    )
+
+    def parse(response):
+        payload = require_json_object(response, task)
+        regions = payload.get("regions")
+        if not isinstance(regions, list):
+            raise ModelContractError("regions must be a list")
+        seen = set()
+        detected = []
+        for region in regions:
+            subject, box = region.get("subject"), region.get("box")
+            if subject not in subjects or subject in seen or not isinstance(box, list):
+                raise ModelContractError("Each requested subject must have exactly one region")
+            seen.add(subject)
+            if not box:
+                continue
+            if len(box) != 4 or any(type(value) is not int or not 0 <= value <= 1000 for value in box):
+                raise ModelContractError(f"Invalid region for {subject}")
+            x0, y0, x1, y1 = box
+            if not x0 < x1 or not y0 < y1:
+                raise ModelContractError(f"Invalid box ordering for {subject}")
+            detected.append({"subject": subject, "bbox": [
+                round(x0 * width / 1000), round(y0 * height / 1000),
+                round(x1 * width / 1000), round(y1 * height / 1000),
+            ]})
+        if seen != set(subjects):
+            raise ModelContractError("Return a region decision for every requested subject")
+        return detected
+
+    return run_vision_json_task(
+        task_name=task, image_file=str(page_image), prompt=prompt, parser=parse,
+        audit_path=audit_path, context={"subjects": subjects},
+    )
+
+
+def locate_structure_regions(
+    pdf_file, page_number, output_dir, records, confidence=.15, *, subjects=(), audit_path=None,
+):
     import fitz
     from utils.api_harness import APIHarness
     folder = Path(output_dir); folder.mkdir(parents=True, exist_ok=True)
@@ -14,39 +60,45 @@ def locate_structure_regions(pdf_file, page_number, output_dir, records, confide
         bounds = page.rect
         pixmap = page.get_pixmap(dpi=180, alpha=False)
     page_image = folder / 'source_page.png'; pixmap.save(page_image)
-    client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=120)
-    client.session.trust_env = False
-    detected = client.image('detect', page_image, {}, {'conf': confidence})
+    if subjects:
+        detected = _inventory_boxes(page_image, subjects, pixmap.width, pixmap.height, audit_path)
+    else:
+        client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=120)
+        client.session.trust_env = False
+        detected = client.image('detect', page_image, {}, {'conf': confidence}).get('structures', [])
     known = []
     for row in records:
         if str(row.get('PAGE_NUM') or row.get('page_num') or row.get('page')) != str(page_number): continue
         try:
             evidence = json.loads(Path(row['BOX_COORDS_FILE']).read_text())
             box = evidence['box']; w, h = evidence['page_width'], evidence['page_height']
-            known.append([box[0]/w, box[1]/h, box[2]/w, box[3]/h])
+            known.append(([box[0]/w, box[1]/h, box[2]/w, box[3]/h], row.get("COMPOUND_ID")))
         except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError): continue
     def overlap(a, b):
         intersection = max(0, min(a[2],b[2])-max(a[0],b[0])) * max(0,min(a[3],b[3])-max(a[1],b[1]))
         union = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - intersection
         return intersection/union if union > 0 else 0
     additions = []
-    for item in detected.get('structures', []):
+    for item in detected:
         box = item.get('bbox')
         if not isinstance(box, list) or len(box) != 4: continue
         x0,y0,x1,y1 = box
         if not 0 <= x0 < x1 <= pixmap.width or not 0 <= y0 < y1 <= pixmap.height: continue
         normalized = [x0/pixmap.width,y0/pixmap.height,x1/pixmap.width,y1/pixmap.height]
-        if any(overlap(normalized, previous) >= .6 for previous in known): continue
-        known.append(normalized)
+        subject = item.get('subject')
+        if any(overlap(normalized, previous) >= .6 and (not subject or subject == label) for previous, label in known):
+            continue
+        known.append((normalized, subject))
         region_id = uuid.uuid4().hex
         crop = folder / f'{region_id}.png'
         from PIL import Image
         with Image.open(page_image) as image: image.crop((x0,y0,x1,y1)).save(crop)
         box_path = folder / f'{region_id}.json'
         evidence_box = [normalized[0]*bounds.width,normalized[1]*bounds.height,normalized[2]*bounds.width,normalized[3]*bounds.height]
-        box_path.write_text(json.dumps({'box': evidence_box,'page_width':bounds.width,'page_height':bounds.height,'source':'detector_recovery'}))
+        box_path.write_text(json.dumps({'box': evidence_box,'page_width':bounds.width,'page_height':bounds.height,'source':'inventory_review' if subject else 'detector_recovery'}))
         additions.append({'RECORD_ID':region_id,'COMPOUND_ID':'','SMILES':'','PAGE_NUM':page_number,
             'SEGMENT_FILE':str(crop),'PAGE_IMAGE_FILE':str(page_image),'BOX_COORDS_FILE':str(box_path),
-            'SOURCE':'detector_recovery','STRUCTURE_RECOVERY_STATUS':'geometry_only',
+            'SOURCE':'inventory_review' if subject else 'detector_recovery',
+            'EXPECTED_COMPOUND_ID':subject or '', 'STRUCTURE_RECOVERY_STATUS':'geometry_only',
             'DETECTION_CONFIDENCE':str(item.get('score') or '')})
     return additions
