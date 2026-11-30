@@ -3,6 +3,10 @@ ADME, toxicity, drug-property and quantitative product quality results, experime
 caption, grouped headers and footnotes to assign endpoint, target, unit and provenance.
 Include explicit subject–value results printed in prose, including abstracts. Copy the original
 phrase that establishes the endpoint and the phrase that binds the value to its subject.
+For an ordered comparison, use explicit source wording to pair values with
+their subjects and conditions. If the source does not establish the pairing,
+report the ambiguity as a gap. For a single compound measured under several
+conditions, use separate columns for the conditions and keep one subject row.
 Preserve sample-specific composition and modification measurements. Keep acceptance criteria
 and reference limits in contextual evidence, separate from observed values. Exclude synthesis,
 analytical records used solely to confirm identity, and unassigned general discussion.
