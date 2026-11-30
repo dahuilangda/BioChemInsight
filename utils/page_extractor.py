@@ -77,6 +77,7 @@ Return every printed row as STRICT JSON:
 {"sequence_entries": [{"seq_id": str, "sequence_text": str, "procedure": str,
   "molecular_weight": float, "molecular_formula": str, "exact_mass": float,
   "purity_percent": float, "measured_mass": float, "observed_ion": str}]}
+Put only the explicit sequence-listing identifier in seq_id. Leave it empty when absent.
 Preserve residue modifications, terminal groups, ring-closure annotations and stereochemical
 notation verbatim in sequence_text. Do not convert modified sequences into unmodified
 one-letter strings. Never reinterpret a non-sequence results table as peptide sequences.
@@ -90,7 +91,8 @@ Read the ENTIRE page image and return STRICT JSON:
  "has_sequence_table": bool,
  "rgroup_definitions": [{"variable": str, "substituents": [str]}],
  "page_summary": str}
-Transcribe local identifiers and names exactly as printed. Classify HOW each subject appears using evidence_kind. Use unknown for structure_type when a result row or template member has no separate structure drawing. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
+Transcribe local identifiers and names exactly as printed. In seq_id, return only the explicit
+sequence-listing identifier, without its label. Leave seq_id empty when absent. Classify HOW each subject appears using evidence_kind. Use unknown for structure_type when a result row or template member has no separate structure drawing. Only visible chemical bond drawings count as drawn_structure; interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
 use uppercase ASCII residue codes without whitespace or modification notation. Use an empty
 sequence_one_letter when the notation is modified or cannot be represented unambiguously;
