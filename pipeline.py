@@ -1811,6 +1811,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
     document_key = None
     augmented = 0
     work = []
+    scoped_work = []
     processed = 0
     for context in page_contexts:
         if not isinstance(context, dict):
@@ -1891,7 +1892,8 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         except Exception as exc:
             print(f"Warning: page {page} render for R-definition reading failed: {exc}")
             continue
-        work.append((context, page, missing_variables, temp_path, definitions_cache_path))
+        target = scoped_work if multiple_scaffold_scopes else work
+        target.append((context, page, missing_variables, temp_path, definitions_cache_path))
 
     def read(context, page, missing_variables, temp_path, definitions_cache_path):
         """Read one page's definitions into its context; how many were added.
@@ -1929,6 +1931,8 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         return _augment_merge_definitions(
             context, list(context.get('text_assignments') or []), assignments)
 
+    for item in scoped_work:
+        augmented += read(*item)
     if perception_provider.resampling_enabled():
         for item in work:
             augmented += read(*item)
