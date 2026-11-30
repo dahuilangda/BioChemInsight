@@ -855,9 +855,10 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                 x1, y1, x2, y2 = box
                 color = SCHEME_BOX_COLORS[order % len(SCHEME_BOX_COLORS)]
                 cv2.rectangle(page, (x1, y1), (x2, y2), color, 4, cv2.LINE_AA)
-                cv2.putText(page, str(order), (x1 - 6, max(20, y1 - 10)),
+                marker = f"BOX-{order}"
+                cv2.putText(page, marker, (max(0, x1 - 6), max(20, y1 - 10)),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.4, color, 4, cv2.LINE_AA)
-                numbered[str(order)] = job
+                numbered[marker] = job
             if len(numbered) < 2:
                 continue
             numbered_path = os.path.join(
@@ -868,7 +869,7 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                     numbered_path,
                     audit_path=audit_path,
                     metadata={'scope': 'page_scheme_roles', 'page': page_num,
-                              'box_count': len(numbered)},
+                              'box_count': len(numbered), 'box_markers': list(numbered)},
                 )
             finally:
                 try:
