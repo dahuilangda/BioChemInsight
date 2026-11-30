@@ -3288,23 +3288,6 @@ def review_markush_relationships_with_visual_evidence(
                     molnextr_quality_issues=str(fragment_candidate.get('molnextr_quality_issues') or ''),
                 )
                 fragment_candidate['vlm_correction'] = _vlm_correction
-                if _vlm_correction.get('status') == 'accepted':
-                    _corrected = _vlm_correction['corrected_smiles']
-                    fragment_candidate['smiles'] = _corrected
-                    try:
-                        from rdkit import Chem as _Chem
-                        from rdkit.Chem import AllChem as _AllChem
-                        _new_mol = _Chem.MolFromSmiles(_corrected)
-                        if _new_mol is not None:
-                            _AllChem.Compute2DCoords(_new_mol)
-                            fragment_candidate['molblock_full'] = _Chem.MolToMolBlock(_new_mol)
-                            fragment_candidate['molblock'] = _Chem.MolToMolBlock(_new_mol)
-                    except Exception as _mb_exc:
-                        fragment_candidate['vlm_molblock_rebuild_error'] = str(_mb_exc)
-                        print(
-                            f"Warning: molblock rebuild failed for {fragment_candidate.get('ref')}; "
-                            f"assembly will use the pre-correction graph: {_mb_exc}"
-                        )
             except Exception as _exc:
                 print(f"Warning: VLM fragment correction failed for {fragment_candidate.get('ref')}: {_exc}")
         _pose_cache_key = (
