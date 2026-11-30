@@ -18,8 +18,9 @@ Rules
 1) Use only visual evidence. Do not guess from keywords or neighboring pages.
 2) Keep a page only when atoms/rings/bonds/scaffold geometry is clearly visible.
 3) A drawing qualifies anywhere in its thumbnail, including a small drawing on a dense text page. A table with only labels and numeric cells contains no drawing.
-4) Reject when uncertain.
-5) Answer only for the provided page numbers.
+4) Inspect the page margins, space above and below tables, and each table column before deciding. A small drawing qualifies even when most cells contain text or measurements. For a positive decision state where the drawing appears and identify its visible bond, ring or attachment features.
+5) Reject when uncertain.
+6) Answer only for the provided page numbers.
 
 Page list
 {{PAGES_JSON}}
