@@ -1278,8 +1278,11 @@ def _compact_task_params_for_detail(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
-    document = _ensure_pdf_or_404(task.pdf_id)
-    partition = f"pdf:{document.content_sha256}"
+    if task.type == "patent_import":
+        partition = f"patent:{task.params['number']}"
+    else:
+        document = _ensure_pdf_or_404(task.pdf_id)
+        partition = f"pdf:{document.content_sha256}"
     metadata = {**(task.metadata or {}), "queue_partition": partition}
     task_manager.update(task.id, metadata=metadata)
     enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs or {})
@@ -2164,32 +2167,42 @@ def _normalize_patent_number(raw: str) -> str:
     return text
 
 
-@app.post("/api/patents/fetch", response_model=UploadPDFResponse)
-async def fetch_patent(payload: dict) -> UploadPDFResponse:
+@app.post("/api/patents/fetch", response_model=TaskStatusResponse, status_code=202)
+def queue_patent_import(payload: dict) -> TaskStatusResponse:
+    number = _normalize_patent_number(payload.get("number", ""))
+    task = task_manager.create("patent_import", params={"number": number})
+    _enqueue_work_item(task, task.type, args=[], kwargs={"number": number})
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+async def launch_patent_import(task_id: str, number: str) -> None:
+    task_manager.update(task_id, status="running", progress=.1, message="Downloading patent PDF")
+    try:
+        imported = await _download_patent(number)
+        _raise_if_task_canceled(task_id)
+        task_manager.update(task_id, status="completed", progress=1, pdf_id=imported.pdf_id, message="Patent imported")
+    except TaskCanceled:
+        _mark_task_canceled(task_id)
+    except HTTPException as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Patent import failed")
+    except Exception as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Patent import failed")
+
+
+async def _download_patent(number: str) -> UploadPDFResponse:
     """Download a patent PDF by number (Google Patents) through the
     configured HTTP proxy and register it like a manual upload."""
-    number = _normalize_patent_number(payload.get("number", ""))
     import httpx
-    proxy = _PATENT_PROXY
     async with httpx.AsyncClient(
-            proxy=proxy, timeout=90, follow_redirects=True,
+            proxy=_PATENT_PROXY or None, timeout=90, follow_redirects=True,
             headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}) as client:
-        candidates = [number]
-        stripped = re.sub(r"[A-Z]\d?$", "", number) if re.search(r"[0-9][A-Z]\d?$", number) else number
-        if stripped != number:
-            candidates.append(stripped)
-        page = None
         try:
-            for candidate in candidates:
-                resp = await client.get(f"https://patents.google.com/patent/{candidate}/en")
-                if resp.status_code == 200:
-                    page = resp
-                    break
+            page = await client.get(f"https://patents.google.com/patent/{number}/en")
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=(
                 f"Download proxy {_PATENT_PROXY} unreachable: "
                 f"{type(exc).__name__}. Retry when the proxy is back."))
-        if page is None:
+        if page.status_code != 200:
             raise HTTPException(status_code=404, detail=(
                 f"Google Patents has no page for {number}"))
         pdf_url = None
@@ -2209,7 +2222,7 @@ async def fetch_patent(payload: dict) -> UploadPDFResponse:
         tmp.write(content)
         tmp_path = Path(tmp.name)
     try:
-        pdf_doc = pdf_manager.register(tmp_path, filename=f"{number}.pdf")
+        pdf_doc = await asyncio.to_thread(pdf_manager.register, tmp_path, filename=f"{number}.pdf")
     except HTTPException:
         raise
     except Exception as exc:

@@ -100,8 +100,10 @@ export async function uploadPdf(
 }
 
 export async function fetchPatentPdf(number: string): Promise<UploadPDFResponse> {
-  const response = await api.post<UploadPDFResponse>('/patents/fetch', { number });
-  return response.data;
+  const { data: queued } = await api.post<TaskStatus>('/patents/fetch', { number });
+  const task = await waitForQueuedTask(queued);
+  if (!task.pdf_id) throw new Error('The patent task returned no PDF ID.');
+  return fetchPdfInfo(task.pdf_id);
 }
 
 export async function fetchPdfInfo(pdfId: string): Promise<UploadPDFResponse> {
@@ -153,14 +155,19 @@ export async function fetchTask(taskId: string): Promise<TaskStatus> {
   return response.data;
 }
 
-export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements', region: object) {
-  const { data: queued } = await api.post<TaskStatus>(`/pdfs/${pdfId}/regions/${operation}`, region);
+async function waitForQueuedTask(queued: TaskStatus): Promise<TaskStatus> {
   let task = queued;
   while (task.status === 'pending' || task.status === 'running') {
     await new Promise(resolve => setTimeout(resolve, task.status === 'pending' ? 1800 : 1000));
     task = await fetchTask(task.task_id);
   }
   if (task.status !== 'completed') throw new Error(task.error || task.message);
+  return task;
+}
+
+export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements', region: object) {
+  const { data: queued } = await api.post<TaskStatus>(`/pdfs/${pdfId}/regions/${operation}`, region);
+  const task = await waitForQueuedTask(queued);
   return api.get<T>(`/tasks/${task.task_id}/region`);
 }
 
