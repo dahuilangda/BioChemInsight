@@ -26,3 +26,15 @@ export function hasExtractedStructure(row: ReviewEvidenceRow): boolean {
     row.structurePreview || row.structurePreviewKey || formatCellValue(row.record.SMILES || row.record.NAME_STRUCTURE_CANDIDATE).trim(),
   );
 }
+
+export function structureReviewIssue(record: StructureRecord): string | null {
+  if (record.STRUCTURE_REVIEW_SOURCE === 'user') return null;
+  if (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected') {
+    return 'The extracted graph disagrees with the source drawing.';
+  }
+  if (String(record.STRUCTURE_IMAGE_VERIFIED).toLowerCase() === 'true') return null;
+  if (['partial', 'unresolved'].includes(String(record.PEPTIDE_GRAPH_STATUS))) {
+    return 'The peptide structure could not be verified at residue level.';
+  }
+  return null;
+}

@@ -637,6 +637,9 @@ def _recognize_source_region(row, audit_path):
     block = Chem.MolToMolBlock(pose)
     proposal = {**row, 'SMILES': candidate, 'MOLBLOCK': block, 'SOURCE_MOLBLOCK': block}
     review = _verify_source_graph(proposal, audit_path)
+    evidence = json.dumps({**reading, 'source_graph_review': review}, ensure_ascii=False)
+    row['STRUCTURE_RECOVERY_EVIDENCE'] = evidence
+    proposal['STRUCTURE_RECOVERY_EVIDENCE'] = evidence
     if review['status'] != 'source_graph_verified':
         return review
     if sequence:
