@@ -8,7 +8,7 @@ Scaffold: {{SCAFFOLD_JSON}}
 
 Fragments: {{FRAGMENTS_JSON}}
 
-Use the assignments to match each fragment to its scaffold variable. Check the scaffold and every fragment against the assembly, following the bond from each labeled site to the attachment atom on the fragment. Compare atom identity, ring topology, bond order and any visible stereochemistry. Trace the path from each attachment atom to its nearby rings and heteroatoms to detect a misplaced connection or an extra or missing linker. Ignore differences in drawing style.
+Use the assignments to match each fragment to its scaffold variable. Check the scaffold and every fragment against the assembly, following the bond from each labeled site to the attachment atom on the fragment. Compare atom identity, ring topology, bond order and any visible stereochemistry. Trace the path from each attachment atom to its nearby rings and heteroatoms to detect a misplaced connection or an extra or missing linker. Ignore differences in drawing style. For a hydrogen assignment, use the atom’s valence and bond orders to check whether the intended hydrogen is implicit. An implicit hydrogen at the correct position satisfies the assignment. Flag it only if the site has a different substituent or cannot carry the specified hydrogen.
 
 For a substituent derived from text, check the recorded row identifier, variable and substituent name against the graph. Use the source page and region of each item independently, since the scaffold and the table row may be on different pages. A parser rendering or database match alone does not establish the attachment site.
 
