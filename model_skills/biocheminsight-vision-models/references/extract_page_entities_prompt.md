@@ -20,7 +20,7 @@ labels and roles empty. Transcribe only the residues visible on this page when a
 Use first_residue and last_residue for the one-based span of those visible residues when
 the source coordinates establish the span. Record any explicitly stated full length in
 declared_length. When a page prints a sequence header and length but the residues
-begin on the next page, use the explicit identifier and length with null coordinates
+begin on the next page, use the explicit identifier and any printed length with null coordinates
 and empty sequence strings. Use null for unavailable coordinates or length. A three-letter canonical
 residue listing can be transcribed in sequence_one_letter without position numbers.
 Count the transcribed codes against the printed position span before submitting.
