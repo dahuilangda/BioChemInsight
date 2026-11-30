@@ -870,6 +870,28 @@ def reconcile_reviewed_template_regions(records):
     return retained
 
 
+def attach_reviewed_structure_types(records, page_entities):
+    inventory = {}
+    for entity in page_entities or ():
+        for item in entity.get('compounds', ()):
+            label = item.get('label_in_page')
+            kind = item.get('structure_type')
+            if item.get('evidence_kind') == 'drawn_structure' and label and item.get('evidence') and kind != 'unknown':
+                inventory.setdefault((str(entity['page_num']), label), []).append(item)
+    for row in records:
+        if row.get('STRUCTURE_TYPE') or row.get('STRUCTURE_REVIEW_SOURCE') == 'user' or row.get('LOCAL_EVIDENCE_STATUS') != 'verified':
+            continue
+        page = str(row.get('PAGE_NUM'))
+        label = row.get('COMPOUND_ID')
+        evidence = inventory.get((page, label), [])
+        kinds = {item['structure_type'] for item in evidence} & {'complete_compound', 'markush', 'fragment'}
+        if len(kinds) == 1 and all(item['structure_type'] in kinds for item in evidence):
+            row['STRUCTURE_TYPE'] = kinds.pop()
+            row['SOURCE_STRUCTURE_TYPE_EVIDENCE'] = json.dumps({
+                'page': page, 'source_label': label, 'evidence': [item['evidence'] for item in evidence],
+            }, ensure_ascii=False)
+
+
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None,
                      filtered_structures=(), markush_groups=None):
     """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
@@ -880,6 +902,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     from utils.measurement_evidence import structure_result_fields
 
     records = [structure_result_fields(row) for row in deepcopy(records)]
+    attach_reviewed_structure_types(records, page_entities)
     records = reconcile_reviewed_template_regions(records)
     records = link_assembled_result_rows(records)
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
