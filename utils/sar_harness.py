@@ -27,6 +27,13 @@ OPERATIONS = {
 }
 
 
+def _result_reader_revision():
+    from utils.skill_prompt_loader import load_skill_reference
+
+    prompt = load_skill_reference('biocheminsight-vision-models', 'references/read_measurement_table_prompt.md')
+    return hashlib.sha256(prompt.encode()).hexdigest()
+
+
 def _json(value, fallback):
     try: return json.loads(value) if isinstance(value, str) else fallback
     except (TypeError, ValueError): return fallback
@@ -216,6 +223,9 @@ def plan_recovery(report, max_actions=8):
         else: operation = 'human_review'
         if operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'}:
             scope_attempts = [item for item in attempts if item.get('operation') == operation and (str(item.get('page')) == str(gap.get('page')) or str(item.get('gap_id', '')).startswith(f"page:{gap.get('page')}:"))]
+            if operation == 'read_result_table':
+                revision = _result_reader_revision()
+                scope_attempts = [attempt for attempt in scope_attempts if attempt.get('reader_revision') == revision]
             if scope_attempts:
                 operation = 'human_review'
         fingerprint = (gap.get('page') if operation in {'locate_boxes', 'assemble_fragments', 'read_result_table'} else gap.get('unit_id') or gap['page'], operation)
@@ -517,6 +527,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     row['PEPTIDE_GRAPH_STATUS'] = str(result.get('status') or 'unresolved')
                     attempt.update(status=result.get('status'), result=result)
                 elif operation == 'read_result_table':
+                    attempt['reader_revision'] = _result_reader_revision()
                     result = read_measurement_page(pdf_file, int(action['page']), audit_path=audit_path)
                     _append_observations(records, result)
                     from utils.text_fragment_assembly import attach_source_name_candidates
