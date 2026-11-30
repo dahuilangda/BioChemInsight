@@ -23,6 +23,9 @@ declared_length. When a page prints a sequence header and length but the residue
 begin on the next page, use the explicit identifier and length with null coordinates
 and empty sequence strings. Use null for unavailable coordinates or length. A three-letter canonical
 residue listing can be transcribed in sequence_one_letter without position numbers.
+Count the transcribed codes against the printed position span before submitting.
+If the printed annotations identify modified residues, retain their positions and
+names in sequence_text.
 For a standard numbered listing with no modification annotations, leave sequence_text
 empty if printing the sequence in one-letter notation already captures all residue evidence.
 R-group definitions require actual variable-definition evidence. has_sequence_table is true
