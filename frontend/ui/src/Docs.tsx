@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react';
-import harnessEditors from './assets/harness-editors.webp';
+import HarnessGuide from './components/HarnessGuide';
 import markush from './assets/markush-review.webp';
 import peptide from './assets/peptide-review.webp';
 import upload from './assets/parp-upload.webp';
@@ -9,7 +9,7 @@ import ExampleStructureEditor from './components/ExampleStructureEditor';
 import antibody from './assets/antibody-review.webp';
 import smallMolecule from './assets/small-molecule-review.webp';
 import PublicLayout, {
-  Screenshot, antibodyExample, antibodyPatent, example, harness, markushExample, patent, peptideExample,
+  Screenshot, antibodyExample, antibodyPatent, example, markushExample, patent, peptideExample,
   peptidePatent, smallMoleculeExample, smallMoleculePaper, workbench,
 } from './PublicLayout';
 import './docs.css';
@@ -124,44 +124,7 @@ export default function Docs() {
             <Screenshot src={table} title="Table view" alt="The patent PDF appears beside a table of compound IDs, source diagrams and extracted structures." />
           </section>
 
-          <section id="harness">
-            <div className="docs-harness-intro">
-              <div>
-                <h2>Set up the Harness</h2>
-                <p>The Harness connects your coding agent to BioChemInsight over MCP. BioChemInsight processes the PDF and prepares page evidence. Your agent reads that evidence using the model in its current session.</p>
-                <a className="landing-button landing-primary" href={harness}>Harness on GitHub</a>
-              </div>
-              <img src={harnessEditors} width={1200} height={800} alt="" loading="lazy" decoding="async" />
-            </div>
-            <ol>
-              <li>Give your agent the <a href={harness}>Harness repository</a> and ask it to install and register <code>biocheminsight-harness</code> as an MCP server. If your client requires explicit configuration, follow the <a href={harness + '#manual-install-optional'}>manual setup</a>.</li>
-              <li>Ask it to connect to <code>https://www.biocheminsight.top</code> and run <code>deployment_status</code>. If the tool is unavailable, check that your client loaded the MCP server.</li>
-            </ol>
-          </section>
-
-          <section id="harness-run">
-            <h2>Run a PDF from your agent</h2>
-            <ol>
-              <li>Give the agent the PDF path and tell it which structures, sequences or measurements to extract. Specify the records and units you want in the output.</li>
-              <li>Keep the session active while the agent checks job status and answers page-reading requests. Requests arrive in batches, with an image when the agent needs to inspect a page or crop.</li>
-              <li>Ask for the results archive and the workbench review link. Use the page references to check key values and investigate any flagged gaps.</li>
-            </ol>
-            <details>
-              <summary>Tools for peptide and structure review</summary>
-              <p>Use <code>assemble_peptide</code> and <code>decompose_peptide</code> for residue graphs and HELM. Use <code>render_structure</code> to draw a molecule with the workbench renderer. To retain a small molecule’s source layout, pass the Molfile with <code>preserve_source_pose</code>.</p>
-            </details>
-          </section>
-
-          <section id="harness-status">
-            <h2>Check job status</h2>
-            <dl className="docs-status">
-              <div><dt>Queued</dt><dd>Check your position and how many jobs are ahead. An estimated start time appears when the service has enough timing data.</dd></div>
-              <div><dt>Running</dt><dd>Check progress and estimated time remaining when available.</dd></div>
-              <div><dt>Awaiting perception</dt><dd>Ask the agent to read the pending requests and submit its answers. The job resumes after the answers are received.</dd></div>
-              <div><dt>Completed</dt><dd>Download the archive or open the review link. Check any reported evidence gaps before using the data.</dd></div>
-            </dl>
-            <a href={harness + '/blob/main/WORKFLOW.md'}>Read the Harness workflow reference</a>
-          </section>
+          <HarnessGuide />
         </article>
       </main>
     </PublicLayout>
