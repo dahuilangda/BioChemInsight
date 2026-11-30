@@ -59,6 +59,7 @@ _PAGE_SCHEMA = _object_schema({
     "compounds": {"type": "array", "items": _COMPOUND_SCHEMA},
     "sequences": {"type": "array", "items": _SEQUENCE_SCHEMA},
     "has_sequence_table": _BOOLEAN,
+    "sequence_listing_total": _RESIDUE_INDEX,
     "rgroup_definitions": {"type": "array", "items": _VARIABLE_SCHEMA},
     "page_summary": _STRING,
 })
@@ -124,7 +125,11 @@ def parse_page_entities(response_text: str) -> dict:
     payload = require_json_object(
         response_text, "extract_page_entities", allow_wrapped=False
     )
-    _require_keys(payload, _PAGE_SCHEMA["required"], "page")
+    required = tuple(key for key in _PAGE_SCHEMA["required"] if key != "sequence_listing_total" or key in payload)
+    _require_keys(payload, required, "page")
+    listing_total = payload.get("sequence_listing_total")
+    if listing_total is not None and (type(listing_total) is not int or listing_total < 1):
+        raise ModelContractError("page.sequence_listing_total must be a positive integer or null")
     for key in ("compounds", "sequences", "rgroup_definitions"):
         if not isinstance(payload[key], list):
             raise ModelContractError(f"page.{key} must be a list")
@@ -278,6 +283,7 @@ class PageEntityExtractor:
                 "compounds": payload["compounds"],
                 "sequences": payload["sequences"],
                 "sequence_entries": entries,
+                "sequence_listing_total": payload.get("sequence_listing_total"),
                 "rgroup_definitions": payload["rgroup_definitions"],
                 "page_summary": payload["page_summary"],
                 "ok": True,

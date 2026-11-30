@@ -2832,9 +2832,13 @@ async def launch_full_pipeline_task(
             coverage_path = output_dir / "coverage_report.json"
             coverage = json.loads(coverage_path.read_text(encoding="utf-8")) if coverage_path.is_file() else {}
             incomplete_sequences = coverage.get("sequence_records_incomplete", 0)
+            sequence_listing = coverage.get("sequence_listing") or {}
             sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
             structure_count = len(structure_records) - sequence_count
-            incomplete = failed_structure_pages or failed_assay_pages or missing_assays or incomplete_sequences
+            incomplete = (
+                failed_structure_pages or failed_assay_pages or missing_assays
+                or incomplete_sequences or sequence_listing.get("count_mismatch")
+            )
             outcome = "Pipeline finished with incomplete coverage" if incomplete else "Pipeline complete"
             message = f"{outcome}: {structure_count} structures, {sequence_count} sequence records, {len(assay_records)} assay records"
             if failed_structure_pages:
@@ -2845,6 +2849,8 @@ async def launch_full_pipeline_task(
                 message += f". No records for {len(missing_assays)} detected endpoints"
             if incomplete_sequences:
                 message += f". {incomplete_sequences} sequence records could not be verified in full"
+            if sequence_listing.get("count_mismatch"):
+                message += ". The observed sequence count differs from the source listing count"
             task_manager.update(
                 task_id,
                 status="completed",
@@ -2861,6 +2867,7 @@ async def launch_full_pipeline_task(
                     "structure_records_count": len(structure_records),
                     "sequence_records_count": sequence_count,
                     "sequence_records_incomplete": incomplete_sequences,
+                    "sequence_listing": sequence_listing,
                     "assay_records_count": len(assay_records),
                     "missing_assay_names": missing_assays,
                     "failed_structure_pages": failed_structure_pages,

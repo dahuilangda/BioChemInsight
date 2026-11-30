@@ -3,6 +3,7 @@ Read the ENTIRE page image and return STRICT JSON:
 {"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member", "evidence": str, "sequence_one_letter": str}],
  "sequences": [{"seq_id": str, "sequence_one_letter": str, "sequence_text": str, "source_label": str, "chain_role": str, "first_residue": int|null, "last_residue": int|null, "declared_length": int|null, "cyclic": bool}],
  "has_sequence_table": bool,
+ "sequence_listing_total": int|null,
  "rgroup_definitions": [{"variable": str, "substituents": [str]}],
  "page_summary": str}
 Transcribe local identifiers and names exactly as printed. In seq_id, return only the explicit
@@ -24,4 +25,6 @@ empty if printing the sequence in one-letter notation already captures all resid
 R-group definitions require actual variable-definition evidence. has_sequence_table is true
 only when a visible table actually contains peptide/biopolymer sequences or their typed
 residue notation. Assay/ADMET tables alone are not sequence tables.
+Use sequence_listing_total only for an explicitly stated count of entries in the document’s
+sequence listing. Leave it null when the page does not state the count.
 Unknown string fields are empty, unknown lists are empty. Do not invent entities.
