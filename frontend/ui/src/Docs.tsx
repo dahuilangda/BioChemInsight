@@ -65,7 +65,7 @@ export default function Docs() {
             <p>Cilengitide is listed in Table 1 of <a href={peptidePatent}>US20200283483A1</a>. This curated example uses the patent sequence and a structure cross-checked against <a href={peptideReference}>PubChem</a>.</p>
             <ol>
               <li>Open the result and select the source crop in <strong>Cards</strong> to locate the patent row.</li>
-              <li>Switch to <strong>Table</strong> to see the <strong>Peptide sequence</strong> column. The sequence is also shown on the card and included in the results ZIP. The cyclic peptide layout is drawn from its structure.</li>
+              <li>Switch to <strong>Table</strong> to see the <strong>Sequence</strong> column. The sequence is also shown on the card and included in the results ZIP. The cyclic peptide layout is drawn from its structure.</li>
             </ol>
             <p><a className="landing-button landing-primary" href={peptideExample}>Open cyclic peptide result</a></p>
             <Screenshot src={peptide} title="Peptide sequence in Table view" alt="The Cilengitide result shows the cyclic sequence in its own table column beside the patent PDF." />
@@ -77,7 +77,7 @@ export default function Docs() {
             <p><a className="landing-button landing-primary" href={example}>Open the PARP result</a></p>
             <ol>
               <li>In <strong>Cards</strong>, find <strong>OUL35</strong>. Click the source image to highlight its location on page 1.</li>
-              <li>Compare the source image with the extracted structure. Switch to <strong>Table</strong> to review records together and use <strong>Columns</strong> to choose the assay fields you need.</li>
+              <li>Open the extracted structure to enlarge the same drawing shown in the result. Drawings use the source coordinates when verified. Switch to <strong>Table</strong> to review records together and use <strong>Columns</strong> to choose the assay fields you need.</li>
             </ol>
             <Screenshot src={review} title="Cards and PDF evidence" alt="The OUL35 card shows the original diagram and extracted structure, with the diagram highlighted on patent page 1." />
             <Screenshot src={table} title="Table view" alt="The patent PDF appears beside a table of compound IDs, source diagrams and extracted structures." />
