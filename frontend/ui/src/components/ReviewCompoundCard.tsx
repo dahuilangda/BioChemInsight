@@ -130,12 +130,12 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
 
   return (
     <article className={`review-card${active ? ' review-card--active' : ''}`} data-row-index={index} tabIndex={0}
-      aria-label={sequenceOnly ? `Seq ID ${label}` : `${sampleOnly ? 'Sample' : 'Compound'} ${label}`} aria-current={active ? 'true' : undefined}
+      aria-label={sequenceOnly ? (sequenceRef ? `Seq ID ${sequenceRef}` : compoundId || 'Sequence') : `${sampleOnly ? 'Sample' : 'Compound'} ${label}`} aria-current={active ? 'true' : undefined}
       onFocusCapture={handleFocus} onClick={handleClick} onKeyDown={handleKey}>
       <div className="review-card__header">
         <div className="review-card__identity">
-          <span className="review-card__eyebrow">{sequenceOnly ? 'Seq ID' : sampleOnly ? 'Sample' : 'Compound ID'}</span>
-          {sequenceOnly ? <strong>{sequenceRef || '—'}</strong> : sampleOnly ? <strong>{compoundId}</strong> : (
+          <span className="review-card__eyebrow">{sequenceOnly ? (sequenceRef ? 'Seq ID' : 'Source label') : sampleOnly ? 'Sample' : 'Compound ID'}</span>
+          {sequenceOnly ? <strong>{sequenceRef || compoundId || '—'}</strong> : sampleOnly ? <strong>{compoundId}</strong> : (
             <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
           )}
         </div>

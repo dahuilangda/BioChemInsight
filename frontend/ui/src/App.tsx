@@ -1409,6 +1409,9 @@ const App: React.FC = () => {
 
   const sequenceGridKey = `meta:${peptideSequenceColumn}`;
   const showSequenceId = processedStructureRows.some(({ record }) => formatCellValue(record.SEQUENCE_REF));
+  const showSequenceLabel = processedStructureRows.some(({ record }) =>
+    record.STRUCTURE_TYPE === 'sequence_only' && !record.SEQUENCE_REF && formatCellValue(record.COMPOUND_ID),
+  );
   const showChain = processedStructureRows.some(({ record }) => formatCellValue(record.CHAIN_ROLE));
   const showStructures = processedStructureRows.some(({ record }) =>
     record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true',
@@ -1417,14 +1420,14 @@ const App: React.FC = () => {
   const showPeptideSequence = activeStructureColumns.includes(peptideSequenceColumn);
   const otherStructureColumns = activeStructureColumns.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF');
   const gridColumnKeys = ['page', 'preview', ...(showStructures ? ['id'] : []), ...(showSequenceId ? ['seq-id'] : []),
-    ...(showSampleColumn ? ['sample'] : []), ...(showChain ? ['chain'] : []),
+    ...(showSequenceLabel ? ['sequence-label'] : []), ...(showSampleColumn ? ['sample'] : []), ...(showChain ? ['chain'] : []),
     ...(structureColumnsToRender.includes(peptideSequenceColumn) ? [sequenceGridKey] : []),
     ...(showStructures ? ['source', 'structure', 'smiles'] : []),
     ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF').map((column) => `meta:${column}`),
     ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
   const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
   const arrangedGridColumns = [...gridLayout.columns.filter((key) => displayedGridColumns.includes(key)), ...displayedGridColumns.filter((key) => !gridLayout.columns.includes(key))];
-  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
+  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', 'sequence-label': 'Source label', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
   const moveGridColumn = (from: string, to: string, after = false) => {
     const sequence = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))];
     gridLayout.update({ columns: moveBefore(sequence, from, to, after) });
@@ -5499,6 +5502,7 @@ const App: React.FC = () => {
                         <th data-column="preview" className="review-column--page-preview">PDF preview</th>
                         {showStructures && <th data-column="id">Compound ID</th>}
                         {showSequenceId && <th data-column="seq-id">Seq ID</th>}
+                        {showSequenceLabel && <th data-column="sequence-label">Source label</th>}
                         {showSampleColumn && <th data-column="sample">Sample</th>}
                         {showChain && <th data-column="chain">Chain</th>}
                         {showPeptideSequence && <th data-column={sequenceGridKey}>{gridColumnLabel(sequenceGridKey)}</th>}
@@ -5658,6 +5662,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               />}
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{formatCellValue(record.SEQUENCE_REF)}</td>}
+                            {showSequenceLabel && <td data-column="sequence-label">{record.STRUCTURE_TYPE === 'sequence_only' && !record.SEQUENCE_REF && compoundIdValue}</td>}
                             {showSampleColumn && <td data-column="sample">{String(record.RESULT_ONLY).toLowerCase() === 'true' && compoundIdValue}</td>}
                             {showChain && <td data-column="chain">{formatCellValue(record.CHAIN_ROLE)}</td>}
                             {showPeptideSequence && (
