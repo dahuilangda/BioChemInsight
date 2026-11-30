@@ -28,9 +28,10 @@ If the printed annotations identify modified residues, retain their positions an
 names in sequence_text.
 For a standard numbered listing with no modification annotations, leave sequence_text
 empty if printing the sequence in one-letter notation already captures all residue evidence.
-R-group definitions require actual variable-definition evidence. has_sequence_table is true
-only when a visible table actually contains peptide/biopolymer sequences or their typed
-residue notation. Assay/ADMET tables alone are not sequence tables.
+R-group definitions require actual variable-definition evidence. Set has_sequence_table
+only for a visible table with sequence values in cells. Read a numbered sequence
+listing, figure annotation or prose sequence through sequences instead. Assay and
+ADME tables qualify only if they actually have sequence cells.
 Use sequence_annotations to capture explicit links from an identifier to a subject label
 or antibody chain role. Quote the supporting text in evidence. Follow references within
 the page only when the source explicitly establishes that they identify the same chain
