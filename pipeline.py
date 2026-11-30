@@ -1808,6 +1808,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
 
     if max_pages is None:
         max_pages = len(page_contexts)
+    definition_rounds = max(1, MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS) if perception_provider.resampling_enabled() else 1
     document_key = None
     augmented = 0
     work = []
@@ -1857,8 +1858,8 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                         'page': page,
                         'prompt': build_read_markush_definitions_prompt(missing_variables),
                         'provider': _vision_cache_settings(),
-                        'rounds': MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS,
-                        'version': 2,
+                        'rounds': definition_rounds,
+                        'version': 3,
                     }, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
                 definitions_cache_path = os.path.join(cache_dir, f'{cache_key}.json')
                 cached = _load_document_auto_detect_cache(definitions_cache_path)
@@ -1909,7 +1910,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                               'source': 'image_embedded_r_table',
                               'self_consistency_round': round_index},
                 ),
-                max(1, MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS),
+                definition_rounds,
             )
         except Exception as exc:
             print(f"Warning: R-definition vision read failed for page {page}: {exc}")
