@@ -2027,29 +2027,20 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
         for candidate in (markush_candidates or [])
         if isinstance(candidate, dict) and candidate.get('ref')
     }
-    text_by_var = {}
-    compound_text_by_var = {}
-    for context in page_contexts or []:
+    assignments_by_page = {}
+    for context in page_contexts or ():
         if not isinstance(context, dict):
             continue
-        for item in context.get('text_assignments') or []:
-            if not isinstance(item, dict):
+        page = _safe_int(context.get('page'))
+        for assignment in context.get('text_assignments') or ():
+            if not isinstance(assignment, dict):
                 continue
-            variable = normalize_variable_position(item.get('variable_position') or '')
-            text = str(item.get('substituent_text') or '').strip()
-            compound_id = str(item.get('compound_id') or '').strip()
-            if not variable or not text:
-                continue
-            if compound_id:
-                compound_text_by_var.setdefault((compound_id, variable), []).append(text)
-            else:
-                text_by_var.setdefault(variable, []).append(text)
-    defaults = {
-        variable: texts[0]
-        for variable, texts in text_by_var.items()
-        if len(set(texts)) == 1
-    }
-    if not defaults and not compound_text_by_var:
+            variable = normalize_variable_position(assignment.get('variable_position') or '')
+            text = str(assignment.get('substituent_text') or '').strip()
+            compound_id = str(assignment.get('compound_id') or '').strip()
+            if page is not None and variable and text:
+                assignments_by_page.setdefault(page, []).append((compound_id, variable, text))
+    if not assignments_by_page:
         return plan
     needed = {}
     targets = []
@@ -2076,18 +2067,23 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
             if isinstance(item, dict)
         }
         relationship_compound_id = str(relationship.get('compound_id') or 'None').strip()
+        source_pages = {_safe_int(page) for page in relationship.get('source_pages') or ()}
+        source_pages.add(_safe_int(scaffold.get('page')))
+        defaults = {}
+        row_assignments = {}
+        for page in source_pages - {None}:
+            for compound_id, variable, text in assignments_by_page.get(page, ()):
+                if not compound_id:
+                    defaults.setdefault(variable, set()).add(text)
+                elif compound_id == relationship_compound_id:
+                    row_assignments.setdefault(variable, set()).add(text)
         missing = []
         for item in scaffold_vars:
             if item in assigned or item in already_filled:
                 continue
-            compound_texts = (
-                compound_text_by_var.get((relationship_compound_id, item)) or []
-                if relationship_compound_id != 'None' else []
-            )
-            if compound_texts and len(set(compound_texts)) == 1:
-                missing.append((item, compound_texts[0]))
-            elif item in defaults:
-                missing.append((item, defaults[item]))
+            texts = row_assignments.get(item, defaults.get(item, ()))
+            if len(texts) == 1:
+                missing.append((item, next(iter(texts))))
         if missing:
             for pair in missing:
                 needed.setdefault(pair, pair[1])
