@@ -387,6 +387,51 @@ def _append_observations(records, extracted):
         target['RESULT_SOURCE_PAGES'] = json.dumps(sorted(set(pages + [result['page']])))
 
 
+def link_assembled_result_rows(records):
+    from utils.measurement_evidence import observation_values, user_measurement_edits
+
+    structures = {}
+    for row in records:
+        identifier = str(row.get('COMPOUND_ID') or '').strip()
+        if identifier and _graph(row.get('SMILES'))[0]:
+            structures.setdefault(identifier, []).append(row)
+    retained = []
+    for row in records:
+        identifier = str(row.get('COMPOUND_ID') or '').strip()
+        candidates = structures.get(identifier, [])
+        if (
+            str(row.get('RESULT_ONLY') or '').lower() != 'true'
+            or len(candidates) != 1
+            or candidates[0].get('MARKUSH_ASSEMBLY_STATUS') != 'assembled'
+            or candidates[0].get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') != 'passed'
+            or user_measurement_edits(row)
+        ):
+            retained.append(row)
+            continue
+        target = candidates[0]
+        page = str(target.get('PAGE_NUM') or '')
+        observations = _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])
+        table_ids = {(item.get('table_index'), item.get('table_caption')) for item in observations}
+        if not page.isdecimal() or len(table_ids) != 1 or any(
+            str(item.get('page')) != page or item.get('subject_id') != identifier
+            or item.get('association_status') == 'needs_review' for item in observations
+        ):
+            retained.append(row)
+            continue
+        existing = _json(target.get('BIOACTIVITY_OBSERVATIONS'), [])
+        known = {json.dumps(item, sort_keys=True) for item in existing}
+        existing.extend(item for item in observations if json.dumps(item, sort_keys=True) not in known)
+        target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(existing, ensure_ascii=False)
+        result_pages = set(_json(target.get('RESULT_SOURCE_PAGES'), []))
+        target['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(value) for value in result_pages} | {int(page)}))
+        notes = [target.get('MEASUREMENT_NOTES'), row.get('MEASUREMENT_NOTES')]
+        if any(notes):
+            target['MEASUREMENT_NOTES'] = '\n'.join(dict.fromkeys(note for note in notes if note))
+        target.update(observation_values(target))
+        target.update(user_measurement_edits(target))
+    return retained
+
+
 def inventory_result_pages(page_entities) -> list[int]:
     return sorted({
         int(page['page_num']) for page in page_entities or ()
@@ -510,6 +555,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     from utils.measurement_evidence import structure_result_fields
 
     records = [structure_result_fields(row) for row in deepcopy(records)]
+    records = link_assembled_result_rows(records)
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
     checkpoint_path = Path(output_dir) / 'recovery_checkpoint.json'
     report = save_sar_report(output_dir, records, page_entities=page_entities, result_pages=result_pages,
@@ -643,6 +689,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                             records.append(addition)
                             known.add(key)
                             recovered.append(key[0])
+                    if recovered:
+                        records = link_assembled_result_rows(records)
                     attempt.update(
                         status='verified_members' if recovered else 'no_new_members' if additions else 'assembly_needs_evidence',
                         recovered_compound_ids=recovered,
