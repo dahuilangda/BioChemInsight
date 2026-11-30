@@ -51,6 +51,12 @@ _SEQUENCE_SCHEMA = _object_schema({
     "declared_length": _RESIDUE_INDEX,
     "cyclic": _BOOLEAN,
 })
+_SEQUENCE_ANNOTATION_SCHEMA = _object_schema({
+    "seq_id": _STRING,
+    "source_label": _STRING,
+    "chain_role": _STRING,
+    "evidence": _STRING,
+})
 _VARIABLE_SCHEMA = _object_schema({
     "variable": _STRING,
     "substituents": {"type": "array", "items": _STRING},
@@ -58,6 +64,7 @@ _VARIABLE_SCHEMA = _object_schema({
 _PAGE_SCHEMA = _object_schema({
     "compounds": {"type": "array", "items": _COMPOUND_SCHEMA},
     "sequences": {"type": "array", "items": _SEQUENCE_SCHEMA},
+    "sequence_annotations": {"type": "array", "items": _SEQUENCE_ANNOTATION_SCHEMA},
     "has_sequence_table": _BOOLEAN,
     "sequence_listing_total": _RESIDUE_INDEX,
     "rgroup_definitions": {"type": "array", "items": _VARIABLE_SCHEMA},
@@ -125,7 +132,8 @@ def parse_page_entities(response_text: str) -> dict:
     payload = require_json_object(
         response_text, "extract_page_entities", allow_wrapped=False
     )
-    required = tuple(key for key in _PAGE_SCHEMA["required"] if key != "sequence_listing_total" or key in payload)
+    optional = {"sequence_listing_total", "sequence_annotations"}
+    required = tuple(key for key in _PAGE_SCHEMA["required"] if key not in optional or key in payload)
     _require_keys(payload, required, "page")
     listing_total = payload.get("sequence_listing_total")
     if listing_total is not None and (type(listing_total) is not int or listing_total < 1):
@@ -177,6 +185,18 @@ def parse_page_entities(response_text: str) -> dict:
             and not sequence["sequence_text"].strip()
         ):
             raise ModelContractError(f"{context} requires sequence text")
+    annotations = payload.get("sequence_annotations", [])
+    if not isinstance(annotations, list):
+        raise ModelContractError("page.sequence_annotations must be a list")
+    keys = _SEQUENCE_ANNOTATION_SCHEMA["required"]
+    for index, annotation in enumerate(annotations):
+        context = f"page.sequence_annotations[{index}]"
+        _require_keys(annotation, keys, context)
+        _require_strings(annotation, keys, context)
+        if not annotation["seq_id"].strip() or not annotation["evidence"].strip():
+            raise ModelContractError(f"{context} requires a sequence ID and source evidence")
+        if not (annotation["source_label"].strip() or annotation["chain_role"].strip()):
+            raise ModelContractError(f"{context} requires a subject label or chain role")
     for index, definition in enumerate(payload["rgroup_definitions"]):
         context = f"page.rgroup_definitions[{index}]"
         _require_keys(definition, ("variable", "substituents"), context)
@@ -283,6 +303,7 @@ class PageEntityExtractor:
                 "compounds": payload["compounds"],
                 "sequences": payload["sequences"],
                 "sequence_entries": entries,
+                "sequence_annotations": payload.get("sequence_annotations", []),
                 "sequence_listing_total": payload.get("sequence_listing_total"),
                 "rgroup_definitions": payload["rgroup_definitions"],
                 "page_summary": payload["page_summary"],
