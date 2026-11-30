@@ -75,6 +75,7 @@ def structure_result_fields(record: dict) -> dict:
             item for item in observations
             if isinstance(item, dict) and is_result_label(item.get('column'))
             and is_result_label(item.get('endpoint', item.get('column')))
+            and ('value' not in item or (item['value'] is not None and str(item['value']).strip()))
         ]
         if len(valid) != len(observations):
             result['BIOACTIVITY_OBSERVATIONS'] = json.dumps(valid, ensure_ascii=False)
@@ -668,7 +669,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     cells=[{**column,'subject_id':row['compound_id'],'value':str(value),'evidence':row['row_evidence'],
                         'page':page_number,'table_index':table_index,'table_caption':table.get('caption',''),
                         **({'source_region':selection['source_region'],'source_bbox':selection['bbox']} if windows else {})}
-                        for column,value in zip(table['columns'],row['values']) if value is not None]
+                        for column,value in zip(table['columns'],row['values'])
+                        if value is not None and str(value).strip()]
                     if not cells:
                         continue
                     observations.append({
