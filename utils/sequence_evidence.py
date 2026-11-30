@@ -19,7 +19,7 @@ def sequence_evidence(page_entities):
             ref = entry["seq_id"].strip().casefold()
             header_only = not (entry["sequence_one_letter"] or entry["sequence_text"])
             if ref and (header_only or any(entry.get(key) for key in ("first_residue", "last_residue", "declared_length"))):
-                indexed[ref].append(record)
+                indexed[(ref, entry.get("in_sequence_listing"))].append(record)
             else:
                 records.append(record)
     for parts in indexed.values():
