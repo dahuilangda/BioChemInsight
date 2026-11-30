@@ -120,33 +120,98 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
     return assemblies, fragments, gaps
 
 
-def crosscheck_assembly_names(assemblies, contexts):
-    """An independently stated full name can veto a visually plausible graph.
+def _heading_name_matches(name, lines):
+    compact_name = ''.join(name.split())
+    source = ''.join(lines)
+    if compact_name in ''.join(source.split()):
+        return True
+    return compact_name in '-'.join(''.join(line.split()) for line in lines)
 
-    No name means no independent confirmation; it never licenses inventing a
-    name or replacing the source graph with a guessed product.
-    """
+
+def _named_compound_headings(identifiers, pages, audit_path):
+    from utils.llm_utils import run_text_json_task
+    from utils.model_harness import parse_validated_json_object
+    from utils.skill_prompt_loader import render_skill_reference
+
+    task_name = 'extract_named_compound_headings'
+    pages = {page['page']: page['markdown'].splitlines() for page in pages if page['markdown'].strip()}
+    headings = []
+    page_numbers = list(pages)
+    for offset in range(0, len(page_numbers), 6):
+        batch = {page: pages[page] for page in page_numbers[offset:offset + 6]}
+
+        def parse(response):
+            payload = parse_validated_json_object(response, {'required_keys': ['headings']}, task_name)
+            if not isinstance(payload['headings'], list):
+                raise ValueError('headings must be an array')
+            for entry in payload['headings']:
+                if not isinstance(entry, dict) or entry.get('compound_id') not in identifiers:
+                    raise ValueError('heading identifier was not requested')
+                page, first, last = (entry.get(key) for key in ('page', 'first_line', 'last_line'))
+                if any(type(value) is not int for value in (page, first, last)):
+                    raise ValueError('heading source coordinates must be integers')
+                if page not in batch or not 1 <= first <= last <= len(batch[page]):
+                    raise ValueError('heading source range is outside the supplied pages')
+                lines = batch[page][first - 1:last]
+                name = entry.get('name')
+                if not isinstance(name, str) or not name.strip() or not _heading_name_matches(name, lines):
+                    raise ValueError('heading name does not match the source lines')
+                entry['source_quote'] = '\n'.join(lines)
+            return payload['headings']
+
+        prompt = render_skill_reference('biocheminsight-text-models',
+            'references/extract_named_compound_headings_prompt.md', {
+                'IDENTIFIERS': json.dumps(identifiers, ensure_ascii=False),
+                'PAGES': '\n\n'.join(
+                    f'Page {page}\n' + '\n'.join(f'{index} {line}' for index, line in enumerate(lines, 1))
+                    for page, lines in batch.items()
+                ),
+            })
+        headings.extend(run_text_json_task(
+            task_name=task_name, prompt=prompt, parser=parse, audit_path=audit_path,
+            metadata={'source_pages': list(batch), 'requested_identifiers': identifiers},
+        ))
+    return headings
+
+
+def crosscheck_assembly_names(assemblies, contexts, *, audit_path=None):
+    from collections import defaultdict
     from rdkit import Chem
-    from utils.opsin_local import name_to_smiles as py2opsin
-    from utils.series_member_synthesis import harvest_full_names_from_text
-    names = harvest_full_names_from_text([item.get('compound_id') for item in assemblies], contexts)
+    from utils.opsin_local import name_to_smiles
+
+    assemblies = [item for item in assemblies if item.get('assembly_status') == 'assembled' and item.get('compound_id')]
+    if not assemblies:
+        return
+    identifiers = sorted({str(item['compound_id']) for item in assemblies})
+    headings = defaultdict(list)
+    for heading in _named_compound_headings(identifiers, contexts, audit_path):
+        smiles = name_to_smiles(heading['name'])
+        molecule = Chem.MolFromSmiles(smiles) if smiles else None
+        headings[heading['compound_id']].append({
+            **heading, 'smiles': Chem.MolToSmiles(molecule, isomericSmiles=True) if molecule else None,
+        })
+
     for assembly in assemblies:
-        name = names.get(str(assembly.get('compound_id') or ''))
-        review = {'status': 'unavailable', 'method': 'source_full_name_local_parse'}
-        assembly['independent_name_review'] = review
-        if not name: continue
-        expected = Chem.MolFromSmiles(py2opsin(name))
+        sources = headings[str(assembly['compound_id'])]
+        expected = {source['smiles'] for source in sources if source['smiles']}
         actual = Chem.MolFromSmiles(str(assembly.get('assembled_smiles') or ''))
-        if expected is None or actual is None:
-            review.update(status='unresolved', source_name=name)
+        actual_smiles = Chem.MolToSmiles(actual, isomericSmiles=True) if actual else None
+        review = {'status': 'unavailable', 'method': 'source_full_name_local_parse', 'source_headings': sources}
+        assembly['independent_name_review'] = review
+        if not sources:
             continue
-        expected_smiles = Chem.MolToSmiles(expected, isomericSmiles=True)
-        actual_smiles = Chem.MolToSmiles(actual, isomericSmiles=True)
-        review.update(status='exact_match' if expected_smiles == actual_smiles else 'conflict', source_name=name, source_name_smiles=expected_smiles)
+        if len(expected) > 1:
+            review['status'] = 'source_conflict'
+            continue
+        if not expected or not actual_smiles:
+            review['status'] = 'unresolved'
+            continue
+        source = next(item for item in sources if item['smiles'])
+        review.update(status='exact_match' if actual_smiles in expected else 'conflict',
+                      source_name=source['name'], source_name_smiles=source['smiles'])
         if review['status'] == 'conflict':
             assembly['assembly_status'] = 'blocked'
             assembly['blocked_reasons'] = list(dict.fromkeys([*(assembly.get('blocked_reasons') or []), 'independent_source_name_graph_conflict']))
-    return assemblies
 
 
 def attach_source_name_candidates(records, page_entities):
