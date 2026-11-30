@@ -2,11 +2,12 @@ import { useState } from 'react';
 import harnessEditors from '../assets/harness-editors.webp';
 import smallMolecule from '../assets/small-molecule-review.webp';
 import { publicExamples } from '../publicExamples';
-import { Screenshot, harness, project, smallMoleculeExample } from '../PublicLayout';
+import { Screenshot, harness, smallMoleculeExample, workbench } from '../PublicLayout';
 import './harness-guide.css';
 
 const executable = '"$HOME/.local/share/biocheminsight-harness/bin/biocheminsight-harness"';
-const endpoint = 'BIOCHEMINSIGHT_URL=https://www.biocheminsight.top';
+const deployment = 'https://www.biocheminsight.top';
+const endpoint = `BIOCHEMINSIGHT_URL=${deployment}`;
 const install = [
   'python3 -m venv "$HOME/.local/share/biocheminsight-harness"',
   '"$HOME/.local/share/biocheminsight-harness/bin/python" -m pip install \\',
@@ -19,14 +20,12 @@ const clients = {
 type Client = keyof typeof clients;
 
 const setupPrompt = [
-  `Use ${project} as the BioChemInsight project reference.`,
   `Install ${harness} and register it as an MCP server in this agent.`,
-  'Connect it to https://www.biocheminsight.top and use deployment_status to verify that the pipeline is connected.',
+  `Connect it to the existing BioChemInsight deployment at ${deployment} and use deployment_status to verify that the pipeline is connected.`,
 ].join('\n\n');
 const setupPromptZh = [
-  `请参考 BioChemInsight 项目 ${project}。`,
   `帮我安装 ${harness}，并把它注册为当前 Agent 的 MCP 服务。`,
-  '连接 https://www.biocheminsight.top，然后调用 deployment_status 确认 pipeline 已连接。',
+  `连接已部署的 BioChemInsight 服务 ${deployment}，然后调用 deployment_status 确认 pipeline 已连接。`,
 ].join('\n\n');
 
 const checkPrompt = 'Call the BioChemInsight Harness deployment_status tool. Tell me whether the pipeline is connected.';
@@ -91,7 +90,7 @@ export default function HarnessGuide() {
         <div lang={chinese ? 'zh-CN' : 'en'}>
           <CopyBlock label={chinese ? '粘贴到 Agent 对话框' : 'Agent chat · Install and connect'} text={chinese ? setupPromptZh : setupPrompt} />
         </div>
-        <p>When the agent reports <code>pipeline: true</code>, <a href="#harness-run">try the sample PDF</a>.</p>
+        <p>When the agent reports <code>pipeline: true</code>, <a href="#harness-run">try the sample PDF</a>. Use the <a href={workbench}>workbench</a> to review results in your browser.</p>
 
         <details>
           <summary>Manual installation and MCP registration</summary>
