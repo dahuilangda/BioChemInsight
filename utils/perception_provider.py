@@ -880,6 +880,13 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dic
         return {"error": "answer is empty", "status": 422}
     with open(request_path, "r", encoding="utf-8") as handle:
         request = json.load(handle)
+    if contract:
+        try:
+            json.loads(answer)
+        except ValueError:
+            from utils.model_harness import extract_json_content
+
+            answer = extract_json_content(answer) or answer
     writes = [(safe, answer)]
     if request.get("members"):
         split, problem = _split_answer(request, answer, contract)
