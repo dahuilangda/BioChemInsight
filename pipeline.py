@@ -4382,6 +4382,7 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
             'LOCAL_EVIDENCE_STATUS': 'verified' if (assembly.get('independent_name_review') or {}).get('status') == 'exact_match' else 'needs_review',
             'INDEPENDENT_NAME_REVIEW': json.dumps(assembly.get('independent_name_review') or {}, ensure_ascii=False),
             'MARKUSH_SCAFFOLD_REF': scaffold_ref,
+            'MARKUSH_TEXT_ASSIGNMENTS': json.dumps(assembly.get('text_assignment_evidence') or [], ensure_ascii=False),
             'MARKUSH_FRAGMENT_REFS': ','.join(fragment_refs),
             'MARKUSH_FRAGMENT_SOURCES': json.dumps(fragment_sources(assembly, candidates_by_ref), ensure_ascii=False),
             'MARKUSH_FRAGMENT_PAGE': _safe_int(source_candidate.get('page'), ''),

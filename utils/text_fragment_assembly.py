@@ -49,12 +49,15 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
         page = context.get('page')
         local_refs = {ref for ref, candidate in scaffolds_by_ref.items() if candidate.get('page') == page}
         groups = {}
+        visual_cells = set()
         for assignment in context.get('text_assignments') or []:
             cid = str(assignment.get('compound_id') or '').strip()
             variable = normalize_variable_position(assignment.get('variable_position') or '')
             text = str(assignment.get('substituent_text') or '').strip()
             if cid and variable and text:
                 groups.setdefault(cid, {}).setdefault(variable, set()).add(text)
+                if assignment.get('evidence_type') == 'page_image_vision':
+                    visual_cells.add((cid, variable, text))
         for cid, assignments in groups.items():
             if (page, cid) in drawn_rows:
                 continue
@@ -94,7 +97,8 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
                     'image_file': str(image_path), 'segment_file': str(image_path),
                     'text_evidence': {'compound_id': cid, 'variable': variable, 'substituent_text': text, 'page': page}})
                 members.append((variable, fragment)); refs.append(ref); variables.append(variable)
-                evidence.append({'compound_id': cid, 'variable': variable, 'mapped_site': variable, 'text': text, 'page': page})
+                evidence.append({'compound_id': cid, 'variable': variable, 'mapped_site': variable, 'text': text, 'page': page,
+                                 'source': 'page_image_vision' if (cid, variable, text) in visual_cells else 'source_text'})
             else:
                 if len(members) == 1:
                     product, reason = assemble_member_on_scaffold(block, Chem.MolToSmiles(members[0][1]), members[0][0])
