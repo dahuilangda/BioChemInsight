@@ -157,4 +157,8 @@
   overflow-wrap: anywhere;
 }
 
+.review-card__sequence-sources { margin-top: .65rem; }
+.review-card__sequence-pages { display: flex; flex-wrap: wrap; gap: .25rem .5rem; }
+.review-card__sequence-pages button { font-family: inherit; }
+
 .container--review .review-card__images--sequence { grid-template-columns: minmax(0, 1fr); }
