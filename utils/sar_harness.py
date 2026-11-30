@@ -13,7 +13,7 @@ import tempfile
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
-MARKUSH_ASSEMBLY_REVISION = 'page_scoped_table_members'
+MARKUSH_ASSEMBLY_REVISION = 'versioned_assembly_review'
 
 OPERATIONS = {
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
