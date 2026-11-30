@@ -125,6 +125,7 @@ class DocumentHarness:
             for row in structure_rows
         }
         rows = []
+        by_sequence = {}
         for entry in sequence_evidence(self.page_entities):
             ref = entry["seq_id"].strip()
             notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
@@ -132,7 +133,18 @@ class DocumentHarness:
                 continue
             if ref and (ref.casefold(), notation) in linked:
                 continue
-            rows.append({
+            key = (ref.casefold(), notation)
+            pages = set(entry["source_pages"]) | set(entry["annotation_pages"])
+            if ref and key in by_sequence:
+                row = by_sequence[key]
+                row["source_pages"] = json.dumps(sorted(set(json.loads(row["source_pages"])) | pages))
+                if entry.get("status") == "complete":
+                    row["SEQUENCE_STATUS"] = "complete"
+                for field, evidence in (("COMPOUND_ID", "source_label"), ("CHAIN_ROLE", "chain_role")):
+                    if not row[field]:
+                        row[field] = entry.get(evidence, "").strip()
+                continue
+            row = {
                 "COMPOUND_ID": entry.get("source_label", "").strip(),
                 "PAGE_NUM": entry["page"],
                 "STRUCTURE_TYPE": "sequence_only",
@@ -141,8 +153,11 @@ class DocumentHarness:
                 "SEQUENCE_TEXT": notation,
                 "CHAIN_ROLE": entry.get("chain_role", "").strip(),
                 "SEQUENCE_STATUS": entry.get("status", ""),
-                "source_pages": json.dumps(sorted(set(entry["source_pages"]) | set(entry["annotation_pages"]))),
-            })
+                "source_pages": json.dumps(sorted(pages)),
+            }
+            rows.append(row)
+            if ref:
+                by_sequence[key] = row
         return rows
 
     def _attach_sequence_evidence(self, rows: list[dict]) -> None:
