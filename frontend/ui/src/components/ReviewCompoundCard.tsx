@@ -2,7 +2,7 @@ import React from 'react';
 import type { StructureRecord } from '../types';
 import { formatCellValue } from '../utils/format';
 import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureReviewIssue } from '../utils/reviewEvidence';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from '../utils/reviewEvidence';
 import { evidencePages } from '../utils/pdfEvidence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
@@ -71,7 +71,7 @@ function OpenIcon() {
 function reviewNotice(record: StructureRecord): string | null {
   if (record.SEQUENCE_STATUS === 'source_conflict') return 'The source gives different sequence notations for this label.';
   if (record.STRUCTURE_TYPE === 'sequence_only') return record.SEQUENCE_STATUS === 'incomplete' ? 'The full sequence could not be verified.' : null;
-  const issue = structureReviewIssue(record);
+  const issue = structureReviewIssue(record) || structureIdentityIssue(record);
   if (issue) return issue;
   if (!record.SMILES && record.NAME_STRUCTURE_CANDIDATE) return 'Review the proposed structure.';
   if (!record.SMILES && String(record.RESULT_ONLY).toLowerCase() === 'true') return 'No linked structure.';
