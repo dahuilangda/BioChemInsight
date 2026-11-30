@@ -261,7 +261,7 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
     return target
 
 
-def trace_source_pose(smiles, positions, image_size, *, attachment=False):
+def trace_source_pose(smiles, positions, image_size, *, attachment=False, scaffold_sites=()):
     from rdkit import Chem
 
     fragment = Chem.MolFromSmiles(smiles)
@@ -270,6 +270,11 @@ def trace_source_pose(smiles, positions, image_size, *, attachment=False):
     attachments = [atom for atom in fragment.GetAtoms() if atom.GetAtomicNum() == 0]
     if attachment:
         if len(attachments) != 1 or attachments[0].GetDegree() != 1:
+            return None
+    elif scaffold_sites:
+        if any(atom.GetDegree() != 1 for atom in attachments):
+            return None
+        if {f'R{atom.GetIsotope()}' for atom in attachments} != set(scaffold_sites):
             return None
     elif attachments:
         return None

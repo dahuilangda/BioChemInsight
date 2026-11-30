@@ -4426,6 +4426,52 @@ def _strip_internal_structure_output_columns(record):
     }
 
 
+def _trace_table_scaffold_sites(page_contexts, candidates, audit_path):
+    from rdkit import Chem
+    from utils.llm_utils import parse_read_fragment_smiles_payload, run_vision_json_task
+    from utils.pose_refinement import trace_source_pose
+
+    assigned_sites = {
+        context['page']: {
+            item.get('variable_position') for item in context.get('text_assignments', ())
+            if item.get('compound_id')
+        }
+        for context in page_contexts
+    }
+    for candidate in candidates:
+        if candidate.get('structure_type') != 'markush':
+            continue
+        sites = sorted(_extract_markush_variable_positions(candidate))
+        if not sites or not set(sites).intersection(assigned_sites.get(candidate.get('page'), ())):
+            continue
+        if set(sites) == set(_scaffold_authoritative_variables(candidate)):
+            continue
+        image_file = _resolve_app_path(candidate.get('segment_file') or '')
+        if not image_file or not os.path.isfile(image_file):
+            continue
+        prompt = render_skill_reference(
+            'biocheminsight-vision-models', 'references/trace_markush_scaffold_prompt.md',
+            {'VARIABLES': ', '.join(sites)},
+        )
+        reading = run_vision_json_task(
+            task_name='trace_markush_scaffold', image_file=image_file, prompt=prompt,
+            parser=parse_read_fragment_smiles_payload, audit_path=audit_path,
+            metadata={'page': candidate.get('page'), 'scaffold_ref': candidate['ref'], 'sites': sites},
+            context={'sites': sites},
+        )
+        with Image.open(image_file) as source:
+            size = source.size
+        pose = (
+            trace_source_pose(reading['smiles'], reading['atom_positions'], size, scaffold_sites=sites)
+            if reading['confidence'] == 'high' else None
+        )
+        if pose is None:
+            continue
+        block = Chem.MolToMolBlock(pose)
+        candidate.update(smiles=Chem.MolToSmiles(pose), molblock=block, molblock_full=block,
+                         candidate_source='source_scaffold_trace', scaffold_trace=reading)
+
+
 def plan_markush_relationships_for_group(
     pdf_file,
     group_pages,
@@ -4510,6 +4556,10 @@ def plan_markush_relationships_for_group(
         )
     except Exception as exc:
         print(f"Warning: image-embedded R-definition reading failed for pages {group_pages}: {exc}")
+    _trace_table_scaffold_sites(
+        [context for context in page_contexts if context['page'] in group_pages],
+        markush_candidates, audit_path,
+    )
     page_contexts = attach_markush_table_memory(page_contexts, markush_candidates)
     plan_contexts, plan_candidates = compact_markush_planning_inputs(
         page_contexts, markush_candidates, group_pages=group_pages)
