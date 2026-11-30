@@ -109,7 +109,7 @@ from .schemas import (
     UploadPDFResponse,
 )
 from .render_utils import get_atom_render_label
-from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions
+from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs
 from .task_manager import Task, create_task_manager
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1002,6 +1002,43 @@ def _include_markush_fragment_sources(records, relationships, output_dir):
         ], ensure_ascii=False)
 
 
+def _task_timing(task: Task) -> tuple[int | None, int | None]:
+    started = (task.metadata or {}).get("child_started_at")
+    if not isinstance(started, (int, float)) or task.status not in {"running", "awaiting_perception"}:
+        return None, None
+    elapsed = max(0, int(time.time() - started))
+    remaining = None
+    if task.status == "running" and elapsed >= 15 and 0.1 <= task.progress < 1:
+        remaining = round(elapsed * (1 - task.progress) / task.progress)
+    return elapsed, remaining
+
+
+def _estimate_next_task_start(task_id: str) -> int | None:
+    from .queue_dispatcher import MAX_RUNNING, STRUCTURE_HEAVY_TASKS, STRUCTURE_MAX_RUNNING
+
+    job = get_job(task_id)
+    if job is None:
+        return None
+    active = inflight_jobs()
+    resources = []
+    if len(active) >= MAX_RUNNING:
+        resources.append(active)
+    if job["task_name"] in STRUCTURE_HEAVY_TASKS:
+        structures = [item for item in active if item["task_name"] in STRUCTURE_HEAVY_TASKS]
+        if len(structures) >= STRUCTURE_MAX_RUNNING:
+            resources.append(structures)
+    if not resources:
+        return None
+    delays = []
+    for jobs in resources:
+        tasks = [task_manager.get(item["task_id"]) for item in jobs]
+        estimates = [_task_timing(task)[1] if task is not None else None for task in tasks]
+        if any(estimate is None for estimate in estimates):
+            return None
+        delays.append(min(estimates))
+    return max(delays)
+
+
 def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskStatusResponse:
     item = task.to_dict()
     if compact_params:
@@ -1013,12 +1050,10 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
         item.update(queue_position=position, queue_size=len(positions))
         if position is not None:
             item["queued_ahead"] = position - 1
-    started = (task.metadata or {}).get("child_started_at")
-    if isinstance(started, (int, float)) and task.status in {"running", "awaiting_perception"}:
-        elapsed = max(0, int(time.time() - started))
-        item["elapsed_seconds"] = elapsed
-        if task.status == "running" and elapsed >= 15 and 0.1 <= task.progress < 1:
-            item["estimated_remaining_seconds"] = round(elapsed * (1 - task.progress) / task.progress)
+            if position == 1:
+                item["estimated_start_seconds"] = _estimate_next_task_start(task.id)
+    elapsed, remaining = _task_timing(task)
+    item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=remaining)
     return TaskStatusResponse(**item)
 
 
@@ -2190,36 +2225,27 @@ async def fetch_patent(payload: dict) -> UploadPDFResponse:
 
 
 @app.post("/api/pdfs", response_model=UploadPDFResponse)
-async def upload_pdf(file: UploadFile = File(...)) -> UploadPDFResponse:
+def upload_pdf(file: UploadFile = File(...)) -> UploadPDFResponse:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "upload.pdf"
         written = 0
-        try:
-            while True:
-                chunk = await file.read(UPLOAD_CHUNK_BYTES)
-                if not chunk:
-                    break
+        with path.open("wb") as target:
+            while chunk := file.file.read(UPLOAD_CHUNK_BYTES):
                 written += len(chunk)
                 if written > MAX_UPLOAD_BYTES:
                     raise HTTPException(status_code=413, detail="PDF exceeds the 500 MB upload limit")
-                tmp.write(chunk)
-        finally:
-            tmp.close()
-        tmp_path = Path(tmp.name)
-    if written == 0:
-        tmp_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail="Empty upload")
-
-    try:
-        pdf_doc = pdf_manager.register(tmp_path, filename=file.filename)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid PDF file: {exc}")
-    finally:
-        tmp_path.unlink(missing_ok=True)
+                target.write(chunk)
+        if not written:
+            raise HTTPException(status_code=400, detail="Empty upload")
+        try:
+            pdf_doc = pdf_manager.register(path, filename=file.filename)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid PDF file: {exc}") from exc
 
     return UploadPDFResponse(pdf_id=pdf_doc.id, filename=pdf_doc.filename, total_pages=pdf_doc.total_pages)
 
