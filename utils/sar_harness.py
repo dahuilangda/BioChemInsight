@@ -13,7 +13,7 @@ import tempfile
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
-MARKUSH_ASSEMBLY_REVISION = 'traced_table_scaffold'
+MARKUSH_ASSEMBLY_REVISION = 'page_scoped_table_members'
 
 OPERATIONS = {
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
@@ -396,51 +396,67 @@ def link_assembled_result_rows(records):
     structures = {}
     for row in records:
         identifier = str(row.get('COMPOUND_ID') or '').strip()
-        if identifier and _graph(row.get('SMILES'))[0]:
-            structures.setdefault(identifier, []).append(row)
+        graph, variable = _graph(row.get('SMILES'))
+        if identifier and graph and not variable:
+            structures.setdefault(identifier, []).append((graph, row))
+
     retained = []
     for row in records:
         identifier = str(row.get('COMPOUND_ID') or '').strip()
         candidates = structures.get(identifier, [])
         if (
             str(row.get('RESULT_ONLY') or '').lower() != 'true'
-            or len(candidates) != 1
-            or candidates[0].get('MARKUSH_ASSEMBLY_STATUS') != 'assembled'
-            or candidates[0].get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') != 'passed'
+            or len({graph for graph, _ in candidates}) != 1
             or user_measurement_edits(row)
         ):
             retained.append(row)
             continue
-        target = candidates[0]
-        page = str(target.get('PAGE_NUM') or '')
-        all_observations = _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])
-        observations = [item for item in all_observations if str(item.get('page')) == page]
-        table_ids = {(item.get('table_index'), item.get('table_caption')) for item in observations}
-        if not page.isdecimal() or len(table_ids) != 1 or any(
-            item.get('subject_id') != identifier
-            or item.get('association_status') == 'needs_review' for item in observations
-        ):
+
+        by_page = {}
+        for item in _json(row.get('BIOACTIVITY_OBSERVATIONS'), []):
+            by_page.setdefault(str(item.get('page')), []).append(item)
+
+        remaining = []
+        linked = []
+        for page, observations in by_page.items():
+            matches = [
+                candidate for _, candidate in candidates
+                if str(candidate.get('PAGE_NUM')) == page
+                and candidate.get('MARKUSH_ASSEMBLY_STATUS') == 'assembled'
+                and candidate.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed'
+            ]
+            table_ids = {(item.get('table_index'), item.get('table_caption')) for item in observations}
+            if not page.isdecimal() or len(matches) != 1 or len(table_ids) != 1 or any(
+                item.get('subject_id') != identifier or item.get('association_status') == 'needs_review'
+                for item in observations
+            ):
+                remaining.extend(observations)
+                continue
+            target = matches[0]
+            existing = _json(target.get('BIOACTIVITY_OBSERVATIONS'), [])
+            known = {json.dumps(item, sort_keys=True) for item in existing}
+            existing.extend(item for item in observations if json.dumps(item, sort_keys=True) not in known)
+            target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(existing, ensure_ascii=False)
+            result_pages = _json(target.get('RESULT_SOURCE_PAGES'), [])
+            target['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(value) for value in result_pages} | {int(page)}))
+            target.update(observation_values(target))
+            target.update(user_measurement_edits(target))
+            linked.append(target)
+
+        if not linked:
             retained.append(row)
-            continue
-        existing = _json(target.get('BIOACTIVITY_OBSERVATIONS'), [])
-        known = {json.dumps(item, sort_keys=True) for item in existing}
-        existing.extend(item for item in observations if json.dumps(item, sort_keys=True) not in known)
-        target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(existing, ensure_ascii=False)
-        result_pages = set(_json(target.get('RESULT_SOURCE_PAGES'), []))
-        target['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(value) for value in result_pages} | {int(page)}))
-        remaining = [item for item in all_observations if str(item.get('page')) != page]
-        notes = [target.get('MEASUREMENT_NOTES'), row.get('MEASUREMENT_NOTES') if not remaining else None]
-        if any(notes):
-            target['MEASUREMENT_NOTES'] = '\n'.join(dict.fromkeys(note for note in notes if note))
-        target.update(observation_values(target))
-        target.update(user_measurement_edits(target))
-        if remaining:
+        elif remaining:
             for column in observation_values(row):
                 row.pop(column, None)
             row['BIOACTIVITY_OBSERVATIONS'] = json.dumps(remaining, ensure_ascii=False)
             row['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(item['page']) for item in remaining if str(item.get('page')).isdecimal()}))
             row.update(observation_values(row))
             retained.append(row)
+        elif row.get('MEASUREMENT_NOTES'):
+            for target in linked:
+                notes = [target.get('MEASUREMENT_NOTES'), row['MEASUREMENT_NOTES']]
+                target['MEASUREMENT_NOTES'] = '\n'.join(dict.fromkeys(note for note in notes if note))
+
     return retained
 
 
@@ -704,10 +720,17 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         audit_path=audit_path, prior_markush_candidates=prior, definition_pages=[page],
                     )
                     additions = _build_markush_assembled_structure_records(payload or {})
-                    known = {(str(item.get('COMPOUND_ID') or ''), str(item.get('SMILES') or '')) for item in records}
+                    def member_key(item):
+                        return (str(item.get('COMPOUND_ID') or ''), _graph(item.get('SMILES'))[0], str(item.get('PAGE_NUM') or ''))
+
+                    known = {
+                        member_key(item) for item in records
+                        if item.get('MARKUSH_ASSEMBLY_STATUS') == 'assembled'
+                        and item.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed'
+                    }
                     recovered = []
                     for addition in additions:
-                        key = (str(addition.get('COMPOUND_ID') or ''), str(addition.get('SMILES') or ''))
+                        key = member_key(addition)
                         if key not in known:
                             records.append(addition)
                             known.add(key)
