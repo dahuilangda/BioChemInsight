@@ -6,6 +6,7 @@ models transcribe the selected subject and classify endpoint/unit/provenance.
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import re
 import time
@@ -18,6 +19,16 @@ from utils.compound_labels import complete_compound_label
 
 KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
+
+
+def measurement_reader_prompt():
+    from utils.skill_prompt_loader import load_skill_reference
+
+    return load_skill_reference('biocheminsight-vision-models', 'references/read_measurement_table_prompt.md')
+
+
+def measurement_reader_revision():
+    return hashlib.sha256(f"source_result_columns:{measurement_reader_prompt()}".encode()).hexdigest()
 
 
 def missing_result_endpoints(requested, results):
@@ -546,7 +557,6 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception
-    from utils.skill_prompt_loader import render_skill_reference
     from utils.table_regions import table_windows
     observations, all_tables, all_gaps = [], [], []
     window_errors = []
@@ -560,7 +570,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             source_notes=nearby_result_notes(document,page_number)
             preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
         selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
-        prompt=render_skill_reference('biocheminsight-vision-models','references/read_measurement_table_prompt.md',{})
+        prompt=measurement_reader_prompt()
         prompt+=_detected_endpoints_instruction(assay_names)
         detected_names=sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
         def read_window(selection):
@@ -583,7 +593,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     parser=parse_measurement_table, audit_path=audit_path,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
-                    context={'assay_names': detected_names, 'contract': 'source_result_columns'},
+                    context={'assay_names': detected_names, 'contract': 'source_result_columns',
+                             'reader_revision': measurement_reader_revision()},
                 )
             except Exception as exc:
                 return exc
