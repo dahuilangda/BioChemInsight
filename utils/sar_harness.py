@@ -402,6 +402,12 @@ def _recognize_source_region(row, pdf_file):
     else:
         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
         row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate or ''
+        row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps({
+            'state': result.get('state'),
+            'boundary': result.get('boundary'),
+            'attempts': result.get('attempts') or [],
+            'source_pose_verified': bool(source_pose),
+        }, ensure_ascii=False)
     return result
 
 
