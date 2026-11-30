@@ -100,7 +100,8 @@ local partitions = redis.call('LRANGE', KEYS[1], 0, -1)
 for priority = 1, 2 do
   for _, partition_id in ipairs(partitions) do
     local is_idle = not partition_running[partition_id]
-    if (priority == 1 and is_idle) or (priority == 2 and not is_idle) then
+    local is_pdf = string.sub(partition_id, 1, 4) == "pdf:"
+    if (priority == 1 and is_idle) or (priority == 2 and not is_idle and not is_pdf) then
       local queue_key = ARGV[1] .. partition_id .. ':queue'
       local task_id, raw = take_job(queue_key)
       if redis.call('LLEN', queue_key) == 0 then
