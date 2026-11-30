@@ -399,7 +399,8 @@ def _recognize_source_region(row, pdf_file):
     client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=240)
     client.session.trust_env = False
     crop = Path(row['SEGMENT_FILE'])
-    context = {'document_id': Path(pdf_file).stem}
+    document_key = hashlib.sha256(os.fsencode(Path(pdf_file).resolve())).hexdigest()
+    context = {'document_id': document_key}
     if notation := row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT'):
         context['sequence_text'] = notation
     result = client.image('resolve-figure', crop, context, {})
@@ -417,7 +418,7 @@ def _recognize_source_region(row, pdf_file):
         row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate or ''
         row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps({
             'state': result.get('state'),
-            'boundary': result.get('boundary'),
+            'boundary': result.get('capability_boundary'),
             'attempts': result.get('attempts') or [],
             'source_pose_verified': bool(source_pose),
         }, ensure_ascii=False)
