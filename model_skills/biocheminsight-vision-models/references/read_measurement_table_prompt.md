@@ -31,3 +31,9 @@ results may be represented as records. Do not invent identifiers for unlabeled s
 Repeated side-by-side blocks with identical endpoint headers are continuations, not different assays. Recover every subject once across all blocks. Preserve categorical symbols and untested labels exactly; do not invent numeric point estimates from categories.
 
 Only create columns with a source-established scientific endpoint. Preserve grouped headings and use preceding source context for verified continuations. A numeric cell, unit, subject ID, uncertainty term or rank cannot serve as a header. Record the missing header in gaps and omit unresolved columns.
+
+For a plot, read explicit categorical marks and their legend as observed comparisons.
+Keep any significance bound as printed and bind it only to the marked subject and
+condition. Do not estimate unlabelled bar heights or report the legend threshold as
+an exact p-value. When adjacent prose reports numeric values for the plot, retain
+its page as the source of those values.
