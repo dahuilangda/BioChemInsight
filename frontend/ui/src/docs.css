@@ -106,4 +106,4 @@
   .docs-entry, .docs-harness-intro, .docs-status div { grid-template-columns: minmax(0, 1fr); }
 }
 
-.landing--docs .docs-example-evidence, .landing--docs .public-editor { margin-top: 1.25rem; }
+.landing--docs .public-editor { margin-top: 1.25rem; }
