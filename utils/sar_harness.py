@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import tempfile
+from collections import Counter
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
@@ -102,7 +103,17 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             if row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
                 gap('identity_conflict', 'The source drawing and independently parsed name disagree')
             if not identifier: gap('compound_id', 'No source-supported compound identifier')
-            if local_status in {'failed', 'needs_review'} and not user_owned and row.get('ID_SOURCE') != 'manual':
+            reviewed_assembly = (
+                typ == 'markush_assembled' and row.get('ID_SOURCE') == 'markush_table_evidence'
+                and row.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed'
+            )
+            if reviewed_assembly and not user_owned:
+                name_review = _json(row.get('INDEPENDENT_NAME_REVIEW'), {}).get('status')
+                if name_review in {'conflict', 'source_conflict'}:
+                    gap('independent_name', 'The name evidence conflicts with the assembly or another printed name')
+                elif name_review != 'exact_match' and local_status in {'failed', 'needs_review'}:
+                    gap('independent_name', 'Assembly passed source review; the full name has no independent confirmation')
+            elif local_status in {'failed', 'needs_review'} and not user_owned and row.get('ID_SOURCE') != 'manual':
                 gap('ownership', 'Local identifier/value ownership is unresolved')
         for observation in observations:
             if not identifier or str(observation.get('subject_id') or '') != identifier:
@@ -215,7 +226,8 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                 'reason': 'Result page discovered but compound-level cells have not been accounted for', 'status': 'open'})
     return {'goal': 'Recover traceable compound–structure–measurement relationships from the document',
         'units': units, 'gaps': gaps, 'result_pages': result_pages, 'measurement_discovery': previous.get('measurement_discovery'), 'page_inventory': inventory, 'attempts': attempts, 'table_gaps': table_gaps if table_gaps is not None else previous.get('table_gaps', []), 'recovery_actions_used': int(previous.get('recovery_actions_used') or 0),
-        'coverage': {'units': len(units), 'open_gaps': len(gaps), 'inventory_pages': len(inventory),
+        'coverage': {'units': len(units), 'open_gaps': len(gaps), 'gaps_by_field': dict(Counter(gap['field'] for gap in gaps)),
+            'inventory_pages': len(inventory),
             'inventory_checked': bool(inventory), 'correctness_confirmed': bool(units) and all(row.get('STRUCTURE_IMAGE_VERIFIED') in {True, 'True', 'true'} or row.get('STRUCTURE_REVIEW_SOURCE') == 'user' for row in records) and not gaps, 'complete': bool(units) and bool(inventory) and not gaps},
         'operations': OPERATIONS, 'planning_failures': list(previous.get('planning_failures') or [])}
 
@@ -240,7 +252,7 @@ def plan_recovery(report, max_actions=8):
         elif field == 'peptide_structure': operation = 'peptide_graph_validate' if not previous else 'human_review'
         elif field == 'identity_conflict' and unit.get('has_name_candidate') and unit.get('graph_valid') and unit.get('source_crop'):
             operation = 'human_review' if any(item['operation'] == 'verify_source_graph' for item in previous) else 'verify_source_graph'
-        elif field == 'measurement_ownership': operation = 'human_review'
+        elif field in {'measurement_ownership', 'independent_name'}: operation = 'human_review'
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             operation = 'human_review' if any(item.get('operation') == 'read_region_evidence' for item in previous) else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
         elif field == 'smiles':

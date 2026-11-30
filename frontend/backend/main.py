@@ -3815,6 +3815,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
             params = dict(_get_task_or_404(task_id).params or {})
             params['sar_open_gaps'] = report['coverage']['open_gaps']
+            params['sar_gaps_by_field'] = report['coverage']['gaps_by_field']
             params['sar_execution_status'] = report['execution_status']
             if report.get('result_pages') is not None: params['detected_assay_pages'] = report['result_pages']
             blocked = report.get('execution_status') == 'blocked_provider'
