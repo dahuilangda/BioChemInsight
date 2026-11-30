@@ -192,7 +192,8 @@ def parse_page_entities(response_text: str) -> dict:
         if (
             not sequence["sequence_one_letter"].strip()
             and not sequence["sequence_text"].strip()
-            and not (sequence["seq_id"].strip() and first is None and last is None)
+            and not (sequence["seq_id"].strip() and first is None and last is None
+                     and {"first_residue", "last_residue"} <= sequence.keys())
         ):
             raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
     annotations = payload.get("sequence_annotations", [])
