@@ -14,6 +14,10 @@ export function isMolecularReviewRow(record: StructureRecord): boolean {
   return record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true';
 }
 
+export function sequenceSourceLabel(record: StructureRecord): string {
+  return record.STRUCTURE_TYPE === 'sequence_only' ? formatCellValue(record.COMPOUND_ID).trim() : '';
+}
+
 export function hasSourceStructure(row: ReviewEvidenceRow): boolean {
   return isMolecularReviewRow(row.record) && Boolean(
     row.isMarkushAssembled || row.boxCoordsPath || row.segmentImage ||

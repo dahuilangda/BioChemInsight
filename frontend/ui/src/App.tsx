@@ -9,7 +9,7 @@ import CompoundIdInput from './components/CompoundIdInput';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, structureReviewIssue } from './utils/reviewEvidence';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewAddDialog from './components/ReviewAddDialog';
@@ -1412,9 +1412,7 @@ const App: React.FC = () => {
 
   const sequenceGridKey = `meta:${peptideSequenceColumn}`;
   const showSequenceId = processedStructureRows.some(({ record }) => formatCellValue(record.SEQUENCE_REF));
-  const showSequenceLabel = processedStructureRows.some(({ record }) =>
-    record.STRUCTURE_TYPE === 'sequence_only' && !record.SEQUENCE_REF && formatCellValue(record.COMPOUND_ID),
-  );
+  const showSequenceLabel = processedStructureRows.some(({ record }) => sequenceSourceLabel(record));
   const showChain = processedStructureRows.some(({ record }) => formatCellValue(record.CHAIN_ROLE));
   const showCompoundId = processedStructureRows.some(({ record }) => isMolecularReviewRow(record));
   const showSourceStructure = processedStructureRows.some(hasSourceStructure);
@@ -5670,7 +5668,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               />}
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{formatCellValue(record.SEQUENCE_REF)}</td>}
-                            {showSequenceLabel && <td data-column="sequence-label">{record.STRUCTURE_TYPE === 'sequence_only' && !record.SEQUENCE_REF && compoundIdValue}</td>}
+                            {showSequenceLabel && <td data-column="sequence-label">{sequenceSourceLabel(record)}</td>}
                             {showSampleColumn && <td data-column="sample">{String(record.RESULT_ONLY).toLowerCase() === 'true' && compoundIdValue}</td>}
                             {showChain && <td data-column="chain">{formatCellValue(record.CHAIN_ROLE)}</td>}
                             {showPeptideSequence && (
