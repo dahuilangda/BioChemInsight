@@ -33,6 +33,7 @@ OPERATIONS = {
     'pubchem_lookup': {'purpose': 'Resolve a failed local name or cross-check a documented identity conflict', 'cost': 'external'},
     'assemble_fragments': {'purpose': 'Bind row-owned substituents to explicit template sites, then verify the assembly', 'cost': 'chemistry+vision', 'revision': MARKUSH_ASSEMBLY_REVISION},
     'read_result_table': {'purpose': 'Recover unaccounted compound/result rows and grouped headers from a discovered result region', 'cost': 'vision'},
+    'check_assembly_names': {'purpose': 'Check printed synthesis headings against assemblies verified from the source', 'cost': 'text'},
     'peptide_graph_validate': {'purpose': 'Account for typed residues, noncanonical modifications, stereochemistry and ring connections without replacing the native model graph', 'cost': 'local_chemistry'},
     'human_review': {'purpose': 'Resolve missing or contradictory evidence after bounded attempts', 'cost': 'human'},
 }
@@ -126,10 +127,15 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
                 and row.get('MARKUSH_ASSEMBLY_VISUAL_REVIEW') == 'passed'
             )
             if reviewed_assembly and not user_owned:
-                name_review = _json(row.get('INDEPENDENT_NAME_REVIEW'), {}).get('status')
+                name_evidence = _json(row.get('INDEPENDENT_NAME_REVIEW'), {})
+                name_review = name_evidence.get('status')
                 if name_review in {'conflict', 'source_conflict'}:
                     gap('independent_name', 'The name evidence conflicts with the assembly or another printed name')
-                elif name_review != 'exact_match' and local_status in {'failed', 'needs_review'}:
+                elif name_review == 'unresolved':
+                    gap('independent_name', 'An independently printed name could not be reconciled with the assembly')
+                elif name_review != 'exact_match' and not (
+                    name_review == 'no_named_heading' and name_evidence.get('searched_pages')
+                ) and local_status in {'failed', 'needs_review'}:
                     gap('independent_name', 'Assembly passed source review; the full name has no independent confirmation')
             elif local_status in {'failed', 'needs_review'} and not user_owned and row.get('ID_SOURCE') != 'manual':
                 gap('ownership', 'Local identifier/value ownership is unresolved')
@@ -319,7 +325,9 @@ def plan_recovery(report, max_actions=8):
                 for item in previous
             )
             operation = 'human_review' if attempted else check
-        elif field in {'measurement_ownership', 'independent_name'}: operation = 'human_review'
+        elif field == 'independent_name':
+            operation = 'human_review' if any(item.get('operation') == 'check_assembly_names' for item in attempts) else 'check_assembly_names'
+        elif field == 'measurement_ownership': operation = 'human_review'
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             region_reviewed = any(
                 item.get('operation') == 'read_region_evidence' and item.get('region_revision') == REGION_EVIDENCE_REVISION
@@ -359,6 +367,8 @@ def plan_recovery(report, max_actions=8):
             if scope_attempts:
                 operation = 'human_review'
         fingerprint = (page_key if page_scoped and operation != 'human_review' else gap.get('unit_id') or page_key, operation)
+        if operation == 'check_assembly_names':
+            fingerprint = ('document', operation)
         if fingerprint in seen: continue
         seen.add(fingerprint)
         actions.append({'operation': operation, 'gap_id': gap['gap_id'], 'unit_id': gap.get('unit_id'),
@@ -920,6 +930,29 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         'page_image_path': row.get('PAGE_IMAGE_FILE'),
                     }], audit_path=audit_path, require_answers=True)
                     attempt['status'] = row.get('LOCAL_EVIDENCE_STATUS', 'unresolved')
+                elif operation == 'check_assembly_names':
+                    import fitz
+                    from utils.text_fragment_assembly import crosscheck_assembly_names
+
+                    targets = [
+                        records[gap['row_index']] for gap in report['gaps']
+                        if gap['field'] == 'independent_name' and gap.get('row_index') is not None
+                    ]
+                    assemblies = [{
+                        'compound_id': target['COMPOUND_ID'], 'assembled_smiles': target['SMILES'],
+                        'assembly_status': 'assembled',
+                    } for target in targets]
+                    with fitz.open(pdf_file) as document:
+                        pages = [{'page': page.number + 1, 'markdown': page.get_text()} for page in document]
+                    crosscheck_assembly_names(assemblies, pages, audit_path=audit_path)
+                    for target, assembly in zip(targets, assemblies):
+                        review = assembly['independent_name_review']
+                        target['INDEPENDENT_NAME_REVIEW'] = json.dumps(review, ensure_ascii=False)
+                        if review.get('status') in {'exact_match', 'no_named_heading'}:
+                            target['LOCAL_EVIDENCE_STATUS'] = 'verified'
+                    attempt.update(status='reviewed', name_review_counts=dict(Counter(
+                        assembly['independent_name_review']['status'] for assembly in assemblies
+                    )))
                 elif operation in {'opsin_resolve', 'pubchem_lookup'}:
                     result = asyncio.run(resolve_gap_name({**report, 'attempts': list(report.get('attempts', []))}, action))
                     attempt.update(status=result.get('status'), result=result)
