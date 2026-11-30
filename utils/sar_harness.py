@@ -13,6 +13,8 @@ import tempfile
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
+MARKUSH_ASSEMBLY_REVISION = 'source_attachment_coordinates'
+
 OPERATIONS = {
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
     'locate_boxes': {'purpose': 'Acquire missing geometry before image decoding', 'cost': 'detector'},
@@ -21,7 +23,7 @@ OPERATIONS = {
     'verify_source_graph': {'purpose': 'Adjudicate a proposed name-derived graph against the source drawing and extracted graph', 'cost': 'vision'},
     'opsin_resolve': {'purpose': 'Parse a source-supported full name or attachment fragment locally', 'cost': 'local'},
     'pubchem_lookup': {'purpose': 'Resolve a failed local name or cross-check a documented identity conflict', 'cost': 'external'},
-    'assemble_fragments': {'purpose': 'Bind row-owned substituents to explicit template sites, then verify the assembly', 'cost': 'chemistry+vision'},
+    'assemble_fragments': {'purpose': 'Bind row-owned substituents to explicit template sites, then verify the assembly', 'cost': 'chemistry+vision', 'revision': MARKUSH_ASSEMBLY_REVISION},
     'read_result_table': {'purpose': 'Recover unaccounted compound/result rows and grouped headers from a discovered result region', 'cost': 'vision'},
     'peptide_graph_validate': {'purpose': 'Account for typed residues, noncanonical modifications, stereochemistry and ring connections without replacing the native model graph', 'cost': 'local_chemistry'},
     'human_review': {'purpose': 'Resolve missing or contradictory evidence after bounded attempts', 'cost': 'human'},
@@ -259,6 +261,11 @@ def plan_recovery(report, max_actions=8):
             if operation == 'read_result_table':
                 revision = measurement_reader_revision()
                 scope_attempts = [attempt for attempt in scope_attempts if attempt.get('reader_revision') == revision]
+            if operation == 'assemble_fragments':
+                scope_attempts = [
+                    attempt for attempt in scope_attempts
+                    if attempt.get('assembly_revision') == MARKUSH_ASSEMBLY_REVISION
+                ]
             if scope_attempts:
                 operation = 'human_review'
         fingerprint = (page_key if page_scoped and operation != 'human_review' else gap.get('unit_id') or page_key, operation)
@@ -614,6 +621,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                                        and row.get('COMPOUND_ID') == row['EXPECTED_COMPOUND_ID']
                                    ])
                 elif operation == 'assemble_fragments':
+                    attempt['assembly_revision'] = MARKUSH_ASSEMBLY_REVISION
                     from pipeline import plan_markush_relationships_for_group, _build_markush_assembled_structure_records
                     page = int(action['page'])
                     local = [item for item in filtered_structures if str(item.get('PAGE_NUM')) == str(page)]
