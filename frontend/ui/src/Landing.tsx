@@ -1,8 +1,10 @@
 import markush from './assets/markush-review.webp';
 import peptide from './assets/peptide-review.webp';
 import antibody from './assets/antibody-review.webp';
+import smallMolecule from './assets/small-molecule-review.webp';
 import PublicLayout, {
-  Screenshot, antibodyExample, antibodyPatent, harness, markushExample, patent, peptideExample, peptidePatent, workbench,
+  Screenshot, antibodyExample, antibodyPatent, harness, markushExample, patent, peptideExample, peptidePatent,
+  smallMoleculeExample, smallMoleculePaper, workbench,
 } from './PublicLayout';
 
 export default function Landing() {
@@ -35,6 +37,15 @@ export default function Landing() {
                 <div className="landing-actions">
                   <a className="landing-text-link" href={markushExample}>Open Markush result</a>
                   <a className="landing-text-link" href="/docs#markush">Walkthrough</a>
+                </div>
+              </article>
+              <article>
+                <h3>Small molecule · Tortozanthoxylamide</h3>
+                <p>Compare compound 1 with its source drawing and review the reported activity and cell-cycle results.</p>
+                <Screenshot src={smallMolecule} title="Tortozanthoxylamide · Compound 1" alt="The workbench highlights the source molecule beside the extracted structure and measured activity." detail={<a href={smallMoleculePaper}>Molbank M1070</a>} />
+                <div className="landing-actions">
+                  <a className="landing-text-link" href={smallMoleculeExample}>Open small-molecule result</a>
+                  <a className="landing-text-link" href="/docs#small-molecule">Walkthrough</a>
                 </div>
               </article>
               <article>

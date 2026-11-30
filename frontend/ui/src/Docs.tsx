@@ -6,8 +6,10 @@ import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
 import editor from './assets/parp-editor.webp';
 import antibody from './assets/antibody-review.webp';
+import smallMolecule from './assets/small-molecule-review.webp';
 import PublicLayout, {
-  Screenshot, antibodyExample, antibodyPatent, example, harness, markushExample, patent, peptideExample, peptidePatent, peptideReference, workbench,
+  Screenshot, antibodyExample, antibodyPatent, example, harness, markushExample, patent, peptideExample,
+  peptidePatent, peptideReference, smallMoleculeExample, smallMoleculePaper, workbench,
 } from './PublicLayout';
 import './docs.css';
 
@@ -15,6 +17,7 @@ const sections = [
   ['upload', 'Import and extract'],
   ['markush', 'Markush assembly'],
   ['peptide', 'Cyclic peptide'],
+  ['small-molecule', 'Small molecule'],
   ['antibody', 'Antibody'],
   ['example', 'PARP activity results'],
   ['review', 'Review and export'],
@@ -71,6 +74,16 @@ export default function Docs() {
             </ol>
             <p><a className="landing-button landing-primary" href={peptideExample}>Open cyclic peptide result</a></p>
             <Screenshot src={peptide} title="Peptide sequence in Table view" alt="The Cilengitide result shows the cyclic sequence in its own table column beside the patent PDF." />
+          </section>
+
+          <section id="small-molecule">
+            <h2>Complete small molecule</h2>
+            <ol>
+              <li>Open the <a href={smallMoleculeExample}>tortozanthoxylamide result</a> and select compound 1. Compare the original drawing with the extracted structure on page 4.</li>
+              <li>Expand the measurement values. Page 5 reports the cell-cycle percentages, and Figure 4 on page 6 provides the significance bound.</li>
+              <li>Check the selectivity index against the <a href={smallMoleculePaper}>paper</a>. The prose reports 26.62 and Figure 3 reports 27.62. The result retains both with their source locations.</li>
+            </ol>
+            <Screenshot src={smallMolecule} title="Tortozanthoxylamide structure and measurements" alt="The source drawing for compound 1 is highlighted beside the extracted structure in Review." />
           </section>
 
           <section id="antibody">
