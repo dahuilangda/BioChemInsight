@@ -181,6 +181,14 @@ def parse_page_entities(response_text: str) -> dict:
         )
         if type(sequence["cyclic"]) is not bool:
             raise ModelContractError(f"{context}.cyclic must be a boolean")
+        first = sequence.get("first_residue")
+        last = sequence.get("last_residue")
+        codes = sequence["sequence_one_letter"]
+        if first is not None and last is not None:
+            if last < first or (codes and len(codes) != last - first + 1):
+                raise ModelContractError(
+                    f"{context} residue count must match the printed span {first}–{last}"
+                )
         if (
             not sequence["sequence_one_letter"].strip()
             and not sequence["sequence_text"].strip()
