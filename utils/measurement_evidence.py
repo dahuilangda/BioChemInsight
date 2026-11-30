@@ -458,8 +458,6 @@ def parse_measurement_table(text):
             if 'assay' in column and not isinstance(column['assay'], str):
                 raise ValueError('Invalid endpoint assignment')
             label = measurement_column(column)
-            if not is_result_label(header):
-                raise ValueError('Source header does not establish an endpoint')
             if label in labels:
                 raise ValueError('Indistinguishable result columns require better header context')
             labels.add(label)
