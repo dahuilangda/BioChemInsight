@@ -82,7 +82,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             gap('peptide_structure', 'Typed residues, modifications and cyclization connections require complete graph accounting')
         if is_template:
             if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled': gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
-        else:
+        elif typ != 'sequence_only' and not unit['result_only']:
             if not graph or variable: gap('smiles', 'No chemically parseable complete structure')
             if not identifier: gap('compound_id', 'No source-supported compound identifier')
             if local_status in {'failed', 'needs_review'} and not user_owned and row.get('ID_SOURCE') != 'manual':
