@@ -2074,21 +2074,21 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
         for page in source_pages - {None}:
             for compound_id, variable, text in assignments_by_page.get(page, ()):
                 if not compound_id:
-                    defaults.setdefault(variable, set()).add(text)
+                    defaults.setdefault(variable, {}).setdefault(text, set()).add(page)
                 elif compound_id == relationship_compound_id:
-                    row_assignments.setdefault(variable, set()).add(text)
+                    row_assignments.setdefault(variable, {}).setdefault(text, set()).add(page)
         missing = []
         for item in scaffold_vars:
             if item in assigned or item in already_filled:
                 continue
-            texts = row_assignments.get(item, defaults.get(item, ()))
+            texts = row_assignments.get(item, defaults.get(item, {}))
             if len(texts) == 1:
-                missing.append((item, next(iter(texts))))
+                text, pages = next(iter(texts.items()))
+                missing.append((item, text, sorted(pages)))
         if missing:
-            for pair in missing:
-                needed.setdefault(pair, pair[1])
-            targets.append((relationship, [pair[0] for pair in missing],
-                            dict(missing)))
+            for variable, text, _ in missing:
+                needed[(variable, text)] = text
+            targets.append((relationship, missing))
     if not needed:
         return plan
     from utils.llm_utils import substituent_texts_to_smiles
@@ -2137,16 +2137,16 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
             if batch_text is not None:
                 smiles_by_pair[(variable, batch_text)] = smiles
     filled_count = 0
-    for relationship, missing_vars, var_text in targets:
+    for relationship, missing in targets:
         assignments = []
-        for variable in missing_vars:
-            text = var_text.get(variable)
+        for variable, text, pages in missing:
             smiles = smiles_by_pair.get((variable, text))
             if text and smiles:
                 assignments.append({
                     'variable': variable,
                     'substituent_text': text,
                     'smiles': smiles,
+                    'source_pages': pages,
                 })
         if not assignments:
             continue
