@@ -295,6 +295,7 @@ class PageEntityExtractor:
                 prompt=prompt,
                 parser=parse_page_entities,
                 response_schema=_PAGE_SCHEMA,
+                max_response_tokens=8192,
                 context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest(),
                          "skill_sha256": skill_digest},
                 preserve_response=True,

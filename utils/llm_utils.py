@@ -2737,7 +2737,7 @@ def _shared_vision_provider_slots(url):
 
 def call_visual_model(image_file, prompt, retries=None, *, preserve_response=False,
                       image_files=None, response_schema=None,
-                      task_name: str = 'vision', about=None, context=None):
+                      task_name: str = 'vision', about=None, context=None, max_response_tokens=None):
     """Call the configured visual model with a hard outer timeout guard and retry.
 
     SDK-level timeout is unreliable, so the call runs in a daemon thread joined
@@ -2755,10 +2755,11 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
             _thread_local_meter_provider.value = 'agent'
         return sanitize_model_response_text(answer_text)
     def operation():
-        if image_files is not None or response_schema is not None:
+        if image_files is not None or response_schema is not None or max_response_tokens is not None:
             return _call_visual_model_inner(
                 image_file, prompt, preserve_response=preserve_response,
                 image_files=image_files, response_schema=response_schema,
+                **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
             )
         if preserve_response:
             return _call_visual_model_inner(image_file, prompt, preserve_response=True)
@@ -2790,7 +2791,7 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
 
 
 def _call_visual_model_inner(image_file, prompt, *, preserve_response=False,
-                             image_files=None, response_schema=None):
+                             image_files=None, response_schema=None, max_response_tokens=None):
     response_text = None
     actual_model_name = VISUAL_MODEL_NAME
     json_system_prompt = get_system_prompt(
@@ -2853,7 +2854,7 @@ def _call_visual_model_inner(image_file, prompt, *, preserve_response=False,
         _start_model_transport("Visual model")
         completion = client.chat.completions.create(
             model=actual_model_name, messages=messages, temperature=temperature,
-            max_tokens=VISION_MAX_TOKENS, **structured_options,
+            max_tokens=VISION_MAX_TOKENS if max_response_tokens is None else max_response_tokens, **structured_options,
         )
         response_text = completion.choices[0].message.content
         try:
@@ -3128,6 +3129,7 @@ def run_vision_json_task(
     image_files=None,
     response_schema=None,
     context=None,
+    max_response_tokens=None,
 ):
     """``context`` names what the question refers to besides the image.
     The answering agent's answers are kept per request, and the prompt's
@@ -3164,10 +3166,11 @@ def run_vision_json_task(
         image_files = tuple(paths)
 
     def _operation():
-        if image_files is not None or response_schema is not None:
+        if image_files is not None or response_schema is not None or max_response_tokens is not None:
             return call_visual_model(
                 image_file, prompt, retries=1, preserve_response=preserve_response,
                 image_files=image_files, response_schema=response_schema,
+                **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
             )
         if preserve_response:
             return call_visual_model(image_file, prompt, retries=1, preserve_response=True)
