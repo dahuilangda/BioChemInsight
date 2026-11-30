@@ -327,7 +327,11 @@ def test_verified_row_and_independent_name_are_distinct_evidence():
            "INDEPENDENT_NAME_REVIEW": json.dumps({"status": "unavailable"})}
     report = assess_sar([row], result_pages=[])
     assert report["coverage"]["gaps_by_field"] == {"independent_name": 1}
-    assert plan_recovery(report)[0]["operation"] == "human_review"
+    assert plan_recovery(report)[0]["operation"] == "check_assembly_names"
+    row["INDEPENDENT_NAME_REVIEW"] = json.dumps({"status": "no_named_heading", "searched_pages": [1, 2]})
+    assert not assess_sar([row], result_pages=[])["coverage"]["gaps_by_field"]
+    row["INDEPENDENT_NAME_REVIEW"] = json.dumps({"status": "conflict", "searched_pages": [1, 2]})
+    assert assess_sar([row], result_pages=[])["coverage"]["gaps_by_field"] == {"independent_name": 1}
 
 
 def test_reread_table_replaces_legacy_graph_and_keeps_observations():
