@@ -4,8 +4,9 @@ structure's role in the same reading of the page, based on the graphics that are
 actually drawn.
 
 Box legend
-Each structure on the page is framed by a colored rectangle; the number printed at the
-box corner identifies it in the JSON you return. Use the printed numbers exactly.
+Each structure on the page is framed by a colored rectangle; the colored marker at the
+box corner identifies it in the JSON you return. Copy the entire marker as the JSON key.
+The colored frame and its marker were added to the image. Neither is source text.
 
 Procedure
 0) Context gate: if the page shows NO reaction arrow and NO plus sign, do not assign
@@ -29,7 +30,7 @@ Return only JSON:
 ```json
 {
   "boxes": {
-    "__BOX_NUMBER__": {
+    "__BOX_MARKER__": {
       "role": "final_product|product|intermediate|reactant|reagent_or_condition|table_entry|standalone_compound|unknown",
       "compound_id": "verbatim transcription of the identifier printed with the boxed structure, or \"None\"",
       "annotation_text": "verbatim transcription of any other text printed with the boxed structure, or \"\"",
@@ -41,7 +42,7 @@ Return only JSON:
 ```
 
 Rules
-- compound_id per box: identify and transcribe verbatim the identifier that belongs to
+- compound_id per box: ignore the overlay marker and transcribe verbatim the identifier that belongs to
   the boxed structure itself — whatever its printed form. An identifier belongs to the
   box when it is visually bound to that drawing (same panel, same row or cell, or
   directly attached to it); it does not belong to the box when it only names the page,
