@@ -261,16 +261,19 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
     return target
 
 
-def trace_fragment_pose(smiles, positions, image_size):
+def trace_source_pose(smiles, positions, image_size, *, attachment=False):
     from rdkit import Chem
 
     fragment = Chem.MolFromSmiles(smiles)
     if fragment is None or len(Chem.GetMolFrags(fragment)) != 1:
         return None
     attachments = [atom for atom in fragment.GetAtoms() if atom.GetAtomicNum() == 0]
-    if len(attachments) != 1 or attachments[0].GetDegree() != 1:
+    if attachment:
+        if len(attachments) != 1 or attachments[0].GetDegree() != 1:
+            return None
+    elif attachments:
         return None
-    if len(positions) != fragment.GetNumAtoms():
+    if not isinstance(positions, list) or len(positions) != fragment.GetNumAtoms():
         return None
     if any(
         not isinstance(point, list) or len(point) != 2
@@ -288,6 +291,10 @@ def trace_fragment_pose(smiles, positions, image_size):
         conformer.SetAtomPosition(index, (x * width / 1000, -y * height / 1000, 0.0))
     fragment.AddConformer(conformer)
     return transfer_source_pose(smiles, fragment, minimum_coverage=1.0)
+
+
+def trace_fragment_pose(smiles, positions, image_size):
+    return trace_source_pose(smiles, positions, image_size, attachment=True)
 
 
 def map_fragment_attachment_pose(smiles, reference):
