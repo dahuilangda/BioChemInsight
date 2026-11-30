@@ -175,7 +175,7 @@ class DocumentHarness:
                     row["SEQUENCE_STATUS"] = "source_conflict"
         return rows
 
-    def _attach_sequence_evidence(self, rows: list[dict]) -> None:
+    def attach_sequence_evidence(self, rows: list[dict]) -> None:
         by_id = {}
         by_label = {}
         for entry in sequence_evidence(self.page_entities):
@@ -282,7 +282,7 @@ class DocumentHarness:
         seq_ids = self.by_id()
         labels = self._label_index()
         rows = self._link_sequence_entries(rows)
-        self._attach_sequence_evidence(rows)
+        self.attach_sequence_evidence(rows)
         for row_index, row in enumerate(rows):
             if not str(row.get('COMPOUND_NAME') or '').strip():
                 page = row.get('PAGE_NUM')
