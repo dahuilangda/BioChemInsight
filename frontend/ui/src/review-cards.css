@@ -136,8 +136,9 @@
   .container--review .review-card, .container--review .review-card__image-surface { transition: none; }
 }
 .container--review .review-card:not([data-row-index]) { min-height: 120px; padding: 24px; color: #7d8d9b; font-size: 13px; line-height: 1.6; }
-.review-card__assembly-source { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 6px; height: 158px; }
+.review-card__assembly-source { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 6px; height: 158px; }
 .container--review .review-card__assembly-source .review-card__image-surface { position: relative; height: 100%; min-height: 0; padding-bottom: 12px; }
+.review-card__assembly-source .review-card__image-surface:first-child { grid-column: 1 / -1; }
 .review-card__source-kind { position: absolute; right: 6px; bottom: 3px; color: #546d80; font-size: 10px; line-height: 1.2; pointer-events: none; }
 @container (min-width: 520px) { .review-card__assembly-source { height: 176px; } }
 @media (max-width: 600px) { .review-card__assembly-source { height: 146px; } }
@@ -155,3 +156,5 @@
   font-family: ui-monospace, monospace;
   overflow-wrap: anywhere;
 }
+
+.container--review .review-card__images--sequence { grid-template-columns: minmax(0, 1fr); }

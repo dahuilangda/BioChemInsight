@@ -51,13 +51,13 @@ export default function Docs() {
 
           <section id="markush">
             <h2>Markush assembly</h2>
-            <p>Open the assembled structures for <a href={patent}>US20190062302A1</a>. In <strong>Cards</strong>, find compound <strong>17</strong> under <strong>Scaffold + fragment</strong>.</p>
+            <p>Open the assembled structures for <a href={patent}>US20190062302A1</a>. In <strong>Cards</strong>, find compound <strong>17</strong> under <strong>Assembly sources</strong>.</p>
             <ol>
-              <li>Select <strong>Scaffold</strong> or <strong>Fragment</strong> to locate the corresponding evidence on PDF page 13 or 14.</li>
-              <li>Compare the assembled structure with both source images. Check the attachment position and substituent before exporting.</li>
+              <li>Select <strong>Scaffold</strong>, <strong>R5</strong> or <strong>R6</strong> to open its source page. R5 is printed as Me in the table and R6 has a structure drawing.</li>
+              <li>Check both attachment sites in the assembled structure before exporting.</li>
             </ol>
             <p><a className="landing-button landing-primary" href={markushExample}>Open Markush result</a></p>
-            <Screenshot src={markush} title="Markush scaffold, fragment and assembled structure" alt="Compound 17 is shown with its scaffold, fragment and assembled structure next to the source page." />
+            <Screenshot src={markush} title="Markush scaffold, two substituents and assembled structure" alt="Compound 17 is shown with its scaffold, R5 and R6 fragments and assembled structure next to the source page." />
           </section>
 
           <section id="peptide">

@@ -382,6 +382,22 @@ def _build_structure_page_detection_prompt(page_numbers):
     )
 
 
+def _build_sequence_page_detection_prompt(page_numbers):
+    return render_skill_reference(
+        'biocheminsight-vision-models',
+        'references/detect_sequence_pages_prompt.md',
+        {'PAGES_JSON': json.dumps(page_numbers)},
+    )
+
+
+def detect_sequence_pages(pdf_file, audit_path=None, *, check_cancel=None):
+    pages, _ = detect_structure_pages_with_vision_contact_sheets(
+        pdf_file, list(range(1, get_total_pages(pdf_file) + 1)),
+        audit_path=audit_path, check_cancel=check_cancel, sequence_scope=True,
+    )
+    return pages
+
+
 def _build_structure_page_review_prompt(page_numbers):
     return render_skill_reference(
         'biocheminsight-vision-models',
@@ -458,11 +474,14 @@ def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
     return visual_call(image_path, prompt, task_name, gemma_callable)
 
 
-def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, audit_path=None, *, check_cancel=None):
+def detect_structure_pages_with_vision_contact_sheets(
+    pdf_file, page_numbers, audit_path=None, *, check_cancel=None, sequence_scope=False,
+):
     from utils.perception_provider import PerceptionPromptNeeded, reasking_parser, sheet_layout
     from utils.llm_utils import call_visual_model
 
     page_numbers = [int(page) for page in page_numbers]
+    task_name = "sequence_page_detection" if sequence_scope else "structure_page_detection"
     detected_pages = set()
     decisions_by_page = {}
     batch_size, columns = sheet_layout(
@@ -475,24 +494,27 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
                 check_cancel()
             contact_sheet = os.path.join(tmp_dir, f'structure_pages_batch_{batch_index}.png')
             _build_structure_page_contact_sheet(pdf_file, batch_pages, contact_sheet, columns=columns)
-            prompt = _build_structure_page_detection_prompt(batch_pages)
+            prompt = (
+                _build_sequence_page_detection_prompt(batch_pages)
+                if sequence_scope else _build_structure_page_detection_prompt(batch_pages)
+            )
 
             attempts = max(1, int(STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES or 1) + 1)
             try:
                 batch_detected, batch_decisions = run_json_task(
-                    task_name='structure_page_detection',
+                    task_name=task_name,
                     channel='vision',
                     operation=lambda: _agent_visual_call(
-                        contact_sheet, prompt, 'structure_page_detection',
+                        contact_sheet, prompt, task_name,
                         lambda: call_visual_model(contact_sheet, prompt, retries=1)),
                     parser=reasking_parser(
                         lambda text: _parse_structure_page_detection_response(text, batch_pages),
                         prompt=prompt, image_path=contact_sheet,
-                        task_name='structure_page_detection'),
+                        task_name=task_name),
                     retry=attempts,
                     audit_path=audit_path,
                     metadata={
-                        'scope': 'structure_page_detection',
+                        'scope': task_name,
                         'batch_index': batch_index,
                         'pages': batch_pages,
                     },
@@ -503,7 +525,7 @@ def detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, au
                 raise
             except Exception as exc:
                 raise RuntimeError(
-                    f"Vision structure-page detection failed for pages {batch_pages}: {exc}"
+                    f"{task_name} failed for pages {batch_pages}: {exc}"
                 ) from exc
 
             try:
@@ -4296,6 +4318,7 @@ def _assembled_visual_review_status(visual_review):
 
 def _build_markush_assembled_structure_records(markush_plan_payload):
     from utils.markush_assembly import assembled_graph_matches
+    from utils.markush_evidence import fragment_sources
 
     records = []
     if not isinstance(markush_plan_payload, dict):
@@ -4359,6 +4382,7 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
             'INDEPENDENT_NAME_REVIEW': json.dumps(assembly.get('independent_name_review') or {}, ensure_ascii=False),
             'MARKUSH_SCAFFOLD_REF': scaffold_ref,
             'MARKUSH_FRAGMENT_REFS': ','.join(fragment_refs),
+            'MARKUSH_FRAGMENT_SOURCES': json.dumps(fragment_sources(assembly, candidates_by_ref), ensure_ascii=False),
             'MARKUSH_FRAGMENT_PAGE': _safe_int(source_candidate.get('page'), ''),
             'MARKUSH_SCAFFOLD_IMAGE_FILE': scaffold_candidate.get('image_file', ''),
             'MARKUSH_SCAFFOLD_BOX_COORDS_FILE': scaffold_candidate.get('box_coords_file', ''),
@@ -4692,6 +4716,7 @@ def extract_structures(
     *,
     check_cancel=None,
     include_table_measurements=True,
+    sequence_pages=(),
 ):
     """
     从 PDF 文件中提取化学结构并保存为 CSV，支持不连续页面。
@@ -4827,7 +4852,7 @@ def extract_structures(
                 if str(structure.get('STRUCTURE_TYPE') or '') in {'markush', 'fragment'}:
                     structure.setdefault('ASSEMBLY_STATUS', 'pending')
     
-    if all_structures:
+    if all_structures or sequence_pages:
         canonicalize_record_compound_ids(
             all_structures,
             resolver_fn=resolve_compound_id_alias_with_llm,
@@ -4869,15 +4894,17 @@ def extract_structures(
                     seen_combinations.add(structure_str)
                     unique_structures.append(structure)
         
-        if unique_structures:
+        if unique_structures or sequence_pages:
             from utils.document_harness import DocumentHarness
             harness = DocumentHarness(
                 pdf_file, output_dir,
-                structure_pages=[int(p) for p in page_list], check_cancel=check_cancel,
+                structure_pages=[int(p) for p in page_list], sequence_pages=sequence_pages,
+                check_cancel=check_cancel,
                 failed_structure_pages=failed_structure_pages,
             )
             harness.ensure_sequences()
             unique_structures = harness.reconcile_structures(unique_structures)
+            unique_structures.extend(harness.sequence_rows(unique_structures))
             from utils.sar_harness import attach_result_tables, save_sar_report
 
             table_gaps = None
@@ -4892,7 +4919,9 @@ def extract_structures(
                 print(f"Sequence records saved to {harness_paths['sequences']}")
             if harness_paths.get('coverage'):
                 print(f"Coverage report saved to {harness_paths['coverage']}")
-            structures_df = pd.DataFrame(unique_structures)
+            structures_df = pd.DataFrame(unique_structures) if unique_structures else pd.DataFrame(
+                columns=["COMPOUND_ID", "PAGE_NUM", "SMILES"],
+            )
             structure_csv = os.path.join(output_dir, 'structures.csv')
             structures_df.to_csv(structure_csv, index=False, encoding='utf-8-sig')
             print(f"Chemical structures saved to {structure_csv} ({len(structures_df)} unique structures)")

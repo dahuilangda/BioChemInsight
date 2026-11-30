@@ -7,6 +7,7 @@ import ExtractionOptions, { type AssemblyAvailability } from './components/Extra
 import ReviewValueInput from './components/ReviewValueInput';
 import CompoundIdInput from './components/CompoundIdInput';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
+import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
@@ -177,6 +178,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'MARKUSH_ASSEMBLY_STATUS',
   'MARKUSH_SCAFFOLD_REF',
   'MARKUSH_FRAGMENT_REFS',
+  'MARKUSH_FRAGMENT_SOURCES',
   'MARKUSH_FRAGMENT_PAGE',
   'MARKUSH_SCAFFOLD_PAGE',
   'MARKUSH_SCAFFOLD_IMAGE_FILE',
@@ -5648,20 +5650,17 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                       {loadingArtifacts.has(String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || '')) ? 'Loading…' : 'No scaffold source'}
                                     </div>
                                   )}
-                                  {(segmentImage || (pdfInfo?.pdf_id && row.primaryPageNumber)) ? (
-                                    <button
-                                      type="button"
-                                      className="structure-image-btn"
-                                      style={{ flex: '0 0 auto' }}
-                                      onClick={() => { void locateRowInPdf(row); }}
-                                    >
-                                      {renderPdfPreview(primaryPageNumber, "Fragment", row.boxCoordsPath || undefined, segmentImage, segmentSource)}
+                                  {markushFragmentSources(record.MARKUSH_FRAGMENT_SOURCES).map(source => (
+                                    <button key={source.ref} type="button" className="structure-image-btn"
+                                      aria-label={`Locate ${source.position} fragment`}
+                                      onClick={() => {
+                                        if (source.page && pdfInfo?.pdf_id) void locateRowInPdf(row, { page: source.page, boxPath: source.box_path });
+                                        else if (source.image_path) void openArtifact(source.image_path, `${source.position} fragment`);
+                                      }}>
+                                      <MarkushFragmentPreview source={source} pdfId={pdfInfo?.pdf_id} />
+                                      <span>{source.position}</span>
                                     </button>
-                                  ) : (
-                                    <div className="page-cell__placeholder page-cell__placeholder--compact" style={{ maxWidth: 90 }}>
-                                      {isSourceCropLoading ? 'Loading…' : sourceCropUnavailable ? 'Crop unavailable' : isRowVisible ? 'No crop' : 'Scroll to load'}
-                                    </div>
-                                  )}
+                                  ))}
                                 </div>
                               ) : (segmentImage || (pdfInfo?.pdf_id && row.primaryPageNumber)) ? (
                                 <button
