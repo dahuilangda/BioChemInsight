@@ -1,0 +1,14 @@
+Trace the atoms of the supplied structure on the original crop. The structure
+recognizer proposed this SMILES:
+
+{{SMILES}}
+
+Return one pair per atom in SMILES parse order, excluding implicit hydrogen.
+Trace printed atom centers, bond junctions and bond endpoints. Each axis runs
+from 0 to 1000 with the origin at the top left of the whole crop. Check atom
+identity, connectivity, bond order and stereochemistry against the drawing.
+If the graph differs or any atom position is unclear, return an empty list
+and explain the issue.
+
+Return a JSON object with atom_positions (an array of numeric pairs),
+confidence (high, medium or low), and evidence (a short source description).

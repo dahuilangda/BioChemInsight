@@ -479,37 +479,48 @@ def new_recovery_session(parent_report):
         'recovery_actions_used': 0, 'planning_failures': []}
 
 
-def _recognize_source_region(row, pdf_file):
+def _recognize_source_region(row, audit_path):
+    from PIL import Image
+    from rdkit import Chem
     from utils.api_harness import APIHarness
-    from utils.pose_refinement import recover_source_coordinates
+    from utils.llm_utils import run_vision_json_task
+    from utils.model_harness import parse_validated_json_object
+    from utils.pose_refinement import trace_source_pose
+    from utils.skill_prompt_loader import render_skill_reference
 
-    client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=240)
+    client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=180)
     client.session.trust_env = False
     crop = Path(row['SEGMENT_FILE'])
-    document_key = hashlib.sha256(os.fsencode(Path(pdf_file).resolve())).hexdigest()
-    context = {'document_id': document_key}
-    if notation := row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT'):
-        context['sequence_text'] = notation
-    result = client.image('resolve-figure', crop, context, {})
-    selected = result.get('selected') or {}
-    candidate = selected.get('smiles')
+    row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
+    result = client.image('recognize', crop, {}, {})
+    candidate = result.get('smiles')
     graph, variable = _graph(candidate)
-    source_pose = None
-    if result.get('state') == 'RESOLVED' and selected.get('verdict') == 'verified' and graph and not variable:
-        source_pose = recover_source_coordinates(candidate, crop)
-    if source_pose:
-        row.update(SMILES=candidate, MOLBLOCK=source_pose, SOURCE_MOLBLOCK=source_pose,
-                   STRUCTURE_RECOVERY_STATUS='verified')
-    else:
-        row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
-        row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate or ''
-        row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps({
-            'state': result.get('state'),
-            'boundary': result.get('capability_boundary'),
-            'attempts': result.get('attempts') or [],
-            'source_pose_verified': bool(source_pose),
-        }, ensure_ascii=False)
-    return result
+    if not graph or variable:
+        return {'status': 'invalid_graph'}
+
+    task_name = 'read_structure_pose'
+    prompt = render_skill_reference('biocheminsight-vision-models', 'references/read_structure_pose_prompt.md',
+                                    {'SMILES': candidate})
+
+    def parse(response):
+        return parse_validated_json_object(response, {'required_keys': ['atom_positions', 'confidence', 'evidence']}, task_name)
+
+    reading = run_vision_json_task(task_name=task_name, image_file=str(crop), prompt=prompt,
+                                  parser=parse, audit_path=audit_path,
+                                  metadata={'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'})
+    with Image.open(crop) as image:
+        size = image.size
+    pose = trace_source_pose(candidate, reading['atom_positions'], size) if reading['confidence'] == 'high' else None
+    row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate
+    row['STRUCTURE_RECOVERY_EVIDENCE'] = json.dumps(reading, ensure_ascii=False)
+    if pose is None:
+        return {'status': 'source_coordinates_unavailable'}
+    block = Chem.MolToMolBlock(pose)
+    proposal = {**row, 'SMILES': candidate, 'MOLBLOCK': block, 'SOURCE_MOLBLOCK': block}
+    review = _verify_source_graph(proposal, audit_path)
+    if review['status'] == 'source_graph_verified':
+        row.update(proposal, STRUCTURE_POSE_SOURCE='source_image_coordinate_graph_mapping')
+    return review
 
 
 def _verify_source_graph(row, audit_path):
@@ -628,7 +639,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         row['NAME_STRUCTURE_SOURCE'] = operation
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
                 elif operation == 'recognize_smiles' and row is not None:
-                    result = _recognize_source_region(row, pdf_file)
+                    result = _recognize_source_region(row, audit_path)
                     attempt.update(status=row['STRUCTURE_RECOVERY_STATUS'], result=result)
                 elif operation == 'verify_source_graph' and row is not None:
                     result = _verify_source_graph(row, audit_path)
