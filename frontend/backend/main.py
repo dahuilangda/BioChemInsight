@@ -2384,7 +2384,6 @@ def recognize_structure_image(
     return result
 
 
-@app.post("/api/pdfs/{pdf_id}/regions/recognize")
 def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
     """Recognize a user-selected region using the shared inference service.
 
@@ -2454,7 +2453,6 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
             "STRUCTURE_MODEL_SHA256": str((result.get("model") or {}).get("model_sha256") or "")}
 
 
-@app.post("/api/pdfs/{pdf_id}/regions/measurements")
 def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     import math
     import uuid
@@ -2496,6 +2494,63 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
                 "MEASUREMENT_REVIEW_SOURCE": "region_model", "MEASUREMENT_LINK_STATUS": "needs_structure_identity"}
             records.append(record)
     return {"records": records, "gaps": result['gaps']}
+
+
+REGION_OPERATIONS = {
+    "recognize": recognize_pdf_region,
+    "measurements": parse_manual_measurement_region,
+}
+
+
+@app.post("/api/pdfs/{pdf_id}/regions/{operation}", response_model=TaskStatusResponse, status_code=202)
+def queue_region_extraction(pdf_id: str, operation: str, payload: ManualRegionRequest):
+    import math
+
+    pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
+    document = _ensure_pdf_or_404(pdf_id)
+    if operation not in REGION_OPERATIONS:
+        raise HTTPException(status_code=404, detail="Unknown region operation")
+    if (
+        not all(math.isfinite(value) for value in (payload.x, payload.y, payload.w, payload.h))
+        or min(payload.x, payload.y) < 0 or min(payload.w, payload.h) < .005
+        or max(payload.x + payload.w, payload.y + payload.h) > 1.000001
+        or not 1 <= payload.page <= document.total_pages
+    ):
+        raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
+    params = {"operation": operation, "region": payload.model_dump()}
+    task = task_manager.create("region_extraction", pdf_id=pdf_id, params=params)
+    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+async def launch_region_extraction(task_id: str, pdf_id: str, operation: str, region: dict):
+    task_manager.update(task_id, status="running", progress=.1, message="Extracting selected region")
+    try:
+        result = await _run_interruptible_step(
+            task_id, "Extracting selected region",
+            lambda: REGION_OPERATIONS[operation](pdf_id, ManualRegionRequest.model_validate(region)),
+        )
+        folder = TASK_OUTPUT_ROOT / task_id
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "region.json"
+        path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        task_manager.update(task_id, status="completed", progress=1, result_path=str(path), message="Region extracted")
+    except TaskCanceled:
+        _mark_task_canceled(task_id)
+    except HTTPException as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Region extraction failed")
+    except Exception as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Region extraction failed")
+
+
+@app.get("/api/tasks/{task_id}/region")
+def get_region_extraction(task_id: str):
+    task = _get_task_or_404(task_id)
+    if task.type != "region_extraction":
+        raise HTTPException(status_code=404, detail="Region task not found")
+    if task.status != "completed" or not task.result_path:
+        raise HTTPException(status_code=409, detail="Region extraction has not completed")
+    return FileResponse(task.result_path, media_type="application/json")
 
 
 @app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse)
@@ -2987,6 +3042,9 @@ def platform_capabilities():
 
 
 TASK_KWARGS_BUILDERS = {
+    "region_extraction": lambda params, pdf_id: dict(
+        pdf_id=pdf_id, operation=params["operation"], region=params["region"],
+    ),
     "full_pipeline": lambda params, pdf_id: dict(
         pdf_id=pdf_id,
         structure_filter_strictness=params.get("structure_filter_strictness", "strict"),
