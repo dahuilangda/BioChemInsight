@@ -141,16 +141,19 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             and (item['graph_valid'] or item['source_crop'] or item['source_box'])
         }
         expected, template_members = set(), set()
+        claim_subjects = 0
         for item in page.get('compounds', []):
             label = str(item.get('label_in_page') or '').strip()
             kind = item.get('evidence_kind')
-            if label and kind not in {'result_row', 'text_name', 'sequence'}:
+            if kind == 'claim_subject':
+                claim_subjects += 1
+            elif label and kind not in {'result_row', 'text_name', 'sequence'}:
                 expected.add(label)
                 if kind == 'template_member':
                     template_members.add(label)
         observed = (observed - template_members) | (template_members & assembled_by_page.get(str(number), set()))
         missing = sorted(expected - observed)
-        inventory.append({'page': number, 'expected_subjects': len(expected), 'represented_subjects': len(expected & observed), 'missing_subjects': missing, 'page_read_ok': page.get('ok', True)})
+        inventory.append({'page': number, 'expected_subjects': len(expected), 'represented_subjects': len(expected & observed), 'missing_subjects': missing, 'claim_subjects': claim_subjects, 'page_read_ok': page.get('ok', True)})
         for label in missing:
             template_member = label in template_members
             gaps.append({'gap_id': f'page:{number}:subject:{label}', 'unit_id': None, 'page': number,

@@ -59,7 +59,7 @@ def test_modified_notation_keeps_its_printed_text_and_compound_link():
     harness = DocumentHarness("source.pdf")
     harness.page_entities = [page]
     rows = [{"COMPOUND_ID": "Example compound"}, {"COMPOUND_ID": "Unlinked"}]
-    harness._attach_sequence_evidence(rows)
+    harness.attach_sequence_evidence(rows)
     assert rows[0]["SEQUENCE_TEXT"] == "cyclo(D-Ala–Gly–Pro)"
     assert rows[0]["SEQUENCE_EVIDENCE_PAGES"] == "[3]"
     assert "SEQUENCE_TEXT" not in rows[1]
@@ -81,7 +81,7 @@ def test_compound_keeps_the_sequence_printed_beside_its_source():
     harness = DocumentHarness("source.pdf")
     harness.page_entities = pages
     rows = [{"COMPOUND_ID": "Example compound", "PAGE_NUM": "3"}]
-    harness._attach_sequence_evidence(rows)
+    harness.attach_sequence_evidence(rows)
     assert rows[0]["SEQUENCE_TEXT"] == "Ala–Gly–Pro"
     assert rows[0]["SEQUENCE_EVIDENCE_PAGES"] == "[3]"
 

@@ -221,6 +221,8 @@ def attach_source_name_candidates(records, page_entities):
     names = {}
     for page in page_entities or ():
         for entity in page.get('compounds', ()):
+            if entity.get('evidence_kind') == 'claim_subject':
+                continue
             label = str(entity.get('label_in_page') or '').strip()
             name = str(entity.get('name') or '').strip()
             if label and name and entity.get('evidence'):
