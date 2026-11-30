@@ -2,6 +2,7 @@ import React from 'react';
 import type { StructureRecord } from '../types';
 import { formatCellValue } from '../utils/format';
 import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence';
+import { evidencePages } from '../utils/pdfEvidence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
 import ReviewValueInput from './ReviewValueInput';
@@ -83,6 +84,11 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   const compoundId = formatCellValue(record.COMPOUND_ID);
   const sequence = peptideSequence(record);
   const sequenceOnly = record.STRUCTURE_TYPE === 'sequence_only';
+  const sequenceRef = formatCellValue(record.SEQUENCE_REF);
+  const sequencePages = evidencePages([{
+    source_pages: sequenceOnly ? record.source_pages : undefined,
+    SEQUENCE_EVIDENCE_PAGES: record.SEQUENCE_EVIDENCE_PAGES,
+  }]).sort((left, right) => left - right);
   const fragments = markushFragmentSources(record.MARKUSH_FRAGMENT_SOURCES);
   const label = compoundId || formatCellValue(record.SEQUENCE_REF) || String(index + 1);
   const notice = reviewNotice(record);
@@ -126,7 +132,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       <div className="review-card__header">
         <div className="review-card__identity">
           <span className="review-card__eyebrow">{sequenceOnly ? 'Sequence record' : 'Compound ID'}</span>
-          {sequenceOnly ? <strong>{compoundId || formatCellValue(record.SEQUENCE_REF) || 'Sequence'}</strong> : (
+          {sequenceOnly ? <strong>{compoundId || (sequenceRef ? `SEQ ID ${sequenceRef}` : 'Sequence')}</strong> : (
             <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
           )}
         </div>
@@ -217,6 +223,18 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
         <dl className="review-card__sequence">
           <dt>{formatCellValue(record.CHAIN_ROLE) || peptideSequenceLabel}</dt>
           <dd>{sequence}</dd>
+          {pdfId && sequencePages.length > 0 && (
+            <>
+              <dt className="review-card__sequence-sources">Sequence evidence</dt>
+              <dd className="review-card__sequence-pages">
+                {sequencePages.map(page => (
+                  <button key={page} type="button" className="small-btn" onClick={() => onLocate(row, { page })}>
+                    Page {page}
+                  </button>
+                ))}
+              </dd>
+            </>
+          )}
         </dl>
       )}
       {record.ANNOTATION_TEXT && <details className="review-card__source-note"><summary>Original caption</summary><p>{formatCellValue(record.ANNOTATION_TEXT)}</p></details>}
