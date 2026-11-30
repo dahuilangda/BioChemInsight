@@ -38,6 +38,10 @@ class TaskStatusResponse(BaseModel):
     created_at: str
     updated_at: str
     queue_position: Optional[int] = None
+    queued_ahead: Optional[int] = None
+    queue_size: Optional[int] = None
+    elapsed_seconds: Optional[int] = None
+    estimated_remaining_seconds: Optional[int] = None
 
 
 class TaskListResponse(BaseModel):

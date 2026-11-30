@@ -142,7 +142,6 @@ MAX_CONCURRENT_TASKS = _int_setting("MAX_CONCURRENT_TASKS", 3)
 STRUCTURE_TASK_CONCURRENCY = _int_setting("STRUCTURE_TASK_CONCURRENCY", 3)
 TASK_STEP_HEARTBEAT_SECONDS = max(1.0, _float_setting("TASK_STEP_HEARTBEAT_SECONDS", 10.0))
 TASK_STEP_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_STEP_TIMEOUT_SECONDS", 0.0))
-PERCEPTION_WAIT_SECONDS = max(0.0, _float_setting("PERCEPTION_WAIT_SECONDS", 900.0))
 task_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
 
@@ -152,28 +151,6 @@ PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWE
 def _task_pending_requests(task_id: str) -> list[dict]:
     from utils.perception_provider import pending_requests, waits_for
     return [r for r in pending_requests() if waits_for(r, task_id)]
-
-
-def _note_reader(task_id: str) -> None:
-    """Stamp the poll so a waiting perception call knows its reader is around."""
-    if task_manager.get(task_id) is None:
-        return
-    seen = TASK_OUTPUT_ROOT / task_id / "reader_seen"
-    try:
-        seen.touch(exist_ok=False)
-    except FileExistsError:
-        os.utime(seen, None)
-    except OSError:
-        pass
-
-
-def _reader_present(task_id: str) -> bool:
-    """The answering agent is around while it keeps asking about the task."""
-    try:
-        age = time.time() - (TASK_OUTPUT_ROOT / task_id / "reader_seen").stat().st_mtime
-    except OSError:
-        return False
-    return age < PERCEPTION_WAIT_SECONDS
 
 
 def _perception_batch(requests: list[dict]) -> list[dict]:
@@ -783,13 +760,13 @@ def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse
 
 
 @app.post("/api/chem/normalize-molblock", response_model=NormalizeMolblockResponse)
-async def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
+def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
     molblock, changed = normalize_molblock(payload.molblock, payload.smiles)
     return NormalizeMolblockResponse(molblock=molblock, changed=changed)
 
 
 @app.post("/api/chem/parse", response_model=ParseSmilesResponse)
-async def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResponse:
+def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResponse:
     graph = smiles_to_graph(payload.smiles)
     return ParseSmilesResponse(smiles=payload.smiles.strip(), atoms=graph.atoms, bonds=graph.bonds)
 
@@ -1030,6 +1007,18 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
     if compact_params:
         item["params"] = _compact_task_params_for_detail(item.get("params") or {})
     item["filename"] = _resolve_task_filename(item)
+    if task.status == "pending":
+        positions = get_queue_positions()
+        position = positions.get(task.id)
+        item.update(queue_position=position, queue_size=len(positions))
+        if position is not None:
+            item["queued_ahead"] = position - 1
+    started = (task.metadata or {}).get("child_started_at")
+    if isinstance(started, (int, float)) and task.status in {"running", "awaiting_perception"}:
+        elapsed = max(0, int(time.time() - started))
+        item["elapsed_seconds"] = elapsed
+        if task.status == "running" and elapsed >= 15 and 0.1 <= task.progress < 1:
+            item["estimated_remaining_seconds"] = round(elapsed * (1 - task.progress) / task.progress)
     return TaskStatusResponse(**item)
 
 
@@ -1291,12 +1280,12 @@ def _save_verification_items(items: List[dict]) -> None:
 
 
 @app.get("/api/verification/items")
-async def list_verification_items() -> dict:
+def list_verification_items() -> dict:
     return {"items": _load_verification_items()}
 
 
 @app.post("/api/verification/items/{item_id}/decision")
-async def record_verification_decision(item_id: str, decision: dict = Body(...)) -> dict:
+def record_verification_decision(item_id: str, decision: dict = Body(...)) -> dict:
     verdict = str(decision.get("verdict") or "").strip().lower()
     if verdict not in {"match", "mismatch", "uncertain"}:
         raise HTTPException(status_code=400, detail="verdict must be match|mismatch|uncertain")
@@ -1311,7 +1300,7 @@ async def record_verification_decision(item_id: str, decision: dict = Body(...))
 
 
 @app.get("/api/verification/sheet/{item_id}")
-async def get_verification_sheet(item_id: str):
+def get_verification_sheet(item_id: str):
     for item in _load_verification_items():
         if str(item.get("id")) == item_id:
             sheet_rel = str(item.get("sheet") or "")
@@ -2236,14 +2225,14 @@ async def upload_pdf(file: UploadFile = File(...)) -> UploadPDFResponse:
 
 
 @app.get("/api/pdfs/{pdf_id}", response_model=UploadPDFResponse)
-async def get_pdf(pdf_id: str) -> UploadPDFResponse:
+def get_pdf(pdf_id: str) -> UploadPDFResponse:
     pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
     pdf_doc = _ensure_pdf_or_404(pdf_id)
     return UploadPDFResponse(pdf_id=pdf_doc.id, filename=pdf_doc.filename, total_pages=pdf_doc.total_pages)
 
 
 @app.get("/api/pdfs/{pdf_id}/file")
-async def get_pdf_file(pdf_id: str) -> FileResponse:
+def get_pdf_file(pdf_id: str) -> FileResponse:
     pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
     pdf_doc = _ensure_pdf_or_404(pdf_id)
     return FileResponse(pdf_doc.stored_path, media_type="application/pdf",
@@ -2489,7 +2478,7 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
 
 
 @app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse)
-async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Request) -> TaskStatusResponse:
     if not (payload.detect_structure_pages or payload.detect_assay_pages or payload.detect_assay_names):
         raise HTTPException(status_code=400, detail="Enable at least one automatic detection target")
 
@@ -2519,7 +2508,7 @@ async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Reques
 
 
 @app.post("/api/tasks/structures", response_model=TaskStatusResponse)
-async def queue_structure_task(payload: StructureTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_structure_task(payload: StructureTaskRequest, request: Request) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -2554,7 +2543,7 @@ async def queue_structure_task(payload: StructureTaskRequest, request: Request) 
 
 
 @app.post("/api/tasks/assays", response_model=TaskStatusResponse)
-async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -2594,7 +2583,7 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
 
 
 @app.post("/api/tasks/merge", response_model=TaskStatusResponse)
-async def queue_merge_task(payload: MergeTaskRequest, request: Request) -> TaskStatusResponse:
+def queue_merge_task(payload: MergeTaskRequest, request: Request) -> TaskStatusResponse:
     task = task_manager.create(
         "data_merge",
         params={
@@ -3008,7 +2997,7 @@ def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
     if params.get("goal") == "SAR evidence recovery":
         task = task_manager.get(task_id)
         if task is not None:
-            _enqueue_work_item(task, "sar_recovery", "default",
+            _enqueue_work_item(task, "sar_recovery", (task.metadata or {}).get("queue_partition") or "unknown",
                                args=[params["source_task_id"], params["max_actions"]])
         return
     builder = TASK_KWARGS_BUILDERS.get(task_type)
@@ -3019,7 +3008,7 @@ def enqueue_resume(task_id: str, task_type: str, pdf_id: str,
     task = task_manager.get(task_id)
     if task is None:
         return
-    _enqueue_work_item(task, task_type, "default",
+    _enqueue_work_item(task, task_type, (task.metadata or {}).get("queue_partition") or "unknown",
                        args=[], kwargs=builder(params, pdf_id))
 
 
@@ -3063,7 +3052,7 @@ def _publish_running(task_id: str) -> None:
 
 def _install_perception_wait_hooks() -> None:
     from utils.perception_provider import set_wait_hooks
-    set_wait_hooks(_publish_waiting, _publish_running, _reader_present)
+    set_wait_hooks(_publish_waiting, _publish_running)
 
 
 @app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
@@ -3086,7 +3075,6 @@ def task_perception_requests(task_id: str):
     answering agent's context, so never surface the whole backlog at
     once. `pending` is the true total; answer the batch and re-poll —
     answered requests drop out and the next batch appears."""
-    _note_reader(task_id)
     pending = _task_pending_requests(task_id)
     batch = _perception_batch(pending)
     for r in batch:
@@ -3123,7 +3111,7 @@ def task_perception_answer(task_id: str, request_id: str,
 
 
 @app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse)
-async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Request) -> TaskStatusResponse:
+def queue_full_pipeline_task(payload: FullPipelineRequest, request: Request) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
     task = task_manager.create(
@@ -3149,7 +3137,7 @@ async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Reques
 
 
 @app.get("/api/tasks", response_model=TaskListResponse)
-async def list_tasks(
+def list_tasks(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=5, le=100),
     limit: Optional[int] = Query(default=None, ge=1, le=500),
@@ -3300,13 +3288,15 @@ async def list_tasks(
 
 @app.get("/api/tasks/{task_id}", response_model=TaskStatusResponse)
 async def get_task_status(task_id: str) -> TaskStatusResponse:
-    task = _get_task_or_404(task_id)
-    _note_reader(task_id)
-    return _task_status_response(task, compact_params=task.type == "full_pipeline")
+    def read_status():
+        task = _get_task_or_404(task_id)
+        return _task_status_response(task, compact_params=task.type == "full_pipeline")
+
+    return await asyncio.to_thread(read_status)
 
 
 @app.post("/api/tasks/{task_id}/cancel", response_model=TaskStatusResponse)
-async def cancel_task(task_id: str) -> TaskStatusResponse:
+def cancel_task(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
     if task.status in {"completed", "failed", "canceled"}:
         return TaskStatusResponse(**task.to_dict())
@@ -3321,7 +3311,7 @@ async def cancel_task(task_id: str) -> TaskStatusResponse:
 
 
 @app.get("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
-async def get_task_structures(task_id: str) -> StructuresResultResponse:
+def get_task_structures(task_id: str) -> StructuresResultResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
@@ -3352,7 +3342,7 @@ async def get_task_structures(task_id: str) -> StructuresResultResponse:
 
 
 @app.get("/api/tasks/{task_id}/assays", response_model=AssayResultResponse)
-async def get_task_assays(task_id: str) -> AssayResultResponse:
+def get_task_assays(task_id: str) -> AssayResultResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"bioactivity_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain assay data")
@@ -3374,7 +3364,7 @@ async def get_task_assays(task_id: str) -> AssayResultResponse:
 
 
 @app.get("/api/tasks/{task_id}/merged", response_model=MergeResultResponse)
-async def get_task_merged(task_id: str) -> MergeResultResponse:
+def get_task_merged(task_id: str) -> MergeResultResponse:
     task = _get_task_or_404(task_id)
     if task.type != "data_merge":
         raise HTTPException(status_code=400, detail="Task does not contain merged data")
@@ -3390,7 +3380,7 @@ async def get_task_merged(task_id: str) -> MergeResultResponse:
 
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
-async def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
+def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
     import fcntl
     folder = _task_output_dir(_get_task_or_404(task_id))
     folder.mkdir(parents=True, exist_ok=True)
@@ -3590,7 +3580,7 @@ class SARRecoveryRequest(BaseModel):
 
 
 @app.post("/api/tasks/{task_id}/sar/recover", response_model=TaskStatusResponse)
-async def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest, request: Request):
+def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest, request: Request):
     source = _get_task_or_404(task_id)
     if source.status != "completed" or source.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=409, detail="Open a completed structure task before recovery")
@@ -3833,7 +3823,7 @@ _ANNOTATION_BUCKET = {
 
 
 @app.get("/api/tasks/{task_id}/annotation-items", response_model=AnnotationItemsResponse)
-async def get_annotation_items(task_id: str) -> AnnotationItemsResponse:
+def get_annotation_items(task_id: str) -> AnnotationItemsResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
@@ -3847,13 +3837,13 @@ async def get_annotation_items(task_id: str) -> AnnotationItemsResponse:
 
 
 @app.get("/api/tasks/{task_id}/annotations", response_model=AnnotationsResponse)
-async def get_task_annotations(task_id: str) -> AnnotationsResponse:
+def get_task_annotations(task_id: str) -> AnnotationsResponse:
     task = _get_task_or_404(task_id)
     return AnnotationsResponse(annotations=_load_annotations(task))
 
 
 @app.post("/api/tasks/{task_id}/annotations", response_model=AnnotationsResponse)
-async def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> AnnotationsResponse:
+def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> AnnotationsResponse:
     task = _get_task_or_404(task_id)
     if payload.status not in {"confirmed", "wrong", "corrected"}:
         raise HTTPException(status_code=400, detail="status must be confirmed|wrong|corrected")
@@ -3890,7 +3880,7 @@ async def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest)
 
 
 @app.delete("/api/tasks/{task_id}")
-async def delete_task(task_id: str) -> TaskStatusResponse:
+def delete_task(task_id: str) -> TaskStatusResponse:
     """Delete a task's output directory and registry entries.
 
     The task record itself is kept with status "deleted" so history stays
@@ -3908,7 +3898,7 @@ async def delete_task(task_id: str) -> TaskStatusResponse:
 
 
 @app.get("/api/tasks/{task_id}/annotations/export")
-async def export_task_annotations(task_id: str):
+def export_task_annotations(task_id: str):
     task = _get_task_or_404(task_id)
     items = {item["row_key"]: item for item in _load_annotation_items(task)}
     annotations = _load_annotations(task)
@@ -4194,7 +4184,7 @@ def _build_results_zip(
 
 
 @app.get("/api/tasks/{task_id}/download")
-async def download_task_artifact(task_id: str) -> FileResponse:
+def download_task_artifact(task_id: str) -> FileResponse:
     task = _get_task_or_404(task_id)
 
     if task.status != "completed":
@@ -4270,7 +4260,7 @@ async def download_task_artifact(task_id: str) -> FileResponse:
 
 
 @app.get("/api/artifacts")
-async def get_artifact(path: str) -> dict:
+def get_artifact(path: str) -> dict:
     artifact_path = Path(path).expanduser().resolve()
     ensure_within_root(artifact_path, DATA_ROOT.resolve())
 
