@@ -426,6 +426,15 @@ class DocumentHarness:
                                      record.get('status', '')))
             paths['sequences'] = seq_path
         report = self.coverage_report(rows)
+        listing_totals = sorted({
+            page['sequence_listing_total'] for page in self.page_entities if page.get('sequence_listing_total')
+        })
+        listing_ids = {record['seq_id'].strip().casefold() for record in sequences if record['seq_id'].strip()}
+        report['sequence_listing'] = {
+            'declared_totals': listing_totals,
+            'observed_ids': len(listing_ids),
+            'count_mismatch': bool(listing_totals and listing_totals != [len(listing_ids)]),
+        }
         report['sequence_records_complete'] = sum(record.get('status') == 'complete' for record in sequences)
         report['sequence_records_incomplete'] = sum(record.get('status') == 'incomplete' for record in sequences)
         report['services'] = self.service_report()
