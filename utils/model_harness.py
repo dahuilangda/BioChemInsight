@@ -8,7 +8,7 @@ import os
 import threading
 import time
 
-from utils.perception_provider import PerceptionPromptNeeded
+from utils.perception_provider import PerceptionPromptNeeded, _ControlFlow
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -120,7 +120,7 @@ def is_timeout_exception(exc: BaseException | None) -> bool:
 
 
 def classify_exception(exc: BaseException | None) -> str:
-    if isinstance(exc, PerceptionPromptNeeded):
+    if isinstance(exc, _ControlFlow):
         return "perception_wait"
     if isinstance(exc, ModelHarnessError):
         return exc.error_type
@@ -177,6 +177,8 @@ def _circuit_record(task_name: str, error_type: str, *, is_probe: bool = False) 
     ):
         return
     if error_type == "perception_wait":
+        if is_probe:
+            _release_circuit_probe(task_name)
         return
     if error_type == 'capacity_error':
         if is_probe:
