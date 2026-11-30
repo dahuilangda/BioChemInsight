@@ -33,6 +33,7 @@ interface Props {
   pdfId?: string;
   active: boolean;
   canEdit: boolean;
+  sequenceWorkspace: boolean;
   canEditValues: boolean;
   previewUnavailable: boolean;
   measurementColumns: readonly string[];
@@ -76,7 +77,7 @@ function reviewNotice(record: StructureRecord): string | null {
 }
 
 const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
-  row, pdfId, active, canEdit, canEditValues, previewUnavailable,
+  row, pdfId, active, canEdit, canEditValues, previewUnavailable, sequenceWorkspace,
   measurementColumns, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement,
   onEdit, onDelete, onOpenArtifact, onRetryArtifact,
 }: Props) {
@@ -85,6 +86,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   const sequence = peptideSequence(record);
   const sequenceOnly = record.STRUCTURE_TYPE === 'sequence_only';
   const sequenceRef = formatCellValue(record.SEQUENCE_REF);
+  const showStructure = !sequenceOnly && !sequenceWorkspace;
   const sequencePages = evidencePages([{
     source_pages: sequenceOnly ? record.source_pages : undefined,
     SEQUENCE_EVIDENCE_PAGES: record.SEQUENCE_EVIDENCE_PAGES,
@@ -127,12 +129,12 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
 
   return (
     <article className={`review-card${active ? ' review-card--active' : ''}`} data-row-index={index} tabIndex={0}
-      aria-label={`Compound ${label}`} aria-current={active ? 'true' : undefined}
+      aria-label={sequenceOnly ? `Seq ID ${label}` : `${sequenceWorkspace ? 'Sample' : 'Compound'} ${label}`} aria-current={active ? 'true' : undefined}
       onFocusCapture={handleFocus} onClick={handleClick} onKeyDown={handleKey}>
       <div className="review-card__header">
         <div className="review-card__identity">
-          <span className="review-card__eyebrow">{sequenceOnly ? 'Sequence record' : 'Compound ID'}</span>
-          {sequenceOnly ? <strong>{compoundId || (sequenceRef ? `SEQ ID ${sequenceRef}` : 'Sequence')}</strong> : (
+          <span className="review-card__eyebrow">{sequenceOnly ? 'Seq ID' : sequenceWorkspace ? 'Sample' : 'Compound ID'}</span>
+          {sequenceOnly ? <strong>{sequenceRef || '—'}</strong> : sequenceWorkspace ? <strong>{compoundId}</strong> : (
             <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
           )}
         </div>
@@ -141,8 +143,8 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           {row.primaryPageNumber ? `Page ${row.primaryPageNumber}` : 'No source page'} <OpenIcon />
         </button>
       </div>
-      {notice && <p className="review-card__notice">{notice}</p>}
-      <div className={`review-card__images${sequenceOnly ? ' review-card__images--sequence' : ''}`}>
+      {notice && (!sequenceWorkspace || sequenceOnly) && <p className="review-card__notice">{notice}</p>}
+      {!sequenceWorkspace && <div className={`review-card__images${sequenceOnly ? ' review-card__images--sequence' : ''}`}>
         <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">{row.isMarkushAssembled ? 'Assembly sources' : 'Source evidence'}</figcaption>
           {segmentImage || pdfId && row.primaryPageNumber || row.isMarkushAssembled && (fragments.length || displayedScaffoldImage) ? (
@@ -189,7 +191,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
             </button>
           )}
         </figure>
-        {!sequenceOnly && <figure className="review-card__figure">
+        {showStructure && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
             title={structurePreview ? 'Open extracted structure' : 'Review structure'}
@@ -209,7 +211,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
             )}
           </button>
         </figure>}
-      </div>
+      </div>}
       {segmentImage && segmentSource === record.SEGMENT_FILE &&
         <SourcePosePreview image={segmentImage} value={record.STRUCTURE_IMAGE_POSE} />}
       {row.isMarkushAssembled && displayedScaffoldImage && !segmentImage && !pdfId && (
@@ -241,7 +243,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {columns.length > 0 && renderValues(columns.slice(0, 4))}
       {columns.length > 4 && <details className="review-card__more-values"><summary>+{columns.length - 4} values</summary>{renderValues(columns.slice(4))}</details>}
       <div className="review-card__actions">
-        {!sequenceOnly && <button type="button" className="small-btn" aria-label="Edit structure" disabled={!canEdit} onClick={() => onEdit(index)}>Edit structure</button>}
+        {showStructure && <button type="button" className="small-btn" aria-label="Edit structure" disabled={!canEdit} onClick={() => onEdit(index)}>Edit structure</button>}
         <button type="button" className="small-btn danger" disabled={!canEdit} onClick={() => onDelete(index)}>Delete</button>
       </div>
     </article>
