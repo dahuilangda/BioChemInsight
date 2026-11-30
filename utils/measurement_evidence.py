@@ -177,7 +177,7 @@ def parse_page_evidence(text):
     return payload
 
 
-def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding_text='', preceding_image=None):
+def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding_text='', preceding_image=None, marked_page=None):
     from utils.llm_utils import run_vision_json_task
     from utils.skill_prompt_loader import render_skill_reference
     local = task == 'local_structure_evidence'
@@ -188,6 +188,9 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
     images = source_images(image_file, preceding_image)
     if preceding_image:
         prompt += '\nPanel 2 is the preceding page; read result rows only from panel 1.'
+    if marked_page:
+        images = {'image_files': [str(image_file), str(marked_page)]}
+        prompt += '\nPanel 1 shows the selected drawing. Panel 2 shows the same drawing outlined on the full page. Use the full page to verify label placement and column boundaries.'
     return run_vision_json_task(task_name=task, **images, prompt=prompt,
         parser=parse_local_evidence if local else parse_page_evidence, audit_path=audit_path, metadata=metadata,
         context={'contract': 'source_result_columns'})
@@ -267,7 +270,14 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
             evidence_rank = None
             last_error = None
             with tempfile.TemporaryDirectory(prefix='bci-local-evidence-') as temporary:
-                for attempt in ((2, 1) if not perception_provider.resampling_enabled() else (1, 2, 0)):
+                marked_page = None
+                if require_answers:
+                    marked_page = Path(temporary) / 'marked-page.png'
+                    overlay = image.copy()
+                    ImageDraw.Draw(overlay).rectangle(core, outline='#e64a3d', width=max(3, image.width // 350))
+                    overlay.thumbnail((1700, 2100))
+                    overlay.save(marked_page)
+                for attempt in ((2,) if require_answers else (2, 1) if not perception_provider.resampling_enabled() else (1, 2, 0)):
                     padding = 0 if attempt == 0 else max(36, int(max(core[2]-core[0], core[3]-core[1]) * .25))
                     region = (max(0, core[0]-padding), max(0, core[1]-padding), min(image.width, core[2]+padding), min(image.height, core[3]+padding))
                     if attempt == 2:
@@ -285,6 +295,7 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                     try:
                         reading = read_evidence(
                             path, 'local_structure_evidence', audit_path=audit_path,
+                            **({'marked_page': marked_page} if marked_page else {}),
                             metadata={'page': job.get('page_num'), 'box_file': str(box_path),
                                       'scope': 'local_ownership', 'attempt': attempt, 'context_padding': padding},
                         )
