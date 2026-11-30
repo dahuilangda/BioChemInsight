@@ -469,9 +469,9 @@ def _run_in_rounds(step, items):
                 break
 
 
-def _agent_visual_call(image_path, prompt, task_name, gemma_callable):
+def _agent_visual_call(image_path, prompt, task_name, gemma_callable, *, context=None):
     from utils.perception_provider import visual_call
-    return visual_call(image_path, prompt, task_name, gemma_callable)
+    return visual_call(image_path, prompt, task_name, gemma_callable, context=context)
 
 
 def detect_structure_pages_with_vision_contact_sheets(
@@ -499,6 +499,7 @@ def detect_structure_pages_with_vision_contact_sheets(
                 if sequence_scope else _build_structure_page_detection_prompt(batch_pages)
             )
 
+            context = {"skill_sha256": hashlib.sha256(prompt.encode()).hexdigest()} if sequence_scope else None
             attempts = max(1, int(STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES or 1) + 1)
             try:
                 batch_detected, batch_decisions = run_json_task(
@@ -506,11 +507,11 @@ def detect_structure_pages_with_vision_contact_sheets(
                     channel='vision',
                     operation=lambda: _agent_visual_call(
                         contact_sheet, prompt, task_name,
-                        lambda: call_visual_model(contact_sheet, prompt, retries=1)),
+                        lambda: call_visual_model(contact_sheet, prompt, retries=1), context=context),
                     parser=reasking_parser(
                         lambda text: _parse_structure_page_detection_response(text, batch_pages),
                         prompt=prompt, image_path=contact_sheet,
-                        task_name=task_name),
+                        task_name=task_name, context=context),
                     retry=attempts,
                     audit_path=audit_path,
                     metadata={

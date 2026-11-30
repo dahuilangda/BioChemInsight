@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import os
@@ -267,6 +268,7 @@ class PageEntityExtractor:
                 prompt=prompt,
                 parser=parse_page_entities,
                 response_schema=_PAGE_SCHEMA,
+                context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest()},
                 preserve_response=True,
                 audit_path=self.audit_path,
                 metadata={
