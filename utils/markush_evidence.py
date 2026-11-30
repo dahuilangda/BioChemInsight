@@ -17,12 +17,15 @@ def fragment_sources(assembly, candidates_by_ref, relationship=None):
     }
     for item in assembly.get("text_default_assignments") or ():
         position = item["variable"]
+        recorded = recorded_defaults.get(position, {})
+        pages = item.get("source_pages") or recorded.get("source_pages") or []
         sources.append({
             "ref": f"text:{position}",
             "position": position,
-            "page": (assembly.get("table_assignment_evidence") or {}).get("source_page"),
+            "page": pages[0] if pages else (assembly.get("table_assignment_evidence") or {}).get("source_page"),
+            "source_pages": pages,
             "source_text": item.get("substituent_text"),
-            "smiles": item.get("smiles") or recorded_defaults.get(position, {}).get("smiles"),
+            "smiles": item.get("smiles") or recorded.get("smiles"),
         })
     return sorted(sources, key=lambda source: source["position"])
 

@@ -693,7 +693,9 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
                 filled_defaults.append({
                     "variable": default_variable,
                     "smiles": default_smiles,
-                    "substituent_text": _text(text_default.get("substituent_text"))})
+                    "substituent_text": _text(text_default.get("substituent_text")),
+                    "source_pages": text_default.get("source_pages") or [],
+                })
                 normalization_notes.append(
                     f"text_default_filled:{default_variable}="
                     f"{_text(text_default.get('substituent_text'))[:40]}")
