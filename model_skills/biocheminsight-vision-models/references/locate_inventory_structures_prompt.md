@@ -1,5 +1,6 @@
 Locate the complete structure drawing owned by each requested subject on this source page.
-Use the printed label and the layout that links it to the drawing. The requested subjects
+Use the printed label and the layout that links it to the drawing. A descriptive name
+for an unlabeled template does not establish a printed subject identifier. The requested subjects
 are {{SUBJECTS}}.
 
 Return a JSON object with a regions array containing one region per requested subject.
