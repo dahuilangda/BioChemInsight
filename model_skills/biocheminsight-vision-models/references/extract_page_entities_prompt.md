@@ -20,6 +20,10 @@ Return strict JSON:
  "sequence_listing_total": int|null,
  "rgroup_definitions": [{"variable": str, "substituents": [str]}],
  "page_summary": str}
+For a result figure, keep the printed sample identifier in label_in_page.
+Record direction, treatment, time point and comparison symbols in evidence
+when they are shown with the sample. Treat those qualifiers as experimental
+conditions. Preserve the full source wording in evidence.
 Transcribe local identifiers and names exactly as printed. When the record contains a printed measurement, quote the value and its endpoint in result_value_evidence, including for template members and independently drawn compounds. Keep one record when the same table row supplies both substituents and results. Leave it empty when the subject only appears in a legend or an unlabelled plot, or has no reported value. In seq_id, return only the explicit
 sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when a sequence-listing identifier is unestablished. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Record the shared drawing once as a markush structure when it has a printed identifier. Use unknown for structure_type when a result row or template member has no separate structure drawing. Interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
