@@ -234,9 +234,17 @@ class DocumentHarness:
                 row["SEQUENCE_REF"] = entry["seq_id"].strip()
             if not (row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")):
                 row["SEQUENCE_TEXT"] = variants.pop()[1]
+            local_notation = row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")
+            notation_source_pages = {
+                page for entry in by_label.get(label, ())
+                for page in entry["source_pages"]
+                if str(page) == row_page or (
+                    entry["sequence_text"].strip() or entry["sequence_one_letter"]
+                ) == local_notation
+            }
             row["SEQUENCE_EVIDENCE_PAGES"] = json.dumps(sorted({
                 page for match in matches for page in (*match["source_pages"], *match["annotation_pages"])
-            } | notation_pages.get(ref, set())))
+            } | notation_pages.get(ref, set()) | notation_source_pages))
 
     def _link_sequence_entries(self, rows: list[dict]) -> list[dict]:
         """Link sequence_entries from VLM table reads to structure rows via SEQ ID."""
