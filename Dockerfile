@@ -55,6 +55,7 @@ RUN mamba install -c conda-forge \
         matplotlib \
         scikit-image \
         scipy \
+        threadpoolctl \
         h5py \
         opencv=4.* \
         tqdm \
@@ -131,6 +132,7 @@ COPY data /app/data
 COPY bin /app/bin
 RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')"
 
+COPY packages/cyclopeptide2d/src /app/packages/cyclopeptide2d/src
 COPY frontend/backend /app/frontend/backend
 
 COPY --from=frontend-builder /frontend/dist /app/frontend/ui/dist

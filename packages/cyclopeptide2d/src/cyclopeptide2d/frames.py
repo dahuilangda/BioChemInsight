@@ -231,8 +231,9 @@ def _small_cycle_template(n: int) -> np.ndarray:
     radius = 1.5 / (2 * np.sin(np.pi / n))
     initial = radius * np.column_stack((np.cos(theta), np.sin(theta)))
     unit = initial / radius
-    rounded_polygon = unit / np.linalg.norm(unit, ord=3, axis=1, keepdims=True)
-    target = radius * rounded_polygon * [1.18, 0.85]
+    order, aspect = (5, [1.48, 0.69]) if n >= 13 else (3, [1.18, 0.85])
+    rounded_polygon = unit / np.linalg.norm(unit, ord=order, axis=1, keepdims=True)
+    target = radius * rounded_polygon * aspect
 
     def objective(values):
         delta = values - target.ravel()

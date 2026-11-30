@@ -472,6 +472,11 @@ def render_svg(result: LayoutResult, *, width: int | None = 1000, height: int | 
     return drawer.GetDrawingText()
 
 
+def render_png(result: LayoutResult, *, width: int, height: int) -> bytes:
+    drawer, _ = _draw_molecule(result, width, height, image_format="png")
+    return drawer.GetDrawingText()
+
+
 def render_drawing(
     result: LayoutResult, *, width: int | None = 1000, height: int | None = 1000
 ) -> tuple[str, tuple[tuple[float, float], ...]]:
@@ -482,8 +487,9 @@ def render_drawing(
 
 
 def _draw_molecule(
-    result: LayoutResult, width: int | None, height: int | None
-) -> tuple[rdMolDraw2D.MolDraw2DSVG, int]:
+    result: LayoutResult, width: int | None, height: int | None, *,
+    image_format: Literal["png", "svg"] = "svg",
+) -> tuple[rdMolDraw2D.MolDraw2D, int]:
     if not result.accepted:
         raise ValueError("layout_failed_geometry_qa")
     if width is None and height is None:
@@ -491,14 +497,10 @@ def _draw_molecule(
     elif width is None or height is None or width < 1 or height < 1:
         raise ValueError("image dimensions must both be positive or both be None")
     else:
-        drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
+        renderer = rdMolDraw2D.MolDraw2DCairo if image_format == "png" else rdMolDraw2D.MolDraw2DSVG
+        drawer = renderer(width, height)
+    work = rdMolDraw2D.PrepareMolForDrawing(result.molecule, kekulize=True, addChiralHs=False)
     options = drawer.drawOptions()
-    options.useBWAtomPalette()
-    work = rdMolDraw2D.PrepareMolForDrawing(
-        result.molecule,
-        kekulize=True,
-        addChiralHs=False,
-    )
     bond_pixels = 30.0
     if width is None or height is None:
         options.scalingFactor = 1.2
@@ -507,6 +509,39 @@ def _draw_molecule(
         options.rotate, scale = _drawing_orientation(coordinates, width, height)
         bond_pixels = min(bond_pixels, 0.84 * bond_pixels * scale)
     options.fixedBondLength = 1
+    _apply_drawing_style(options, bond_pixels)
+    drawer.DrawMolecule(work)
+    drawer.FinishDrawing()
+    return drawer, work.GetNumAtoms()
+
+
+def render_small_molecule(
+    molecule: Chem.Mol,
+    *,
+    width: int,
+    height: int,
+    atom_labels: dict[int, str] | None = None,
+    image_format: Literal["png", "svg"] = "png",
+) -> bytes | str:
+    if not molecule.GetNumConformers() or molecule.GetConformer().Is3D():
+        raise ValueError("small molecule drawing requires a planar conformer")
+    try:
+        work = rdMolDraw2D.PrepareMolForDrawing(molecule, addChiralHs=False)
+    except ValueError:
+        work = rdMolDraw2D.PrepareMolForDrawing(molecule, kekulize=False, addChiralHs=False)
+    renderer = rdMolDraw2D.MolDraw2DSVG if image_format == "svg" else rdMolDraw2D.MolDraw2DCairo
+    drawer = renderer(width, height)
+    options = drawer.drawOptions()
+    _apply_drawing_style(options, 30.0)
+    for index, label in (atom_labels or {}).items():
+        options.atomLabels[index] = label
+    drawer.DrawMolecule(work)
+    drawer.FinishDrawing()
+    return drawer.GetDrawingText()
+
+
+def _apply_drawing_style(options, bond_pixels: float) -> None:
+    options.useBWAtomPalette()
     options.fixedFontSize = max(3, round(0.60 * bond_pixels))
     options.bondLineWidth = max(1.0, min(1.8, 0.065 * bond_pixels))
     options.multipleBondOffset = 0.15
@@ -514,10 +549,6 @@ def _draw_molecule(
     options.additionalAtomLabelPadding = 0.06
     options.padding = 0.07
     options.prepareMolsBeforeDrawing = False
-    drawer.DrawMolecule(work)
-    drawer.FinishDrawing()
-    return drawer, work.GetNumAtoms()
-
 
 
 def _drawing_orientation(coordinates: np.ndarray, width: int, height: int) -> tuple[float, float]:

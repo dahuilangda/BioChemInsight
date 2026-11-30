@@ -109,3 +109,19 @@ def test_template_branch_normalization_rejects_conflicting_anchors():
 
     with pytest.raises(ValueError, match="inconsistent_template_anchors"):
         _unit_tree_bonds(Chem.MolFromSmiles("CC"), np.array([[0.0, 0.0], [0.9, 0.0]]), {0, 1})
+
+
+def test_modified_pentapeptide_has_an_angular_validated_backbone():
+    smiles = (
+        "CC(C)[C@H]1C(=O)N[C@H](C(=O)NCC(=O)N[C@H](C(=O)"
+        "N[C@@H](C(=O)N1C)Cc2ccccc2)CC(=O)O)CCCN=C(N)N"
+    )
+    result = depict(smiles)
+    assert result.accepted
+    assert Chem.MolToSmiles(result.molecule) == Chem.MolToSmiles(Chem.MolFromSmiles(smiles))
+    assert result.report["stereo_roundtrip"]
+    metrics = result.report["metrics"]
+    assert metrics["closed_backbone_contours"][0]["circle_fit_relative_rms"] > 0.20
+    assert metrics["bond_crossings"] == 0
+    assert metrics["n_ring_intrusions"] == 0
+    assert result.report["constraints"]["max_bond_relative_error"] < 1e-6

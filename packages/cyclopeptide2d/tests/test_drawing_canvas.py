@@ -78,3 +78,28 @@ def test_large_canvas_keeps_peptide_bonds_at_the_drawing_scale():
             dimensions = np.array([drawer.Width(), drawer.Height()])
             assert (dimensions < 520).all()
             assert (points > 0).all() and (points < dimensions).all()
+
+
+def test_small_molecule_drawing_keeps_source_orientation_and_stereo():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from cyclopeptide2d import render_small_molecule
+
+    molecule = Chem.MolFromSmiles("CCCCC[C@H](F)CCC")
+    rdDepictor.Compute2DCoords(molecule, canonOrient=True)
+    conformer = molecule.GetConformer()
+    for i, (x, y, z) in enumerate(conformer.GetPositions()):
+        conformer.SetAtomPosition(i, (-y, x, z))
+    source = conformer.GetPositions()
+    identity = Chem.MolToSmiles(molecule, isomericSmiles=True)
+
+    png = render_small_molecule(molecule, width=360, height=360)
+    pixels = np.asarray(Image.open(BytesIO(png)).convert("L"))
+    rows, columns = np.nonzero(pixels < 128)
+
+    assert np.ptp(rows) > 2 * np.ptp(columns)
+    np.testing.assert_array_equal(conformer.GetPositions(), source)
+    roundtrip = Chem.MolFromMolBlock(Chem.MolToMolBlock(molecule))
+    assert Chem.MolToSmiles(roundtrip, isomericSmiles=True) == identity
