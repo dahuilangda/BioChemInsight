@@ -151,7 +151,7 @@ export default function Landing() {
         <section id="harness" className="landing-harness landing-width" aria-labelledby="landing-harness-title">
           <div className="landing-harness-copy">
             <h2 id="landing-harness-title">Run PDF extraction from your coding agent</h2>
-            <p>Connect the Harness to Codex, Claude Code or another MCP client. Give your agent a PDF and tell it which structures, sequences or measurements to extract.</p>
+            <p>Connect the Harness to Codex, Claude Code or WorkBuddy. Give your agent a PDF and tell it which structures, sequences or measurements to extract.</p>
             <p>Download the results with page references or open the job in the workbench to review individual records against the PDF.</p>
             <div className="landing-actions">
               <a className="landing-button landing-primary" href="/docs#harness">Set up the Harness</a>
