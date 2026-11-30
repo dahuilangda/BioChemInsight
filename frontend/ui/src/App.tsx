@@ -9,7 +9,7 @@ import CompoundIdInput from './components/CompoundIdInput';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow } from './utils/reviewEvidence';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewAddDialog from './components/ReviewAddDialog';
@@ -1178,7 +1178,7 @@ const App: React.FC = () => {
           const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
         const preservePose = requiresSourcePose(record);
         const molblockValue = getMolblockValue(record, preservePose);
-        const previewKey = record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected' && record.STRUCTURE_REVIEW_SOURCE !== 'user'
+        const previewKey = structureReviewIssue(record)
           ? '' : getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
         const rawPreview = previewKey ? structurePreviewCache[previewKey] : undefined;
         const structurePreview = rawPreview && rawPreview.length > 0 ? rawPreview : null;
@@ -1852,7 +1852,7 @@ const App: React.FC = () => {
     const pending = new Map<string, { smiles: string; molblock: string; previewKey: string; structureType: string; preserveSourcePose: boolean }>();
     editedStructures.forEach((record, index) => {
       if (!visibleRowIndices.has(index)) return;
-      if (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected' && record.STRUCTURE_REVIEW_SOURCE !== 'user') return;
+      if (structureReviewIssue(record)) return;
       const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
       const preservePose = requiresSourcePose(record);
       const molblockValue = getMolblockValue(record, preservePose);
@@ -5587,7 +5587,7 @@ const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageN
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
 const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArtifacts.has(fragmentPagePreviewSource));
                         const isSourceCropLoading = Boolean(segmentSource && loadingArtifacts.has(segmentSource));
-                        const previewFailed = (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected' && record.STRUCTURE_REVIEW_SOURCE !== 'user')
+                        const previewFailed = (structureReviewIssue(record))
                           || Boolean(structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, structurePreviewKey) && !structurePreview);
                         const isStructurePreviewLoading = Boolean(structurePreviewKey && loadingStructurePreviews.has(structurePreviewKey));
                         const sourceCropUnavailable = Boolean(segmentSource && artifactErrors[segmentSource]);
@@ -5815,7 +5815,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                       active={activeReviewRowIndex === row.index} canEdit={row.index < editedStructures.length}
                       canEditValues={Boolean(editableTaskId)} measurementColumns={visibleMeasurementColumns}
                       artifactErrors={artifactErrors}
-                      previewUnavailable={(row.record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected' && row.record.STRUCTURE_REVIEW_SOURCE !== 'user')
+                      previewUnavailable={Boolean(structureReviewIssue(row.record))
                         || Boolean(row.structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, row.structurePreviewKey) && !row.structurePreview)}
                       onLocate={cardLocate} onSelect={cardSelect} onSaveId={cardSaveId} onSaveMeasurement={cardSaveMeasurement}
                       onEdit={cardEdit} onDelete={cardDelete} onOpenArtifact={cardOpenArtifact} onRetryArtifact={cardRetryArtifact} />}</React.Fragment>
