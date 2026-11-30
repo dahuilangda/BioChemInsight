@@ -13,7 +13,7 @@ not prove extraction completeness. Do not assert completeness; the host audits c
 Projected document state and eligible operations:
 {{STATE_JSON}}
 
-Return JSON: {"actions": [{"gap_id": "an eligible gap id", "operation": "its eligible operation",
+Return JSON: {"actions": [{"action_id": "copy the ID of one listed action",
 "reason": "why this action helps the document goal now"}], "stop_reason": "empty, exhausted evidence, or review needed"}.
 Use at most {{MAX_ACTIONS}} actions. Do not emit paths, boxes, names, structures or values;
-these inputs belong to the host's evidence store. Unsupported operations are rejected.
+these inputs belong to the host's evidence store. Return an empty list when the supplied actions cannot resolve the remaining gaps.
