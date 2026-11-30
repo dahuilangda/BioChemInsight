@@ -4,7 +4,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
 
@@ -51,17 +50,16 @@ class DocumentHarness:
                     raise ModelContractError(f'Page {page} sequence requires a string seq_id')
                 if type(seq.get('cyclic')) is not bool:
                     raise ModelContractError(f'Page {page} sequence cyclic must be a boolean')
-                seq_id = seq['seq_id'].strip()
+                seq_id = seq['seq_id'].strip().casefold()
                 sequence = seq.get('sequence_one_letter')
                 validate_one_letter_sequence(sequence, f'Page {page} sequence_one_letter')
-                if not sequence:
+                notation = str(seq.get('sequence_text') or '').strip()
+                if not seq_id or not (sequence or notation):
                     continue
-                m = re.search(r'(\d{1,5})\s*$', seq_id) if seq_id else None
-                key = m.group(1) if m else ''
-                index.setdefault(key, []).append(SequenceRecord(
-                    sequence=sequence, kind='aa', seq_id=key,
+                index.setdefault(seq_id, []).append(SequenceRecord(
+                    sequence=sequence, kind='aa', seq_id=seq_id,
                     page_num=page, cyclic=seq['cyclic'],
-                    confidence=0.9, source_span=str(seq.get('sequence_text') or '').strip()))
+                    confidence=0.9, source_span=notation))
         if self._ledger is not None and not self._sequences_filed:
             self._file_sequences_in_ledger(index)
         return index
@@ -121,14 +119,11 @@ class DocumentHarness:
         entries_by_id: dict[str, list[dict]] = {}
         for entity in self.page_entities:
             for entry in entity.get('sequence_entries', []):
-                seq_id = re.fullmatch(r'(?:SEQ\s*(?:ID\s*)?(?:NO[.:]?\s*)?[:.]?\s*)?(\d+)',
-                                      str(entry.get('seq_id') or '').strip(), re.IGNORECASE)
+                seq_id = str(entry.get('seq_id') or '').strip().casefold()
                 if seq_id and str(entry.get('sequence_text') or '').strip():
-                    entries_by_id.setdefault(seq_id.group(1), []).append(entry)
+                    entries_by_id.setdefault(seq_id, []).append(entry)
         for row in rows:
-            compound_id = str(row.get('COMPOUND_ID') or '').strip()
-            match = re.fullmatch(r'SEQ(\d+)', compound_id, re.IGNORECASE)
-            ref = str(row.get('SEQUENCE_REF') or '').strip() or (match.group(1) if match else '')
+            ref = str(row.get('SEQUENCE_REF') or '').strip().casefold()
             entries = entries_by_id.get(ref, [])
             variants = {entry['sequence_text'].strip() for entry in entries}
             if len(variants) != 1:
@@ -143,9 +138,6 @@ class DocumentHarness:
         return rows
 
     def _label_index(self) -> dict[str, dict]:
-        """Page+label -> compound entity, for row consolidation. Labels are
-        normalized with the same SEQ-ID contract as the ID extractor so page
-        entities join rows ('SEQ ID NO. 53' on both sides becomes 'seq53')."""
         index: dict[str, dict] = {}
         for record in self.page_entities:
             page = record.get('page_num')
@@ -153,14 +145,7 @@ class DocumentHarness:
                 label = str(compound.get('label_in_page') or '').strip()
                 if not label:
                     continue
-                seq_match = re.match(
-                    r'^SEQ\.?\s*(?:ID\.?\s*)?NO\.?\s*[:.]?\s*([0-9]{1,5})\s*$',
-                    label, flags=re.IGNORECASE)
-                keys = {str(page), label.lower(), f"p{page}:{label.lower()}"}
-                if seq_match:
-                    keys.add(f"seq{seq_match.group(1)}")
-                    keys.add(f"p{page}:seq{seq_match.group(1)}")
-                for key in keys:
+                for key in (label.casefold(), f"p{page}:{label.casefold()}"):
                     index.setdefault(key, compound)
         return index
 
@@ -205,27 +190,22 @@ class DocumentHarness:
         for row_index, row in enumerate(rows):
             if not str(row.get('COMPOUND_NAME') or '').strip():
                 page = row.get('PAGE_NUM')
-                for probe in (str(row.get('COMPOUND_ID') or '').strip(),
+                for probe in (str(row.get('COMPOUND_ID') or '').strip().casefold(),
                               f"p{page}:{str(row.get('COMPOUND_ID') or '').strip().lower()}"):
                     entity = labels.get(probe)
                     if entity and str(entity.get('name') or '').strip():
                         row['COMPOUND_NAME'] = entity['name']
                         break
-            ref = str(row.get('SEQUENCE_REF') or '').strip()
+            ref = str(row.get('SEQUENCE_REF') or '').strip().casefold()
             compound_id = str(row.get('COMPOUND_ID') or '').strip()
-            match = re.match(r'^SEQ(\d+)$', compound_id, flags=re.IGNORECASE)
-            ref = ref or (match.group(1) if match else '')
             figure = self._file_row_figure(row, row_index, row.get('PAGE_NUM'))
             if not ref:
                 if figure is not None:
                     figure.smiles_valid = bool(figure.smiles)
                 continue
-            candidates = seq_ids.get(ref, [])
+            page_records = seq_ids.get(ref, [])
             page = row.get('PAGE_NUM')
-            variants = {(record.sequence, record.cyclic) for record in candidates}
-            page_records = [r for r in candidates if not page or r.page_num == page] or candidates
-            if len(variants) > 1:
-                page_records = candidates
+            variants = {(record.sequence, record.source_span, record.cyclic) for record in page_records}
             link = {
                 'compound_id': compound_id or f'SEQ{ref}',
                 'sequence_ref': ref,
@@ -238,7 +218,7 @@ class DocumentHarness:
                 from services.document_ledger import EvidenceRecord
                 figure.evidence.append(EvidenceRecord(
                     skill='vlm_page_read', input_ref=f"page:{page}:seq:{ref}",
-                    output_digest=page_records[0].sequence[:80] if len(variants) == 1 else '',
+                    output_digest=(page_records[0].source_span or page_records[0].sequence)[:80] if len(variants) == 1 else '',
                     confidence=0.9 if len(variants) == 1 else 0.3,
                     detail='page-read sequence record'))
             if not page_records:
@@ -265,27 +245,19 @@ class DocumentHarness:
                     figure.resolution = Resolution.REVIEW_QUEUED
                 continue
             record = page_records[0]
-            source_notations = {candidate.source_span for candidate in candidates if candidate.source_span}
-            if not (row.get('SEQUENCE_TEXT') or row.get('PEPTIDE_NOTATION')) and len(source_notations) <= 1:
-                row['SEQUENCE_TEXT'] = next(iter(source_notations), (
-                    f'cyclo({record.sequence})' if record.cyclic else record.sequence
-                ))
+            if record.source_span and not (row.get('SEQUENCE_TEXT') or row.get('PEPTIDE_NOTATION')):
+                row['SEQUENCE_TEXT'] = record.source_span
             if figure is not None:
                 figure.seq_residues = list(record.sequence)
             smiles = str(row.get('SMILES') or '').strip()
-            derived = sequence_to_smiles(record.sequence, cyclic=record.cyclic)
             if not smiles:
-                if derived:
-                    row['SEQUENCE_DERIVED_CANDIDATE'] = derived
-                    row['SEQUENCE_RECONSTRUCTION_STATUS'] = 'needs_typed_modification_and_closure_evidence'
-                self._corrections.append({'compound_id': compound_id, 'sequence_ref': ref,
-                    'action': 'sequence_candidate_requires_validation', 'sequence': record.sequence})
                 if figure is not None:
                     from services.document_ledger import Gap, Resolution
                     self._ledger.add_gap(Gap(entity_id=figure.entity_id, field='smiles',
-                        reason_code='typed_peptide_evidence_required', attempted=['structure_decode', 'base_sequence_candidate']))
+                        reason_code='typed_peptide_evidence_required', attempted=['structure_decode']))
                     figure.resolution = Resolution.REVIEW_QUEUED
                 continue
+            derived = sequence_to_smiles(record.sequence, cyclic=record.cyclic) if record.sequence else None
             pm, gm = Chem.MolFromSmiles(smiles), Chem.MolFromSmiles(derived) if derived else None
             if figure is not None:
                 figure.smiles_valid = pm is not None
