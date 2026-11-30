@@ -127,10 +127,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
 
         editorMountRef.current.innerHTML = '';
         editorMountRef.current.id = editorIdRef.current;
-        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblock || '').catch((err) => {
-          console.warn('Molblock normalization failed; loading raw block.', err);
-          return initialMolblock || '';
-        });
+        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblock ?? '');
         if (cancelled || !editorMountRef.current) return;
         const editor = new JSApplet.JSME(
           editorIdRef.current,
