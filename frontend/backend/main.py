@@ -3759,6 +3759,32 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 coverage = json.loads(Path(evidence_paths["coverage"]).read_text(encoding="utf-8"))
             result_pages = (source.params or {}).get("detected_assay_pages")
             if result_pages is not None: result_pages = list(result_pages)
+            inventory = coverage.get("page_entities") or []
+            inventoried_pages = {item["page_num"] for item in inventory}
+            if any(item.get("sequences") for item in inventory):
+                from utils.document_harness import DocumentHarness
+
+                missing_pages = sorted(set(result_pages or ()) - inventoried_pages)
+                if missing_pages:
+                    extractor = PageEntityExtractor(
+                        audit_path=str(folder / "model_calls.jsonl"),
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    )
+                    additions = await _run_interruptible_step(
+                        task_id, "Reading sequence links on result pages",
+                        lambda: extractor.extract_pages(str(pdf.stored_path), missing_pages),
+                    )
+                    inventory = sorted([*inventory, *additions], key=lambda item: item["page_num"])
+                    coverage["page_entities"] = inventory
+                    sequence_pages = set(coverage.get("sequence_pages") or ())
+                    sequence_pages.update(
+                        item["page_num"] for item in additions
+                        if item.get("sequences") or item.get("sequence_annotations")
+                    )
+                    coverage["sequence_pages"] = sorted(sequence_pages)
+                harness = DocumentHarness(str(pdf.stored_path))
+                harness.page_entities = inventory
+                harness.attach_sequence_evidence(records)
             task_manager.update(task_id, status="running", progress=.05, message="Inspecting document-wide SAR evidence gaps")
             from skills.registry import canonical_skill_name
             from utils.sar_harness import recover_sar_rows
