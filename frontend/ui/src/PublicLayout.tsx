@@ -5,7 +5,7 @@ export const project = 'https://github.com/dahuilangda/BioChemInsight';
 export const harness = 'https://github.com/dahuilangda/biocheminsight-harness';
 export const workbench = '/workbench';
 export const patent = 'https://patents.google.com/patent/US20190062302A1/en';
-export const markushExample = '/workbench?pdf=71d315677a5e4dd8b3d7e2b65001b3e6&step=4&structureTask=7fa6689594a147209ac700148cdf21c3';
+export const markushExample = '/workbench?pdf=3962467f66c24329976c664e11ca6a50&step=4&structureTask=2057157d480e442897052938a2b28d3f';
 export const peptidePatent = 'https://patents.google.com/patent/US20200283483A1/en';
 export const peptideExample = '/workbench?pdf=aeccb4fcece64be4af5a759c08dbbdb9&step=4&structureTask=7ea3a1e98d594529949eb160ebcaf03e';
 export const peptideReference = 'https://pubchem.ncbi.nlm.nih.gov/compound/176873';
