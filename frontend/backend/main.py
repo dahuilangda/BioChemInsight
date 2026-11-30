@@ -3767,14 +3767,14 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             if any(item.get("sequences") for item in inventory):
                 from utils.document_harness import DocumentHarness
 
-                missing_pages = sorted(set(result_pages or ()) - inventoried_pages)
+                missing_pages = sorted(set(range(1, pdf.total_pages + 1)) - inventoried_pages)
                 if missing_pages:
                     extractor = PageEntityExtractor(
                         audit_path=str(folder / "model_calls.jsonl"),
                         check_cancel=lambda: _raise_if_task_canceled(task_id),
                     )
                     additions = await _run_interruptible_step(
-                        task_id, "Reading sequence links on result pages",
+                        task_id, "Reading remaining document pages",
                         lambda: extractor.extract_pages(str(pdf.stored_path), missing_pages),
                     )
                     inventory = sorted([*inventory, *additions], key=lambda item: item["page_num"])
