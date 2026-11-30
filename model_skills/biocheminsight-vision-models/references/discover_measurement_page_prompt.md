@@ -19,4 +19,11 @@ Use false and an empty endpoints array when there are no compound-level results.
 must be understandable scientific endpoint names, not arbitrary assay labels or table numbers.
 Do not invent units or targets. Keep distinct result columns distinct.
 
-A data cell, subject identifier, unit or qualifier cannot name an endpoint. Mark a continuation with missing headers as a gap and recover its column definitions from the preceding source before naming endpoints.
+Identify the measured quantity from the column heading, caption or axis. Subject names,
+legend series, treatment groups, specimens, time points and replicates belong to the
+observations. They must not create endpoint names or populate the biological target field.
+A target is the biological entity acted on or measured by the assay. Return a single
+endpoint for subjects sharing the same measured quantity, target, unit and provenance.
+Keep measurements separate where the source establishes distinct targets, methods or
+directions. Mark continuations with missing headers as a gap and use the preceding
+source for their column definitions.
