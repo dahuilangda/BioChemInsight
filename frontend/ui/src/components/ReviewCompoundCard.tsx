@@ -2,7 +2,7 @@ import React from 'react';
 import type { StructureRecord } from '../types';
 import { formatCellValue } from '../utils/format';
 import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, structureReviewIssue } from '../utils/reviewEvidence';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureReviewIssue } from '../utils/reviewEvidence';
 import { evidencePages } from '../utils/pdfEvidence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
@@ -90,6 +90,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   const sequence = peptideSequence(record);
   const sequenceOnly = record.STRUCTURE_TYPE === 'sequence_only';
   const sequenceRef = formatCellValue(record.SEQUENCE_REF);
+  const sourceLabel = sequenceSourceLabel(record);
   const sampleOnly = String(record.RESULT_ONLY).toLowerCase() === 'true' && !record.SMILES;
   const showSource = hasSourceStructure(row);
   const showExtracted = hasExtractedStructure(row);
@@ -143,6 +144,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           {sequenceOnly ? <strong>{sequenceRef || compoundId || '—'}</strong> : sampleOnly ? <strong>{compoundId}</strong> : (
             <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
           )}
+          {sequenceRef && sourceLabel && <span>{sourceLabel}</span>}
         </div>
         <button type="button" className="review-card__page review-card__page-button" disabled={!row.primaryPageNumber}
           aria-label={`Open source page ${row.primaryPageNumber || ''}`} onClick={() => onLocate(row)}>
