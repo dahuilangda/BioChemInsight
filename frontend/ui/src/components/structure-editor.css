@@ -1,3 +1,5 @@
+@import './floating-panel.css';
+
 .structure-editor {
   display: flex;
   flex-direction: column;

@@ -1,8 +1,7 @@
-import jsmeReview from './assets/jsme-review.webp';
-import jsmeDetail from './assets/jsme-review-detail.webp';
+import ExampleStructureEditor from './components/ExampleStructureEditor';
+import ExampleEvidence from './components/ExampleEvidence';
 import harnessEditors from './assets/harness-editors.webp';
 import markush from './assets/markush-review.webp';
-import markushDetail from './assets/markush-review-detail.webp';
 import peptide from './assets/peptide-review.webp';
 import peptideDetail from './assets/peptide-review-detail.webp';
 import antibody from './assets/antibody-review.webp';
@@ -24,7 +23,6 @@ const examples = [
     sourceUrl: patent,
     result: markushExample,
     image: markush,
-    detail: { image: markushDetail, width: 700, height: 487 },
     width: 1640,
     height: 1050,
     caption: 'Compound 17 with R6 selected in the patent.',
@@ -79,30 +77,27 @@ const examples = [
     id: 'structure-editor',
     label: 'Structure editing',
     title: 'Edit a structure in JSME',
-    description: 'Open an extracted structure in the editor to correct atoms, bonds or stereochemistry. Check the PDF before saving the structure to your job.',
+    description: 'Open the editor from the image to change atoms, bonds or stereochemistry. Your practice edits stay on the page until you refresh.',
     source: null,
     sourceUrl: null,
     result: null,
-    image: jsmeReview,
-    detail: { image: jsmeDetail, width: 960, height: 680 },
-    width: 1440,
-    height: 920,
-    caption: 'Compound 1 open in the workbench’s JSME editor.',
-    alt: 'The JSME editor shows compound 1 on a drawing canvas with atom and bond tools, above the workbench results.',
   },
 ];
 
 function ExampleScreenshot({ example }: { example: (typeof examples)[number] }) {
+  if (!example.image) return <ExampleStructureEditor />;
   const { title, image, detail, width, height, caption, alt } = example;
   return (
-    <figure className="landing-case-figure">
-      <picture>
-        <source media="(max-width: 32rem)" srcSet={detail.image} width={detail.width} height={detail.height} />
-        <img src={image} width={width} height={height} alt={alt} loading="lazy" decoding="async" />
-      </picture>
+    <figure className="landing-case-visual">
+      {example.id === 'markush' ? <ExampleEvidence /> : (
+        <picture>
+          {detail && <source media="(max-width: 32rem)" srcSet={detail.image} width={detail.width} height={detail.height} />}
+          <img src={image} width={width} height={height} alt={alt} loading="lazy" decoding="async" />
+        </picture>
+      )}
       <figcaption className="landing-case-caption">
-        <span>{caption}</span>
-        <a href={image} aria-label={`View full-size screenshot: ${title}`}>Full size <span aria-hidden="true">↗</span></a>
+        <span>{example.id === 'markush' ? 'From the original patent and its extracted records.' : caption}</span>
+        <a href={image} aria-label={`View full-size screenshot: ${title}`}>{example.id === 'markush' ? 'Workbench screenshot' : 'Full size'} <span aria-hidden="true">↗</span></a>
       </figcaption>
     </figure>
   );

@@ -50,3 +50,21 @@ export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): 
   }
   return [...pages];
 }
+
+export function readEvidenceRect(content: string) {
+  return normalizeEvidenceRect(JSON.parse(atob(content)));
+}
+
+export function normalizeEvidenceRect(coordinates: { box?: unknown; page_width?: unknown; page_height?: unknown }) {
+  if (!Array.isArray(coordinates?.box) || coordinates.box.length < 4) return null;
+  const [x1, y1, x2, y2] = coordinates.box.slice(0, 4).map(Number);
+  const width = Number(coordinates.page_width);
+  const height = Number(coordinates.page_height);
+  if (![x1, y1, x2, y2, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  const x = clamp(x1 / width);
+  const y = clamp(y1 / height);
+  const w = clamp(x2 / width) - x;
+  const h = clamp(y2 / height) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}

@@ -6,6 +6,7 @@ COPY frontend/ui/package*.json ./
 RUN npm ci
 
 COPY frontend/ui/ ./
+COPY frontend/backend/public_examples.json /backend/public_examples.json
 RUN npm run build
 
 FROM docker.io/nvidia/cuda:12.9.1-cudnn-runtime-ubuntu24.04

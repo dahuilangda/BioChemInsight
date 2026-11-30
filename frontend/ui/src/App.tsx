@@ -1,3 +1,4 @@
+import { isPublicExampleTask } from './publicExamples';
 import React from 'react';
 import ReviewGridRow from './components/ReviewGridRow';
 import ReviewRowHandle from './components/ReviewRowHandle';
@@ -23,7 +24,7 @@ import { measurementValues, measurementEdits } from './utils/measurements';
 import ResizableSplit from './components/ResizableSplit';
 import DocumentLoading, { DocumentTransferStatus } from './components/DocumentLoading';
 import { registerLocalPdf } from './utils/pdfSession';
-import { artifactEvidencePage, evidencePages } from './utils/pdfEvidence';
+import { artifactEvidencePage, evidencePages, readEvidenceRect } from './utils/pdfEvidence';
 import {
   api,
   undoStructureEdit,
@@ -805,9 +806,11 @@ const App: React.FC = () => {
     autoDetect: autoDetectTask?.task_id, fullPipeline: fullPipelineTask?.task_id,
   };
   const [loadedStructureTaskId, setLoadedStructureTaskId] = React.useState<string>();
-  const editableTaskId = [structureTask, fullPipelineTask].some(
+  const reviewTaskId = [structureTask, fullPipelineTask].some(
     (task) => task?.status === 'completed' && task.task_id === loadedStructureTaskId,
   ) ? loadedStructureTaskId : undefined;
+  const readOnlyExample = isPublicExampleTask(loadedStructureTaskId);
+  const editableTaskId = readOnlyExample ? undefined : reviewTaskId;
   const activeSaveTaskRef = React.useRef(editableTaskId);
   activeSaveTaskRef.current = editableTaskId;
   const persistedRowsRef = React.useRef<{ taskId: string; submitted: StructureRecord[]; returned: StructureRecord[] } | null>(null);
@@ -1003,7 +1006,7 @@ const App: React.FC = () => {
   const tableBodyRef = React.useRef<HTMLTableSectionElement | null>(null);
   const [visibleRowIndices, setVisibleRowIndices] = React.useState<Set<number>>(() => new Set());
   const [reviewSearch, setReviewSearch] = React.useState('');
-  const gridLayout = useReviewLayout(editableTaskId || selectedJobId || 'workspace');
+  const gridLayout = useReviewLayout(reviewTaskId || selectedJobId || 'workspace');
   const reviewRowKey = (row: { index: number; record: StructureRecord }) => String(row.record.RECORD_ID || row.record.BOX_COORDS_FILE || `row:${row.index}`);
   const reviewQuery = gridLayout.query;
   const activeQuery = { ...reviewQuery, filters:reviewQuery.filters.filter(activeFilter),sorts:reviewQuery.sorts.filter(rule=>rule.column),groups:reviewQuery.groups.filter(rule=>rule.column) };
@@ -1736,7 +1739,7 @@ const App: React.FC = () => {
   }, [modalArtifact, modalBox, originalImageSize]);
   const modalRowIndex = modalArtifact?.rowIndex ?? null;
   const modalRowCanEdit =
-    modalRowIndex !== null && modalRowIndex >= 0 && modalRowIndex < editedStructures.length;
+    !readOnlyExample && modalRowIndex !== null && modalRowIndex >= 0 && modalRowIndex < editedStructures.length;
   const modalCompoundIdValue = modalRowCanEdit
     ? formatCellValue(editedStructures[modalRowIndex].COMPOUND_ID ?? '')
     : '';
@@ -3918,14 +3921,8 @@ const App: React.FC = () => {
     try {
       const artifact = await fetchBoxArtifact(boxPath);
       if (sequence !== pdfLocateSequenceRef.current) return;
-      const box = JSON.parse(atob(artifact.content));
-      const b = box.box;
-      const width = Number(box.page_width), height = Number(box.page_height);
-      if (!Array.isArray(b) || b.length < 4 || width <= 0 || height <= 0) return;
-      const [x1, y1, x2, y2] = b.map(Number);
-      if (![y1, x1, y2, x2, width, height].every(Number.isFinite) || y2 <= y1 || x2 <= x1) return;
-      const x = Math.max(0, Math.min(1, x1 / width)), y = Math.max(0, Math.min(1, y1 / height));
-      setPdfTarget({ page, requestId: sequence, rect: { x, y, w: Math.min(1 - x, (x2 - x1) / width), h: Math.min(1 - y, (y2 - y1) / height) } });
+      const rect = readEvidenceRect(artifact.content);
+      if (rect) setPdfTarget({ page, requestId: sequence, rect });
     } catch { /* Page navigation remains usable if a source box is unavailable. */ }
   };
 
@@ -3986,7 +3983,7 @@ const App: React.FC = () => {
 
   const handleOpenStructureEditor = (rowIndex: number) => {
     const record = editedStructures[rowIndex];
-    if (!record) return;
+    if (!record || readOnlyExample) return;
     void locateRowInPdf({ index: rowIndex, record });
     const smiles = String(record.SMILES || record.NAME_STRUCTURE_CANDIDATE || '');
     const molblock = getMolblockValue(record, requiresSourcePose(record));
@@ -4185,7 +4182,7 @@ const App: React.FC = () => {
     }
   };
 
-  const downloadStructuresCsv = () => { void downloadResults(editableTaskId); };
+  const downloadStructuresCsv = () => { void downloadResults(reviewTaskId); };
   const downloadAssayCsv = () => {
     void downloadResults(fullPipelineTask?.status === 'completed' ? fullPipelineTask.task_id : assayTask?.task_id);
   };
@@ -5392,7 +5389,7 @@ const App: React.FC = () => {
                     <VerificationWorkspace />
                   </React.Suspense>
                 )}
-                {debugAnnotationMode && fullPipelineTask?.status === 'completed' && fullPipelineTask?.task_id && (
+                {debugAnnotationMode && !readOnlyExample && fullPipelineTask?.status === 'completed' && fullPipelineTask?.task_id && (
                   <React.Suspense fallback={<div className="annot-loading">Loading…</div>}>
                     <AnnotationWorkspace
                       taskId={fullPipelineTask.task_id}
@@ -5401,7 +5398,8 @@ const App: React.FC = () => {
                   </React.Suspense>
                 )}
                   <div className="review-split__list">
-                <ReviewToolbar key={editableTaskId||'workspace'} ref={reviewToolbarRef} query={reviewQuery} onQuery={query=>gridLayout.update({query})} fields={reviewColumnFilterOptions}
+                {readOnlyExample && <p className="review-example-note">Public example · Read-only</p>}
+                <ReviewToolbar key={reviewTaskId||'workspace'} ref={reviewToolbarRef} query={reviewQuery} onQuery={query=>gridLayout.update({query})} fields={reviewColumnFilterOptions}
                   search={reviewSearch} onSearch={setReviewSearch} historyOpen={reviewHistoryOpen} canEdit={Boolean(editableTaskId)&&!reviewRestoring}
                   onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
                   onAddCompound={()=>setReviewAddKind('compound')} onAddMeasurement={()=>setReviewAddKind('measurement')}
@@ -5527,7 +5525,12 @@ const App: React.FC = () => {
                           </th>
                         ))}
                         {visibleMeasurementColumns.map((column) => (
-                          <th data-column={`assay:${column}`} key={`assay-${column}`} title="Scientific endpoint and source unit · values can be corrected"><button type="button" className="review-column-name" title="Rename column" onClick={() => { setRenamingMeasurement(column); setMeasurementNameDraft(column); }}>{column}</button><button type="button" className="review-remove-measurement" aria-label={`Remove measurement ${column}`} disabled={!editableTaskId} onClick={() => removeMeasurement(column)}>×</button></th>
+                          <th data-column={`assay:${column}`} key={`assay-${column}`}>
+                            {readOnlyExample ? column : <>
+                              <button type="button" className="review-column-name" title="Rename column" onClick={() => { setRenamingMeasurement(column); setMeasurementNameDraft(column); }}>{column}</button>
+                              <button type="button" className="review-remove-measurement" aria-label={`Remove measurement ${column}`} disabled={!editableTaskId} onClick={() => removeMeasurement(column)}>×</button>
+                            </>}
+                          </th>
                         ))}
                         <th data-column="actions" className="column-header">
                           <span className="column-header__inner">Actions</span>
@@ -5579,7 +5582,7 @@ const App: React.FC = () => {
                         const compoundIdRaw = record.COMPOUND_ID;
                         const compoundIdValue =
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
-                        const canEditStructure = index < editedStructures.length;
+                        const canEditStructure = !readOnlyExample && index < editedStructures.length;
                         const molecularRow = isMolecularReviewRow(record);
                         const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
@@ -5806,7 +5809,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                 <div ref={reviewCardsRef} className={`review-cards${reviewView === 'cards' ? ' review-cards--active' : ''}`}>
                   {paginatedStructureRows.map(row => (
                     <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id}
-                      active={activeReviewRowIndex === row.index} canEdit={row.index < editedStructures.length}
+                      active={activeReviewRowIndex === row.index} canEdit={!readOnlyExample && row.index < editedStructures.length}
                       canEditValues={Boolean(editableTaskId)} measurementColumns={visibleMeasurementColumns}
                       artifactErrors={artifactErrors}
                       previewUnavailable={Boolean(structureReviewIssue(row.record))

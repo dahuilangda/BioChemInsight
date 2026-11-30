@@ -1,11 +1,12 @@
 import { useLayoutEffect } from 'react';
+import ExampleEvidence from './components/ExampleEvidence';
 import harnessEditors from './assets/harness-editors.webp';
 import markush from './assets/markush-review.webp';
 import peptide from './assets/peptide-review.webp';
 import upload from './assets/parp-upload.webp';
 import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
-import editor from './assets/parp-editor.webp';
+import ExampleStructureEditor from './components/ExampleStructureEditor';
 import antibody from './assets/antibody-review.webp';
 import smallMolecule from './assets/small-molecule-review.webp';
 import PublicLayout, {
@@ -63,10 +64,10 @@ export default function Docs() {
             <h2>Review and export</h2>
             <ol>
               <li>Check the compound ID, structure and source page. For activity records, compare the endpoint, value and unit with the original table. Treat missing values as gaps in the extraction.</li>
-              <li>On your own job, select the extracted structure or <strong>Edit structure</strong> to open JSME. Correct atoms, bonds or stereochemistry and select <strong>Save structure</strong>. See the <a href="/#example-structure-editor">JSME screenshot</a> for the editor controls.</li>
+              <li>On your own job, select the extracted structure or <strong>Edit structure</strong> to open JSME. Correct atoms, bonds or stereochemistry and select <strong>Save structure</strong>. Use the practice editor below to try the same controls.</li>
               <li>Select <strong>Export</strong> in Review to download the results ZIP.</li>
             </ol>
-            <Screenshot src={editor} title="Structure editor" alt="The JSME editor shows the editable OUL35 structure over the workbench." />
+            <ExampleStructureEditor />
           </section>
 
           <section id="markush">
@@ -78,7 +79,10 @@ export default function Docs() {
             </ol>
             <p>For compound 18, the full drawing on PDF page 8 and the R6 fragment on page 14 differ at a ring nitrogen. The result preserves both structures and links the Table 1 measurements to the page 14 assembly.</p>
             <p><a className="landing-button landing-primary" href={markushExample}>Open Markush result</a></p>
-            <Screenshot src={markush} title="Markush scaffold, two substituents and assembled structure" alt="Compound 17 is shown with its scaffold, R5 and R6 fragments and assembled structure next to the source page." />
+            <figure className="docs-example-evidence">
+              <ExampleEvidence />
+              <figcaption className="landing-case-caption"><span>Match the extracted record to its source region.</span><a href={markush}>Full workbench screenshot <span aria-hidden="true">↗</span></a></figcaption>
+            </figure>
           </section>
 
           <section id="small-molecule">

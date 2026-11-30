@@ -1,3 +1,4 @@
+import { publicExampleHref } from './publicExamples';
 import type { ReactNode } from 'react';
 import './landing.css';
 
@@ -5,14 +6,14 @@ export const project = 'https://github.com/dahuilangda/BioChemInsight';
 export const harness = 'https://github.com/dahuilangda/biocheminsight-harness';
 export const workbench = '/workbench';
 export const patent = 'https://patents.google.com/patent/US20190062302A1/en';
-export const markushExample = '/workbench?pdf=3962467f66c24329976c664e11ca6a50&step=4&structureTask=81394e109cee4b43a1ca5b336f212afb';
+export const markushExample = publicExampleHref('markush');
 export const peptidePatent = 'https://patents.google.com/patent/US20200283483A1/en';
-export const peptideExample = '/workbench?pdf=c2cae46e92c04f92a76aab711f594d9c&step=4&structureTask=32e1d6764eea43e0b2a569c1a5b07308';
+export const peptideExample = publicExampleHref('peptide');
 export const antibodyPatent = 'https://patents.google.com/patent/US20150104444A1/en';
 export const smallMoleculePaper = 'https://doi.org/10.3390/M1070';
-export const smallMoleculeExample = '/workbench?pdf=aaa2b5a982a14a2c91c85f74d7e8068d&step=4&structureTask=af863392907f4a2e9e92c78e2e06f700';
-export const antibodyExample = '/workbench?pdf=8e60ac81df2c4b74aa58e2a1a4db8223&step=4&structureTask=50ac40a17c1540e39c239d53287b3d5e';
-export const example = '/workbench?pdf=71d315677a5e4dd8b3d7e2b65001b3e6&step=4&fullPipelineTask=06091e24da9642b2a3ed86af488658fa';
+export const smallMoleculeExample = publicExampleHref('smallMolecule');
+export const antibodyExample = publicExampleHref('antibody');
+export const example = publicExampleHref('parp');
 
 export function Screenshot({ src, title, alt, detail, priority = false }: {
   src: string;
