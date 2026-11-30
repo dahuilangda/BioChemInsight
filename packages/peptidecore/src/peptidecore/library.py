@@ -250,8 +250,19 @@ def core_library() -> MonomerLibrary:
 
 @lru_cache(maxsize=1)
 def extended_library() -> MonomerLibrary:
+    backbone_ports = (Attachment("R1", "[*:1][H]"), Attachment("R2", "O[*:2]"))
     return core_library().extend(
         (
+            Monomer(
+                "me-dA", "PEPTIDE", "N-Methyl-D-alanine",
+                "C[C@@H](N(C)[H:1])C([OH:2])=O", backbone_ports,
+                natural_analog="A",
+            ),
+            Monomer(
+                "me-dV", "PEPTIDE", "N-Methyl-D-valine",
+                "CC(C)[C@@H](N(C)[H:1])C([OH:2])=O", backbone_ports,
+                natural_analog="V",
+            ),
             Monomer(
                 "pentanoyl",
                 "PEPTIDE",
