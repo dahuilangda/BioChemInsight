@@ -4642,7 +4642,7 @@ def plan_markush_relationships_for_group(
         import fitz
         with fitz.open(pdf_file) as source_document:
             name_contexts = [{'page': index + 1, 'markdown': page.get_text()} for index, page in enumerate(source_document)]
-        crosscheck_assembly_names(plan.get('assembly_candidates') or [], name_contexts)
+        crosscheck_assembly_names(plan.get('assembly_candidates') or [], name_contexts, audit_path=audit_path)
         from utils.scaffold_consensus import repair_scaffolds_from_names
         plan['scaffold_consensus_repaired_members'] = repair_scaffolds_from_names(plan.get('assembly_candidates') or [], markush_candidates)
     except Exception as exc:
