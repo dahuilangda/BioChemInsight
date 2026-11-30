@@ -5,6 +5,7 @@ import csv
 import importlib.util
 import json
 import os
+import unicodedata
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
 from utils.sequence_evidence import sequence_evidence, sequence_listing_coverage
@@ -179,12 +180,18 @@ class DocumentHarness:
         by_id = {}
         by_label = {}
         annotated_refs = {}
+        notation_refs = {}
         for page in self.page_entities:
             for annotation in page.get("sequence_annotations", ()):
                 label = annotation["source_label"].strip().casefold()
                 ref = annotation["seq_id"].strip().casefold()
                 if label and ref:
                     annotated_refs.setdefault(label, set()).add(ref)
+            for entry in page.get("sequence_entries", ()):
+                notation = unicodedata.normalize("NFKC", entry.get("sequence_text", "")).strip()
+                ref = entry.get("seq_id", "").strip().casefold()
+                if notation and ref:
+                    notation_refs.setdefault(notation, {}).setdefault(ref, set()).add(page["page_num"])
         for entry in sequence_evidence(self.page_entities):
             if entry.get("status") == "incomplete":
                 continue
@@ -196,6 +203,11 @@ class DocumentHarness:
             ref = str(row.get("SEQUENCE_REF") or "").strip().casefold()
             label = str(row.get("COMPOUND_ID") or "").strip().casefold()
             declared_refs = annotated_refs.get(label, set())
+            notation_pages = {}
+            if not declared_refs and ref not in by_id:
+                notation = unicodedata.normalize("NFKC", str(row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION") or "")).strip()
+                notation_pages = notation_refs.get(notation, {})
+                declared_refs = set(notation_pages)
             if len(declared_refs) == 1 and (not ref or ref not in by_id or row.get("STRUCTURE_TYPE") == "sequence_only"):
                 declared_ref = next(iter(declared_refs))
                 if declared_ref in by_id:
@@ -224,7 +236,7 @@ class DocumentHarness:
                 row["SEQUENCE_TEXT"] = variants.pop()[1]
             row["SEQUENCE_EVIDENCE_PAGES"] = json.dumps(sorted({
                 page for match in matches for page in (*match["source_pages"], *match["annotation_pages"])
-            }))
+            } | notation_pages.get(ref, set())))
 
     def _link_sequence_entries(self, rows: list[dict]) -> list[dict]:
         """Link sequence_entries from VLM table reads to structure rows via SEQ ID."""
