@@ -397,14 +397,28 @@ def _recognize_source_region(row, pdf_file):
 
 
 def _verify_source_graph(row, audit_path):
+    from rdkit import Chem
     from pipeline import _build_confidence_review_composite, _render_structure_for_confidence_review
     from utils.llm_utils import (
         build_review_structure_confidence_prompt,
         parse_structure_confidence_review_payload,
         run_vision_json_task,
     )
+    from utils.pose_refinement import transfer_source_pose
 
-    rendered = _render_structure_for_confidence_review(row.get('MOLBLOCK') or row.get('SOURCE_MOLBLOCK'))
+    block = row.get('MOLBLOCK') or row.get('SOURCE_MOLBLOCK')
+    source = Chem.MolFromMolBlock(block) if block else None
+    target = Chem.MolFromSmiles(row['SMILES'])
+    if source is None or target is None:
+        return {'status': 'source_coordinates_unavailable'}
+    if Chem.MolToSmiles(source) != Chem.MolToSmiles(target):
+        if Chem.MolToSmiles(source, isomericSmiles=False) != Chem.MolToSmiles(target, isomericSmiles=False):
+            return {'status': 'source_topology_conflict'}
+        aligned = transfer_source_pose(row['SMILES'], source, minimum_coverage=1.0)
+        if aligned is None:
+            return {'status': 'source_coordinates_unavailable'}
+        block = Chem.MolToMolBlock(aligned)
+    rendered = _render_structure_for_confidence_review(block)
     composite = _build_confidence_review_composite(row['SEGMENT_FILE'], rendered)
     if not composite:
         return {'status': 'source_image_unavailable'}
@@ -420,7 +434,7 @@ def _verify_source_graph(row, audit_path):
         Path(composite).unlink(missing_ok=True)
     status = 'source_graph_verified' if result['consistent'] and result['confidence'] == 'high' else 'needs_review'
     if status == 'source_graph_verified':
-        row.update(STRUCTURE_RECOVERY_STATUS=status, STRUCTURE_IMAGE_VERIFIED=True)
+        row.update(MOLBLOCK=block, STRUCTURE_RECOVERY_STATUS=status, STRUCTURE_IMAGE_VERIFIED=True)
     return {**result, 'status': status}
 
 
