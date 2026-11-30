@@ -32,6 +32,10 @@ Repeated side-by-side blocks with identical endpoint headers are continuations, 
 
 Only create columns with a source-established scientific endpoint. Preserve grouped headings and use preceding source context for verified continuations. A numeric cell, unit, subject ID, uncertainty term or rank cannot serve as a header. Record the missing header in gaps and omit unresolved columns.
 
+For a complete page with no eligible result evidence, return empty tables and gaps
+and include `no_result_evidence` describing what the page actually contains.
+If any result is visible but incomplete or illegible, report the gap instead.
+
 For a plot, read explicit categorical marks and their legend as observed comparisons.
 Keep any significance bound as printed and bind it only to the marked subject and
 condition. Do not estimate unlabelled bar heights or report the legend threshold as
