@@ -20,6 +20,7 @@ PEPTIDE_SOURCE_RECOGNITION_REVISION = 'sequence_grounded_source_graph'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 
 OPERATIONS = {
+    'trace_source_pose': {'purpose': 'Trace the existing graph on the source crop and verify the resulting coordinates', 'cost': 'vision'},
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
     'locate_boxes': {'purpose': 'Acquire missing geometry before image decoding', 'cost': 'detector'},
     'read_region_evidence': {'purpose': 'Resolve local subject and measurement ownership using tight/expanded evidence', 'cost': 'vision'},
@@ -105,6 +106,11 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             if row.get('MARKUSH_ASSEMBLY_STATUS') != 'assembled': gap('assembly', 'Template/fragment still needs explicit site and row-owned substituent evidence')
         elif typ != 'sequence_only' and not unit['result_only']:
             if not graph or variable: gap('smiles', 'No chemically parseable complete structure')
+            if graph and not variable and not user_owned and typ not in {'markush_assembled', 'peptide'} and (
+                unit.get('source_crop') and unit.get('source_box') and not (row.get('SOURCE_MOLBLOCK') or row.get('MOLBLOCK'))
+                and row.get('STRUCTURE_CONFIDENCE_REVIEW') != 'source_graph_rejected'
+            ):
+                gap('source_pose', 'The extracted graph has no coordinates aligned to the source drawing')
             if row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
                 gap('identity_conflict', 'The source drawing and independently parsed name disagree')
             if not identifier: gap('compound_id', 'No source-supported compound identifier')
@@ -286,6 +292,7 @@ def plan_recovery(report, max_actions=8):
         elif field == 'measurement_discovery': operation = 'discover_measurements'
         elif field == 'coverage': operation = 'assemble_fragments' if gap.get('evidence_kind') == 'template_member' else 'locate_boxes'
         elif field == 'result_records': operation = 'read_result_table'
+        elif field == 'source_pose': operation = 'human_review' if previous else 'trace_source_pose'
         elif field == 'assembly': operation = 'assemble_fragments'
         elif field == 'peptide_structure':
             can_reread = (
@@ -659,7 +666,7 @@ def new_recovery_session(parent_report):
         'recovery_actions_used': 0, 'planning_failures': []}
 
 
-def _recognize_source_region(row, audit_path):
+def _recognize_source_region(row, audit_path, *, trace_existing_graph=False):
     from PIL import Image
     from rdkit import Chem
     from utils.api_harness import APIHarness
@@ -674,7 +681,7 @@ def _recognize_source_region(row, audit_path):
         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
     metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
     sequence = row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')
-    if sequence:
+    if sequence and not trace_existing_graph:
         prompt = render_skill_reference(
             'biocheminsight-vision-models', 'references/read_peptide_source_graph_prompt.md',
             {'SEQUENCE_EVIDENCE': str(sequence)},
@@ -686,9 +693,12 @@ def _recognize_source_region(row, audit_path):
         )
         candidate = reading['smiles']
     else:
-        client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=180)
-        client.session.trust_env = False
-        candidate = client.image('recognize', crop, {}, {}).get('smiles')
+        if trace_existing_graph:
+            candidate = row['SMILES']
+        else:
+            client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=180)
+            client.session.trust_env = False
+            candidate = client.image('recognize', crop, {}, {}).get('smiles')
         graph, variable = _graph(candidate)
         if not graph or variable:
             return {'status': 'invalid_graph'}
@@ -722,7 +732,9 @@ def _recognize_source_region(row, audit_path):
     proposal['STRUCTURE_RECOVERY_EVIDENCE'] = evidence
     if review['status'] != 'source_graph_verified':
         return review
-    if sequence:
+    if row.get('STRUCTURE_RECOVERY_STATUS') == 'source_name_graph_conflict':
+        proposal['STRUCTURE_RECOVERY_STATUS'] = row['STRUCTURE_RECOVERY_STATUS']
+    if sequence and not trace_existing_graph:
         from skills.name_resolution.skill import peptide_graph_validate
 
         validation = asyncio.run(peptide_graph_validate({'smiles': candidate}))
@@ -850,10 +862,10 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         row['NAME_STRUCTURE_CANDIDATE'] = candidate
                         row['NAME_STRUCTURE_SOURCE'] = operation
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
-                elif operation == 'recognize_smiles' and row is not None:
-                    if row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT'):
+                elif operation in {'recognize_smiles', 'trace_source_pose'} and row is not None:
+                    if operation == 'recognize_smiles' and (row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')):
                         attempt['recognition_revision'] = PEPTIDE_SOURCE_RECOGNITION_REVISION
-                    result = _recognize_source_region(row, audit_path)
+                    result = _recognize_source_region(row, audit_path, trace_existing_graph=operation == 'trace_source_pose')
                     attempt.update(status=result['status'], result=result)
                 elif operation == 'verify_source_graph' and row is not None:
                     result = _verify_source_graph(row, audit_path)
