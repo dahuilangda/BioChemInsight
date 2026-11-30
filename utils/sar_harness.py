@@ -356,11 +356,36 @@ def new_recovery_session(parent_report):
         'recovery_actions_used': 0, 'planning_failures': []}
 
 
+def _recognize_source_region(row, pdf_file):
+    from utils.api_harness import APIHarness
+    from utils.pose_refinement import recover_source_coordinates
+
+    client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=240)
+    client.session.trust_env = False
+    crop = Path(row['SEGMENT_FILE'])
+    context = {'document_id': Path(pdf_file).stem}
+    if notation := row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT'):
+        context['sequence_text'] = notation
+    result = client.image('resolve-figure', crop, context, {})
+    selected = result.get('selected') or {}
+    candidate = selected.get('smiles')
+    graph, variable = _graph(candidate)
+    source_pose = None
+    if result.get('state') == 'RESOLVED' and selected.get('verdict') == 'verified' and graph and not variable:
+        source_pose = recover_source_coordinates(candidate, crop)
+    if source_pose:
+        row.update(SMILES=candidate, MOLBLOCK=source_pose, SOURCE_MOLBLOCK=source_pose,
+                   STRUCTURE_RECOVERY_STATUS='verified')
+    else:
+        row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
+        row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate or ''
+    return result
+
+
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None):
     """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
     only independent verification can promote a decoded structure to resolved."""
     from utils.measurement_evidence import review_structure_regions, read_measurement_page
-    from utils.api_harness import APIHarness
     import constants
     from copy import deepcopy
     from utils.measurement_evidence import structure_result_fields
@@ -433,24 +458,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         row['NAME_STRUCTURE_SOURCE'] = operation
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
                 elif operation == 'recognize_smiles' and row is not None:
-                    base = os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011')
-                    client = APIHarness(base, timeout=240); client.session.trust_env = False
-                    result = client.image('resolve-figure', Path(row['SEGMENT_FILE']), {'document_id': Path(pdf_file).stem, **({'sequence_text': row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')} if row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT') else {})}, {})
-                    attempt.update(status=result.get('state'), result=result)
-                    selected = result.get('selected') or {}
-                    candidate = selected.get('smiles')
-                    graph, variable = _graph(candidate)
-                    source_pose = None
-                    if result.get('state') == 'RESOLVED' and selected.get('verdict') == 'verified' and graph and not variable:
-                        from utils.pose_refinement import recover_source_coordinates
-
-                        source_pose = recover_source_coordinates(candidate, Path(row['SEGMENT_FILE']))
-                    if source_pose:
-                        row.update(SMILES=candidate, MOLBLOCK=source_pose, SOURCE_MOLBLOCK=source_pose,
-                                   STRUCTURE_RECOVERY_STATUS='verified')
-                    else:
-                        row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
-                        row['STRUCTURE_RECOVERY_CANDIDATE'] = candidate or ''
+                    result = _recognize_source_region(row, pdf_file)
+                    attempt.update(status=row['STRUCTURE_RECOVERY_STATUS'], result=result)
                 elif operation == 'peptide_graph_validate' and row is not None:
                     from skills.name_resolution.skill import peptide_graph_validate
                     result = asyncio.run(peptide_graph_validate({'smiles': row.get('SMILES')}))
@@ -478,7 +487,19 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         str(Path(output_dir) / f"region_recovery_{action['page']}"), records,
                         subjects=subjects, audit_path=audit_path)
                     records.extend(additions)
-                    attempt.update(status='geometry_acquired' if additions else 'no_new_regions', detector_confidence=.15)
+                    located = [row for row in additions if row.get('EXPECTED_COMPOUND_ID')]
+                    if located:
+                        review_structure_regions([
+                            {'row': row, 'page_num': action['page'], 'box_json_path': row['BOX_COORDS_FILE'],
+                             'page_image_path': row['PAGE_IMAGE_FILE']}
+                            for row in located
+                        ], audit_path=audit_path)
+                    for row in located:
+                        if row.get('LOCAL_EVIDENCE_STATUS') == 'verified' and str(row.get('COMPOUND_ID')) == row['EXPECTED_COMPOUND_ID']:
+                            _recognize_source_region(row, pdf_file)
+                    attempt.update(status='geometry_acquired' if additions else 'no_new_regions',
+                                   resolved=[row['COMPOUND_ID'] for row in located
+                                             if row['STRUCTURE_RECOVERY_STATUS'] == 'verified'])
                 elif operation == 'assemble_fragments':
                     from pipeline import plan_markush_relationships_for_group, _build_markush_assembled_structure_records
                     page = int(action['page'])
