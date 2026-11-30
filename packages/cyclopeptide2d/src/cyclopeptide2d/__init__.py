@@ -3,6 +3,7 @@
 from .api import (
     LayoutResult,
     depict,
+    depict_source_pose,
     depict_many,
     depict_record,
     depict_sequence,
@@ -18,6 +19,7 @@ __version__ = "0.1.0"
 __all__ = [
     "LayoutResult",
     "depict",
+    "depict_source_pose",
     "depict_many",
     "depict_record",
     "depict_sequence",
