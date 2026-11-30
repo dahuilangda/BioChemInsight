@@ -56,11 +56,13 @@ async def peptide_graph_validate(payload):
         from pathlib import Path
         source = Path(__file__).resolve().parents[2] / 'packages' / 'peptidecore' / 'src'
         if str(source) not in sys.path: sys.path.insert(0, str(source))
-        from peptidecore import decompose_smiles
+        from peptidecore import decompose_smiles, extended_library
         text = str(payload.get('smiles') or '')
         if not text: return {'ok': False, 'status': 'invalid', 'error': 'Atomic peptide structure required'}
         try:
-            result = decompose_smiles(text, timeout=min(5.0, max(.1, float(payload.get('timeout', 1.0)))), max_solutions=4, max_states=4000)
+            result = decompose_smiles(text, library=extended_library(),
+                                      timeout=min(5.0, max(.1, float(payload.get('timeout', 1.0)))),
+                                      max_solutions=4, max_states=4000)
             details = result.as_dict()
             return {'ok': result.unique, 'status': result.status, 'operation': 'peptide_graph_validate',
                 'validation': details, 'image_identity_verified': False,
