@@ -103,3 +103,23 @@ def test_small_molecule_drawing_keeps_source_orientation_and_stereo():
     np.testing.assert_array_equal(conformer.GetPositions(), source)
     roundtrip = Chem.MolFromMolBlock(Chem.MolToMolBlock(molecule))
     assert Chem.MolToSmiles(roundtrip, isomericSmiles=True) == identity
+
+
+def test_small_molecule_retains_source_abbreviation_without_changing_graph():
+    from rdkit.Chem import rdAbbreviations
+
+    from cyclopeptide2d import render_small_molecule
+
+    molecule = Chem.MolFromSmiles("c1ccccc1C(F)(F)F")
+    rdDepictor.Compute2DCoords(molecule)
+    source = rdAbbreviations.LabelMolAbbreviations(molecule, rdAbbreviations.GetDefaultAbbreviations(), maxCoverage=0.8)
+    before = source.GetConformer().GetPositions()
+
+    expanded = render_small_molecule(molecule, width=320, height=240, image_format="svg")
+    condensed = render_small_molecule(source, width=320, height=240, image_format="svg")
+
+    assert "bond-9" in expanded
+    assert "bond-9" not in condensed
+    assert "bond-6" in condensed
+    assert Chem.MolToSmiles(source) == Chem.MolToSmiles(molecule)
+    np.testing.assert_array_equal(source.GetConformer().GetPositions(), before)
