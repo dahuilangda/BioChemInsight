@@ -279,7 +279,11 @@ def recover_source_coordinates(smiles, image_path):
             model = _load_molnextr()
             prediction = model.predict_image_files([str(image_path)], return_atoms_bonds=True, return_confidence=False, batch_size=1, beam_size=1, n_best=1)[0]
             reference = mol_from_molblock_tolerant(extract_molblock(prediction))
-            aligned = transfer_source_pose(smiles, reference, minimum_coverage=.9)
+            target = Chem.MolFromSmiles(smiles)
+            same_graph = target is not None and reference is not None and (
+                Chem.MolToSmiles(target, isomericSmiles=True) == Chem.MolToSmiles(reference, isomericSmiles=True)
+            )
+            aligned = transfer_source_pose(smiles, reference, minimum_coverage=1.0) if same_graph else None
             result = Chem.MolToMolBlock(aligned) if aligned is not None else None
         except Exception:
             result = None
