@@ -50,6 +50,7 @@ _SEQUENCE_SCHEMA = _object_schema({
     "first_residue": _RESIDUE_INDEX,
     "last_residue": _RESIDUE_INDEX,
     "declared_length": _RESIDUE_INDEX,
+    "in_sequence_listing": _BOOLEAN,
     "cyclic": _BOOLEAN,
 })
 _SEQUENCE_ANNOTATION_SCHEMA = _object_schema({
@@ -169,7 +170,9 @@ def parse_page_entities(response_text: str) -> dict:
         context = f"page.sequences[{index}]"
         if not isinstance(sequence, dict):
             raise ModelContractError(f"{context} must be an object")
-        allowed_metadata = tuple(field for field in (*string_metadata, *index_metadata) if field in sequence)
+        allowed_metadata = tuple(
+            field for field in (*string_metadata, *index_metadata, "in_sequence_listing") if field in sequence
+        )
         _require_keys(sequence, (*sequence_keys, *allowed_metadata), context)
         _require_strings(sequence, (*sequence_keys[:-1], *(field for field in string_metadata if field in sequence)), context)
         for field in index_metadata:
@@ -179,8 +182,9 @@ def parse_page_entities(response_text: str) -> dict:
         validate_one_letter_sequence(
             sequence["sequence_one_letter"], f"{context}.sequence_one_letter"
         )
-        if type(sequence["cyclic"]) is not bool:
-            raise ModelContractError(f"{context}.cyclic must be a boolean")
+        for field in ("cyclic", "in_sequence_listing"):
+            if field in sequence and type(sequence[field]) is not bool:
+                raise ModelContractError(f"{context}.{field} must be a boolean")
         first = sequence.get("first_residue")
         last = sequence.get("last_residue")
         codes = sequence["sequence_one_letter"]
