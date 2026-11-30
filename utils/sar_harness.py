@@ -14,6 +14,7 @@ from collections import Counter
 from utils.measurement_evidence import measurement_reader_revision
 from pathlib import Path
 
+PEPTIDE_SOURCE_RECOGNITION_REVISION = 'sequence_grounded_source_graph'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 
 OPERATIONS = {
@@ -256,7 +257,11 @@ def plan_recovery(report, max_actions=8):
         elif field in {'compound_id', 'ownership', 'measurement', 'identity_conflict'}:
             operation = 'human_review' if any(item.get('operation') == 'read_region_evidence' for item in previous) else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
         elif field == 'smiles':
-            tried = {item['operation'] for item in previous}
+            tried = {
+                item['operation'] for item in previous
+                if item['operation'] != 'recognize_smiles' or not unit.get('peptide_notation')
+                or item.get('recognition_revision') == PEPTIDE_SOURCE_RECOGNITION_REVISION
+            }
             if unit.get('has_name_candidate'): operation = 'human_review'
             elif (
                 unit.get('source_crop') and unit.get('recognition_allowed', True)
@@ -570,31 +575,48 @@ def _recognize_source_region(row, audit_path):
     from PIL import Image
     from rdkit import Chem
     from utils.api_harness import APIHarness
-    from utils.llm_utils import run_vision_json_task
+    from utils.llm_utils import parse_read_fragment_smiles_payload, run_vision_json_task
     from utils.model_harness import parse_validated_json_object
     from utils.pose_refinement import trace_source_pose
     from utils.skill_prompt_loader import render_skill_reference
 
-    client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=180)
-    client.session.trust_env = False
     crop = Path(row['SEGMENT_FILE'])
     row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
-    result = client.image('recognize', crop, {}, {})
-    candidate = result.get('smiles')
-    graph, variable = _graph(candidate)
-    if not graph or variable:
-        return {'status': 'invalid_graph'}
+    metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
+    sequence = row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')
+    if sequence:
+        prompt = render_skill_reference(
+            'biocheminsight-vision-models', 'references/read_peptide_source_graph_prompt.md',
+            {'SEQUENCE_EVIDENCE': str(sequence)},
+        )
+        reading = run_vision_json_task(
+            task_name='read_peptide_source_graph', image_file=str(crop), prompt=prompt,
+            parser=parse_read_fragment_smiles_payload, audit_path=audit_path, metadata=metadata,
+            context={'sequence': sequence, 'sequence_ref': row.get('SEQUENCE_REF')},
+        )
+        candidate = reading['smiles']
+    else:
+        client = APIHarness(os.environ.get('STRUCTURE_API_BASE_URL', 'http://harness-api:8011'), timeout=180)
+        client.session.trust_env = False
+        candidate = client.image('recognize', crop, {}, {}).get('smiles')
+        graph, variable = _graph(candidate)
+        if not graph or variable:
+            return {'status': 'invalid_graph'}
 
-    task_name = 'read_structure_pose'
-    prompt = render_skill_reference('biocheminsight-vision-models', 'references/read_structure_pose_prompt.md',
-                                    {'SMILES': candidate})
+        task_name = 'read_structure_pose'
+        prompt = render_skill_reference(
+            'biocheminsight-vision-models', 'references/read_structure_pose_prompt.md', {'SMILES': candidate},
+        )
 
-    def parse(response):
-        return parse_validated_json_object(response, {'required_keys': ['atom_positions', 'confidence', 'evidence']}, task_name)
+        def parse(response):
+            return parse_validated_json_object(
+                response, {'required_keys': ['atom_positions', 'confidence', 'evidence']}, task_name,
+            )
 
-    reading = run_vision_json_task(task_name=task_name, image_file=str(crop), prompt=prompt,
-                                  parser=parse, audit_path=audit_path,
-                                  metadata={'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'})
+        reading = run_vision_json_task(
+            task_name=task_name, image_file=str(crop), prompt=prompt,
+            parser=parse, audit_path=audit_path, metadata=metadata, context={'smiles': candidate},
+        )
     with Image.open(crop) as image:
         size = image.size
     pose = trace_source_pose(candidate, reading['atom_positions'], size) if reading['confidence'] == 'high' else None
@@ -726,6 +748,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         row['NAME_STRUCTURE_SOURCE'] = operation
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
                 elif operation == 'recognize_smiles' and row is not None:
+                    if row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT'):
+                        attempt['recognition_revision'] = PEPTIDE_SOURCE_RECOGNITION_REVISION
                     result = _recognize_source_region(row, audit_path)
                     attempt.update(status=row['STRUCTURE_RECOVERY_STATUS'], result=result)
                 elif operation == 'verify_source_graph' and row is not None:
