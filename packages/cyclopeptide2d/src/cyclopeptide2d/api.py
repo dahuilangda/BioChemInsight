@@ -74,6 +74,42 @@ def depict(
     )
 
 
+def depict_source_pose(molecule: Chem.Mol) -> LayoutResult:
+    from .chemistry import _adjacency, peptide_macroring
+    from .geometry import DEFAULT_CONFIG, _layout_metrics
+
+    _validate_molecule(molecule)
+    backbone = peptide_macroring(molecule)
+    if not backbone or not molecule.GetNumConformers():
+        return LayoutResult(None, {"qa_pass": False})
+    conformer = molecule.GetConformer()
+    points = conformer.GetPositions()
+    if conformer.Is3D() or not np.isfinite(points).all():
+        return LayoutResult(None, {"qa_pass": False})
+    bonds = [(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()) for bond in molecule.GetBonds()]
+    lengths = [np.linalg.norm(points[a, :2] - points[b, :2]) for a, b in bonds]
+    median = float(np.median(lengths))
+    if median <= 0:
+        return LayoutResult(None, {"qa_pass": False})
+    positions = (points[:, :2] - points[:, :2].mean(axis=0)) * (DEFAULT_CONFIG.bond / median)
+    metrics = _layout_metrics(
+        dict(enumerate(map(tuple, positions))), _adjacency(molecule), backbone, bonds,
+        DEFAULT_CONFIG, small_rings=[ring for ring in molecule.GetRingInfo().AtomRings() if len(ring) <= 8],
+    )
+    accepted = (
+        metrics["bond_crossings"] == 0 and metrics["n_ring_intrusions"] == 0
+        and metrics["min_bond_ratio"] >= 0.5 and metrics["min_nonbonded_ratio"] >= 0.55
+        and stereo_roundtrip_ok(molecule)
+    )
+    if not accepted:
+        return LayoutResult(None, {"qa_pass": False, "metrics": metrics})
+    laid = Chem.Mol(molecule)
+    laid_conformer = laid.GetConformer()
+    for atom, (x, y) in enumerate(positions):
+        laid_conformer.SetAtomPosition(atom, Point3D(float(x), float(y), 0.0))
+    return LayoutResult(laid, {"qa_pass": True, "engine": "source_pose", "metrics": metrics})
+
+
 def depict_many(
     smiles: Iterable[str],
     *,
@@ -506,7 +542,10 @@ def _draw_molecule(
         options.scalingFactor = 1.2
     else:
         coordinates = work.GetConformer().GetPositions()[:, :2]
-        options.rotate, scale = _drawing_orientation(coordinates, width, height)
+        if result.report.get("engine") == "source_pose":
+            scale = float((np.array([width, height]) / np.maximum(np.ptp(coordinates, axis=0), 30.0)).min())
+        else:
+            options.rotate, scale = _drawing_orientation(coordinates, width, height)
         bond_pixels = min(bond_pixels, 0.84 * bond_pixels * scale)
     options.fixedBondLength = 1
     _apply_drawing_style(options, bond_pixels)

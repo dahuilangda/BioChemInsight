@@ -1142,11 +1142,17 @@ const App: React.FC = () => {
       (record.Molblock as string | null | undefined);
     return typeof raw === 'string' ? raw.trimEnd() : '';
   }, []);
-  const getStructurePreviewKey = React.useCallback((smilesValue: string, molblockValue: string) => {
+  const requiresSourcePose = (record: StructureRecord) => Boolean(
+    record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
+    (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
+      (!record.STRUCTURE_TYPE && !peptideSequence(record)))
+  );
+  const getStructurePreviewKey = React.useCallback((smilesValue: string, molblockValue: string, type?: unknown, preservePose = false) => {
+    const prefix = preservePose ? 'source:' : type === 'complete_compound' ? 'complete:' : '';
     if (molblockValue) {
-      return `molblock:${molblockValue.length}:${hashPreviewInput(molblockValue)}`;
+      return `${prefix}molblock:${molblockValue.length}:${hashPreviewInput(molblockValue)}`;
     }
-    return smilesValue ? `smiles:${smilesValue.length}:${hashPreviewInput(smilesValue)}` : '';
+    return smilesValue ? `${prefix}smiles:${smilesValue.length}:${hashPreviewInput(smilesValue)}` : '';
   }, []);
   const structureRows = React.useMemo(
     () =>
@@ -1162,7 +1168,7 @@ const App: React.FC = () => {
         .map(({ record, index }) => {
           const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
         const molblockValue = getMolblockValue(record);
-        const previewKey = getStructurePreviewKey(smilesValue, molblockValue);
+        const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, requiresSourcePose(record));
         const rawPreview = previewKey ? structurePreviewCache[previewKey] : undefined;
         const structurePreview = rawPreview && rawPreview.length > 0 ? rawPreview : null;
         const structureImage =
@@ -1815,12 +1821,12 @@ const App: React.FC = () => {
     if (currentStep !== 4) return () => undefined;
     const cacheSnapshot = structurePreviewCacheRef.current;
     if (loadingStructurePreviewsRef.current.size > 0) return () => undefined;
-    const pending = new Map<string, { smiles: string; molblock: string; previewKey: string }>();
+    const pending = new Map<string, { smiles: string; molblock: string; previewKey: string; structureType: string; preserveSourcePose: boolean }>();
     editedStructures.forEach((record, index) => {
       if (!visibleRowIndices.has(index)) return;
       const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
       const molblockValue = getMolblockValue(record);
-      const previewKey = getStructurePreviewKey(smilesValue, molblockValue);
+      const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, requiresSourcePose(record));
       if (!previewKey) return;
       if (Object.prototype.hasOwnProperty.call(cacheSnapshot, previewKey)) return;
       if (loadingStructurePreviewsRef.current.has(previewKey)) return;
@@ -1829,6 +1835,8 @@ const App: React.FC = () => {
           smiles: smilesValue,
           molblock: molblockValue,
           previewKey,
+          structureType: String(record.STRUCTURE_TYPE || ''),
+          preserveSourcePose: requiresSourcePose(record),
         });
       }
     });
@@ -1848,6 +1856,8 @@ const App: React.FC = () => {
         width: 220,
         height: 170,
         molblock: payload.molblock,
+        structure_type: payload.structureType,
+        preserve_source_pose: payload.preserveSourcePose,
       })),
     )
       .then((results) => {
@@ -5549,6 +5559,7 @@ const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageN
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
 const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArtifacts.has(fragmentPagePreviewSource));
                         const isSourceCropLoading = Boolean(segmentSource && loadingArtifacts.has(segmentSource));
+                        const previewFailed = Boolean(structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, structurePreviewKey) && !structurePreview);
                         const isStructurePreviewLoading = Boolean(structurePreviewKey && loadingStructurePreviews.has(structurePreviewKey));
                         const sourceCropUnavailable = Boolean(segmentSource && artifactErrors[segmentSource]);
                         const pageCell = (
@@ -5683,14 +5694,23 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
-                                  title="Edit molecular structure"
-                                  disabled={!canEditStructure}
-                                  onClick={() => handleOpenStructureEditor(index)}
+                                  title={structurePreview ? "Open extracted structure" : "Review structure"}
+                                  disabled={!structurePreview && !canEditStructure}
+                                  onClick={() => {
+                                    if (!structurePreview) {
+                                      handleOpenStructureEditor(index);
+                                      return;
+                                    }
+                                    void locateRowInPdf(row);
+                                    void openArtifact(structurePreview, 'Extracted structure');
+                                  }}
                                 >
                                   {structurePreview ? (
                                     <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" />
                                   ) : isStructurePreviewLoading ? (
                                     'Rendering…'
+                                  ) : previewFailed ? (
+                                    'Review structure'
                                   ) : smilesValue ? (
                                     <span className="smiles-text">{smilesValue}</span>
                                   ) : (

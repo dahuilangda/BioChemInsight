@@ -326,6 +326,8 @@ export interface RenderSmilesBatchItem {
   width?: number;
   height?: number;
   molblock?: string;
+  structure_type?: string;
+  preserve_source_pose?: boolean;
 }
 
 export interface RenderSmilesBatchResult {
