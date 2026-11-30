@@ -22,7 +22,7 @@ import tempfile
 import requests
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure, build_compound_id_alias_map, resolve_compound_id_alias, remap_assay_dict_to_official_ids, normalize_compound_id_text, canonicalize_record_compound_ids, resolve_compound_id_with_trace
 from utils.llm_utils import resolve_compound_id_alias as resolve_compound_id_alias_with_llm
-from utils.markush_text_substituent import normalize_variable_position, parse_assignment_line
+from utils.markush_text_substituent import normalize_variable_position
 from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
@@ -1435,13 +1435,10 @@ def _build_markush_page_contexts(page_numbers, page_markdowns=None, candidates=N
         markdown = ''
         if isinstance(page_markdowns, dict):
             markdown = page_markdowns.get(page, '')
-        text_assignments = []
-        for line in str(markdown or '').splitlines():
-            text_assignments.extend(parse_assignment_line(line))
         contexts.append({
             'page': page,
             'candidate_refs': [ref for ref in candidates_by_page.get(page, []) if ref][:20],
-            'text_assignments': text_assignments[:80],
+            'text_assignments': [],
             'ocr_or_markdown_context': _truncate_text(markdown, max_chars_per_page),
         })
     return contexts
@@ -1810,7 +1807,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
     from utils.llm_utils import build_read_markush_definitions_prompt
 
     if max_pages is None:
-        max_pages = 6 if perception_provider.resampling_enabled() else len(page_contexts)
+        max_pages = len(page_contexts)
     document_key = None
     augmented = 0
     work = []
