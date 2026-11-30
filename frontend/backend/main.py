@@ -3624,6 +3624,29 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                         ))
                     inventory_cache.write_text(json.dumps(inventory, ensure_ascii=False))
                 coverage["page_entities"] = inventory
+            if source.type == "full_pipeline" and "sequence_pages" not in coverage:
+                from utils.document_harness import DocumentHarness
+
+                def refresh_sequence_evidence():
+                    audit_path = str(folder / "model_calls.jsonl")
+                    def check_cancel():
+                        _raise_if_task_canceled(task_id)
+
+                    sequence_pages = detect_sequence_pages(str(pdf.stored_path), audit_path, check_cancel=check_cancel)
+                    harness = DocumentHarness(
+                        str(pdf.stored_path), str(folder),
+                        structure_pages=[int(item["page_num"]) for item in inventory],
+                        sequence_pages=sequence_pages, check_cancel=check_cancel,
+                    )
+                    harness.ensure_sequences()
+                    reconciled = harness.reconcile_structures(records)
+                    reconciled.extend(harness.sequence_rows(reconciled))
+                    return reconciled, harness.write_outputs(reconciled)
+
+                records, evidence_paths = await _run_interruptible_step(
+                    task_id, "Refreshing source sequences", refresh_sequence_evidence,
+                )
+                coverage = json.loads(Path(evidence_paths["coverage"]).read_text(encoding="utf-8"))
             result_pages = (source.params or {}).get("detected_assay_pages")
             if result_pages is not None: result_pages = list(result_pages)
             task_manager.update(task_id, status="running", progress=.05, message="Inspecting document-wide SAR evidence gaps")
