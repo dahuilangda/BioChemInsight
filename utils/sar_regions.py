@@ -21,6 +21,69 @@ def source_region_overlap(a, b):
     return intersection / union if union > 0 else 0
 
 
+def review_template_scope(pdf_file, page_number, rows, *, audit_path=None):
+    from tempfile import TemporaryDirectory
+
+    import fitz
+    from PIL import Image, ImageDraw
+    from utils.llm_utils import run_vision_json_task
+    from utils.model_harness import require_json_object
+    from utils.skill_prompt_loader import render_skill_reference
+
+    templates = {
+        str(index): {'source_label': row.get('COMPOUND_ID') or '', 'box': [round(point * 1000) for point in bounds]}
+        for index, row in enumerate(rows) if (bounds := source_region_bounds(row))
+    }
+    if not templates:
+        return 0
+    task = 'review_template_scope'
+
+    def parse(response):
+        entries = require_json_object(response, task).get('templates')
+        if not isinstance(entries, list) or len(entries) != len(templates):
+            raise ValueError('A scope decision is required for every template')
+        reviewed = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError('A template decision must be an object')
+            ref = entry.get('ref')
+            scope = entry.get('scope')
+            members = entry.get('member_ids')
+            evidence = entry.get('evidence')
+            if (
+                ref not in templates or ref in reviewed or scope not in {'open_scope', 'enumerated_members', 'unresolved'}
+                or not isinstance(members, list) or any(not isinstance(member, str) or not member.strip() for member in members)
+                or bool(members) != (scope == 'enumerated_members')
+                or not isinstance(evidence, str) or not evidence.strip()
+            ):
+                raise ValueError('Invalid template scope evidence')
+            reviewed[ref] = entry
+        return reviewed
+
+    with fitz.open(pdf_file) as document, TemporaryDirectory(prefix='bci-template-scope-') as folder:
+        image = Path(folder) / 'source.png'
+        document[page_number - 1].get_pixmap(dpi=170, alpha=False).save(image)
+        with Image.open(image) as source:
+            marked = source.convert('RGB')
+        draw = ImageDraw.Draw(marked)
+        for ref, template in templates.items():
+            box = [round(point * size / 1000) for point, size in zip(template['box'], marked.size * 2)]
+            draw.rectangle(box, outline='#d33b32', width=4)
+            draw.text((box[0], box[1] - 12), ref, fill='#d33b32')
+        marked.save(image)
+        prompt = render_skill_reference(
+            'biocheminsight-vision-models', 'references/review_template_scope_prompt.md',
+            {'TEMPLATES': json.dumps(templates, ensure_ascii=False)},
+        )
+        reviewed = run_vision_json_task(
+            task_name=task, image_file=str(image), prompt=prompt, parser=parse,
+            audit_path=audit_path, metadata={'page': page_number}, context={'templates': templates},
+        )
+    for ref, evidence in reviewed.items():
+        rows[int(ref)]['MARKUSH_SCOPE_EVIDENCE'] = json.dumps({**evidence, 'page': page_number}, ensure_ascii=False)
+    return len(reviewed)
+
+
 def _inventory_boxes(page_image, subjects, width, height, audit_path):
     from utils.llm_utils import run_vision_json_task
     from utils.model_harness import ModelContractError, require_json_object
