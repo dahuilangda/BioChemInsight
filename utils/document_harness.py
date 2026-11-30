@@ -178,6 +178,13 @@ class DocumentHarness:
     def attach_sequence_evidence(self, rows: list[dict]) -> None:
         by_id = {}
         by_label = {}
+        annotated_refs = {}
+        for page in self.page_entities:
+            for annotation in page.get("sequence_annotations", ()):
+                label = annotation["source_label"].strip().casefold()
+                ref = annotation["seq_id"].strip().casefold()
+                if label and ref:
+                    annotated_refs.setdefault(label, set()).add(ref)
         for entry in sequence_evidence(self.page_entities):
             if entry.get("status") == "incomplete":
                 continue
@@ -188,7 +195,17 @@ class DocumentHarness:
         for row in rows:
             ref = str(row.get("SEQUENCE_REF") or "").strip().casefold()
             label = str(row.get("COMPOUND_ID") or "").strip().casefold()
+            declared_refs = annotated_refs.get(label, set())
+            if len(declared_refs) == 1 and (not ref or ref not in by_id or row.get("STRUCTURE_TYPE") == "sequence_only"):
+                declared_ref = next(iter(declared_refs))
+                if declared_ref in by_id:
+                    ref = declared_ref
+                    row["SEQUENCE_REF"] = by_id[ref][0]["seq_id"].strip()
             matches = by_id.get(ref, []) if ref else by_label.get(label, [])
+            if ref in declared_refs:
+                listing = [entry for entry in matches if entry.get("in_sequence_listing")]
+                if listing:
+                    matches = listing
             row_page = str(row.get("PAGE_NUM") or "")
             local = [entry for entry in matches if any(str(page) == row_page for page in entry["source_pages"])]
             if local:
