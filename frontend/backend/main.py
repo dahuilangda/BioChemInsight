@@ -3577,7 +3577,11 @@ def _write_sar_review_report(task, records):
     pages = params.get("detected_assay_pages") if "detected_assay_pages" in params else params.get("assay_pages")
     if pages is not None and not isinstance(pages, list):
         pages = parse_pages_input(str(pages), None)
-    return save_sar_report(folder, records, page_entities=coverage.get("page_entities"), result_pages=pages)
+    assay_records = _load_csv_records(folder / "assays.csv", folder) if task.type == "full_pipeline" else None
+    return save_sar_report(
+        folder, records, page_entities=coverage.get("page_entities"),
+        result_pages=pages, assay_records=assay_records,
+    )
 
 
 @app.get("/api/tasks/{task_id}/sar")

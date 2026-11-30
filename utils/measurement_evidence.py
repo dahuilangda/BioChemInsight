@@ -688,7 +688,9 @@ def split_unverified_measurements(values):
 def measurement_location(cell, *, page_prefix='p.'):
     page = cell.get('page')
     location = f"{page_prefix} {page}" if page else 'source'
-    if cell.get('table_index') is not None:
+    if caption := str(cell.get('table_caption') or '').strip():
+        location += f", {caption}"
+    elif cell.get('table_index') is not None:
         location += f", table {int(cell['table_index']) + 1}"
     return location
 
