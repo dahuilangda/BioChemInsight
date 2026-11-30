@@ -7,7 +7,7 @@ export const workbench = '/workbench';
 export const patent = 'https://patents.google.com/patent/US20190062302A1/en';
 export const markushExample = '/workbench?pdf=3962467f66c24329976c664e11ca6a50&step=4&structureTask=2057157d480e442897052938a2b28d3f';
 export const peptidePatent = 'https://patents.google.com/patent/US20200283483A1/en';
-export const peptideExample = '/workbench?pdf=c2cae46e92c04f92a76aab711f594d9c&step=4&structureTask=bfbf76fad9ee45adb3e798d2bc868524';
+export const peptideExample = '/workbench?pdf=c2cae46e92c04f92a76aab711f594d9c&step=4&structureTask=f113837a339f44aa9fbd33ee2a38ca3b';
 export const antibodyPatent = 'https://patents.google.com/patent/US20150104444A1/en';
 export const smallMoleculePaper = 'https://doi.org/10.3390/M1070';
 export const smallMoleculeExample = '/workbench?pdf=aaa2b5a982a14a2c91c85f74d7e8068d&step=4&structureTask=d6594d263eff4677be7fce0914aea07a';
