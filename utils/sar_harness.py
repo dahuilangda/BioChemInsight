@@ -410,10 +410,11 @@ def link_assembled_result_rows(records):
             continue
         target = candidates[0]
         page = str(target.get('PAGE_NUM') or '')
-        observations = _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])
+        all_observations = _json(row.get('BIOACTIVITY_OBSERVATIONS'), [])
+        observations = [item for item in all_observations if str(item.get('page')) == page]
         table_ids = {(item.get('table_index'), item.get('table_caption')) for item in observations}
         if not page.isdecimal() or len(table_ids) != 1 or any(
-            str(item.get('page')) != page or item.get('subject_id') != identifier
+            item.get('subject_id') != identifier
             or item.get('association_status') == 'needs_review' for item in observations
         ):
             retained.append(row)
@@ -424,11 +425,19 @@ def link_assembled_result_rows(records):
         target['BIOACTIVITY_OBSERVATIONS'] = json.dumps(existing, ensure_ascii=False)
         result_pages = set(_json(target.get('RESULT_SOURCE_PAGES'), []))
         target['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(value) for value in result_pages} | {int(page)}))
-        notes = [target.get('MEASUREMENT_NOTES'), row.get('MEASUREMENT_NOTES')]
+        remaining = [item for item in all_observations if str(item.get('page')) != page]
+        notes = [target.get('MEASUREMENT_NOTES'), row.get('MEASUREMENT_NOTES') if not remaining else None]
         if any(notes):
             target['MEASUREMENT_NOTES'] = '\n'.join(dict.fromkeys(note for note in notes if note))
         target.update(observation_values(target))
         target.update(user_measurement_edits(target))
+        if remaining:
+            for column in observation_values(row):
+                row.pop(column, None)
+            row['BIOACTIVITY_OBSERVATIONS'] = json.dumps(remaining, ensure_ascii=False)
+            row['RESULT_SOURCE_PAGES'] = json.dumps(sorted({int(item['page']) for item in remaining if str(item.get('page')).isdecimal()}))
+            row.update(observation_values(row))
+            retained.append(row)
     return retained
 
 
