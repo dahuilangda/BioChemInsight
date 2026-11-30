@@ -41,3 +41,10 @@ Keep any significance bound as printed and bind it only to the marked subject an
 condition. Do not estimate unlabelled bar heights or report the legend threshold as
 an exact p-value. When adjacent prose reports numeric values for the plot, retain
 its page as the source of those values.
+
+For scaled units and axes, transcribe the printed multiplier and exponent in
+the unit field. Preserve its sign and the reported coefficient and uncertainty
+without rescaling. Use explicit directional labels and the prose comparison
+order to distinguish paired results. When the same statement gives two
+directional pairs, preserve each condition and both directions with their own
+values. Keep a gap if the exponent or directional order is unreadable.
