@@ -42,6 +42,7 @@ class TaskStatusResponse(BaseModel):
     queue_size: Optional[int] = None
     elapsed_seconds: Optional[int] = None
     estimated_remaining_seconds: Optional[int] = None
+    estimated_start_seconds: Optional[int] = None
 
 
 class TaskListResponse(BaseModel):

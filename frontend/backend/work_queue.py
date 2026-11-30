@@ -388,16 +388,24 @@ _QUEUE_POSITIONS_CACHE: tuple[float, Dict[str, int]] | None = None
 _QUEUE_POSITIONS_TTL_SECONDS = float(os.getenv("QUEUE_POSITIONS_TTL_SECONDS", "2") or "2")
 
 
-def _read_partition_queues() -> list[list[str]]:
+def _read_partition_queues() -> dict[str, list[str]]:
     r = get_redis()
+    partitions = r.lrange(partitions_key(), 0, -1)
     pipe = r.pipeline(transaction=False)
-    for partition in r.lrange(partitions_key(), 0, -1):
+    for partition in partitions:
         pipe.lrange(partition_queue_key(partition), 0, -1)
-    return pipe.execute()
+    return dict(zip(partitions, pipe.execute(), strict=True))
 
 
 def queued_task_ids() -> set[str]:
-    return {task_id for partition in _read_partition_queues() for task_id in partition}
+    return {task_id for partition in _read_partition_queues().values() for task_id in partition}
+
+
+def inflight_jobs() -> list[dict]:
+    ids = inflight_task_ids()
+    if not ids:
+        return []
+    return [json.loads(raw) for raw in get_redis().mget([job_key(task_id) for task_id in ids]) if raw]
 
 
 def get_queue_positions() -> Dict[str, int]:
@@ -405,16 +413,18 @@ def get_queue_positions() -> Dict[str, int]:
     cached = _QUEUE_POSITIONS_CACHE
     if cached is not None and time.monotonic() - cached[0] < _QUEUE_POSITIONS_TTL_SECONDS:
         return cached[1]
-    queues = deque(map(deque, _read_partition_queues()))
-    positions: Dict[str, int] = {}
-    pos = 1
-    while queues:
-        queue = queues.popleft()
+    active_partitions = {job["partition_id"] for job in inflight_jobs()}
+    queues = _read_partition_queues()
+    idle = [queue for partition, queue in queues.items() if queue and partition not in active_partitions]
+    busy = [queue for partition, queue in queues.items() if queue and partition in active_partitions]
+    ordered = [queue[0] for queue in idle]
+    remaining = deque(deque(queue) for queue in [*busy, *(queue[1:] for queue in idle)] if queue)
+    while remaining:
+        queue = remaining.popleft()
+        ordered.append(queue.popleft())
         if queue:
-            positions[queue.popleft()] = pos
-            pos += 1
-            if queue:
-                queues.append(queue)
+            remaining.append(queue)
+    positions = {task_id: index for index, task_id in enumerate(ordered, 1)}
     _QUEUE_POSITIONS_CACHE = (time.monotonic(), positions)
     return positions
 
