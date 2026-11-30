@@ -10,13 +10,17 @@ export function measurementValues(record: StructureRecord): Record<string, strin
   let observations: unknown = [];
   try { observations = JSON.parse(String(record.BIOACTIVITY_OBSERVATIONS || '[]')); } catch { /* Legacy rows retain their original text. */ }
   const values: Record<string, string> = {};
-  const grouped: Record<string, Array<{ value: string; page?: number; table_index?: number }>> = {};
+  const grouped: Record<string, Array<{ value: string; page?: number; table_index?: number; table_caption?: string }>> = {};
   if (Array.isArray(observations)) for (const item of observations) {
     if (item && item.association_status !== 'needs_review' && typeof item.column === 'string' && typeof item.value === 'string' && item.subject_id === String(record.COMPOUND_ID || '')) (grouped[item.column] ??= []).push(item);
   }
   for (const [column, items] of Object.entries(grouped)) {
     const distinct = new Set(items.map((item) => item.value));
-    values[column] = distinct.size === 1 ? items[0].value : items.map((item) => `${item.value} [${item.page ? `p. ${item.page}` : 'source'}${item.table_index !== undefined ? `, table ${item.table_index + 1}` : ''}]`).join('; ');
+    values[column] = distinct.size === 1 ? items[0].value : items.map((item) => {
+      const page = item.page ? `p. ${item.page}` : 'source';
+      const caption = item.table_caption?.trim() || (item.table_index !== undefined ? `table ${item.table_index + 1}` : '');
+      return `${item.value} [${[page, caption].filter(Boolean).join(', ')}]`;
+    }).join('; ');
   }
   return { ...values, ...parseObject(record.USER_MEASUREMENT_EDITS) };
 }
