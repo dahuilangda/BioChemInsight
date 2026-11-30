@@ -380,11 +380,13 @@ def _build_structure_page_detection_prompt(page_numbers):
     )
 
 
-def _build_sequence_page_detection_prompt(page_numbers):
+def _build_sequence_page_detection_prompt(pdf_file, page_numbers):
+    with fitz.open(pdf_file) as document:
+        text = {page: document[page - 1].get_text(sort=True) for page in page_numbers}
     return render_skill_reference(
         'biocheminsight-vision-models',
         'references/detect_sequence_pages_prompt.md',
-        {'PAGES_JSON': json.dumps(page_numbers)},
+        {'PAGES_JSON': json.dumps(page_numbers), 'PAGE_TEXT_JSON': json.dumps(text, ensure_ascii=False)},
     )
 
 
@@ -493,7 +495,7 @@ def detect_structure_pages_with_vision_contact_sheets(
             contact_sheet = os.path.join(tmp_dir, f'structure_pages_batch_{batch_index}.png')
             _build_structure_page_contact_sheet(pdf_file, batch_pages, contact_sheet, columns=columns)
             prompt = (
-                _build_sequence_page_detection_prompt(batch_pages)
+                _build_sequence_page_detection_prompt(pdf_file, batch_pages)
                 if sequence_scope else _build_structure_page_detection_prompt(batch_pages)
             )
 
