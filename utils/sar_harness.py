@@ -16,7 +16,7 @@ from utils.measurement_evidence import measurement_reader_revision
 from utils.sequence_evidence import sequence_evidence
 from pathlib import Path
 
-PEPTIDE_SOURCE_RECOGNITION_REVISION = 'reviewed_stereochemical_source_graph'
+PEPTIDE_SOURCE_RECOGNITION_REVISION = 'verified_crop_source_graph'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
 REGION_EVIDENCE_REVISION = 'marked_source_page'
 SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
@@ -100,6 +100,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             'kind': 'template' if is_template else 'peptide' if has_peptide else 'compound', 'peptide_notation': peptide_notation,
             'graph_valid': graph is not None and not variable,
             'source_graph_verified': row.get('STRUCTURE_RECOVERY_STATUS') == 'source_graph_verified',
+            'direct_source_graph': _read_graph_from_source(row),
             'source_crop': str(row.get('SEGMENT_FILE') or ''), 'source_box': str(row.get('BOX_COORDS_FILE') or ''),
             'recognition_allowed': not row.get('EXPECTED_COMPOUND_ID') or (
                 local_status == 'verified' and identifier == row['EXPECTED_COMPOUND_ID']
@@ -324,7 +325,7 @@ def plan_recovery(report, max_actions=8):
             continue
         previous = [item for item in attempts if item.get('gap_id') == gap['gap_id']]
         field = gap['field']
-        if field in {'smiles', 'peptide_structure'} and unit.get('peptide_notation'):
+        if field in {'smiles', 'peptide_structure'} and (unit.get('direct_source_graph') or unit.get('peptide_notation')):
             previous = [
                 item for item in previous
                 if item.get('operation') != 'recognize_smiles'
@@ -369,7 +370,7 @@ def plan_recovery(report, max_actions=8):
         elif field == 'smiles':
             tried = {
                 item['operation'] for item in previous
-                if item['operation'] != 'recognize_smiles' or not unit.get('peptide_notation')
+                if item['operation'] != 'recognize_smiles' or not (unit.get('direct_source_graph') or unit.get('peptide_notation'))
                 or item.get('recognition_revision') == PEPTIDE_SOURCE_RECOGNITION_REVISION
             }
             if unit.get('has_name_candidate'):
@@ -752,6 +753,16 @@ def new_recovery_session(parent_report):
         'recovery_actions_used': 0, 'planning_failures': []}
 
 
+def _read_graph_from_source(row):
+    return bool(row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')) or (
+        row.get('SOURCE') == 'inventory_review'
+        and row.get('LOCAL_EVIDENCE_STATUS') == 'verified'
+        and row.get('STRUCTURE_TYPE') == 'complete_compound'
+        and bool(row.get('COMPOUND_ID'))
+        and row.get('COMPOUND_ID') == row.get('EXPECTED_COMPOUND_ID')
+    )
+
+
 def _recognize_source_region(row, audit_path, *, graph_candidate=None):
     from PIL import Image
     from rdkit import Chem
@@ -766,13 +777,13 @@ def _recognize_source_region(row, audit_path, *, graph_candidate=None):
         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_review'
     metadata = {'compound_id': row.get('COMPOUND_ID'), 'scope': 'structure_recovery'}
     sequence = row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')
-    if sequence and graph_candidate is None:
+    if graph_candidate is None and _read_graph_from_source(row):
         prior_evidence = _json(row.get('STRUCTURE_RECOVERY_EVIDENCE'), {})
         prior_review = prior_evidence.get('source_graph_review') or {}
         review_issues = prior_review.get('issues') or []
         prompt = render_skill_reference(
             'biocheminsight-vision-models', 'references/read_peptide_source_graph_prompt.md',
-            {'SEQUENCE_EVIDENCE': str(sequence),
+            {'SEQUENCE_EVIDENCE': str(sequence or ''),
              'PRIOR_REVIEW_ISSUES': json.dumps(review_issues, ensure_ascii=False)},
         )
         reading = run_vision_json_task(
@@ -1108,7 +1119,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                         row['STRUCTURE_RECOVERY_STATUS'] = 'needs_visual_identity_check'
                 elif operation in {'recognize_smiles', 'trace_source_pose', 'verify_name_candidate'} and row is not None:
                     attempt['pose_revision'] = SOURCE_POSE_REVISION
-                    if operation == 'recognize_smiles' and (row.get('PEPTIDE_NOTATION') or row.get('SEQUENCE_TEXT')):
+                    if operation == 'recognize_smiles' and _read_graph_from_source(row):
                         attempt['recognition_revision'] = PEPTIDE_SOURCE_RECOGNITION_REVISION
                     graph_field = {'trace_source_pose': 'SMILES', 'verify_name_candidate': 'NAME_STRUCTURE_CANDIDATE'}.get(operation)
                     result = _recognize_source_region(row, audit_path, graph_candidate=row[graph_field] if graph_field else None)
