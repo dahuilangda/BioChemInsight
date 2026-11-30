@@ -324,6 +324,12 @@ def plan_recovery(report, max_actions=8):
             continue
         previous = [item for item in attempts if item.get('gap_id') == gap['gap_id']]
         field = gap['field']
+        if field in {'smiles', 'peptide_structure'} and unit.get('peptide_notation'):
+            previous = [
+                item for item in previous
+                if item.get('operation') != 'recognize_smiles'
+                or item.get('recognition_revision') == PEPTIDE_SOURCE_RECOGNITION_REVISION
+            ]
         if field == 'identity_conflict' and unit.get('has_name_candidate') and not unit.get('graph_valid'):
             previous = [item for item in previous if item.get('pose_revision') == SOURCE_POSE_REVISION]
         if len(previous) >= 3:
