@@ -1408,22 +1408,23 @@ const App: React.FC = () => {
   }, [structureRows, showAssemblyEvidence, editedStructures.length, assayDataMap, unverifiedAssayDataMap]);
 
   const sequenceGridKey = `meta:${peptideSequenceColumn}`;
-  const sequenceWorkspace = processedStructureRows.some(({ record }) => record.STRUCTURE_TYPE === 'sequence_only')
-    && !processedStructureRows.some(({ record }) => record.STRUCTURE_TYPE !== 'sequence_only' && (
-      String(record.RESULT_ONLY).toLowerCase() !== 'true' || Boolean(record.SMILES)
-    ));
-  const showSampleColumn = sequenceWorkspace && processedStructureRows.some(({ record }) => String(record.RESULT_ONLY).toLowerCase() === 'true');
+  const showSequenceId = processedStructureRows.some(({ record }) => formatCellValue(record.SEQUENCE_REF));
+  const showChain = processedStructureRows.some(({ record }) => formatCellValue(record.CHAIN_ROLE));
+  const showStructures = processedStructureRows.some(({ record }) =>
+    record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true',
+  );
+  const showSampleColumn = processedStructureRows.some(({ record }) => String(record.RESULT_ONLY).toLowerCase() === 'true');
   const showPeptideSequence = activeStructureColumns.includes(peptideSequenceColumn);
-  const otherStructureColumns = activeStructureColumns.filter((column) => column !== peptideSequenceColumn && (!sequenceWorkspace || column !== 'CHAIN_ROLE'));
-  const gridColumnKeys = ['page', 'preview', 'id',
-    ...(showSampleColumn ? ['sample'] : []), ...(sequenceWorkspace ? ['chain'] : []),
+  const otherStructureColumns = activeStructureColumns.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF');
+  const gridColumnKeys = ['page', 'preview', ...(showStructures ? ['id'] : []), ...(showSequenceId ? ['seq-id'] : []),
+    ...(showSampleColumn ? ['sample'] : []), ...(showChain ? ['chain'] : []),
     ...(structureColumnsToRender.includes(peptideSequenceColumn) ? [sequenceGridKey] : []),
-    ...(sequenceWorkspace ? [] : ['source', 'structure', 'smiles']),
-    ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && (!sequenceWorkspace || column !== 'CHAIN_ROLE')).map((column) => `meta:${column}`),
+    ...(showStructures ? ['source', 'structure', 'smiles'] : []),
+    ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF').map((column) => `meta:${column}`),
     ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
   const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
   const arrangedGridColumns = [...gridLayout.columns.filter((key) => displayedGridColumns.includes(key)), ...displayedGridColumns.filter((key) => !gridLayout.columns.includes(key))];
-  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: sequenceWorkspace ? 'Seq ID' : 'Compound ID', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: sequenceWorkspace ? 'Sequence' : peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
+  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
   const moveGridColumn = (from: string, to: string, after = false) => {
     const sequence = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))];
     gridLayout.update({ columns: moveBefore(sequence, from, to, after) });
@@ -1456,14 +1457,13 @@ const App: React.FC = () => {
   const reviewColumnFilterOptions = React.useMemo(() => {
     const options: Array<{ value: string; label: string }> = [
       { value: 'page', label: 'Page' },
-      ...(sequenceWorkspace ? [
-        { value: 'structure:SEQUENCE_REF', label: 'Seq ID' },
-        { value: 'structure:CHAIN_ROLE', label: 'Chain' },
-        ...(showSampleColumn ? [{ value: 'COMPOUND_ID', label: 'Sample' }] : []),
-      ] : [{ value: 'COMPOUND_ID', label: 'Compound ID' }, { value: 'SMILES', label: 'SMILES' }]),
+      ...(showSequenceId ? [{ value: 'structure:SEQUENCE_REF', label: 'Seq ID' }] : []),
+      ...(showChain ? [{ value: 'structure:CHAIN_ROLE', label: 'Chain' }] : []),
+      ...(showStructures ? [{ value: 'COMPOUND_ID', label: 'Compound ID' }, { value: 'SMILES', label: 'SMILES' }] : []),
+      ...(!showStructures && showSampleColumn ? [{ value: 'COMPOUND_ID', label: 'Sample' }] : []),
       ...structureColumnsToRender.map((column) => ({
         value: `structure:${column}`,
-        label: sequenceWorkspace && column === peptideSequenceColumn ? 'Sequence' : STRUCTURE_COLUMN_LABELS[column] ?? column,
+        label: STRUCTURE_COLUMN_LABELS[column] ?? column,
       })),
       ...assayColumnNames.map((column) => ({
         value: `assay:${column}`,
@@ -1476,7 +1476,7 @@ const App: React.FC = () => {
       seen.add(option.value);
       return true;
     });
-  }, [assayColumnNames, structureColumnsToRender, sequenceWorkspace, showSampleColumn]);
+  }, [assayColumnNames, structureColumnsToRender, showSequenceId, showChain, showStructures, showSampleColumn]);
   const availableFieldKey=reviewColumnFilterOptions.map(field=>field.value).join('\n');
   React.useEffect(()=>{
     if(!editedStructures.length||pendingResultRestores.size)return;
@@ -1500,7 +1500,7 @@ const App: React.FC = () => {
   }, []);
   const normalizedReviewSearch = reviewSearch.trim().toLowerCase();
   const filteredReviewRows = React.useMemo(() => {
-    const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SMILES,peptideSequence(row.record),...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
+    const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SEQUENCE_REF,row.record.CHAIN_ROLE,row.record.SMILES,peptideSequence(row.record),...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
     return applyReviewQuery(matching,activeQuery,getReviewColumnValue,(a,b)=>{
       const keys=gridLayout.rows;const ai=keys.indexOf(reviewRowKey(a)),bi=keys.indexOf(reviewRowKey(b));
       return (ai<0?keys.length+a.index:ai)-(bi<0?keys.length+b.index:bi);
@@ -5503,13 +5503,14 @@ const App: React.FC = () => {
                       <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} onMoveColumn={moveGridColumn} onResizeColumn={(column, width) => gridLayout.update({ widths: { ...gridLayout.widths, [column]: width } })}>
                         <th data-column="page">Page</th>
                         <th data-column="preview" className="review-column--page-preview">PDF preview</th>
-                        <th data-column="id">{gridColumnLabel('id')}</th>
+                        {showStructures && <th data-column="id">Compound ID</th>}
+                        {showSequenceId && <th data-column="seq-id">Seq ID</th>}
                         {showSampleColumn && <th data-column="sample">Sample</th>}
-                        {sequenceWorkspace && <th data-column="chain">Chain</th>}
+                        {showChain && <th data-column="chain">Chain</th>}
                         {showPeptideSequence && <th data-column={sequenceGridKey}>{gridColumnLabel(sequenceGridKey)}</th>}
-                        {!sequenceWorkspace && <th data-column="source">Source structure</th>}
-                        {!sequenceWorkspace && <th data-column="structure">Extracted structure</th>}
-                        {!sequenceWorkspace && <th data-column="smiles" className="review-column--smiles">SMILES</th>}
+                        {showStructures && <th data-column="source">Source structure</th>}
+                        {showStructures && <th data-column="structure">Extracted structure</th>}
+                        {showStructures && <th data-column="smiles" className="review-column--smiles">SMILES</th>}
                         {otherStructureColumns.map((column) => (
                           <th
                             key={column} data-column={`meta:${column}`}
@@ -5575,6 +5576,7 @@ const App: React.FC = () => {
                         const compoundIdValue =
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
                         const canEditStructure = index < editedStructures.length;
+                        const molecularRow = record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true';
                         const isRowVisible = visibleRowIndices.has(index);
 const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
@@ -5652,22 +5654,23 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 </div>
                               </div>
                             </td>
-                            <td data-column="id" className="review-table__cell review-table__cell--id">
-                              {record.STRUCTURE_TYPE === 'sequence_only' ? (formatCellValue(record.SEQUENCE_REF) || '—') : !sequenceWorkspace && <CompoundIdInput
+                            {showStructures && <td data-column="id" className="review-table__cell review-table__cell--id">
+                              {molecularRow && <CompoundIdInput
                                 initialValue={compoundIdValue}
                                 rowIndex={index}
                                 disabled={!canEditStructure}
                                 onSave={handleCompoundIdSave}
                               />}
-                            </td>
-                            {showSampleColumn && <td data-column="sample">{record.STRUCTURE_TYPE !== 'sequence_only' && compoundIdValue}</td>}
-                            {sequenceWorkspace && <td data-column="chain">{formatCellValue(record.CHAIN_ROLE)}</td>}
+                            </td>}
+                            {showSequenceId && <td data-column="seq-id">{formatCellValue(record.SEQUENCE_REF)}</td>}
+                            {showSampleColumn && <td data-column="sample">{String(record.RESULT_ONLY).toLowerCase() === 'true' && compoundIdValue}</td>}
+                            {showChain && <td data-column="chain">{formatCellValue(record.CHAIN_ROLE)}</td>}
                             {showPeptideSequence && (
-                              <td data-column={sequenceGridKey} className={sequenceWorkspace ? 'review-table__cell review-table__cell--sequence' : 'review-table__cell'}>
+                              <td data-column={sequenceGridKey} className="review-table__cell review-table__cell--sequence">
                                 {peptideSequence(record) || <span className="muted">—</span>}
                               </td>
                             )}
-                            {!sequenceWorkspace && <td data-column="source" className="review-table__cell review-table__cell--structure">
+                            {showStructures && <td data-column="source" className="review-table__cell review-table__cell--structure">
                               {isMarkushAssembled ? (
                                 <div className="structure-cell-content structure-cell-content--assembly" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                                   {(displayedScaffoldImage || (pdfInfo?.pdf_id && row.scaffoldPageNumber)) ? (
@@ -5712,8 +5715,8 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <span className="muted">Source not linked</span>
                               )}
                             </td>}
-                            {!sequenceWorkspace && <td data-column="structure" className="review-table__cell review-table__cell--structure">
-                              <div className="structure-cell-content">
+                            {showStructures && <td data-column="structure" className="review-table__cell review-table__cell--structure">
+                              {molecularRow && <div className="structure-cell-content">
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
@@ -5740,9 +5743,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                     record.NAME_STRUCTURE_CANDIDATE ? 'Review proposal' : 'Add SMILES'
                                   )}
                                 </button>
-                              </div>
+                              </div>}
                             </td>}
-                            {!sequenceWorkspace && <td data-column="smiles"
+                            {showStructures && <td data-column="smiles"
                               className="review-table__cell review-table__cell--smiles"
                               title={smilesValue || undefined}
                             >
@@ -5802,7 +5805,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                 <div ref={reviewCardsRef} className={`review-cards${reviewView === 'cards' ? ' review-cards--active' : ''}`}>
                   {paginatedStructureRows.map(row => (
                     <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id}
-                      active={activeReviewRowIndex === row.index} canEdit={row.index < editedStructures.length} sequenceWorkspace={sequenceWorkspace}
+                      active={activeReviewRowIndex === row.index} canEdit={row.index < editedStructures.length}
                       canEditValues={Boolean(editableTaskId)} measurementColumns={visibleMeasurementColumns}
                       artifactErrors={artifactErrors}
                       previewUnavailable={Boolean(row.structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, row.structurePreviewKey) && !row.structurePreview)}
