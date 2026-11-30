@@ -953,6 +953,17 @@ def reconcile_inventoried_structure_regions(records, page_entities):
     for row in records:
         page = str(row.get('PAGE_NUM'))
         label = row.get('COMPOUND_ID')
+        expected = row.get('EXPECTED_COMPOUND_ID')
+        if (
+            not label and expected in labels_by_page.get(page, set())
+            and row.get('SOURCE') == 'inventory_review'
+            and row.get('LOCAL_EVIDENCE_STATUS') == 'verified'
+            and 'COMPOUND_ID' not in _json(row.get('USER_LOCKED_FIELDS'), [])
+        ):
+            reading = _json(row.get('LOCAL_EVIDENCE_JSON'), {})
+            if reading.get('compound_id') == expected and reading.get('confidence') == 'high' and not reading.get('gap'):
+                row.update(COMPOUND_ID=expected, ID_SOURCE='local_region_evidence', ID_CONFIDENCE='high')
+                label = expected
         if (
             label in labels_by_page.get(page, set()) and row.get('EXPECTED_COMPOUND_ID') == label
             and row.get('LOCAL_EVIDENCE_STATUS') == 'verified' and (box := source_region_bounds(row))
@@ -991,8 +1002,8 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     from utils.measurement_evidence import structure_result_fields
 
     records = [structure_result_fields(row) for row in deepcopy(records)]
-    attach_reviewed_structure_types(records, page_entities)
     records = reconcile_inventoried_structure_regions(records, page_entities)
+    attach_reviewed_structure_types(records, page_entities)
     records = reconcile_reviewed_template_regions(records)
     records = link_assembled_result_rows(records)
     input_digest = hashlib.sha256(json.dumps(records, sort_keys=True, default=str).encode()).hexdigest()
