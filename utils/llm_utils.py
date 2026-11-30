@@ -3827,6 +3827,7 @@ def review_assembled_structure(
             parser=parse_assembled_structure_review_payload,
             audit_path=audit_path,
             metadata=metadata,
+            context={'review_prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest()},
         )
         payload['model_call_ok'] = True
         return payload
