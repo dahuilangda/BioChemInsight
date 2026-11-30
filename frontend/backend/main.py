@@ -3764,7 +3764,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             if result_pages is not None: result_pages = list(result_pages)
             inventory = coverage.get("page_entities") or []
             inventoried_pages = {item["page_num"] for item in inventory}
-            if any(item.get("sequences") for item in inventory):
+            if inventory:
                 from utils.document_harness import DocumentHarness
 
                 missing_pages = sorted(set(range(1, pdf.total_pages + 1)) - inventoried_pages)
