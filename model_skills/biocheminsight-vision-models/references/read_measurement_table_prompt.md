@@ -48,3 +48,10 @@ without rescaling. Use explicit directional labels and the prose comparison
 order to distinguish paired results. When the same statement gives two
 directional pairs, preserve each condition and both directions with their own
 values. Keep a gap if the exponent or directional order is unreadable.
+
+If the same source page explicitly binds the measured subject to a sequence
+listing identifier, include sequence_ref and sequence_reference_evidence in
+the row. Put only the printed identifier in sequence_ref and quote the
+subject-to-identifier statement in sequence_reference_evidence. Keep the
+measurement's printed compound_id as written. Omit both fields for indirect
+associations, unrelated sequence mentions or inferred identifiers.
