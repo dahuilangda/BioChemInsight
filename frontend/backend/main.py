@@ -3710,9 +3710,9 @@ def list_tasks(
     if perception_counts:
         from utils.perception_provider import pending_requests
 
-        for request in pending_requests():
-            waiters = set(request.get("waiting_task_ids") or ())
-            waiters.add(request.get("task_id"))
+        for pending_request in pending_requests():
+            waiters = set(pending_request.get("waiting_task_ids") or ())
+            waiters.add(pending_request.get("task_id"))
             for task_id in waiters & perception_counts.keys():
                 perception_counts[task_id] += 1
 

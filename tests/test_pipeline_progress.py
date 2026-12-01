@@ -140,3 +140,23 @@ def test_perception_answer_replay_preserves_recorded_evidence(tmp_path, monkeypa
     conflict = perception_provider.store_answer("record", '{"seen":false}', contract=True, task_id="source-task")
     assert conflict["status"] == 409
     assert (tmp_path / "answers" / "record.json").read_text() == '{"seen":true}'
+
+
+def test_jobs_with_pending_perception_support_conditional_requests(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from frontend.backend import main
+    from frontend.backend.task_manager import Task
+
+    task = Task("waiting-job", "full_pipeline", status="awaiting_perception")
+    monkeypatch.setattr(main.task_manager, "list_summaries", lambda: [task.to_dict()])
+    monkeypatch.setattr(main, "get_queue_positions", lambda: {})
+    monkeypatch.setattr(perception_provider, "pending_requests", lambda: [{"task_id": task.id}])
+
+    client = TestClient(main.app)
+    response = client.get("/api/tasks", params={"sort_by": "status", "sort_dir": "asc"})
+    assert response.status_code == 200
+    assert response.json()["tasks"][0]["perception_pending"] == 1
+    checked = client.get("/api/tasks", params={"sort_by": "status", "sort_dir": "asc"},
+                         headers={"If-None-Match": response.headers["ETag"]})
+    assert checked.status_code == 304
