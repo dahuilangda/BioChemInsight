@@ -11,8 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
+from sqlite3 import OperationalError
 
 for _ek, _ev in [
     ("OMP_NUM_THREADS", "4"), ("MKL_NUM_THREADS", "4"),
@@ -156,7 +155,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
             renewed_at = time.monotonic()
             try:
                 renewed = renew_execution_lock(task_id, lock_token)
-            except (RedisConnectionError, RedisTimeoutError) as exc:
+            except OperationalError as exc:
                 print(f"Could not renew the execution lease of {task_id}: {exc}")
                 if time.monotonic() >= lease_deadline:
                     raise ExecutionLeaseLost() from exc
@@ -166,7 +165,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
                 lease_deadline = renewed_at + execution_lease_seconds()
             try:
                 task = main.task_manager.get(task_id)
-            except (RedisConnectionError, RedisTimeoutError) as exc:
+            except OperationalError as exc:
                 status_read_failures += 1
                 if status_read_failures >= 3:
                     raise
