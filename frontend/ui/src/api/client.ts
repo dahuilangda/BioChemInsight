@@ -160,9 +160,9 @@ export async function retryMeasurementReview(taskId: string): Promise<TaskStatus
   return response.data;
 }
 
-export async function fetchTask(taskId: string): Promise<TaskStatus> {
+export async function fetchTask(taskId: string, signal?: AbortSignal, includeExecution = true): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
-  const response = await api.get<TaskStatus>(`/tasks/${taskId}`);
+  const response = await api.get<TaskStatus>(`/tasks/${taskId}`, { signal, params: includeExecution ? undefined : { include_execution: false } });
   return response.data;
 }
 
@@ -188,9 +188,17 @@ export async function cancelTask(taskId: string): Promise<TaskStatus> {
   return response.data;
 }
 
-export async function fetchTasks(params: TaskListParams = {}): Promise<TaskListResponse> {
-  const response = await api.get<TaskListResponse>('/tasks', { params });
-  return response.data;
+export async function fetchTasks(
+  params: TaskListParams,
+  options: { signal: AbortSignal; revision?: string },
+): Promise<TaskListResponse | null> {
+  const response = await api.get<TaskListResponse>('/tasks', {
+    params,
+    signal: options.signal,
+    headers: options.revision ? { 'If-None-Match': `"${options.revision}"` } : undefined,
+    validateStatus: status => status === 200 || status === 304,
+  });
+  return response.status === 304 ? null : response.data;
 }
 
 const structureRevisions = new Map<string, string>();

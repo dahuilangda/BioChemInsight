@@ -121,3 +121,22 @@ def test_execution_status_reports_steps_results_and_measured_usage(tmp_path, mon
     assert snapshot["usage"]["answered_requests"] == 1
     assert snapshot["usage"]["agent_tokens"] is None
     assert snapshot["usage"]["deployment_tokens"] == 28
+
+
+def test_perception_answer_replay_preserves_recorded_evidence(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("PERCEPTION_REQUEST_DIR", str(tmp_path))
+    requests = tmp_path / "requests"
+    requests.mkdir()
+    (requests / "record.json").write_text(json.dumps({
+        "request_id": "record",
+        "task_id": "source-task",
+        "task_name": "review",
+    }))
+
+    assert perception_provider.store_answer("record", '{"seen":true}', contract=True, task_id="source-task")["ok"]
+    assert perception_provider.store_answer("record", '{"seen": true}', contract=True, task_id="source-task")["ok"]
+    conflict = perception_provider.store_answer("record", '{"seen":false}', contract=True, task_id="source-task")
+    assert conflict["status"] == 409
+    assert (tmp_path / "answers" / "record.json").read_text() == '{"seen":true}'

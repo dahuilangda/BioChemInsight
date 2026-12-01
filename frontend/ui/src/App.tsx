@@ -1,4 +1,5 @@
-import JobExecution, { formatDuration } from './components/JobExecution';
+import { formatDuration, formatTaskState } from './utils/taskFormat';
+import { useVisiblePolling } from './utils/useVisiblePolling';
 import { isPublicExampleTask } from './publicExamples';
 import React from 'react';
 import ReviewGridRow from './components/ReviewGridRow';
@@ -14,10 +15,8 @@ import { formatCellValue } from './utils/format';
 import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
-import ReviewAddDialog from './components/ReviewAddDialog';
-import ReviewHistory from './components/ReviewHistory';
 import ReviewPopover from './components/ReviewPopover';
-import ReviewEvidenceGaps, { type EvidenceGapReport } from './components/ReviewEvidenceGaps';
+import type { EvidenceGapReport } from './components/ReviewEvidenceGaps';
 import ReviewToolbar, {type ReviewToolbarHandle} from './components/ReviewToolbar';
 import {applyReviewQuery, groupPath, activeFilter} from './utils/reviewQuery';
 import WorkbenchShortcuts from './components/WorkbenchShortcuts';
@@ -60,9 +59,13 @@ import type {
   TaskStatus,
   UploadPDFResponse,
 } from './types';
-import StructureEditorModal from './components/StructureEditorModal';
 import type { PdfTarget } from './components/PdfPane';
 // Keep PDF.js outside the empty workbench bundle; load the reader as soon as a PDF is available.
+const JobExecution = React.lazy(() => import('./components/JobExecution'));
+const ReviewAddDialog = React.lazy(() => import('./components/ReviewAddDialog'));
+const ReviewHistory = React.lazy(() => import('./components/ReviewHistory'));
+const ReviewEvidenceGaps = React.lazy(() => import('./components/ReviewEvidenceGaps'));
+const StructureEditorModal = React.lazy(() => import('./components/StructureEditorModal'));
 const PdfPreload = React.lazy(() => import('./components/PdfPreload'));
 const PdfThumbnail = React.lazy(() => import('./components/PdfThumbnail'));
 const PdfPane = React.lazy(() => import('./components/PdfPane'));
@@ -383,7 +386,7 @@ function isTaskInFlight(task: TaskStatus | null): boolean {
 }
 
 function isTaskTerminal(task: TaskStatus | null): boolean {
-  return Boolean(task && (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled'));
+  return Boolean(task && (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled' || task.status === 'deleted'));
 }
 
 const LONG_PERCEPTION_WAIT_MS = 5 * 60_000;
@@ -398,68 +401,28 @@ function useTaskPolling(options: {
   task: TaskStatus | null;
   trackedRef: React.MutableRefObject<Record<string, string | undefined>>;
   key: string;
-  refresh: (taskId: string) => Promise<unknown>;
+  refresh: (taskId: string, signal: AbortSignal) => Promise<unknown>;
   clearTask: () => void;
   onError: (message: string) => void;
   baseInterval?: number;
 }): void {
   const { task, trackedRef, key, refresh, clearTask, onError, baseInterval = 1800 } = options;
-  const refreshRef = React.useRef(refresh);
-  refreshRef.current = refresh;
-  const clearRef = React.useRef(clearTask);
-  clearRef.current = clearTask;
-  const errorRef = React.useRef(onError);
-  errorRef.current = onError;
-  const steadyRef = React.useRef(0);
-  const signatureRef = React.useRef('');
-
-  React.useEffect(() => {
-    if (!task || isTaskTerminal(task)) {
-      steadyRef.current = 0;
-      signatureRef.current = '';
-      return undefined;
-    }
-    let cancelled = false;
-    let refreshing = false;
-    let timer: number | undefined;
-    const tick = () => {
-      if (cancelled || refreshing) return;
-      if (document.hidden) return;
-      refreshing = true;
-      void refreshRef.current(task.task_id).catch((err: unknown) => {
-        if (trackedRef.current[key] !== task.task_id) return;
-        if (isHttpNotFound(err)) {
-          clearRef.current();
-          return;
-        }
-        errorRef.current(err instanceof Error ? err.message : 'Unable to refresh task');
-      }).finally(() => {
-        refreshing = false;
-        if (!cancelled && !document.hidden) timer = window.setTimeout(tick, delay);
-      });
-    };
-    // Adaptive cadence: base interval while the task visibly advances, a
-    // stepped backoff when consecutive polls look identical — steady-state
-    // traffic drops ~3x without delaying completion detection much.
+  const previous = React.useRef({ id: '', signature: '', steady: 0 });
+  const taskId = task && !isTaskTerminal(task) ? task.task_id : null;
+  useVisiblePolling(taskId, async (signal) => {
+    if (!taskId || !task) return;
     const signature = `${task.progress}|${task.message}|${task.status}`;
-    const changed = signature !== signatureRef.current;
-    signatureRef.current = signature;
-    steadyRef.current = changed ? 0 : Math.min(steadyRef.current + 1, 3);
-    const delay = steadyRef.current === 3 && hasLongPerceptionWait(task)
-      ? 15_000
-      : baseInterval * (1 + steadyRef.current);
-    const handleVisibility = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      if (!document.hidden) tick();
-    };
-    if (!document.hidden) timer = window.setTimeout(tick, delay);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [task, key, baseInterval]);
+    const same = previous.current.id === taskId && previous.current.signature === signature;
+    previous.current = { id: taskId, signature, steady: same ? Math.min(previous.current.steady + 1, 3) : 0 };
+    try {
+      await refresh(taskId, signal);
+    } catch (err) {
+      if (signal.aborted || trackedRef.current[key] !== taskId) return;
+      if (isHttpNotFound(err)) clearTask();
+      else onError(err instanceof Error ? err.message : 'Unable to refresh task');
+    }
+  }, () => task && hasLongPerceptionWait(task) && previous.current.steady === 3
+    ? 15_000 : baseInterval * (1 + previous.current.steady), false);
 }
 
 function isCancelableTask(task: TaskStatus | null): boolean {
@@ -992,10 +955,9 @@ const App: React.FC = () => {
   const [jobsDateTo, setJobsDateTo] = React.useState('');
   const [jobsSortBy, setJobsSortBy] = React.useState<JobSortBy>('updated_at');
   const [jobsSortDir, setJobsSortDir] = React.useState<SortDir>('desc');
-  const jobsRequestSeqRef = React.useRef(0);
-  const jobsQuerySignatureRef = React.useRef('');
-  const jobsInfoSignatureRef = React.useRef('');
-  const jobsInFlightRef = React.useRef(false);
+  const jobsRequestRef = React.useRef<{ signature: string; controller: AbortController } | null>(null);
+  const jobsRevisionRef = React.useRef<{ signature: string; revision: string } | null>(null);
+  const jobsDisplayedRefreshRef = React.useRef(0);
   const openJobRequestSeqRef = React.useRef(0);
   const [openingJobId, setOpeningJobId] = React.useState<string | null>(null);
   const [preparingPdfId, setPreparingPdfId] = React.useState<string | null>(null);
@@ -2013,53 +1975,48 @@ const App: React.FC = () => {
     [jobsDateFrom, jobsDateTo, jobsPage, jobsPageSize, jobsSearch, jobsSortBy, jobsSortDir, jobsStatusFilter, jobsTypeFilter],
   );
 
-  React.useEffect(() => {
-    jobsQuerySignatureRef.current = JSON.stringify(jobsQueryParams);
-  }, [jobsQueryParams]);
-
-  const loadJobs = React.useCallback(async (options?: { force?: boolean; silent?: boolean }) => {
-    if (jobsInFlightRef.current && !options?.force) {
-      return;
-    }
-    const query = jobsQueryParams;
-    const signature = JSON.stringify(query);
-    if (!jobsQuerySignatureRef.current) {
-      jobsQuerySignatureRef.current = signature;
-    }
-    const requestSeq = jobsRequestSeqRef.current + 1;
-    jobsRequestSeqRef.current = requestSeq;
-    jobsInFlightRef.current = true;
+  const jobsQueryKey = JSON.stringify(jobsQueryParams);
+  const loadJobs = React.useCallback(async (options?: { force?: boolean; silent?: boolean; signal?: AbortSignal }) => {
+    const current = jobsRequestRef.current;
+    if (current?.signature === jobsQueryKey && !current.controller.signal.aborted) return;
+    current?.controller.abort();
+    const controller = new AbortController();
+    const request = { signature: jobsQueryKey, controller };
+    const abort = () => controller.abort();
+    options?.signal?.addEventListener('abort', abort, { once: true });
+    if (options?.signal?.aborted) controller.abort();
+    jobsRequestRef.current = request;
+    const cached = jobsRevisionRef.current;
+    const showLoading = !options?.silent || cached?.signature !== jobsQueryKey;
     try {
-      if (!options?.silent) {
-        setJobsLoading(true);
-      }
-      const nextJobs = await fetchTasks(query);
-      if (requestSeq !== jobsRequestSeqRef.current || signature !== jobsQuerySignatureRef.current) {
-        return;
-      }
-      setJobsError(null);
-      setJobsRefreshedAt(new Date().toISOString());
-      setJobsInfo((current) => {
-        if (current?.revision === nextJobs.revision && jobsInfoSignatureRef.current === signature) {
-          return current;
-        }
-        jobsInfoSignatureRef.current = signature;
-        return nextJobs;
+      if (showLoading) setJobsLoading(true);
+      const next = await fetchTasks(jobsQueryParams, {
+        signal: controller.signal,
+        revision: !options?.force && cached?.signature === jobsQueryKey ? cached.revision : undefined,
       });
+      if (controller.signal.aborted || jobsRequestRef.current !== request) return;
+      setJobsError(null);
+      if (next && (cached?.signature !== jobsQueryKey || cached.revision !== next.revision)) {
+        jobsRevisionRef.current = { signature: jobsQueryKey, revision: next.revision };
+        setJobsInfo(next);
+      }
+      const now = Date.now();
+      if (!options?.silent || now - jobsDisplayedRefreshRef.current >= 10_000) {
+        jobsDisplayedRefreshRef.current = now;
+        setJobsRefreshedAt(new Date(now).toISOString());
+      }
     } catch (err) {
-      console.warn('Failed to load jobs', err);
-      if (requestSeq === jobsRequestSeqRef.current && !options?.silent) {
+      if (!controller.signal.aborted && jobsRequestRef.current === request && showLoading) {
         setJobsError(err instanceof Error ? err.message : 'Failed to load jobs');
       }
     } finally {
-      if (requestSeq === jobsRequestSeqRef.current) {
-        jobsInFlightRef.current = false;
-        if (!options?.silent) {
-          setJobsLoading(false);
-        }
+      options?.signal?.removeEventListener('abort', abort);
+      if (jobsRequestRef.current === request) {
+        jobsRequestRef.current = null;
+        setJobsLoading(false);
       }
     }
-  }, [jobsQueryParams]);
+  }, [jobsQueryKey, jobsQueryParams]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -2949,8 +2906,9 @@ const App: React.FC = () => {
     ],
   );
 
-  const refreshStructureTask = React.useCallback(async (taskId: string) => {
-    const updated = await fetchTask(taskId);
+  const refreshStructureTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const updated = await fetchTask(taskId, signal, false);
+    if (signal?.aborted) return;
     if (trackedTasksRef.current.structure !== taskId) return;
     setStructureTask(updated);
     applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
@@ -2979,8 +2937,9 @@ const App: React.FC = () => {
     }
   }, [applyDetectedStructurePages]);
 
-  const refreshStructureAddonTask = React.useCallback(async (taskId: string) => {
-    const updated = await fetchTask(taskId);
+  const refreshStructureAddonTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const updated = await fetchTask(taskId, signal, false);
+    if (signal?.aborted) return;
     if (trackedTasksRef.current.structureAddon !== taskId) return;
     setStructureAddonTask(updated);
     if (updated.status === 'completed') {
@@ -3019,8 +2978,9 @@ const App: React.FC = () => {
     }
   }, [filteredStructures, structureTask]);
 
-  const refreshAssayTask = React.useCallback(async (taskId: string) => {
-    const updated = await fetchTask(taskId);
+  const refreshAssayTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const updated = await fetchTask(taskId, signal, false);
+    if (signal?.aborted) return;
     if (trackedTasksRef.current.assay !== taskId) return;
     setAssayTask(updated);
     applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
@@ -3043,8 +3003,9 @@ const App: React.FC = () => {
     }
   }, [applyDetectedAssayNames, applyDetectedAssayPages]);
 
-  const refreshAssayAddonTask = React.useCallback(async (taskId: string) => {
-    const updated = await fetchTask(taskId);
+  const refreshAssayAddonTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const updated = await fetchTask(taskId, signal, false);
+    if (signal?.aborted) return;
     if (trackedTasksRef.current.assayAddon !== taskId) return;
     setAssayAddonTask(updated);
     if (updated.status === 'completed') {
@@ -3070,8 +3031,9 @@ const App: React.FC = () => {
     }
   }, []);
 
-  const refreshAutoDetectTask = React.useCallback(async (taskId: string) => {
-    const updated = await fetchTask(taskId);
+  const refreshAutoDetectTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const updated = await fetchTask(taskId, signal, false);
+    if (signal?.aborted) return;
     if (trackedTasksRef.current.autoDetect !== taskId) return;
     setAutoDetectTask(updated);
     if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) {
@@ -3102,8 +3064,9 @@ const App: React.FC = () => {
     }
   }, [applyDetectedAssayNames, applyPlannedAssayPages, applyPlannedStructurePages]);
 
-  const refreshFullPipelineTask = React.useCallback(async (taskId: string) => {
-    const updated = await fetchTask(taskId);
+  const refreshFullPipelineTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
+    const updated = await fetchTask(taskId, signal, false);
+    if (signal?.aborted) return;
     if (trackedTasksRef.current.fullPipeline !== taskId) return;
     setFullPipelineTask(updated);
     const params = updated.params as Record<string, unknown>;
@@ -3719,19 +3682,8 @@ const App: React.FC = () => {
     ? 1
     : 0;
 
-  React.useEffect(() => {
-    if (!jobsOpen) return undefined;
-    const refresh = () => {
-      if (!document.hidden) void loadJobs({ silent: true });
-    };
-    refresh();
-    const timer = window.setInterval(refresh, 2500);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [jobsOpen, loadJobs]);
+  useVisiblePolling(jobsOpen ? jobsQueryKey : null, signal => loadJobs({ silent: true, signal }),
+    () => activeJobCount > 0 ? 2500 : 8000);
 
   const handleCancelAutomaticExtraction = React.useCallback(async () => {
     if (isCanceling) return;
@@ -4701,10 +4653,7 @@ const App: React.FC = () => {
         <button
           className={`jobs-button${activeJobCount > 0 ? ' jobs-button--active' : ''}`}
           type="button"
-          onClick={() => {
-            setJobsOpen((open) => !open);
-            void loadJobs({ force: true });
-          }}
+          onClick={() => setJobsOpen(open => !open)}
           aria-expanded={jobsOpen}
         >
           <span className="jobs-button__dot" aria-hidden="true" />
@@ -4733,7 +4682,7 @@ const App: React.FC = () => {
               </div>
               <p>
                 Running {jobsInfo?.running_count ?? 0}/{jobsInfo?.max_concurrent_tasks ?? '-'} slots · {jobsInfo?.pending_count ?? 0} queued
-                {(jobsInfo?.awaiting_perception_count ?? 0) > 0 && ` · ${jobsInfo?.awaiting_perception_count} waiting for agent`}
+                {(jobsInfo?.awaiting_perception_count ?? 0) > 0 && ` · ${jobsInfo?.awaiting_perception_count} waiting`}
               </p>
               {jobsRefreshedAt && <p className="jobs-panel__refresh">Last checked {formatTaskTime(jobsRefreshedAt)}</p>}
             </div>
@@ -4759,9 +4708,9 @@ const App: React.FC = () => {
                 }}
               >
                 <option value="all">All</option>
-                <option value="pending">Pending</option>
+                <option value="pending">Queued</option>
                 <option value="running">Running</option>
-                <option value="awaiting_perception">Waiting for agent</option>
+                <option value="awaiting_perception">Waiting</option>
                 <option value="completed">Completed</option>
                 <option value="failed">Failed</option>
                 <option value="canceled">Canceled</option>
@@ -4839,7 +4788,7 @@ const App: React.FC = () => {
                 </button>
               </div>
             ) : (jobsInfo?.tasks ?? []).length === 0 ? (
-              <div className="jobs-empty">No jobs yet. Jobs appear here once an extraction starts.</div>
+              <div className="jobs-empty">{jobsLoading ? 'Loading jobs…' : 'No jobs to display.'}</div>
             ) : (
               <table className="jobs-table">
                 <thead>
@@ -4858,13 +4807,16 @@ const App: React.FC = () => {
                   {(jobsInfo?.tasks ?? []).map((job) => {
                     const displayProgressPercent = Math.round(getTaskDisplayProgress(job) * 100);
                     const jobTitle = job.filename || job.pdf_id || job.task_id;
+                    const jobMessage = job.status === 'awaiting_perception'
+                      ? (job.perception_pending ? `${job.perception_pending} requests` : 'Resuming')
+                      : job.message || job.task_id;
                     const updateAge = jobsRefreshedAt == null ? 0 :
                       (Date.parse(jobsRefreshedAt) - Date.parse(job.updated_at)) / 1000;
                     return (
                       <tr className={selectedJobId === job.task_id ? 'jobs-table__row--selected' : ''} key={job.task_id}>
                         <td>
                           <span className={`job-status job-status--${job.status}`}>
-                            {job.status === 'awaiting_perception' ? 'Waiting for agent' : job.status}
+                            {formatTaskState(job.status)}
                           </span>
                         </td>
                         <td>{formatTaskType(job.type)}</td>
@@ -4873,9 +4825,9 @@ const App: React.FC = () => {
                             {jobTitle}
                           </div>
                           <div className="jobs-table__message" title={job.message || job.task_id}>
-                            {job.message || job.task_id}
+                            {jobMessage}
                           </div>
-                          {job.type === 'full_pipeline' && <JobExecution job={job} />}
+                          {job.type === 'full_pipeline' && <React.Suspense fallback={null}><JobExecution job={job} /></React.Suspense>}
                         </td>
                         <td>
                           <div className="jobs-progress">
@@ -5930,6 +5882,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         </div>
       )}
 
+      <React.Suspense fallback={<div role="status" className="status-banner">Loading review…</div>}>
       {sarOpen && (
         <ReviewPopover anchor={reviewToolbarRef.current?.anchor('more') || null} title="Needs review" width={420}
           onClose={() => setSarOpen(false)} actions={
@@ -5945,6 +5898,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
       )}
       {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); setToast('Restored. Your previous changes remain in history.'); }} />}
       {reviewAddKind && <ReviewAddDialog kind={reviewAddKind} returnFocus={reviewToolbarRef.current?.anchor('add') ?? null} onClose={() => setReviewAddKind(null)} onAdd={handleAddReviewData} />}
+      </React.Suspense>
       {modalArtifact && (
         <div ref={imageDialogRef} className="modal" onClick={closeModal} role="dialog" aria-modal="true" aria-label="Image preview">
           <button type="button" className="image-dialog__close" aria-label="Close image"
@@ -6053,8 +6007,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         </button>
       )}
 
+      {editorState.open && <React.Suspense fallback={<div role="status" className="status-banner">Loading structure editor…</div>}>
       <StructureEditorModal
-        open={editorState.open}
+        open
         readOnly={readOnlyExample}
         initialSmiles={editorState.smiles}
         initialMolblock={editorState.molblock}
@@ -6069,6 +6024,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         compoundLabel={editorState.rowIndex !== null ? String(editedStructures[editorState.rowIndex]?.COMPOUND_ID || '') : ''}
         onSave={handleStructureEditorSave}
       />
+      </React.Suspense>}
     </div>
   );
 };

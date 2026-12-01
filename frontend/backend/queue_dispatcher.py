@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .celery_app import celery_app
-from .task_manager import create_task_manager
+from .task_manager import TERMINAL_STATUSES, create_task_manager
 from .work_queue import (
     claim_next_job,
     clear_inflight,
@@ -60,7 +60,6 @@ STALE_RUNNING_SECONDS = _float_setting("QUEUE_DISPATCHER_STALE_RUNNING_SECONDS",
 PENDING_STALE_SECONDS = _float_setting("QUEUE_DISPATCHER_PENDING_STALE_SECONDS", 600.0)
 WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
 _lease_missing_since: dict[str, float] = {}
-TERMINAL_STATUSES = {"completed", "failed", "canceled"}
 STRUCTURE_HEAVY_TASKS = {
     "structure_extraction",
     "full_pipeline",

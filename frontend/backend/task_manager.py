@@ -11,6 +11,7 @@ import redis
 
 
 TASK_KEY_PREFIX = os.getenv("TASK_KEY_PREFIX", "biocheminsight")
+TERMINAL_STATUSES = frozenset({"completed", "failed", "canceled", "deleted"})
 
 
 def create_redis_client(url: str, *, decode_responses: bool) -> redis.Redis:
@@ -338,7 +339,7 @@ class RedisTaskManager:
                     requested_status = fields.get("status")
                     if task.status == "deleted":
                         return task
-                    if requested_status == "deleted" and task.status in {"running", "pending"}:
+                    if requested_status == "deleted" and task.status in {"running", "pending", "awaiting_perception"}:
                         return task
                     if task.status == "canceled" and requested_status not in {"canceled", "deleted"}:
                         return task
