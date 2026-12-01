@@ -319,6 +319,9 @@
 
 
 .review-example-note {
+  display: flex;
+  align-items: baseline;
+  gap: .55rem;
   margin: 0;
   padding: .4rem .8rem;
   border-bottom: 1px solid #dbe5ed;
@@ -326,6 +329,9 @@
   color: #436177;
   font-size: .8rem;
 }
+
+.review-example-note strong { font-weight: 650; }
+.review-example-note span { color: #576f85; }
 
 .review-card__image-surface:disabled:has(img),
 .structure-image-btn:disabled:has(img) { opacity: 1; cursor: default; }

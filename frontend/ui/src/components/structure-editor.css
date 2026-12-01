@@ -193,3 +193,12 @@
 .structure-editor__jsme-mount svg rect[fill="none"][height="1440"] { stroke: none; }
 /* The 25px atom toolbar draws five lines around its unused lower strip. */
 .structure-editor__jsme-mount svg[width="25"] line[stroke="rgb(64,64,64)"] { stroke: none; }
+
+.structure-editor__save[title] { cursor: help; }
+.structure-editor__save[title] button { pointer-events: none; }
+.floating-panel--structure .floating-panel__footer .primary:disabled {
+  background: #e9eef4;
+  border-color: #d9e2ec;
+  color: #687e95;
+}
+.structure-editor__hint.structure-editor__hint--readonly { display: inline; }

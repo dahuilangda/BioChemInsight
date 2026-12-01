@@ -17,6 +17,7 @@ interface StructureEditorModalProps {
   proposalName?: string;
   compoundLabel?: string;
   demo?: boolean;
+  readOnly?: boolean;
   onCancel: () => void;
   onSave: (payload: { smiles: string; molblock?: string; image?: string }) => void;
 }
@@ -49,6 +50,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   proposalName,
   compoundLabel,
   demo = false,
+  readOnly = false,
   onCancel,
   onSave,
 }) => {
@@ -285,7 +287,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
 
   const handleSave = React.useCallback(async () => {
     const editor = editorRef.current;
-    if (!editor) return;
+    if (!editor || readOnly) return;
     setIsSaving(true);
     setErrorMessage(null);
     try {
@@ -322,7 +324,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     } finally {
       setIsSaving(false);
     }
-  }, [demo, initialMolblock, initialSmiles, onSave]);
+  }, [demo, initialMolblock, initialSmiles, onSave, readOnly]);
 
   React.useEffect(() => {
     if (!open) return undefined;
@@ -374,7 +376,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Edit structure"
+        aria-label={readOnly ? "View structure" : "Edit structure"}
         className="floating-panel floating-panel--structure"
         style={{ top: panelPosition.y, left: panelPosition.x, width: panelSize.width, height: panelSize.height }}
         onPointerMove={handlePanelPointerMove}
@@ -383,7 +385,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="floating-panel__handle" onPointerDown={handlePanelPointerDown}>
-          <div className="structure-editor__heading"><span className="floating-panel__title">Edit molecular structure</span><span className="structure-editor__subtitle">{compoundLabel ? `Compound ${compoundLabel} · ` : ""}JSME editor</span></div>
+          <div className="structure-editor__heading"><span className="floating-panel__title">{readOnly ? 'View molecular structure' : 'Edit molecular structure'}</span><span className="structure-editor__subtitle">{compoundLabel ? `Compound ${compoundLabel} · ` : ""}JSME editor</span></div>
           <button
             type="button"
             className="floating-panel__close"
@@ -398,7 +400,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         </div>
         <div className="floating-panel__body floating-panel__body--structure">
           <div className="structure-editor__workspace">
-          {(sourceImage || proposalName) && <aside className="structure-editor__source"><span>{proposalName ? 'Source chemical name' : 'Original structure'}</span>{sourceImage && <img src={sourceImage} alt="Original structure reference" />}{proposalName ? <><p>{proposalName}</p><p>Proposed from the printed name. Verify connectivity and stereochemistry before saving.</p></> : <p>Compare the source as you correct atoms, bonds and stereochemistry.</p>}</aside>}
+          {(sourceImage || proposalName) && <aside className="structure-editor__source"><span>{proposalName ? 'Source chemical name' : 'Original structure'}</span>{sourceImage && <img src={sourceImage} alt="Original structure reference" />}{proposalName ? <><p>{proposalName}</p><p>Proposed from the printed name. Verify connectivity and stereochemistry before saving.</p></> : <p>Use the source to check atoms, bonds and stereochemistry.</p>}</aside>}
           <div className="structure-editor">
             <div className="structure-editor__editor-wrapper">
               <div ref={editorHostRef} className="structure-editor__editor-host">
@@ -415,12 +417,16 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           </div>
           </div>
           <div className="floating-panel__footer">
-            <span className="structure-editor__hint">{demo ? 'Edits stay on this page until you refresh.' : 'Changes are saved to this compound.'}</span>
-            <button className="primary" type="button" onClick={handleSave} disabled={isSaving || isLoading}>
-              {isSaving ? 'Saving…' : 'Save structure'}
-            </button>
+            <span className={`structure-editor__hint${readOnly ? ' structure-editor__hint--readonly' : ''}`}>
+              {readOnly ? 'Public example. Saving is disabled.' : demo ? 'Edits stay on this page until you refresh.' : 'Save changes to this compound.'}
+            </span>
+            <span className="structure-editor__save" title={readOnly ? 'Read-only because this is a public example.' : undefined}>
+              <button className="primary" type="button" onClick={handleSave} disabled={readOnly || isSaving || isLoading}>
+                {isSaving ? 'Saving…' : 'Save structure'}
+              </button>
+            </span>
             <button className="secondary" type="button" onClick={onCancel}>
-              Cancel
+              {readOnly ? 'Close' : 'Cancel'}
             </button>
           </div>
         </div>
