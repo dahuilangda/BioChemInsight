@@ -1197,6 +1197,14 @@ class StructureRecognizer:
                 routing_confidence = float(result.get("routing_confidence", -1.0))
                 routing_required_threshold = float(result.get("routing_required_threshold", -1.0))
                 confidence = float(result.get("confidence", -1.0))
+                if confidence < 0:
+                    atom_conf = [float(a["confidence"]) for a in (result.get("atom_sets") or [])
+                                 if a.get("confidence") is not None]
+                    edge_conf = [float(b["confidence"]) for b in (result.get("bond_sets") or [])
+                                 if b.get("confidence") is not None]
+                    if atom_conf and edge_conf:
+                        confidence = min(sum(atom_conf) / len(atom_conf),
+                                         sum(edge_conf) / len(edge_conf))
                 attachment_repair = result.get("attachment_repair")
             else:
                 smiles = result or ""
