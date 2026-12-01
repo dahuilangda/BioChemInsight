@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -82,6 +82,9 @@ class Task:
         return payload
 
 
+_TASK_STORAGE_FIELDS = {item.name for item in fields(Task)}
+
+
 def _parse_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         return value
@@ -118,7 +121,8 @@ def _task_to_storage(task: Task) -> str:
 
 
 def _task_from_storage(raw: str | bytes | Dict[str, Any]) -> Task:
-    payload = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw) if not isinstance(raw, dict) else raw
+    stored = raw if isinstance(raw, dict) else json.loads(raw)
+    payload = {key: value for key, value in stored.items() if key in _TASK_STORAGE_FIELDS}
     payload["created_at"] = _parse_datetime(payload.get("created_at"))
     payload["updated_at"] = _parse_datetime(payload.get("updated_at"))
     return Task(**payload)
