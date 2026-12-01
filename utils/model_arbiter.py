@@ -67,6 +67,9 @@ class ModelArbiter:
         self._client = None
 
     def _ensure_client(self):
+        from utils.perception_provider import provider
+        if provider() == 'agent':
+            raise RuntimeError('Deployment model access is disabled for agent perception')
         if self._client is None:
             import constants
             from openai import OpenAI
@@ -83,7 +86,7 @@ class ModelArbiter:
             sheet = _comparison_sheet(crop_path, render_path)
             text = visual_call(sheet, question,
                                'structure_arbitration',
-                               lambda: "", context={
+                               context={
                                    "render_sha256": hashlib.sha256(
                                        open(render_path, 'rb').read()).hexdigest(),
                                })

@@ -117,6 +117,8 @@ else:
     logger.info("Using OpenAI-compatible visual model: %s", VISUAL_MODEL_NAME)
 
 def require_openai():
+    if perception_provider.provider() == 'agent':
+        raise RuntimeError('Deployment model access is disabled for agent perception')
     if OpenAI is None:
         raise ImportError("openai package not found. Please install it: pip install openai")
 
@@ -2756,15 +2758,13 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
     """
     if perception_provider.provider() == 'agent':
         primary = image_file or (image_files[0] if image_files else None)
-        if primary:
-            from utils.perception_provider import visual_call
-            answer_text = visual_call(
-                str(primary), prompt, task_name or 'vision', lambda: "",
-                image_paths=[str(p) for p in image_files]
-                if image_files is not None else None,
-                response_schema=response_schema, about=about, context=context)
-            _thread_local_meter_provider.value = 'agent'
+        answer_text = perception_provider.visual_call(
+            str(primary) if primary else None, prompt, task_name,
+            image_paths=[str(path) for path in image_files] if image_files is not None else None,
+            response_schema=response_schema, about=about, context=context)
+        _thread_local_meter_provider.value = 'agent'
         return sanitize_model_response_text(answer_text)
+
     def operation():
         if image_files is not None or response_schema is not None or max_response_tokens is not None:
             return _call_visual_model_inner(

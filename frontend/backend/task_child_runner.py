@@ -20,7 +20,7 @@ def _load_job(path: str) -> dict:
 
 
 async def _run_job(job: dict) -> None:
-    from . import main
+    from .task_manager import create_task_manager
 
     task_id = str(job.get("task_id") or "")
     task_name = str(job.get("task_name") or "")
@@ -33,7 +33,7 @@ async def _run_job(job: dict) -> None:
     if not isinstance(kwargs, dict):
         raise ValueError("Job kwargs must be an object")
 
-    task_record = main.task_manager.get(task_id)
+    task_record = create_task_manager().get(task_id)
     if task_record is not None and task_record.status in {"completed", "failed", "canceled"}:
         return
 
@@ -45,6 +45,9 @@ async def _run_job(job: dict) -> None:
         set_provider((task_record.params or {}).get('perception_provider')
                      or os.environ.get('PERCEPTION_PROVIDER') or 'deployment')
     set_task_id(task_id)
+
+    from . import main
+
     main._install_perception_wait_hooks()
 
     if task_name == "auto_detect_plan":

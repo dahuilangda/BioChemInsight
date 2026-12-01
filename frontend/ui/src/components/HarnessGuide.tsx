@@ -33,12 +33,12 @@ const checkPrompt = 'Call the BioChemInsight Harness deployment_status tool. Tel
 const runPrompt = [
   'Use BioChemInsight Harness to analyze ./sample.pdf.',
   'Extract the molecular structures and reported measurements across the PDF. Keep source pages and flag any unresolved evidence.',
-  'Start with perception_provider="agent". Read pending images and answer text requests yourself. When it completes, download the results ZIP to this folder and give me the workbench review link.',
+  'Read pending images and answer text requests in this coding session. When it completes, download the results ZIP to this folder and give me the workbench review link.',
 ].join('\n\n');
 const runPromptZh = [
   '用 BioChemInsight Harness 解析当前目录下的 ./sample.pdf。',
   '提取全文的分子结构和实验测量，保留原文页码，并标出无法确认的记录。',
-  '使用 perception_provider="agent" 启动，亲自判读图像并回答文本请求。完成后把结果 ZIP 下载到当前目录，并给我工作台的复核链接。',
+  '在当前会话中判读待处理图像并回答文本请求。完成后把结果 ZIP 下载到当前目录，并给我工作台的复核链接。',
 ].join('\n\n');
 
 function CopyBlock({ text, label }: { text: string; label: string }) {
