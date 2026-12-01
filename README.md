@@ -38,10 +38,13 @@ mkdir -p data/models output frontend/backend/data
 hf download dahuilangda/BioChemInsight-MolNexTR structure-recognition.pth --local-dir data/models
 npm --prefix frontend/ui ci
 npm --prefix frontend/ui run build
+docker volume create biocheminsight_redis_data
 docker compose up --build -d web worker dispatcher redis
 ```
 
 The Compose services listen internally on ports 3000 (UI) and 8000 (API). Route `/api/*` to `web:8000` and the rest to `web:3000` through a reverse proxy. See the [Caddy example](deploy/Caddyfile). For a single-GPU host set `BIOCHEMINSIGHT_GPU=0`. For the optional Harness chemistry API, see [model deployment](docs/model-deployment.md).
+
+Jobs, task ownership, and execution state live in the external Redis volume. When upgrading, check the current Redis mount and set `BIOCHEMINSIGHT_REDIS_VOLUME` to that volume's name if it differs from the default. Compose preserves the external volume during teardown. Keep off-host backups of Redis, `frontend/backend/data`, `data`, and `output` from the same maintenance window. Verify recovery on an isolated instance before relying on a backup.
 
 ### Structure recognition weights
 
