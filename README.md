@@ -38,7 +38,7 @@ git clone https://github.com/dahuilangda/BioChemInsight.git
 cd BioChemInsight
 cp constants_example.py constants.py
 mkdir -p data/models output frontend/backend/data
-hf download dahuilangda/BioChemInsight-MolNexTR molnextr_e2e.pth --local-dir data/models
+hf download dahuilangda/BioChemInsight-MolNexTR structure-recognition.pth --local-dir data/models
 npm --prefix frontend/ui ci
 npm --prefix frontend/ui run build
 docker compose up --build -d web worker dispatcher redis
@@ -57,7 +57,7 @@ structure recognition. The pipeline detects and crops drawings on PDF pages.
 MolNexTR predicts atom identities, positions and bonds from those crops.
 The [Hugging Face release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
 contains the inference weights and provenance. The default container path is
-`/app/data/models/molnextr_e2e.pth`. To use a different checkpoint, set
+`/app/data/models/structure-recognition.pth`. To use a different checkpoint, set
 `STRUCTURE_RECOGNITION_CHECKPOINT` and recreate the relevant services.
 
 The workbench uses [cyclopeptide2d](packages/cyclopeptide2d) for molecular

@@ -27,7 +27,7 @@ git clone https://github.com/dahuilangda/BioChemInsight.git
 cd BioChemInsight
 cp constants_example.py constants.py
 mkdir -p data/models output frontend/backend/data
-hf download dahuilangda/BioChemInsight-MolNexTR molnextr_e2e.pth --local-dir data/models
+hf download dahuilangda/BioChemInsight-MolNexTR structure-recognition.pth --local-dir data/models
 npm --prefix frontend/ui ci
 npm --prefix frontend/ui run build
 docker compose up --build -d web worker dispatcher redis
@@ -37,7 +37,7 @@ docker compose up --build -d web worker dispatcher redis
 
 ### 结构识别权重
 
-结构识别使用微调后的 MolNexTR。解析流程先在 PDF 页面中定位并裁出结构图，再由 MolNexTR 从裁图预测原子、坐标和化学键。[Hugging Face 发布页](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)提供推理权重和来源信息。容器中的默认路径为 `/app/data/models/molnextr_e2e.pth`。更换权重时，设置 `STRUCTURE_RECOGNITION_CHECKPOINT` 并重建相应服务。
+结构识别使用微调后的 MolNexTR。解析流程先在 PDF 页面中定位并裁出结构图，再由 MolNexTR 从裁图预测原子、坐标和化学键。[Hugging Face 发布页](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)提供推理权重和来源信息。容器中的默认路径为 `/app/data/models/structure-recognition.pth`。更换权重时，设置 `STRUCTURE_RECOGNITION_CHECKPOINT` 并重建相应服务。
 
 工作台使用 [cyclopeptide2d](packages/cyclopeptide2d) 绘制结构，使用 [peptidecore](packages/peptidecore) 处理多肽残基图和 HELM。
 

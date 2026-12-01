@@ -74,7 +74,7 @@ services:
       http_proxy: ${http_proxy:-}
       https_proxy: ${https_proxy:-}
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
-      STRUCTURE_RECOGNITION_CHECKPOINT: ${STRUCTURE_RECOGNITION_CHECKPOINT:-/app/data/models/molnextr_e2e.pth}
+      STRUCTURE_RECOGNITION_CHECKPOINT: ${STRUCTURE_RECOGNITION_CHECKPOINT:-/app/data/models/structure-recognition.pth}
       NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,redis,biocheminsight-redis}
       no_proxy: ${no_proxy:-localhost,127.0.0.1,redis,biocheminsight-redis}
     volumes:
