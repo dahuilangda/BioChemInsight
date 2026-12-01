@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import HarnessWorkflow from './HarnessWorkflow';
 import { publicExamples } from '../publicExamples';
 import { harness, smallMoleculeExample, workbench } from '../PublicLayout';
 import './harness-guide.css';
@@ -39,6 +38,8 @@ const runPromptZh = [
   '提取全文的分子结构和实验测量，保留原文页码，并标出无法确认的记录。',
   '在当前会话中判读待处理图像并回答文本请求。完成后把结果 ZIP 下载到当前目录，并给我工作台的复核链接。',
 ].join('\n\n');
+const resumePrompt = 'Use BioChemInsight Harness to check task JOB_ID. Follow next_action and continue this task with the same ID.';
+const resumePromptZh = '用 BioChemInsight Harness 检查任务 JOB_ID。按 next_action 继续处理，始终使用这个任务 ID。';
 
 function CopyBlock({ text, label }: { text: string; label: string }) {
   const [status, setStatus] = useState('');
@@ -73,7 +74,6 @@ export default function HarnessGuide() {
             <a className="landing-button landing-primary" href={harness}>Harness on GitHub</a>
           </div>
         </div>
-        <HarnessWorkflow />
 
         <h3 id="harness-setup">Ask your agent to install the Harness</h3>
         <p>Copy this message into your agent’s chat. If your client asks you to approve installation or reload its MCP tools, follow the on-screen instructions.</p>
@@ -110,21 +110,24 @@ export default function HarnessGuide() {
           <button type="button" aria-pressed={chinese} onClick={() => setChinese(true)}>中文</button>
         </div>
         <div lang={chinese ? 'zh-CN' : 'en'}><CopyBlock label={chinese ? '粘贴到 Agent 聊天框' : 'Agent chat · Start extraction'} text={chinese ? runPromptZh : runPrompt} /></div>
-        <p>You can also start from the <code>/bci</code> shortcut. The agent handles the tool calls and any page-reading requests. Keep the session open and save the job ID if you need to resume later.</p>
+        <p>You can also start from the <code>/bci</code> shortcut. The agent handles the tool calls and any page-reading requests. Keep the task ID so you can <a href="#harness-status">continue after an interruption</a>.</p>
         <p>When the job completes, check the ZIP path and review link. In the workbench, click a source image or page link to inspect the matching PDF evidence.</p>
         <p><a href={smallMoleculeExample}>Open the finished sample result</a></p>
       </section>
 
       <section id="harness-status">
-        <h2>Check or resume a job</h2>
+        <h2>Resume an interrupted job</h2>
+        <p>After a disconnect or closed agent session, find the original task ID in <strong>Jobs</strong> or in your previous conversation. Open a new agent session that uses the same Harness connection, then ask it to check that task.</p>
+        <div lang={chinese ? 'zh-CN' : 'en'}>
+          <CopyBlock label={chinese ? 'Agent 对话 · 继续已有任务' : 'Agent chat · Continue an existing task'} text={chinese ? resumePromptZh : resumePrompt} />
+        </div>
+        <p>Replace <code>JOB_ID</code> with the original task ID. The agent checks <code>task_status</code> and follows <code>next_action</code>.</p>
         <dl className="docs-status">
-          <div><dt>Queued</dt><dd>The server is waiting for capacity. The agent can report how many jobs are ahead and the estimated start time when available.</dd></div>
-          <div><dt>Running</dt><dd>Keep the session open. The agent can check progress and any available estimate.</dd></div>
-          <div><dt>Waiting</dt><dd>The job needs the agent to read a page or crop. Ask it to process the pending requests for this job ID.</dd></div>
-          <div><dt>Completed</dt><dd>Ask the agent to download the ZIP and provide the workbench link. Review flagged gaps alongside the source.</dd></div>
+          <div><dt>Queued or running</dt><dd>Check progress on the original task. Jobs shows queue position or an estimate when available.</dd></div>
+          <div><dt>Waiting</dt><dd>The agent fetches and answers the remaining page-reading requests in batches. The task resumes once those requests are answered.</dd></div>
+          <div><dt>Failed or canceled</dt><dd>If Harness reports <code>resume_task</code> or <code>retry_measurement_review</code>, ask the agent to run that action for the same task ID.</dd></div>
+          <div><dt>Completed</dt><dd>Open the saved result in Workbench or ask the agent to download it.</dd></div>
         </dl>
-        <CopyBlock label="Agent chat · Resume an existing job" text="Use BioChemInsight Harness to check job JOB_ID. Handle any pending page-reading requests, then download the ZIP when it completes. Use this job ID." />
-        <p>Replace <code>JOB_ID</code> with the ID from your previous session.</p>
         <details>
           <summary>Troubleshooting</summary>
           <ul>
