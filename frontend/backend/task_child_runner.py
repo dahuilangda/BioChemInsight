@@ -43,7 +43,10 @@ async def _run_job(job: dict) -> None:
     from utils.perception_provider import set_provider, set_task_id
     set_provider((task_record.params or {}).get('perception_provider')
                  or os.environ.get('PERCEPTION_PROVIDER') or 'deployment')
-    set_task_id(task_id, connection=task_record.metadata.get("connection", ""))
+    set_task_id(
+        task_id, connection=task_record.metadata.get("connection", ""),
+        page_review_layout=task_record.metadata.get("page_review_layout", 1),
+    )
 
     from . import main
 

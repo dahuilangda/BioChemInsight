@@ -58,6 +58,10 @@ class ModelEvidenceError(ModelHarnessError):
     error_type = "evidence_error"
 
 
+class PerceptionAnswerLimit(ModelEvidenceError):
+    error_type = "perception_answer_limit"
+
+
 class ModelSourceAmbiguityError(ModelEvidenceError):
     error_type = "source_ambiguity"
 

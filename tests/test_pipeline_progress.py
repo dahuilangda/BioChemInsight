@@ -201,3 +201,95 @@ def test_jobs_hide_archived_records_and_keep_homepage_examples(monkeypatch):
     monkeypatch.setattr(main, "get_queue_positions", lambda: {})
     result = TestClient(main.app).get("/api/tasks").json()
     assert {task["task_id"] for task in result["tasks"]} == {homepage, "running-job"}
+
+
+def test_agent_page_review_bounds_raster_and_batch_size(tmp_path, monkeypatch):
+    source = tmp_path / "source.pdf"
+    with fitz.open() as document:
+        for index in range(9):
+            page = document.new_page(width=500, height=2400)
+            page.insert_text((24, 48), f"Page {index + 1}")
+        document.save(source)
+    monkeypatch.setattr(perception_provider, "bounded_page_review", lambda: True)
+    monkeypatch.setattr(perception_provider, "resampling_enabled", lambda: True)
+    batches = []
+
+    def run(**kwargs):
+        pages = kwargs["metadata"]["pages"]
+        batches.append(pages)
+        return pages, {page: {"has_structure": True} for page in pages}
+
+    render = pipeline._build_structure_page_contact_sheet
+
+    def check_sheet(path, pages, output, **options):
+        from pathlib import Path
+        from PIL import Image
+
+        render(path, pages, output, **options)
+        with Image.open(output) as image:
+            assert image.width <= 1648 and image.height <= 2416
+        assert Path(output).stat().st_size <= 2 * 1024 * 1024
+
+    monkeypatch.setattr(pipeline, "_build_structure_page_contact_sheet", check_sheet)
+    monkeypatch.setattr(pipeline, "run_json_task", run)
+    assert pipeline.review_structure_pages_with_vision_contact_sheets(source, range(1, 10))[0] == list(range(1, 10))
+    assert batches == [[1, 2, 3, 4], [5, 6, 7, 8], [9]]
+
+
+def test_exhausted_review_marks_pages_unreviewed_and_keeps_other_batches(monkeypatch):
+    monkeypatch.setattr(perception_provider, "bounded_page_review", lambda: True)
+    monkeypatch.setattr(perception_provider, "resampling_enabled", lambda: True)
+    monkeypatch.setattr(pipeline, "_build_structure_page_contact_sheet", lambda *args, **kwargs: None)
+
+    def run(**kwargs):
+        pages = kwargs["metadata"]["pages"]
+        if pages == [1, 2, 3, 4]:
+            raise model_harness.PerceptionAnswerLimit("Missing decisions")
+        return pages, {page: {"has_structure": True} for page in pages}
+
+    monkeypatch.setattr(pipeline, "run_json_task", run)
+    pages, decisions = pipeline.review_structure_pages_with_vision_contact_sheets("source.pdf", range(1, 6))
+    assert pages == [5]
+    assert all(decisions[page]["status"] == "unreviewed" for page in range(1, 5))
+    assert all("has_structure" not in decisions[page] for page in range(1, 5))
+
+
+def test_review_rejection_limit_survives_replay_without_counting_storage_errors(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("PERCEPTION_REQUEST_DIR", str(tmp_path))
+    monkeypatch.setattr(perception_provider, "provider", lambda: "agent")
+    request_id = perception_provider._digest("review", None, task_name="structure_page_review")
+    requests = tmp_path / "requests"
+    answers = tmp_path / "answers"
+    requests.mkdir()
+    answers.mkdir()
+    record_path = requests / f"{request_id}.json"
+    answer_path = answers / f"{request_id}.json"
+    record_path.write_text("{}")
+
+    def parse(text):
+        if text == "storage error":
+            raise OSError("Input unavailable")
+        raise ValueError("Pages missing")
+
+    retry = perception_provider.reasking_parser(
+        parse, prompt="review", image_path=None, task_name="structure_page_review", max_rejections=3,
+    )
+    with pytest.raises(OSError):
+        retry("storage error")
+    assert json.loads(record_path.read_text()) == {}
+    for number in (1, 2):
+        answer_path.write_text("{}")
+        with pytest.raises(perception_provider.PerceptionPromptNeeded):
+            retry("{}")
+        assert not answer_path.exists()
+        assert json.loads(record_path.read_text())["invalid_answer_count"] == number
+    answer_path.write_text("{}")
+    for _ in range(2):
+        with pytest.raises(model_harness.PerceptionAnswerLimit):
+            retry("{}")
+    record = json.loads(record_path.read_text())
+    assert record["invalid_answer_count"] == 3
+    assert record["answer_limit_reached"]
+    assert answer_path.exists()

@@ -159,6 +159,10 @@ structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
 PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWEEP_SECONDS", 5.0))
 
 
+def _unreviewed_structure_pages(diagnostics: list[dict]) -> list[int]:
+    return [item["page"] for item in diagnostics if item.get("vision_review_detection", {}).get("status") == "unreviewed"]
+
+
 def _task_pending_requests(task_id: str) -> list[dict]:
     from utils.perception_provider import pending_requests, waits_for
     return [r for r in pending_requests() if waits_for(r, task_id)]
@@ -177,7 +181,18 @@ def _perception_batch(requests: list[dict]) -> list[dict]:
                 request.get("created_at_ns", 0), str(request.get("request_id", "")))
 
     ordered = sorted(requests, key=order)
-    return ordered[:max(1, size)]
+    selected = []
+    sheet_bytes = 0
+    for request in ordered[:max(1, size)]:
+        if sheet := request.get("sheet"):
+            try:
+                sheet_bytes += Path(sheet).stat().st_size
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=503, detail="A requested review image is unavailable") from exc
+            if selected and sheet_bytes > 2 * 1024 * 1024:
+                break
+        selected.append(request)
+    return selected
 
 
 def _resume_after_perception(task_id: str) -> bool:
@@ -1195,6 +1210,8 @@ def _create_task(task_type: str, *, metadata: dict | None = None, **fields) -> T
             metadata["browser_owner"] = owner
         elif (request := http_request.get()) and request.headers.get("x-task-session") == "workbench":
             raise HTTPException(status_code=401, detail="The Workbench task session has expired")
+    if metadata.get("connection") and task_type in {"auto_detect_plan", "full_pipeline", "structure_extraction"}:
+        metadata["page_review_layout"] = 2
     return task_manager.create(task_type, metadata=metadata, **fields)
 
 
@@ -1619,6 +1636,7 @@ async def launch_auto_detect_task(
                     {
                         "detected_structure_pages": detected_structure_pages,
                         "structure_detection_diagnostics_preview": structure_diagnostics[:20],
+                        "unreviewed_structure_pages": _unreviewed_structure_pages(structure_diagnostics),
                     }
                 )
                 task_manager.update(
@@ -1794,6 +1812,7 @@ async def launch_structure_task(
                 next_params = dict(task.params or {})
                 next_params["detected_pages"] = selected_pages
                 next_params["structure_detection_diagnostics_preview"] = detection_diagnostics[:20]
+                next_params["unreviewed_structure_pages"] = _unreviewed_structure_pages(detection_diagnostics)
                 task_manager.update(task_id, params=next_params, message=f"Auto-detected {len(selected_pages)} structure pages")
 
             def progress_callback(current_page, total_pages, message):
@@ -2916,7 +2935,7 @@ async def launch_full_pipeline_task(
                 )
 
             audit_path = str(output_dir / "model_calls.jsonl")
-            sequence_pages, (detected_structure_pages, _), (detected_assay_pages, assay_diagnostics) = await _run_parallel_steps(
+            sequence_pages, (detected_structure_pages, structure_diagnostics), (detected_assay_pages, assay_diagnostics) = await _run_parallel_steps(
                 _run_interruptible_step(
                     task_id,
                     "Detecting sequence pages",
@@ -2951,6 +2970,7 @@ async def launch_full_pipeline_task(
                 detected_structure_pages=detected_structure_pages,
                 detected_sequence_pages=sequence_pages,
                 detected_assay_pages=detected_assay_pages,
+                unreviewed_structure_pages=_unreviewed_structure_pages(structure_diagnostics),
             )
             task_manager.update(task_id, params=params)
             selected_assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
@@ -3150,8 +3170,9 @@ async def launch_full_pipeline_task(
             result_evidence_gaps = sum(gap["field"] == "result_records" for gap in sar_report["gaps"])
             sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
             structure_count = len(structure_records) - sequence_count
+            unreviewed_pages = _unreviewed_structure_pages(structure_diagnostics)
             incomplete = (
-                failed_structure_pages or failed_assay_pages or missing_assays
+                unreviewed_pages or failed_structure_pages or failed_assay_pages or missing_assays
                 or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps
                 or result_evidence_gaps or measurement_review_gaps
             )
@@ -3163,6 +3184,8 @@ async def launch_full_pipeline_task(
                 message += f". {result_evidence_gaps} result evidence gaps require review"
             if measurement_review_gaps:
                 message += f". Measurement review has evidence gaps on {len(measurement_review_gaps)} pages"
+            if unreviewed_pages:
+                message += f". Structure review incomplete on {len(unreviewed_pages)} pages"
             if failed_structure_pages:
                 message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
             if failed_assay_pages:

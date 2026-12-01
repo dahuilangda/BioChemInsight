@@ -28,7 +28,7 @@ from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
-from utils.model_harness import ModelOutputLimitError, parse_validated_json_object, require_decision_contract, run_json_task
+from utils.model_harness import ModelOutputLimitError, PerceptionAnswerLimit, parse_validated_json_object, require_decision_contract, run_json_task
 
 try:  # noqa: SIM105
     from PIL import Image, ImageDraw, ImageFont
@@ -213,7 +213,7 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
         cache_payload['measurement_discovery_dpi'] = MEASUREMENT_DISCOVERY_DPI
         references.append('discover_measurement_page_prompt.md')
     if stage in {'plan', 'structure'}:
-        from utils.perception_provider import sheet_layout
+        from utils.perception_provider import bounded_page_review, sheet_layout
 
         references.extend(('detect_structure_pages_prompt.md', 'review_structure_pages_prompt.md'))
         detect_batch, detect_columns = sheet_layout(
@@ -232,6 +232,8 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
             'render_scale': STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
         }
+        if bounded_page_review():
+            cache_payload['structure_review']['layout'] = 2
     cache_payload['prompts'] = [
         load_skill_reference('biocheminsight-vision-models', f'references/{name}')
         for name in references
@@ -323,6 +325,7 @@ def _build_structure_page_contact_sheet(
     columns=None,
     thumb_width=None,
     render_scale=None,
+    bounded=False,
 ):
     if Image is None or ImageDraw is None:
         raise ImportError("Pillow is required for vision contact-sheet structure page detection")
@@ -338,7 +341,14 @@ def _build_structure_page_contact_sheet(
     doc = fitz.open(pdf_file)
     try:
         for page_num in page_numbers:
-            thumb = _render_pdf_page_thumbnail(doc, page_num, thumb_width, scale=render_scale)
+            if bounded:
+                page = doc[page_num - 1]
+                scale = min(render_scale, thumb_width / page.rect.width, 1150 / page.rect.height)
+                pixels = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                thumb = Image.frombytes("RGB", (pixels.width, pixels.height), pixels.samples)
+                thumb.thumbnail((thumb_width, 1150), Image.Resampling.LANCZOS)
+            else:
+                thumb = _render_pdf_page_thumbnail(doc, page_num, thumb_width, scale=render_scale)
             thumbnails.append((page_num, thumb))
     finally:
         doc.close()
@@ -372,7 +382,10 @@ def _build_structure_page_contact_sheet(
             width=1,
         )
 
-    sheet.save(output_path, format="PNG", compress_level=3)
+    if bounded:
+        sheet.quantize(colors=16).save(output_path, format="PNG", bits=4)
+    else:
+        sheet.save(output_path, format="PNG", compress_level=3)
 
 
 def _build_structure_page_detection_prompt(page_numbers):
@@ -546,7 +559,7 @@ def detect_structure_pages_with_vision_contact_sheets(
 
 
 def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import PerceptionPromptNeeded, reasking_parser
+    from utils.perception_provider import PerceptionPromptNeeded, bounded_page_review, reasking_parser
     from utils.llm_utils import call_visual_model
 
     candidate_pages = sorted({int(page) for page in candidate_pages})
@@ -557,6 +570,10 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
     decisions_by_page = {}
     batch_size = STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE or 1
     columns = STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS
+    thumb_width = STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH
+    bounded = bounded_page_review()
+    if bounded:
+        batch_size, columns, thumb_width = 4, 2, 800
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_review_') as tmp_dir:
         def review_batch(batch):
@@ -569,7 +586,8 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 batch_pages,
                 contact_sheet,
                 columns=columns,
-                thumb_width=STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
+                thumb_width=thumb_width,
+                bounded=bounded,
                 render_scale=STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             )
             prompt = _build_structure_page_review_prompt(batch_pages)
@@ -585,7 +603,7 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                     parser=reasking_parser(
                         lambda text: _parse_structure_page_detection_response(text, batch_pages),
                         prompt=prompt, image_path=contact_sheet,
-                        task_name='structure_page_review'),
+                        task_name='structure_page_review', max_rejections=3),
                     retry=attempts,
                     audit_path=audit_path,
                     metadata={
@@ -598,8 +616,12 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 decisions_by_page.update(batch_decisions)
             except PerceptionPromptNeeded:
                 raise
+            except PerceptionAnswerLimit as exc:
+                decisions_by_page.update({
+                    page: {"status": "unreviewed", "reason": str(exc)} for page in batch_pages
+                })
             except ModelOutputLimitError as exc:
-                if len(batch_pages) == 1:
+                if bounded or len(batch_pages) == 1:
                     raise RuntimeError(
                         f"Strict vision structure-page review exceeded the output limit on page {batch_pages[0]}"
                     ) from exc
@@ -1013,7 +1035,8 @@ def _discover_pages_cached(pdf_file, stage, assay_names, discover, *, check_canc
         pages, diagnostics = discover()
         if check_cancel:
             check_cancel()
-        _save_document_auto_detect_cache(cache_path, assay_names, {'pages': pages, 'diagnostics': diagnostics})
+        if not any(row.get('vision_review_detection', {}).get('status') == 'unreviewed' for row in diagnostics):
+            _save_document_auto_detect_cache(cache_path, assay_names, {'pages': pages, 'diagnostics': diagnostics})
         return pages, diagnostics
 
 
