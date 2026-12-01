@@ -3203,6 +3203,29 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   animation: none;
 }
 
+.perception-resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid #d5e0ec;
+  border-radius: 12px;
+  background: #f4f8fc;
+  color: #2b4058;
+  font-size: 13px;
+}
+
+.perception-resume p {
+  margin: 4px 0;
+}
+
+.perception-resume code {
+  overflow-wrap: anywhere;
+}
+
 .pipeline-chip__label {
   font-weight: 650;
   color: #47688c;
