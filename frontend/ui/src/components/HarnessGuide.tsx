@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import HarnessWorkflow from './HarnessWorkflow';
-import smallMolecule from '../assets/small-molecule-review.webp';
 import { publicExamples } from '../publicExamples';
-import { Screenshot, harness, smallMoleculeExample, workbench } from '../PublicLayout';
+import { harness, smallMoleculeExample, workbench } from '../PublicLayout';
 import './harness-guide.css';
 
 const executable = '"$HOME/.local/share/biocheminsight-harness/bin/biocheminsight-harness"';
@@ -114,7 +113,6 @@ export default function HarnessGuide() {
         <p>You can also start from the <code>/bci</code> shortcut. The agent handles the tool calls and any page-reading requests. Keep the session open and save the job ID if you need to resume later.</p>
         <p>When the job completes, check the ZIP path and review link. In the workbench, click a source image or page link to inspect the matching PDF evidence.</p>
         <p><a href={smallMoleculeExample}>Open the finished sample result</a></p>
-        <Screenshot src={smallMolecule} title="Review the result against the source PDF" alt="Compound 1 and its measurements appear next to the source drawing, highlighted on PDF page 4." />
       </section>
 
       <section id="harness-status">

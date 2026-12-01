@@ -2,8 +2,6 @@ import { useLayoutEffect } from 'react';
 import HarnessGuide from './components/HarnessGuide';
 import markush from './assets/markush-review.webp';
 import peptide from './assets/peptide-review.webp';
-import upload from './assets/parp-upload.webp';
-import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
 import workspaceExport from './assets/workspace-export.webp';
 import workspaceImport from './assets/workspace-import.webp';
@@ -60,14 +58,17 @@ export default function Docs() {
               <li>When the PDF preview is ready, select <strong>Start extraction</strong>. Use the <strong>Structures</strong> or <strong>Activity &amp; ADME</strong> step to work on selected pages.</li>
               <li>Open <strong>Jobs</strong> to follow progress or reopen a finished run. Go to <strong>Review</strong> to inspect the results.</li>
             </ol>
-            <Screenshot src={upload} title="Upload PDF" alt="The workbench shows a patent number field, Fetch PDF button and PDF drop area." />
           </section>
 
           <section id="job-progress">
             <h2>Track a job</h2>
-            <p>Open <strong>Jobs → Execution details</strong> on a document extraction to see its plan, step timings and result counts. Jobs also shows elapsed time, estimates and token usage when available.</p>
-            <p>An agent job marked <strong>Waiting</strong> needs the agent to answer its outstanding review requests. Continue with the same task ID to keep its progress.</p>
-            <Screenshot src={jobExecution} width={323} height={531} title="Execution details for a completed job" alt="Execution details lists four planned steps, 31 minutes and 40 seconds elapsed, record counts and individual step timings." />
+            <div className="docs-feature">
+              <div>
+                <p>Open <strong>Jobs → Execution details</strong> to see the extraction plan, elapsed time, result counts and individual step timings. Estimates and reported token usage appear when available.</p>
+                <p>An agent job marked <strong>Waiting</strong> needs answers to its outstanding review requests. Continue with the same task ID to keep its progress.</p>
+              </div>
+              <Screenshot src={jobExecution} width={460} height={1014} title="Execution details for a completed job" alt="The expanded job shows the extraction plan, elapsed time, structure and measurement counts, and duration for each step." />
+            </div>
           </section>
 
           <section id="review">
@@ -91,13 +92,19 @@ export default function Docs() {
           <section id="workspace-archives">
             <h2>Workspace archives (.bci)</h2>
             <p>A workspace archive preserves extraction results, source evidence, saved revisions and the table layout, including filters, sorting and hidden columns.</p>
-            <ol>
+            <ol className="docs-archive-steps">
               <li>
-                In <strong>Review</strong>, select <strong>Export → Workspace (.bci)</strong> for a compact archive that reuses the original PDF. Select <strong>Workspace with PDF</strong> to include the source.
+                <div>
+                  <h3>Download the archive</h3>
+                  <p>In <strong>Review</strong>, select <strong>Export → Workspace (.bci)</strong> to reuse the original PDF. Select <strong>Workspace with PDF</strong> to include the source.</p>
+                </div>
                 <Screenshot src={workspaceExport} width={721} height={422} title="Export menu in Review" alt="The Export menu offers Workspace (.bci), Workspace with PDF, and Results ZIP." />
               </li>
               <li>
-                Drop the <code>.bci</code> file into the <a href={workbench}>Workbench</a> source area or select it in the file picker. If the deployment lacks the source for a compact archive, upload the original PDF first.
+                <div>
+                  <h3>Open it in Workbench</h3>
+                  <p>Drop the <code>.bci</code> file into the <a href={workbench}>Workbench</a> source area or select it in the file picker. For a compact archive whose source is missing, upload the original PDF first.</p>
+                </div>
                 <Screenshot src={workspaceImport} width={686} height={455} title="Source area in Workbench" alt="Workbench displays a drop area labeled Drop a PDF or .bci here." />
               </li>
             </ol>
@@ -113,7 +120,7 @@ export default function Docs() {
             </ol>
             <p>For compound 18, the full drawing on PDF page 8 and the R6 fragment on page 14 differ at a ring nitrogen. The result preserves both structures and links the Table 1 measurements to the page 14 assembly.</p>
             <p><a className="landing-button landing-primary" href={markushExample}>Open Markush result</a></p>
-            <Screenshot src={markush} title="Markush scaffold, two substituents and assembled structure" alt="Compound 17 is shown with its scaffold, R5 and R6 fragments and assembled structure next to the source page." />
+            <Screenshot src={markush} width={1640} height={1050} title="Markush scaffold, two substituents and assembled structure" alt="Compound 17 is shown with its scaffold, R5 and R6 fragments and assembled structure next to the source page." />
           </section>
 
           <section id="small-molecule">
@@ -156,7 +163,6 @@ export default function Docs() {
               <li>Select the extracted structure to inspect it in JSME. The sample is read-only. Switch to <strong>Table</strong> to review records together and use <strong>Columns</strong> to choose the assay fields you need.</li>
             </ol>
             <Screenshot src={review} title="Cards and PDF evidence" alt="The OUL35 card shows the original diagram and extracted structure, with the diagram highlighted on patent page 1." />
-            <Screenshot src={table} title="Table view" alt="The patent PDF appears beside a table of compound IDs, source diagrams and extracted structures." />
           </section>
 
           <HarnessGuide />
