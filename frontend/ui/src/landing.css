@@ -142,13 +142,21 @@ body { margin: 0; }
 }
 
 .landing .landing-harness-copy p { margin-top: 1rem; max-width: 40rem; }
-.landing-harness-art {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: .8rem;
-  border: 1px solid #a2bfa74d;
+.landing-back-top {
+  position: fixed;
+  z-index: 5;
+  inset-block-end: max(1rem, env(safe-area-inset-bottom));
+  inset-inline-end: max(1rem, env(safe-area-inset-right));
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid #bdcfc4;
+  border-radius: .6rem;
+  background: #f5faf7;
+  color: #245745;
+  font: 700 1.3rem/1 system-ui, sans-serif;
+  cursor: pointer;
 }
+.landing-back-top:hover { background: #e2f0e7; }
 
 @media (max-width: 52rem) {
   .landing-harness { grid-template-columns: minmax(0, 1fr); }

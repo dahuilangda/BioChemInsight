@@ -1,0 +1,122 @@
+.harness-workflow {
+  min-width: 0;
+  padding: clamp(.8rem, 2vw, 1.15rem);
+  border: 1px solid #caddd2;
+  border-radius: .8rem;
+  background: #f5f9f7;
+  color: #15362b;
+}
+.harness-workflow__header,
+.harness-workflow__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  flex-wrap: wrap;
+}
+.harness-workflow__header { font-size: .88rem; }
+.harness-workflow button {
+  color: #244d3e;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.harness-workflow__play {
+  padding: .32rem .65rem;
+  border: 1px solid #bed5c8;
+  border-radius: .4rem;
+  background: #fff;
+}
+.harness-workflow__play span { font-size: .72em; }
+.harness-workflow__stages {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .35rem;
+  margin-block: .9rem .7rem;
+}
+.harness-workflow__stages button {
+  display: grid;
+  gap: .35rem;
+  padding: .4rem .25rem;
+  background: none;
+  border: 0;
+  border-radius: .35rem;
+  font-size: .78rem;
+}
+.harness-workflow__stages button span {
+  height: .2rem;
+  border-radius: 1rem;
+  background: #d8e7df;
+  transition: background-color 220ms ease;
+}
+.harness-workflow__stages button[aria-pressed=true] { background: #e5f1ea; }
+.harness-workflow__stages button[aria-pressed=true] span { background: #267051; }
+.harness-workflow__scene {
+  min-height: 13.1rem;
+  padding: .85rem;
+  border: 1px solid #dae8e0;
+  border-radius: .55rem;
+  background: #fff;
+}
+.harness-workflow__title strong { font-size: .98rem; }
+.harness-workflow__status {
+  border: 1px solid #c9e2d3;
+  border-radius: 2rem;
+  padding: .17rem .55rem;
+  background: #eaf5ee;
+  color: #245740;
+  font-size: .72rem;
+  font-weight: 700;
+}
+.harness-workflow__status[data-status=Waiting] {
+  border-color: #e5d9ac;
+  background: #fcf4db;
+  color: #694f12;
+}
+.harness-workflow__status[data-status=Queued] {
+  border-color: #cfdbeb;
+  background: #ebf1f9;
+  color: #305378;
+}
+.harness-workflow__actions {
+  display: grid;
+  gap: .35rem;
+  margin: .8rem 0;
+  padding: 0;
+  list-style: none;
+}
+.harness-workflow__actions li,
+.docs-article .harness-workflow__actions li {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-size: .84rem;
+  animation: harness-action-in 270ms ease both;
+}
+.harness-workflow__actions li::before {
+  content: '';
+  flex: 0 0 .47rem;
+  height: .47rem;
+  border: 1px solid #6e9b84;
+  border-radius: .12rem;
+  background: #e1efe7;
+}
+.landing-harness .harness-workflow p,
+.harness-workflow p {
+  margin: .65rem 0 .45rem;
+  color: #405c50;
+  font-size: .84rem;
+}
+.harness-workflow a {
+  color: #1f6448;
+  font-size: .82rem;
+  font-weight: 650;
+}
+@keyframes harness-action-in {
+  from { opacity: 0; transform: translateY(.25rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .harness-workflow__actions li { animation: none; }
+  .harness-workflow__stages button span { transition: none; }
+}

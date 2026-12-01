@@ -7,6 +7,8 @@ import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
 import workspaceExport from './assets/workspace-export.webp';
 import workspaceImport from './assets/workspace-import.webp';
+import reviewFilter from './assets/review-filter.webp';
+import jobExecution from './assets/job-execution.webp';
 import ExampleStructureEditor from './components/ExampleStructureEditor';
 import antibody from './assets/antibody-review.webp';
 import smallMolecule from './assets/small-molecule-review.webp';
@@ -17,7 +19,7 @@ import PublicLayout, {
 import './docs.css';
 
 const sections = [
-  { label: 'Workbench', links: [['upload', 'Import and extract'], ['review', 'Review and export'], ['workspace-archives', 'Workspace archives (.bci)']] },
+  { label: 'Workbench', links: [['upload', 'Import and extract'], ['job-progress', 'Track a job'], ['review', 'Review and edit'], ['review-table', 'Filter and arrange results'], ['workspace-archives', 'Workspace archives (.bci)']] },
   { label: 'Walkthroughs', links: [['markush', 'Markush assembly'], ['small-molecule', 'Small molecule'], ['antibody', 'Antibody'], ['peptide', 'Cyclic peptide'], ['example', 'PARP activity']] },
   { label: 'Coding agents', links: [['harness', 'Harness setup'], ['harness-run', 'Run a PDF'], ['harness-status', 'Check job status']] },
 ];
@@ -61,14 +63,29 @@ export default function Docs() {
             <Screenshot src={upload} title="Upload PDF" alt="The workbench shows a patent number field, Fetch PDF button and PDF drop area." />
           </section>
 
+          <section id="job-progress">
+            <h2>Track a job</h2>
+            <p>Open <strong>Jobs → Execution details</strong> on a document extraction to see its plan, step timings and result counts. Jobs also shows elapsed time, estimates and token usage when available.</p>
+            <p>An agent job marked <strong>Waiting</strong> needs the agent to answer its outstanding review requests. Continue with the same task ID to keep its progress.</p>
+            <Screenshot src={jobExecution} width={323} height={531} title="Execution details for a completed job" alt="Execution details lists four planned steps, 31 minutes and 40 seconds elapsed, record counts and individual step timings." />
+          </section>
+
           <section id="review">
-            <h2>Review and export</h2>
+            <h2>Review and edit</h2>
             <ol>
               <li>Check the compound ID, structure and source page. For activity records, compare the endpoint, value and unit with the original table. Treat missing values as gaps in the extraction.</li>
               <li>On your own job, select the extracted structure or <strong>Edit structure</strong> to open JSME. Correct atoms, bonds or stereochemistry and select <strong>Save structure</strong>. Use the practice editor below to try the same controls.</li>
               <li>Select <strong>Export → Results ZIP</strong> to download result files, or <a href="#workspace-archives">save the review workspace</a> to reopen it later.</li>
             </ol>
             <ExampleStructureEditor />
+            <p>In your own result, open <strong>History</strong> to inspect saved edits and restore an earlier version, record or field. The restore is saved as a new revision.</p>
+          </section>
+
+          <section id="review-table">
+            <h2>Filter and arrange results</h2>
+            <p>Switch to <strong>Table</strong> to compare records. Use <strong>Filters</strong> to combine conditions across compound IDs and measurement fields. <strong>Sort</strong> and <strong>Group</strong> organize the matching records. Use <strong>Columns</strong> to choose visible fields and arrange them.</p>
+            <Screenshot src={reviewFilter} width={721} height={410} title="Compound filter in Table view" alt="The Filter panel shows a Compound ID condition beside the matching table row." />
+            <p>Export a <a href="#workspace-archives">workspace archive</a> to reopen the same table view.</p>
           </section>
 
           <section id="workspace-archives">
@@ -77,11 +94,11 @@ export default function Docs() {
             <ol>
               <li>
                 In <strong>Review</strong>, select <strong>Export → Workspace (.bci)</strong> for a compact archive that reuses the original PDF. Select <strong>Workspace with PDF</strong> to include the source.
-                <Screenshot src={workspaceExport} width={482} height={264} title="Export menu in Review" alt="The Export menu offers Workspace (.bci), Workspace with PDF, and Results ZIP." />
+                <Screenshot src={workspaceExport} width={721} height={422} title="Export menu in Review" alt="The Export menu offers Workspace (.bci), Workspace with PDF, and Results ZIP." />
               </li>
               <li>
                 Drop the <code>.bci</code> file into the <a href={workbench}>Workbench</a> source area or select it in the file picker. If the deployment lacks the source for a compact archive, upload the original PDF first.
-                <Screenshot src={workspaceImport} width={875} height={375} title="Source area in Workbench" alt="Workbench displays a drop area labeled Drop a PDF or .bci here." />
+                <Screenshot src={workspaceImport} width={686} height={455} title="Source area in Workbench" alt="Workbench displays a drop area labeled Drop a PDF or .bci here." />
               </li>
             </ol>
             <p>A successful import opens a separate completed job in <strong>Jobs</strong>. The importer can edit it. Other users can open and download it.</p>
