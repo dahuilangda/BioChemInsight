@@ -15,7 +15,7 @@ import PublicLayout, {
 import './docs.css';
 
 const sections = [
-  { label: 'Workbench', links: [['upload', 'Import and extract'], ['review', 'Review and export']] },
+  { label: 'Workbench', links: [['upload', 'Import and extract'], ['review', 'Review and export'], ['workspace-archives', 'Workspace archives (.bci)']] },
   { label: 'Walkthroughs', links: [['markush', 'Markush assembly'], ['small-molecule', 'Small molecule'], ['antibody', 'Antibody'], ['peptide', 'Cyclic peptide'], ['example', 'PARP activity']] },
   { label: 'Coding agents', links: [['harness', 'Harness setup'], ['harness-run', 'Run a PDF'], ['harness-status', 'Check job status']] },
 ];
@@ -64,9 +64,19 @@ export default function Docs() {
             <ol>
               <li>Check the compound ID, structure and source page. For activity records, compare the endpoint, value and unit with the original table. Treat missing values as gaps in the extraction.</li>
               <li>On your own job, select the extracted structure or <strong>Edit structure</strong> to open JSME. Correct atoms, bonds or stereochemistry and select <strong>Save structure</strong>. Use the practice editor below to try the same controls.</li>
-              <li>Select <strong>Export</strong> in Review to download the results ZIP.</li>
+              <li>Select <strong>Export → Results ZIP</strong> to download result files, or <a href="#workspace-archives">save the review workspace</a> to reopen it later.</li>
             </ol>
             <ExampleStructureEditor />
+          </section>
+
+          <section id="workspace-archives">
+            <h2>Workspace archives (.bci)</h2>
+            <p>A workspace archive preserves extraction results, source evidence, saved revisions and the table layout, including filters, sorting and hidden columns.</p>
+            <ol>
+              <li>In <strong>Review</strong>, select <strong>Export → Workspace (.bci)</strong> for a compact archive that reuses the original PDF. Select <strong>Workspace with PDF</strong> to include the source.</li>
+              <li>Drop the <code>.bci</code> file into the <a href={workbench}>Workbench</a> source area or select it in the file picker. If the deployment lacks the source for a compact archive, upload the original PDF first.</li>
+            </ol>
+            <p>A successful import opens a separate completed job in <strong>Jobs</strong>. The importer can edit it. Other users can open and download it.</p>
           </section>
 
           <section id="markush">

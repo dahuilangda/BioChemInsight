@@ -26,6 +26,12 @@
 
 使用 Codex、Claude Code 或 WorkBuddy 时，把 [Harness 仓库](https://github.com/dahuilangda/biocheminsight-harness)发给 Agent，请它安装 MCP 服务并连接 `https://www.biocheminsight.top`。[Harness 指南](https://www.biocheminsight.top/docs#harness)提供可复制的中文提示词和示例 PDF。
 
+### 保存和打开工作区
+
+在 **Review** 中选择 **Export → Workspace (.bci)**，保存结果、原文证据、修订历史和表格设置。分享给缺少原始 PDF 的部署时，选择 **Workspace with PDF**。
+
+将 `.bci` 文件拖入工作台的源文件区域，即可打开为一条新的已完成任务。如果精简包对应的 PDF 缺失，请先上传原始 PDF。详见[工作区归档指南](https://www.biocheminsight.top/docs#workspace-archives)。
+
 ## 本地部署
 
 准备支持 NVIDIA GPU 的 Docker、Node.js 和 Hugging Face CLI。将 `constants_example.py` 复制为 `constants.py`，配置所用的视觉模型和 OCR 服务。

@@ -26,6 +26,12 @@ Open the [workbench](https://www.biocheminsight.top/workbench), upload a PDF or 
 
 To run a PDF from Codex, Claude Code or WorkBuddy, give your agent the [Harness repository](https://github.com/dahuilangda/biocheminsight-harness) and ask it to install the MCP server and connect to `https://www.biocheminsight.top`. The [Harness guide](https://www.biocheminsight.top/docs#harness) includes copyable prompts for setup and a first run.
 
+### Reopen a workspace
+
+In **Review**, choose **Export → Workspace (.bci)** to save results, source evidence, revision history and table settings. Choose **Workspace with PDF** when sharing to a deployment that lacks the original PDF.
+
+Drop the `.bci` file into the Workbench source area to open it as a new completed job. For a compact archive whose source is missing, upload the original PDF first. See the [workspace archive guide](https://www.biocheminsight.top/docs#workspace-archives).
+
 ## Deploy locally
 
 Install Docker with NVIDIA Container Toolkit, Node.js, and the Hugging Face CLI. Copy `constants_example.py` to `constants.py` and configure the vision provider and OCR service you use.
