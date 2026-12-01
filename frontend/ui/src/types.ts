@@ -22,6 +22,7 @@ export interface TaskStatus {
   queue_size?: number | null;
   estimated_start_seconds?: number | null;
   estimated_remaining_seconds?: number | null;
+  perception_pending?: number | null;
 }
 
 export interface TaskListResponse {

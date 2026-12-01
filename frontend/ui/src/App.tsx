@@ -384,6 +384,14 @@ function isTaskTerminal(task: TaskStatus | null): boolean {
   return Boolean(task && (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled'));
 }
 
+const LONG_PERCEPTION_WAIT_MS = 5 * 60_000;
+
+function hasLongPerceptionWait(task: TaskStatus): boolean {
+  return task.status === 'awaiting_perception' &&
+    task.perception_pending !== 0 &&
+    Date.now() - Date.parse(task.updated_at) >= LONG_PERCEPTION_WAIT_MS;
+}
+
 function useTaskPolling(options: {
   task: TaskStatus | null;
   trackedRef: React.MutableRefObject<Record<string, string | undefined>>;
@@ -435,7 +443,9 @@ function useTaskPolling(options: {
     const changed = signature !== signatureRef.current;
     signatureRef.current = signature;
     steadyRef.current = changed ? 0 : Math.min(steadyRef.current + 1, 3);
-    const delay = baseInterval * (1 + steadyRef.current);
+    const delay = steadyRef.current === 3 && hasLongPerceptionWait(task)
+      ? 15_000
+      : baseInterval * (1 + steadyRef.current);
     const handleVisibility = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       if (!document.hidden) tick();
@@ -3691,6 +3701,7 @@ const App: React.FC = () => {
   const runningTask = [fullPipelineTask, structureTask, assayTask, autoDetectTask, structureAddonTask, assayAddonTask]
     .find(isTaskInFlight);
   const waitingForPerception = runningTask?.status === 'awaiting_perception';
+  const perceptionTask = waitingForPerception && runningTask.perception_pending !== 0 ? runningTask : null;
   const runningTaskLabel = fullPipelineTask === runningTask && runningTask ? 'Pipeline'
     : structureTask === runningTask && runningTask ? 'Structures'
     : assayTask === runningTask && runningTask ? 'Bioactivity'
@@ -4653,6 +4664,30 @@ const App: React.FC = () => {
           </div>
         )}
       </header>
+      {perceptionTask && (
+        <section className="perception-resume" aria-label="Continue extraction">
+          <div>
+            <strong>{perceptionTask.message || 'Waiting for coding agent'}</strong>
+            <p>
+              {hasLongPerceptionWait(perceptionTask)
+                ? 'This stage has been waiting for at least 5 minutes. If the agent session closed, paste the resume prompt into a new session with BioChemInsight Harness.'
+                : 'Use the same task ID to continue in any coding session with BioChemInsight Harness.'}
+            </p>
+            <code>{perceptionTask.task_id}</code>
+          </div>
+          <button type="button" className="secondary" onClick={async () => {
+            const prompt = `Continue BioChemInsight task ${perceptionTask.task_id} on ${window.location.origin} using Harness. Check task_status, follow next_action, and keep the same task ID.`;
+            try {
+              await navigator.clipboard.writeText(prompt);
+              setToast('Resume prompt copied.');
+            } catch {
+              setError('Could not copy. Select the task ID to copy it manually.');
+            }
+          }}>
+            Copy resume prompt
+          </button>
+        </section>
+      )}
         <button
           className={`jobs-button${activeJobCount > 0 ? ' jobs-button--active' : ''}`}
           type="button"
