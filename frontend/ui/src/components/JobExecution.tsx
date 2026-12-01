@@ -1,14 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useVisiblePolling } from '../utils/useVisiblePolling';
+import { formatDuration, formatTaskState } from '../utils/taskFormat';
 import { fetchTask } from '../api/client';
 import type { TaskStatus } from '../types';
 
-export function formatDuration(seconds: number): string {
-  const whole = Math.max(0, Math.round(seconds));
-  if (whole < 60) return `${whole}s`;
-  const minutes = Math.floor(whole / 60);
-  if (minutes < 60) return `${minutes}m ${whole % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
 
 export default function JobExecution({ job }: { job: TaskStatus }) {
   const [open, setOpen] = useState(false);
@@ -16,31 +11,17 @@ export default function JobExecution({ job }: { job: TaskStatus }) {
   const [error, setError] = useState(false);
   const active = job.status === 'pending' || job.status === 'running' || job.status === 'awaiting_perception';
 
-  useEffect(() => {
-    if (!open) return;
-    let canceled = false;
-    let timer: number | undefined;
-    const refresh = async () => {
-      try {
-        if (!document.hidden) {
-          const next = await fetchTask(job.task_id);
-          if (!canceled) {
-            setDetail(next);
-            setError(false);
-          }
-        }
-      } catch {
-        if (!canceled) setError(true);
-      } finally {
-        if (!canceled && active) timer = window.setTimeout(refresh, 4000);
+  useVisiblePolling(open ? `${job.task_id}:${job.status}` : null, async (signal) => {
+    try {
+      const next = await fetchTask(job.task_id, signal);
+      if (!signal.aborted) {
+        setDetail(next);
+        setError(false);
       }
-    };
-    void refresh();
-    return () => {
-      canceled = true;
-      window.clearTimeout(timer);
-    };
-  }, [active, job.status, job.task_id, open]);
+    } catch {
+      if (!signal.aborted) setError(true);
+    }
+  }, () => active ? 6000 : null);
 
   const execution = detail?.execution;
   const usage = execution?.usage;
@@ -72,7 +53,7 @@ export default function JobExecution({ job }: { job: TaskStatus }) {
             <ul className="job-execution__steps">
               {execution.steps.map(step => (
                 <li key={step.name}>
-                  <span>{step.name}<small>{step.status.split('_').join(' ')}{step.attempts > 1 && ` · ${step.attempts} attempts`}</small></span>
+                  <span>{step.name}<small>{formatTaskState(step.status)}{step.attempts > 1 && ` · ${step.attempts} attempts`}</small></span>
                   <strong>{step.elapsed_ms == null ? '—' : formatDuration(step.elapsed_ms / 1000)}</strong>
                 </li>
               ))}

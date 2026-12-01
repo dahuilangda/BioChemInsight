@@ -55,13 +55,26 @@ def issue_review_link(manager, task_id: str) -> str:
     return code
 
 
+_REDEEM_REVIEW_LINK = """
+if redis.call('DEL', KEYS[1]) == 0 then return 0 end
+redis.call('SET', KEYS[2], '1', 'EX', ARGV[1])
+return 1
+"""
+
+
 def redeem_review_link(manager, task_id: str, code: str) -> str:
     digest = credential_digest(code)
-    if not digest or not manager.redis.getdel(f"{manager.key_prefix}:review_link:{task_id}:{digest}"):
+    if not digest:
         raise HTTPException(status_code=404, detail="Review link expired or already used")
     session = token_hex(32)
-    manager.redis.set(f"{manager.key_prefix}:review_session:{task_id}:{credential_digest(session)}",
-                      "1", ex=REVIEW_SESSION_SECONDS)
+    redeemed = manager.redis.eval(
+        _REDEEM_REVIEW_LINK, 2,
+        f"{manager.key_prefix}:review_link:{task_id}:{digest}",
+        f"{manager.key_prefix}:review_session:{task_id}:{credential_digest(session)}",
+        REVIEW_SESSION_SECONDS,
+    )
+    if not redeemed:
+        raise HTTPException(status_code=404, detail="Review link expired or already used")
     return session
 
 
@@ -71,7 +84,9 @@ def can_access_task(manager, task_id: str, owner: str | None, review_task_id: st
         return True
     digest = bearer_digest(request)
     if digest and compare_digest(digest, owner):
-        return True
+        if not hasattr(request.state, "connection_valid"):
+            request.state.connection_valid = bool(manager.redis.exists(f"{manager.key_prefix}:task_connection:{digest}"))
+        return request.state.connection_valid
     path = request.url.path.split("/")
     if "perception" in path:
         return False

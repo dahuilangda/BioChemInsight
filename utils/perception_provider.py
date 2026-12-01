@@ -1,13 +1,16 @@
 """Dispatch perception to the calling agent or configured deployment."""
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import shutil
-import hashlib
-import threading
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 
 class _ControlFlow(BaseException):
@@ -805,11 +808,10 @@ def pending_requests() -> list[dict]:
     for name, record in records:
         if record.get("members") and all(
                 member["request_id"] in answered for member in record["members"]):
-            for stale in (name, name[:-5] + ".png"):
-                try:
-                    os.unlink(os.path.join(requests_dir, stale))
-                except OSError:
-                    pass
+            with _answer_lock(Path(answers_dir), record):
+                if not (Path(answers_dir) / name).exists():
+                    (Path(requests_dir) / name).unlink(missing_ok=True)
+                    (Path(requests_dir) / f"{record['request_id']}.png").unlink(missing_ok=True)
             continue
         if record.get("merged_into") in on_sheets:
             continue
@@ -887,6 +889,26 @@ def request_record(request_id: str) -> dict | None:
         return None
 
 
+@contextmanager
+def _answer_lock(answers_dir: Path, request: dict):
+    answers_dir.mkdir(parents=True, exist_ok=True)
+    lock_name = request.get("connection") or "standalone"
+    with (answers_dir / f".{lock_name}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _same_answer(saved: str, submitted: str, contract: bool) -> bool:
+    if saved == submitted:
+        return True
+    if not contract:
+        return False
+    try:
+        return json.loads(saved) == json.loads(submitted)
+    except ValueError:
+        return False
+
+
 def store_answer(request_id: str, answer: str, *, contract: bool = False, task_id: str = "") -> dict:
     """Validate and write one answer. A sheet's answer names each of its
     images and is written as one answer per image. With ``contract`` the
@@ -907,7 +929,7 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False, task_i
             from utils.model_harness import extract_json_content
 
             answer = extract_json_content(answer) or answer
-    writes = [(safe, answer)]
+    writes = []
     if request.get("members"):
         split, problem = _split_answer(request, answer, contract)
         if problem:
@@ -921,17 +943,26 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False, task_i
         problem = _answer_problem(request.get("task_name", ""), submitted)
         if problem:
             return {"error": problem, "status": 422}
-    answers_dir = os.path.join(base, "answers")
-    os.makedirs(answers_dir, exist_ok=True)
-    for name, text in writes:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=answers_dir, delete=False) as handle:
-            handle.write(text)
-        try:
-            os.link(handle.name, os.path.join(answers_dir, f"{name}.json"))
-        except FileExistsError:
-            pass
-        finally:
-            os.unlink(handle.name)
+    writes.append((safe, answer))
+    answers_dir = Path(base) / "answers"
+    with _answer_lock(answers_dir, request):
+        pending = []
+        for name, text in writes:
+            destination = answers_dir / f"{name}.json"
+            try:
+                saved = destination.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                pending.append((destination, text))
+                continue
+            if not _same_answer(saved, text, contract):
+                return {"error": "A different answer has already been recorded", "status": 409}
+        for destination, text in pending:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=answers_dir, delete=False) as handle:
+                handle.write(text)
+            try:
+                os.replace(handle.name, destination)
+            finally:
+                Path(handle.name).unlink(missing_ok=True)
     return {"ok": True, "answered": safe, "request": request}
 
 

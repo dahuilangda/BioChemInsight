@@ -348,17 +348,16 @@ def acquire_execution_lock(task_id: str, ttl_seconds: Optional[int] = None, *, c
     """Return a lock token when this worker may execute task_id.
 
     The claim must still be the task's current one, so a delivery overtaken
-    by a requeue or a restart does not run. The caller holds the task's run
-    lock, which makes it the only live runner: a lease left by a worker that
-    died is simply replaced.
+    by a requeue or a restart does not run. An existing lease remains
+    authoritative until its owner releases it or it expires.
     """
     token = uuid.uuid4().hex
-    lease = max(60, int(TASK_EXECUTION_LOCK_SECONDS if ttl_seconds is None else ttl_seconds))
+    lease = execution_lease_seconds(ttl_seconds)
     acquired = get_redis().eval(
         """
         if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then return 0 end
         if (redis.call('HGET', KEYS[2], ARGV[1]) or '') ~= ARGV[2] then return 0 end
-        redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+        if not redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4], 'NX') then return 0 end
         return 1
         """,
         3, inflight_key(), claims_key(), execution_lock_key(task_id),
@@ -371,14 +370,18 @@ def has_execution_lock(task_id: str) -> bool:
     return bool(get_redis().exists(execution_lock_key(task_id)))
 
 
-def renew_execution_lock(task_id: str, token: str, ttl_seconds: Optional[int] = None) -> None:
-    """Re-assert the lease of a running task. The lease may have lapsed while
-    Redis was unreachable; the caller holds the task's run lock, so the
-    lease is its own to take back."""
-    get_redis().set(
-        execution_lock_key(task_id), token,
-        ex=max(60, int(TASK_EXECUTION_LOCK_SECONDS if ttl_seconds is None else ttl_seconds)),
-    )
+def execution_lease_seconds(ttl_seconds: int | None = None) -> int:
+    return max(60, int(TASK_EXECUTION_LOCK_SECONDS if ttl_seconds is None else ttl_seconds))
+
+
+def renew_execution_lock(task_id: str, token: str, ttl_seconds: int | None = None) -> bool:
+    return bool(get_redis().eval(
+        """
+        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+        return redis.call('EXPIRE', KEYS[1], ARGV[2])
+        """,
+        1, execution_lock_key(task_id), token, execution_lease_seconds(ttl_seconds),
+    ))
 
 
 def release_execution_lock(task_id: str, token: Optional[str] = None) -> None:

@@ -20,7 +20,7 @@ def _load_job(path: str) -> dict:
 
 
 async def _run_job(job: dict) -> None:
-    from .task_manager import create_task_manager
+    from .task_manager import TERMINAL_STATUSES, create_task_manager
 
     task_id = str(job.get("task_id") or "")
     task_name = str(job.get("task_name") or "")
@@ -34,17 +34,16 @@ async def _run_job(job: dict) -> None:
         raise ValueError("Job kwargs must be an object")
 
     task_record = create_task_manager().get(task_id)
-    if task_record is not None and task_record.status in {"completed", "failed", "canceled"}:
+    if task_record is None or task_record.status in TERMINAL_STATUSES:
         return
 
-    if task_record is not None and "assemble_markush" in (task_record.params or {}):
+    if "assemble_markush" in (task_record.params or {}):
         os.environ['BCI_MARKUSH_ASSEMBLY'] = '1' if task_record.params['assemble_markush'] else '0'
 
     from utils.perception_provider import set_provider, set_task_id
-    if task_record is not None:
-        set_provider((task_record.params or {}).get('perception_provider')
-                     or os.environ.get('PERCEPTION_PROVIDER') or 'deployment')
-    set_task_id(task_id, connection=task_record.metadata.get("connection", "") if task_record else "")
+    set_provider((task_record.params or {}).get('perception_provider')
+                 or os.environ.get('PERCEPTION_PROVIDER') or 'deployment')
+    set_task_id(task_id, connection=task_record.metadata.get("connection", ""))
 
     from . import main
 

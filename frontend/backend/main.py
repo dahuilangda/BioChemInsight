@@ -1113,7 +1113,7 @@ def _measurement_retry_pages(task: Task) -> list[int]:
     return []
 
 
-def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskStatusResponse:
+def _task_status_response(task: Task, *, compact_params: bool = False, include_execution: bool = True) -> TaskStatusResponse:
     item = task.to_dict()
     if compact_params:
         item["params"] = _compact_task_params_for_detail(item.get("params") or {})
@@ -1140,7 +1140,8 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
     elapsed, remaining = _task_timing(task)
     item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=None if item.get("perception_pending") else remaining)
     item["retry_pages"] = _measurement_retry_pages(task) or None
-    item["execution"] = execution_status(task, TASK_OUTPUT_ROOT / task.id)
+    if include_execution:
+        item["execution"] = execution_status(task, TASK_OUTPUT_ROOT / task.id)
     item["private"] = bool(task.metadata.get("connection"))
     return TaskStatusResponse(**item)
 
@@ -3397,6 +3398,34 @@ def task_perception_answer(task_id: str, request_id: str,
             "resumed": resumed}
 
 
+class PerceptionAnswer(BaseModel):
+    request_id: str
+    answer: str
+
+
+class PerceptionAnswerBatch(BaseModel):
+    answers: list[PerceptionAnswer] = Field(min_length=1, max_length=8)
+
+
+@app.post("/api/tasks/{task_id}/perception/answers")
+def submit_perception_answers(task_id: str, payload: PerceptionAnswerBatch):
+    _get_task_or_404(task_id)
+    from utils.perception_provider import store_answer
+
+    results = []
+    for item in payload.answers:
+        outcome = store_answer(item.request_id, item.answer, contract=True, task_id=task_id)
+        result = {"request_id": item.request_id, "ok": "error" not in outcome}
+        if result["ok"]:
+            result["answered"] = outcome["answered"]
+        else:
+            result.update(error=outcome["error"], status=outcome["status"])
+        results.append(result)
+    remaining = len(_task_pending_requests(task_id))
+    resumed = remaining == 0 and _resume_after_perception(task_id)
+    return {"task_id": task_id, "results": results, "pending": remaining, "resumed": resumed}
+
+
 _FULL_PIPELINE_SETTINGS = ("structure_filter_strictness", "assemble_markush", "lang", "assay_names")
 
 
@@ -3570,6 +3599,8 @@ def retry_measurement_review(task_id: str) -> TaskStatusResponse:
 
 @app.get("/api/tasks", response_model=TaskListResponse)
 def list_tasks(
+    request: Request,
+    response: Response,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=5, le=100),
     limit: Optional[int] = Query(default=None, ge=1, le=500),
@@ -3580,7 +3611,7 @@ def list_tasks(
     date_to: str = Query(default=""),
     sort_by: str = Query(default="updated_at"),
     sort_dir: str = Query(default="desc"),
-) -> TaskListResponse:
+) -> TaskListResponse | Response:
     if limit is not None:
         page = 1
         page_size = max(1, min(int(limit or 20), 500))
@@ -3700,30 +3731,16 @@ def list_tasks(
         if item["task_id"] in perception_counts:
             _set_perception_status(item, perception_counts[item["task_id"]])
         payload.append(TaskStatusResponse(**item))
-    revision_source = "|".join(
-        [
-            str(total_count),
-            str(running_count),
-            str(pending_count),
-            str(awaiting_perception_count),
-            str(page),
-            str(page_size),
-            *[
-                ":".join(
-                    [
-                        task.task_id,
-                        task.status,
-                        str(task.progress),
-                        task.message,
-                        task.updated_at,
-                        str(task.queue_position or ""),
-                    ]
-                )
-                for task in payload
-            ],
-        ]
-    )
-    revision = hashlib.sha1(revision_source.encode("utf-8")).hexdigest()
+    revision_source = json.dumps([
+        total_count, running_count, pending_count, awaiting_perception_count, page, page_size,
+        search, normalized_status, normalized_type, date_from, date_to, normalized_sort_by, normalized_sort_dir,
+        [task.model_dump(exclude_none=True) for task in payload],
+    ], ensure_ascii=False, separators=(",", ":"))
+    revision = hashlib.sha256(revision_source.encode("utf-8")).hexdigest()
+    headers = {"ETag": f'"{revision}"', "Cache-Control": "private, no-cache", "Vary": "Authorization, Cookie"}
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
     return TaskListResponse(
         tasks=payload,
         revision=revision,
@@ -3747,10 +3764,10 @@ def list_tasks(
 
 
 @app.get("/api/tasks/{task_id}", response_model=TaskStatusResponse)
-async def get_task_status(task_id: str) -> TaskStatusResponse:
+async def get_task_status(task_id: str, include_execution: bool = True) -> TaskStatusResponse:
     def read_status():
         task = _get_task_or_404(task_id)
-        return _task_status_response(task, compact_params=task.type == "full_pipeline")
+        return _task_status_response(task, compact_params=task.type == "full_pipeline", include_execution=include_execution)
 
     return await asyncio.to_thread(read_status)
 
@@ -4412,14 +4429,15 @@ def delete_task(task_id: str) -> TaskStatusResponse:
     """
     _require_editable_task(task_id)
     task = _get_task_or_404(task_id)
-    if task.status in _ACTIVE_EXTRACTION:
-        raise HTTPException(status_code=409, detail="Cancel the task before deleting it")
-    output_dir = _task_output_dir(task)
-    if output_dir.exists():
-        shutil.rmtree(output_dir, ignore_errors=True)
     updated = task_manager.update(task_id, status="deleted", data=None,
                                   message="Task artifacts deleted")
-    return TaskStatusResponse(**_get_task_or_404(task_id).to_dict())
+    if updated is None or updated.status != "deleted":
+        raise HTTPException(status_code=409, detail="An active task cannot be deleted")
+    try:
+        shutil.rmtree(TASK_OUTPUT_ROOT / task.id)
+    except FileNotFoundError:
+        pass
+    return TaskStatusResponse(**updated.to_dict())
 
 
 @app.get("/api/tasks/{task_id}/annotations/export")

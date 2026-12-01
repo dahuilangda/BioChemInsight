@@ -10,7 +10,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
 
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -28,8 +27,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from .celery_app import celery_app
+from .task_manager import TERMINAL_STATUSES
 from .work_queue import (
     acquire_execution_lock,
+    execution_lease_seconds,
     finish_execution,
     get_job,
     record_queue_event,
@@ -55,6 +56,10 @@ TASK_CHILD_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_CHILD_TIMEOUT_SECONDS
 
 
 class ChildProcessStopped(Exception):
+    pass
+
+
+class ExecutionLeaseLost(Exception):
     pass
 
 
@@ -99,7 +104,7 @@ def _terminate_child(process: subprocess.Popen, grace_seconds: float) -> None:
             pass
 
 
-def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None) -> None:
+def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
     """Run the task in its own process and keep its execution lease alive
     for as long as the child runs."""
     from . import main
@@ -135,20 +140,30 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
             main.task_manager.update(task_id, metadata=metadata)
         started = time.monotonic()
         status_read_failures = 0
+        lease_deadline = started + execution_lease_seconds()
         while True:
             return_code = process.poll()
             if return_code is not None:
                 if return_code == 0:
                     return
                 task = main.task_manager.get(task_id)
-                if task is not None and task.status in {"completed", "failed", "canceled"}:
+                if task is not None and task.status in TERMINAL_STATUSES:
                     return
                 raise ChildProcessStopped(f"Task child process exited with code {return_code}")
 
+            if time.monotonic() >= lease_deadline:
+                raise ExecutionLeaseLost()
+            renewed_at = time.monotonic()
             try:
-                renew_execution_lock(task_id, lock_token)
-            except Exception as exc:
+                renewed = renew_execution_lock(task_id, lock_token)
+            except (RedisConnectionError, RedisTimeoutError) as exc:
                 print(f"Could not renew the execution lease of {task_id}: {exc}")
+                if time.monotonic() >= lease_deadline:
+                    raise ExecutionLeaseLost() from exc
+            else:
+                if not renewed:
+                    raise ExecutionLeaseLost()
+                lease_deadline = renewed_at + execution_lease_seconds()
             try:
                 task = main.task_manager.get(task_id)
             except (RedisConnectionError, RedisTimeoutError) as exc:
@@ -162,7 +177,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
                 raise ChildProcessStopped("Task disappeared while child process was running")
-            if task.status == "canceled":
+            if task.status in {"canceled", "deleted"}:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
                 return
 
@@ -204,6 +219,7 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
         return
 
     started = None
+    lease_lost = False
     try:
         job = get_job(task_id)
         if not job:
@@ -211,17 +227,20 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
         from . import main
 
         task_record = main.task_manager.get(task_id)
-        if task_record is not None and task_record.status in {"completed", "failed", "canceled", "awaiting_perception"}:
+        if task_record is None or task_record.status in TERMINAL_STATUSES or task_record.status == "awaiting_perception":
             return
 
         started = time.monotonic()
         record_queue_event(task_id, "worker_started", claim_id=claim_id)
         _run_job_in_child(task_id, job, lock_token)
+    except ExecutionLeaseLost:
+        lease_lost = True
+        record_queue_event(task_id, "execution_lease_lost", claim_id=claim_id)
     except ChildProcessStopped as exc:
         from . import main
 
         task = main.task_manager.get(task_id)
-        if task is not None and task.status not in {"completed", "failed", "canceled"}:
+        if task is not None and task.status not in TERMINAL_STATUSES:
             main.task_manager.update(
                 task_id,
                 status="failed",
@@ -234,7 +253,7 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
 
         try:
             task = main.task_manager.get(task_id)
-            if task is not None and task.status not in {"completed", "failed", "canceled"}:
+            if task is not None and task.status not in TERMINAL_STATUSES:
                 main.task_manager.update(
                     task_id,
                     status="failed",
@@ -250,4 +269,5 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
             record_queue_event(
                 task_id, "worker_finished", claim_id=claim_id, elapsed_ms=round((time.monotonic() - started) * 1000),
             )
-        finish_execution(task_id, lock_token)
+        if not lease_lost:
+            finish_execution(task_id, lock_token)
