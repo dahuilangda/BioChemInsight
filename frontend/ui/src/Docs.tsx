@@ -96,7 +96,7 @@ export default function Docs() {
 
           <section id="workspace-archives">
             <h2>Workspace archives (.bci)</h2>
-            <p>A <code>.bci</code> file is a versioned ZIP archive that reopens a saved review workspace in BioChemInsight. It keeps extraction results, source evidence, saved revisions and table settings such as filters, sorting and hidden columns together.</p>
+            <p><code>.bci</code> is the BioChemInsight workspace format. Open a <code>.bci</code> file to restore extraction results, source evidence, saved revisions and table settings such as filters, sorting and hidden columns.</p>
             <figure className="docs-archive-map">
               <figcaption><code>.bci</code> workspace archive</figcaption>
               <dl>
