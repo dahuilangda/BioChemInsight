@@ -19,7 +19,7 @@ import './docs.css';
 const sections = [
   { label: 'Workbench', links: [['upload', 'Import and extract'], ['job-progress', 'Track a job'], ['review', 'Review and edit'], ['review-table', 'Filter and arrange results'], ['workspace-archives', 'Workspace archives (.bci)']] },
   { label: 'Walkthroughs', links: [['markush', 'Markush assembly'], ['small-molecule', 'Small molecule'], ['antibody', 'Antibody'], ['peptide', 'Cyclic peptide'], ['example', 'PARP activity']] },
-  { label: 'Coding agents', links: [['harness', 'Harness setup'], ['harness-run', 'Run a PDF'], ['harness-status', 'Check job status']] },
+  { label: 'Coding agents', links: [['harness', 'Harness setup'], ['harness-run', 'Run a PDF'], ['harness-status', 'Resume an interrupted job']] },
 ];
 
 export default function Docs() {
@@ -70,7 +70,7 @@ export default function Docs() {
                   <li><strong>Elapsed time and counts</strong> show the work completed so far. Estimates and reported token usage appear when available.</li>
                   <li><strong>Step timings</strong> show how long each stage took.</li>
                 </ul>
-                <p>If an agent job is <strong>Waiting</strong>, use its task ID to continue answering outstanding review requests.</p>
+                <p>If an agent job is <strong>Waiting</strong>, use its task ID to <a href="#harness-status">continue answering outstanding review requests</a>.</p>
               </div>
               <Screenshot src={jobExecution} width={460} height={744} title="Plan, results and step timings" alt="An excerpt from Execution details shows the plan, elapsed time, record counts and three step timings." />
             </div>
