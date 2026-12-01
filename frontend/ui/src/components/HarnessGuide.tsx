@@ -73,8 +73,8 @@ export default function HarnessGuide() {
             <p>Install the Harness from the chat in Codex, Claude Code or WorkBuddy. Once connected, give your agent a PDF and ask for the records you need.</p>
             <a className="landing-button landing-primary" href={harness}>Harness on GitHub</a>
           </div>
-          <HarnessWorkflow docs />
         </div>
+        <HarnessWorkflow />
 
         <h3 id="harness-setup">Ask your agent to install the Harness</h3>
         <p>Copy this message into your agent’s chat. If your client asks you to approve installation or reload its MCP tools, follow the on-screen instructions.</p>
