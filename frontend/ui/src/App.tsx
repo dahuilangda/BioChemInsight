@@ -790,11 +790,13 @@ const App: React.FC = () => {
     autoDetect: autoDetectTask?.task_id, fullPipeline: fullPipelineTask?.task_id,
   };
   const [loadedStructureTaskId, setLoadedStructureTaskId] = React.useState<string>();
-  const reviewTaskId = [structureTask, fullPipelineTask].some(
-    (task) => task?.status === 'completed' && task.task_id === loadedStructureTaskId,
-  ) ? loadedStructureTaskId : undefined;
-  const readOnlyExample = isPublicExampleTask(loadedStructureTaskId);
-  const editableTaskId = readOnlyExample ? undefined : reviewTaskId;
+  const reviewTask = [structureTask, fullPipelineTask].find(
+    task => task?.status === 'completed' && task.task_id === loadedStructureTaskId,
+  );
+  const reviewTaskId = reviewTask?.task_id;
+  const publicExample = isPublicExampleTask(loadedStructureTaskId);
+  const readOnlyReview = publicExample || reviewTask?.can_manage === false;
+  const editableTaskId = readOnlyReview ? undefined : reviewTask?.task_id;
   const activeSaveTaskRef = React.useRef(editableTaskId);
   activeSaveTaskRef.current = editableTaskId;
   const persistedRowsRef = React.useRef<{ taskId: string; submitted: StructureRecord[]; returned: StructureRecord[] } | null>(null);
@@ -1723,7 +1725,7 @@ const App: React.FC = () => {
   }, [modalArtifact, modalBox, originalImageSize]);
   const modalRowIndex = modalArtifact?.rowIndex ?? null;
   const modalRowCanEdit =
-    !readOnlyExample && modalRowIndex !== null && modalRowIndex >= 0 && modalRowIndex < editedStructures.length;
+    !readOnlyReview && modalRowIndex !== null && modalRowIndex >= 0 && modalRowIndex < editedStructures.length;
   const modalCompoundIdValue = modalRowCanEdit
     ? formatCellValue(editedStructures[modalRowIndex].COMPOUND_ID ?? '')
     : '';
@@ -3763,11 +3765,11 @@ const App: React.FC = () => {
   };
 
   React.useEffect(() => {
-    if (!editableTaskId || (saveStatus !== 'saved' && saveStatus !== 'idle')) return;
+    if (!reviewTask?.task_id || (saveStatus !== 'saved' && saveStatus !== 'idle')) return;
     let canceled = false;
-    void api.get(`/tasks/${editableTaskId}/sar`).then((response) => { if (!canceled) setSarReport(response.data?.coverage && Array.isArray(response.data?.gaps) ? response.data : null); }).catch(() => { if (!canceled) setSarReport(null); });
+    void api.get(`/tasks/${reviewTask.task_id}/sar`).then((response) => { if (!canceled) setSarReport(response.data?.coverage && Array.isArray(response.data?.gaps) ? response.data : null); }).catch(() => { if (!canceled) setSarReport(null); });
     return () => { canceled = true; };
-  }, [editableTaskId, saveStatus]);
+  }, [reviewTask?.task_id, saveStatus]);
 
   const isReservedMeasurementName=(name:string)=>['RECORD_ID','COMPOUND_ID','SMILES','MOLBLOCK','PAGE_NUM'].includes(name)||STRUCTURE_IGNORED_COLUMNS.has(name)||structureDisplayColumns.includes(name)||/^(USER_|PREVIOUS_|MARKUSH_|LOCAL_EVIDENCE_|MEASUREMENT_)/.test(name);
   const handleAddReviewData = (values: { name: string; unit: string; target: string; sourceKind: string }) => {
@@ -3976,7 +3978,7 @@ const App: React.FC = () => {
     molblock?: string;
     image?: string;
   }) => {
-    if (readOnlyExample || editorState.rowIndex === null) {
+    if (readOnlyReview || editorState.rowIndex === null) {
       setEditorState({ open: false, rowIndex: null, smiles: '', molblock: '' });
       return;
     }
@@ -5407,7 +5409,7 @@ const App: React.FC = () => {
                     <VerificationWorkspace />
                   </React.Suspense>
                 )}
-                {debugAnnotationMode && !readOnlyExample && fullPipelineTask?.status === 'completed' && fullPipelineTask?.task_id && (
+                {debugAnnotationMode && !readOnlyReview && fullPipelineTask?.status === 'completed' && fullPipelineTask?.task_id && (
                   <React.Suspense fallback={<div className="annot-loading">Loading…</div>}>
                     <AnnotationWorkspace
                       taskId={fullPipelineTask.task_id}
@@ -5416,7 +5418,7 @@ const App: React.FC = () => {
                   </React.Suspense>
                 )}
                   <div className="review-split__list">
-                {readOnlyExample && <p className="review-example-note"><strong>Public example</strong><span>Read-only</span></p>}
+                {readOnlyReview && <p className="review-example-note"><strong>{publicExample ? 'Public example' : 'Shared task'}</strong><span>Read-only</span></p>}
                 <ReviewToolbar key={reviewTaskId||'workspace'} ref={reviewToolbarRef} query={reviewQuery} onQuery={query=>gridLayout.update({query})} fields={reviewColumnFilterOptions}
                   search={reviewSearch} onSearch={setReviewSearch} historyOpen={reviewHistoryOpen} canEdit={Boolean(editableTaskId)&&!reviewRestoring}
                   onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
@@ -5544,7 +5546,7 @@ const App: React.FC = () => {
                         ))}
                         {visibleMeasurementColumns.map((column) => (
                           <th data-column={`assay:${column}`} key={`assay-${column}`}>
-                            {readOnlyExample ? column : <>
+                            {readOnlyReview ? column : <>
                               <button type="button" className="review-column-name" title="Rename column" onClick={() => { setRenamingMeasurement(column); setMeasurementNameDraft(column); }}>{column}</button>
                               <button type="button" className="review-remove-measurement" aria-label={`Remove measurement ${column}`} disabled={!editableTaskId} onClick={() => removeMeasurement(column)}>×</button>
                             </>}
@@ -5600,7 +5602,7 @@ const App: React.FC = () => {
                         const compoundIdRaw = record.COMPOUND_ID;
                         const compoundIdValue =
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
-                        const canEditStructure = !readOnlyExample && index < editedStructures.length;
+                        const canEditStructure = !readOnlyReview && index < editedStructures.length;
                         const molecularRow = isMolecularReviewRow(record);
                         const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
@@ -5827,7 +5829,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                 <div ref={reviewCardsRef} className={`review-cards${reviewView === 'cards' ? ' review-cards--active' : ''}`}>
                   {paginatedStructureRows.map(row => (
                     <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id}
-                      active={activeReviewRowIndex === row.index} canEdit={!readOnlyExample && row.index < editedStructures.length}
+                      active={activeReviewRowIndex === row.index} canEdit={!readOnlyReview && row.index < editedStructures.length}
                       canOpenStructure={row.index < editedStructures.length}
                       canEditValues={Boolean(editableTaskId)} measurementColumns={visibleMeasurementColumns}
                       artifactErrors={artifactErrors}
@@ -5861,7 +5863,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
 
       {error && (
         <ErrorNotice message={error} onClose={() => setError(null)}>
-          {!fullPipelineTask?.private && fullPipelineTask?.retry_pages?.length && fullPipelineTask.pdf_id === pdfInfo?.pdf_id ? (
+          {fullPipelineTask?.can_manage !== false && !fullPipelineTask?.private && fullPipelineTask?.retry_pages?.length && fullPipelineTask.pdf_id === pdfInfo?.pdf_id ? (
             <button
               className="secondary"
               type="button"
@@ -6010,7 +6012,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
       {editorState.open && <React.Suspense fallback={<div role="status" className="status-banner">Loading structure editor…</div>}>
       <StructureEditorModal
         open
-        readOnly={readOnlyExample}
+        readOnly={readOnlyReview}
         initialSmiles={editorState.smiles}
         initialMolblock={editorState.molblock}
         onCancel={handleStructureEditorCancel}

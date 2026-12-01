@@ -3364,10 +3364,3 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   padding: 5px 0;
 }
 .job-execution__steps small { display: block; color: #475569; }
-
-.workbench-access {
-  max-width: 520px;
-  margin: 12vh auto;
-  padding: 24px;
-  color: #334155;
-}

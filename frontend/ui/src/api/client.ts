@@ -174,11 +174,6 @@ export async function queueFullPipelineTask(payload: FullPipelineRequest): Promi
   return response.data;
 }
 
-export async function redeemTaskReviewLink(taskId: string, code: string): Promise<void> {
-  assertUsableId(taskId, 'Task ID');
-  await api.post(`/tasks/${encodeURIComponent(taskId)}/review-session`, { code });
-}
-
 export async function retryMeasurementReview(taskId: string): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
   const response = await api.post<TaskStatus>(`/tasks/${taskId}/retry`);
