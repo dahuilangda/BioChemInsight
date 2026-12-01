@@ -627,7 +627,7 @@ def perception_requests():
     """Vision calls the pipeline awaits when PERCEPTION_PROVIDER=agent:
     each carries a rendered sheet, the prompt and its request_id."""
     from utils.perception_provider import pending_requests
-    return {"requests": pending_requests()}
+    return {"requests": [request for request in pending_requests() if not request.get("connection")]}
 
 
 @app.post("/v1/harness/perception/{request_id}/answer")

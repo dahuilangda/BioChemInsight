@@ -17,7 +17,7 @@ import time
 import zipfile
 from collections import OrderedDict
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache, partial, wraps
 
 try:
@@ -55,7 +55,7 @@ from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
-from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, WatchError
 
 try:
     from rdkit import Chem
@@ -115,6 +115,11 @@ from .schemas import (
 from .render_utils import get_atom_render_label
 from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
 from .task_manager import Task, create_task_manager
+from .task_execution import execution_status
+from .task_connection import (
+    REVIEW_SESSION_SECONDS, can_access_task, http_request,
+    issue_connection, issue_review_link, redeem_review_link, require_connection, review_cookie_name,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_ROOT = BASE_DIR / "data"
@@ -163,9 +168,13 @@ def _perception_batch(requests: list[dict]) -> list[dict]:
         size = int(raw)
     except ValueError:
         size = 8
-    ordered = sorted(requests,
-                     key=lambda r: (str(r.get("task_name", "")),
-                                    str(r.get("request_id", ""))))
+    def order(request):
+        about = request.get("about") or {}
+        page = about.get("page")
+        return (str(request.get("task_name", "")), page if type(page) is int else float("inf"),
+                request.get("created_at_ns", 0), str(request.get("request_id", "")))
+
+    ordered = sorted(requests, key=order)
     return ordered[:max(1, size)]
 
 
@@ -347,6 +356,9 @@ async def _run_interruptible_step(
     _raise_if_task_canceled(task_id)
     started_at_ms = time.time_ns() // 1_000_000
     started = time.monotonic()
+    step_log = TASK_OUTPUT_ROOT / task_id / "task_steps.jsonl"
+    step = {"step": label, "started_at_ms": started_at_ms}
+    append_jsonl(step_log, {**step, "status": "running"})
     threading.Thread(target=target, name=f"task-step-{task_id[:8]}-{label[:24]}", daemon=True).start()
     last_heartbeat = 0.0
     status = "failed"
@@ -376,6 +388,9 @@ async def _run_interruptible_step(
     except (TaskCanceled, asyncio.CancelledError):
         status = "canceled"
         raise
+    except PerceptionPromptNeeded:
+        status = "awaiting_perception"
+        raise
     except TaskStepTimeout:
         status = "timed_out"
         raise
@@ -386,10 +401,9 @@ async def _run_interruptible_step(
         raise
     finally:
         outcome.cancel()
-        append_jsonl(TASK_OUTPUT_ROOT / task_id / "task_steps.jsonl", {
-            "step": label,
+        append_jsonl(step_log, {
+            **step,
             "status": status,
-            "started_at_ms": started_at_ms,
             "elapsed_ms": round((time.monotonic() - started) * 1000),
             **failure,
         })
@@ -1034,13 +1048,20 @@ def _include_markush_fragment_sources(records, relationships, output_dir):
 
 
 def _task_timing(task: Task) -> tuple[int | None, int | None]:
-    started = (task.metadata or {}).get("child_started_at")
-    if not isinstance(started, (int, float)) or task.status not in {"running", "awaiting_perception"}:
+    metadata = task.metadata or {}
+    started = metadata.get("first_started_at", metadata.get("child_started_at"))
+    if not isinstance(started, (int, float)):
         return None, None
-    elapsed = max(0, int(time.time() - started))
+    now = time.time()
+    finished = task.status in {"completed", "failed", "canceled"}
+    updated = task.updated_at if task.updated_at.tzinfo else task.updated_at.replace(tzinfo=timezone.utc)
+    ended = updated.timestamp() if finished else now
+    elapsed = max(0, int(ended - started))
     remaining = None
-    if task.status == "running" and elapsed >= 15 and 0.1 <= task.progress < 1:
-        remaining = round(elapsed * (1 - task.progress) / task.progress)
+    attempt_elapsed = now - metadata.get("child_started_at", started)
+    if (task.status == "running" and attempt_elapsed >= 15 and 0.1 <= task.progress < 1
+            and (task.params or {}).get("perception_provider") != "agent"):
+        remaining = round(attempt_elapsed * (1 - task.progress) / task.progress)
     return elapsed, remaining
 
 
@@ -1107,6 +1128,8 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
         if task.status == "awaiting_perception":
             item["params"]["perception_pending"] = item["perception_pending"]
     if task.status == "pending":
+        if item.get("work_progress"):
+            item["work_progress"] = {**item["work_progress"], "estimated_remaining_seconds": None}
         positions = get_queue_positions(task_id=task.id)
         position = positions.get(task.id)
         item.update(queue_position=position, queue_size=len(positions))
@@ -1117,11 +1140,15 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
     elapsed, remaining = _task_timing(task)
     item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=None if item.get("perception_pending") else remaining)
     item["retry_pages"] = _measurement_retry_pages(task) or None
+    item["execution"] = execution_status(task, TASK_OUTPUT_ROOT / task.id)
+    item["private"] = bool(task.metadata.get("connection"))
     return TaskStatusResponse(**item)
 
 
 def _set_perception_status(item: dict, pending: int) -> None:
     item["perception_pending"] = pending
+    if (pending or item["status"] != "running") and item.get("work_progress"):
+        item["work_progress"] = {**item["work_progress"], "estimated_remaining_seconds": None}
     if item["status"] != "awaiting_perception":
         return
     item["message"] = (
@@ -1162,7 +1189,9 @@ def _require_editable_task(task_id: str) -> None:
 def _get_task_or_404(task_id: str) -> Task:
     task_id = _ensure_usable_identifier(task_id, "Task ID")
     task = task_manager.get(task_id)
-    if task is None:
+    if task is None or not can_access_task(
+        task_manager, task.id, task.metadata.get("connection"), task.metadata.get("review_task_id"),
+    ):
         raise HTTPException(status_code=404, detail="Task not found")
     return task
 
@@ -2663,6 +2692,9 @@ def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
 
+    provider = payload.perception_provider or "deployment"
+    connection = require_connection(task_manager) if provider == "agent" else None
+    metadata = {"connection": connection} if connection else {}
     task = task_manager.create(
         "auto_detect_plan",
         pdf_id=pdf_id,
@@ -2671,8 +2703,9 @@ def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse
             "detect_structure_pages": payload.detect_structure_pages,
             "detect_assay_pages": payload.detect_assay_pages,
             "detect_assay_names": payload.detect_assay_names,
-            "perception_provider": payload.perception_provider or "deployment",
+            "perception_provider": provider,
         },
+        metadata=metadata,
     )
     _enqueue_work_item(
         task,
@@ -2696,6 +2729,9 @@ def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
 
+    provider = payload.perception_provider or "deployment"
+    connection = require_connection(task_manager) if provider == "agent" else None
+    metadata = {"connection": connection} if connection else {}
     task = task_manager.create(
         "structure_extraction",
         pdf_id=pdf_id,
@@ -2704,8 +2740,9 @@ def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
             "structure_filter_strictness": payload.structure_filter_strictness,
             "assemble_markush": payload.assemble_markush,
             "auto_detect_pages": payload.auto_detect_pages,
-            "perception_provider": payload.perception_provider or "deployment",
+            "perception_provider": provider,
         },
+        metadata=metadata,
     )
     _enqueue_work_item(
         task,
@@ -2729,6 +2766,16 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
 
+    provider = payload.perception_provider or "deployment"
+    connection = require_connection(task_manager) if provider == "agent" else None
+    metadata = {"connection": connection} if connection else {}
+    if payload.structure_task_id:
+        source = _get_task_or_404(payload.structure_task_id)
+        if owner := source.metadata.get("connection"):
+            if provider != "agent":
+                raise HTTPException(status_code=409, detail="This task requires agent perception")
+            metadata["connection"] = owner
+        metadata["structure_task_id"] = source.id
     task = task_manager.create(
         "bioactivity_extraction",
         pdf_id=pdf_id,
@@ -2739,11 +2786,9 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
             "auto_detect_assay_names": payload.auto_detect_assay_names,
             "lang": payload.lang,
             "structure_task_id": payload.structure_task_id,
-            "perception_provider": payload.perception_provider or "deployment",
+            "perception_provider": provider,
         },
-        metadata={
-            "structure_task_id": payload.structure_task_id,
-        } if payload.structure_task_id else {}
+        metadata=metadata,
     )
     _enqueue_work_item(
         task,
@@ -2757,6 +2802,9 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
 @app.post("/api/tasks/merge", response_model=TaskStatusResponse, status_code=202)
 def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
     structure_task = _get_task_or_404(payload.structure_task_id)
+    assay_tasks = [_get_task_or_404(task_id) for task_id in payload.assay_task_ids]
+    owner = next((task.metadata["connection"] for task in [structure_task, *assay_tasks]
+                  if task.metadata.get("connection")), None)
     task = task_manager.create(
         "data_merge",
         pdf_id=structure_task.pdf_id,
@@ -2764,6 +2812,7 @@ def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
             "structure_task_id": payload.structure_task_id,
             "assay_task_ids": payload.assay_task_ids,
         },
+        metadata={"connection": owner} if owner else None,
     )
     _enqueue_work_item(
         task,
@@ -2806,7 +2855,19 @@ async def launch_full_pipeline_task(
 
         try:
             _raise_if_task_canceled(task_id)
-            task_manager.update(task_id, status="running", progress=0.02, message="Detecting structure and assay pages")
+            task_manager.update(task_id, status="running", progress=0.02, message="Detecting structure and measurement pages", work_progress=None)
+
+            samples = {}
+
+            def work_progress(phase, completed, total, unit):
+                now = time.monotonic()
+                first, started = samples.setdefault(phase, (completed, now))
+                elapsed = now - started
+                remaining = None
+                if elapsed >= 5 and first < completed < total:
+                    remaining = round(elapsed * (total - completed) / (completed - first))
+                return {"completed": completed, "total": total, "unit": unit,
+                        "estimated_remaining_seconds": remaining}
 
             def assay_detection_progress(event: dict) -> None:
                 _raise_if_task_canceled(task_id)
@@ -2820,7 +2881,11 @@ async def launch_full_pipeline_task(
                     progress = 0.10 + fraction * 0.02
                 else:
                     progress = 0.07
-                task_manager.update(task_id, progress=min(progress, 0.12), message=str((event or {}).get("message") or "Detecting bioactivity pages"))
+                task_manager.update(
+                    task_id, progress=min(progress, 0.12),
+                    message=str((event or {}).get("message") or "Detecting measurement pages"),
+                    work_progress=work_progress("measurement_review", current, total, "pages") if stage == "llm" and total else None,
+                )
 
             audit_path = str(output_dir / "model_calls.jsonl")
             sequence_pages, (detected_structure_pages, _), (detected_assay_pages, assay_diagnostics) = await _run_parallel_steps(
@@ -2853,6 +2918,13 @@ async def launch_full_pipeline_task(
             )
             _raise_if_task_canceled(task_id)
 
+            params = dict(_get_task_or_404(task_id).params or {})
+            params.update(
+                detected_structure_pages=detected_structure_pages,
+                detected_sequence_pages=sequence_pages,
+                detected_assay_pages=detected_assay_pages,
+            )
+            task_manager.update(task_id, params=params)
             selected_assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
 
             async def resolve_assay_names():
@@ -2890,13 +2962,16 @@ async def launch_full_pipeline_task(
                 return raw_names, verified_names
 
             _raise_if_task_canceled(task_id)
-            task_manager.update(task_id, progress=0.16, message="Extracting structures")
+            task_manager.update(task_id, progress=0.16, message="Extracting structures", work_progress=None)
 
             def structure_progress_callback(current_page, total_pages, message):
                 _raise_if_task_canceled(task_id)
                 if total_pages > 0:
                     progress = 0.16 + (current_page / total_pages) * 0.38
-                    task_manager.update(task_id, progress=min(progress, 0.54), message=message)
+                    task_manager.update(
+                        task_id, progress=min(progress, 0.54), message=message,
+                        work_progress=work_progress("structures", current_page, total_pages, "pages"),
+                    )
 
             def structure_runner():
                 return extract_structures(
@@ -2918,9 +2993,6 @@ async def launch_full_pipeline_task(
             _raise_if_task_canceled(task_id)
             params = dict(_get_task_or_404(task_id).params or {})
             params.update(
-                detected_structure_pages=detected_structure_pages,
-                detected_sequence_pages=sequence_pages,
-                detected_assay_pages=detected_assay_pages,
                 raw_detected_assay_names=raw_detected_assay_names,
                 detected_assay_names=detected_assay_names,
             )
@@ -2951,6 +3023,8 @@ async def launch_full_pipeline_task(
             task = _get_task_or_404(task_id)
             params = dict(task.params or {})
             params["structure_task_id"] = task_id
+            params["structure_records_count"] = sum(record.get("STRUCTURE_TYPE") != "sequence_only" for record in structure_records)
+            params["sequence_records_count"] = len(structure_records) - params["structure_records_count"]
             task_manager.update(
                 task_id,
                 progress=0.55,
@@ -2959,7 +3033,7 @@ async def launch_full_pipeline_task(
             )
 
             _raise_if_task_canceled(task_id)
-            task_manager.update(task_id, progress=0.56, message="Extracting bioactivity data")
+            task_manager.update(task_id, progress=0.56, message="Extracting measurements", work_progress=None)
 
             if not detected_assay_pages and detected_assay_names:
                 total_pages = len(fitz.open(str(pdf_doc.stored_path)))
@@ -2969,7 +3043,10 @@ async def launch_full_pipeline_task(
                 _raise_if_task_canceled(task_id)
                 if total_groups > 0:
                     progress = 0.56 + (current_group / total_groups) * 0.33
-                    task_manager.update(task_id, progress=min(progress, 0.89), message=message)
+                    task_manager.update(
+                        task_id, progress=min(progress, 0.89), message=message,
+                        work_progress=work_progress("measurements", current_group, total_groups, "groups"),
+                    )
 
             def assay_runner():
                 return extract_assays(
@@ -3013,7 +3090,9 @@ async def launch_full_pipeline_task(
             task_manager.update(
                 task_id,
                 progress=0.92,
-                message=f"Extracted {len(assay_records)} assay records",
+                work_progress=None,
+                message=f"Extracted {len(assay_records)} measurement records",
+                params={**(_get_task_or_404(task_id).params or {}), "assay_records_count": len(assay_records)},
             )
 
             _raise_if_task_canceled(task_id)
@@ -3028,10 +3107,10 @@ async def launch_full_pipeline_task(
             sequence_listing = coverage.get("sequence_listing") or {}
             from utils.sar_harness import save_sar_report
 
-            sar_report = save_sar_report(
+            sar_report = await _run_interruptible_step(task_id, "Preparing results for review", lambda: save_sar_report(
                 output_dir, structure_records, page_entities=coverage.get("page_entities"),
                 result_pages=detected_assay_pages, assay_records=assay_records,
-            )
+            ))
             structure_evidence_gaps = sum(
                 gap["field"] in {"coverage", "smiles", "identity_conflict"}
                 for gap in sar_report["gaps"]
@@ -3129,7 +3208,13 @@ async def launch_full_pipeline_task(
 @app.middleware("http")
 async def meter_api_requests(request: Request, call_next):
     started = time.monotonic()
-    response = await call_next(request)
+    marker = http_request.set(request)
+    try:
+        response = await call_next(request)
+    finally:
+        http_request.reset(marker)
+    if request.headers.get("authorization") or request.cookies:
+        response.headers["Cache-Control"] = "private, no-store"
     try:
         if request.url.path.startswith("/api/metering"):
             return response
@@ -3192,13 +3277,13 @@ TASK_KWARGS_BUILDERS = {
     ),
 }
 
-def enqueue_resume(task: Task) -> bool:
+def enqueue_resume(task: Task, *, resumable_statuses=frozenset({"awaiting_perception"})) -> bool:
     params = task.params or {}
     partition = _work_partition(task)
     if params.get("goal") == "SAR evidence recovery":
         return queue_perception_resume(
             task_manager, task.id, "sar_recovery", partition,
-            args=[params["source_task_id"], params["max_actions"]],
+            args=[params["source_task_id"], params["max_actions"]], resumable_statuses=resumable_statuses,
         )
     builder = TASK_KWARGS_BUILDERS.get(task.type)
     if builder is None:
@@ -3206,7 +3291,8 @@ def enqueue_resume(task: Task) -> bool:
         return False
     return queue_perception_resume(
         task_manager, task.id, task.type, partition,
-        args=[], kwargs=builder(params, task.pdf_id),
+        args=[], kwargs=builder(params, task.pdf_id), resumable_statuses=resumable_statuses,
+        identity_key=task.metadata.get("extraction_identity"),
     )
 
 
@@ -3255,11 +3341,13 @@ def _install_perception_wait_hooks() -> None:
 def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
     """The rendered sheet image for one perception request, so a coding
     agent on another host can read it with its own vision."""
-    import os as _os
-    from utils.perception_provider import request_dir
-    safe = "".join(c for c in request_id if c.isalnum())
-    sheet = _os.path.join(request_dir(), "requests", f"{safe}.png")
-    if not _os.path.isfile(sheet):
+    _get_task_or_404(task_id)
+    from utils.perception_provider import request_dir, request_record, waits_for
+    record = request_record(request_id)
+    if record is None or not waits_for(record, task_id):
+        raise HTTPException(status_code=404, detail="sheet not found")
+    sheet = Path(request_dir()) / "requests" / f"{request_id}.png"
+    if not sheet.is_file():
         raise HTTPException(status_code=404, detail="sheet not found")
     return FileResponse(sheet, media_type="image/png")
 
@@ -3271,9 +3359,11 @@ def task_perception_requests(task_id: str):
     answering agent's context, so never surface the whole backlog at
     once. `pending` is the true total; answer the batch and re-poll —
     answered requests drop out and the next batch appears."""
+    _get_task_or_404(task_id)
     pending = _task_pending_requests(task_id)
-    batch = _perception_batch(pending)
+    batch = [dict(request) for request in _perception_batch(pending)]
     for r in batch:
+        r.pop("connection", None)
         if r.get("sheet"):
             r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
                               f"{r['request_id']}/sheet")
@@ -3289,9 +3379,10 @@ def task_perception_answer(task_id: str, request_id: str,
     the run resumes from its checkpoints with every prior call replayed
     from answer files. A request that holds several images is answered
     with one object keyed by image number."""
+    _get_task_or_404(task_id)
     from utils.perception_provider import store_answer
     outcome = store_answer(request_id, str(payload.get("answer") or ""),
-                           contract=True)
+                           contract=True, task_id=task_id)
     if "error" in outcome:
         return JSONResponse(status_code=outcome.get("status", 422),
                             content={"error": outcome["error"]})
@@ -3306,27 +3397,157 @@ def task_perception_answer(task_id: str, request_id: str,
             "resumed": resumed}
 
 
+_FULL_PIPELINE_SETTINGS = ("structure_filter_strictness", "assemble_markush", "lang", "assay_names")
+
+
+def _queue_full_pipeline(pdf_id: str, params: dict) -> Task:
+    task = task_manager.create("full_pipeline", pdf_id=pdf_id, params=params)
+    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
+    return _get_task_or_404(task.id)
+
+
+_ACTIVE_EXTRACTION = {"pending", "running", "awaiting_perception"}
+
+
+def _latest_agent_extraction(document, connection: str) -> str | None:
+    """Adopt a task created before the document identity was registered."""
+    latest = None
+    for summary in task_manager.list_summaries():
+        if summary["type"] != "full_pipeline" or not summary["pdf_id"] or summary.get("connection") != connection:
+            continue
+        if summary["status"] not in _ACTIVE_EXTRACTION and summary["pdf_id"] != document.id:
+            continue
+        existing = task_manager.get(summary["task_id"])
+        if existing is None or (existing.params or {}).get("perception_provider") != "agent":
+            continue
+        if existing.pdf_id != document.id:
+            source = pdf_manager.get(existing.pdf_id)
+            if source is None or source.content_sha256 != document.content_sha256:
+                continue
+        if existing.status in _ACTIVE_EXTRACTION:
+            return existing.id
+        if latest is None:
+            latest = existing.id
+    return latest
+
+
+def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previous_task_id: str | None = None) -> Task:
+    document = _ensure_pdf_or_404(pdf_id)
+    partition = f"pdf:{document.content_sha256}"
+    identity_key = f"{task_manager.key_prefix}:agent_extraction:{connection}:{document.content_sha256}"
+
+    for _ in range(8):
+        with task_manager.redis.pipeline() as transaction:
+            try:
+                transaction.watch(identity_key)
+                stored = transaction.get(identity_key)
+                current_id = stored.decode() if stored else _latest_agent_extraction(document, connection)
+                current = None
+                if current_id:
+                    transaction.watch(task_manager.task_key(current_id))
+                    current = task_manager.get(current_id)
+
+                if current is not None:
+                    same_settings = all(current.params.get(key) == params.get(key) for key in _FULL_PIPELINE_SETTINGS)
+                    same_submission = previous_task_id is None or current.params.get("previous_task_id") == previous_task_id
+                    if same_settings and same_submission:
+                        if not stored:
+                            transaction.multi()
+                            transaction.set(identity_key, current.id)
+                            if current.status == "pending":
+                                enqueue_task(current.id, current.type, partition,
+                                             kwargs=TASK_KWARGS_BUILDERS[current.type](current.params, current.pdf_id),
+                                             transaction=transaction)
+                            transaction.execute()
+                        return current
+                    if current.status in _ACTIVE_EXTRACTION or previous_task_id != current.id:
+                        raise HTTPException(status_code=409, detail={
+                            "message": "This PDF already has an agent extraction",
+                            "task_id": current.id,
+                        })
+                elif previous_task_id:
+                    raise HTTPException(status_code=409, detail="The previous extraction could not be confirmed")
+
+                settings = {**params, "previous_task_id": previous_task_id} if previous_task_id else params
+                transaction.multi()
+                task = task_manager.create("full_pipeline", pdf_id=pdf_id, params=settings,
+                                           metadata={"queue_partition": partition, "connection": connection,
+                                                     "extraction_identity": identity_key}, transaction=transaction)
+                enqueue_task(task.id, task.type, partition, kwargs=TASK_KWARGS_BUILDERS[task.type](settings, pdf_id),
+                             transaction=transaction)
+                transaction.set(identity_key, task.id)
+                transaction.execute()
+                return task
+            except WatchError:
+                continue
+    raise HTTPException(status_code=503, detail="Could not confirm the extraction. Check task status before submitting again.")
+
+
+@app.post("/api/task-connections", status_code=201)
+def create_task_connection():
+    return JSONResponse({"key": issue_connection(task_manager)}, status_code=201,
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/tasks/{task_id}/review-links", status_code=201)
+def create_task_review_link(task_id: str):
+    task = _get_task_or_404(task_id)
+    if not task.metadata.get("connection"):
+        raise HTTPException(status_code=409, detail="This task is available directly in Workbench")
+    return {"code": issue_review_link(task_manager, task.id)}
+
+
+class TaskReviewSessionRequest(BaseModel):
+    code: str
+
+
+@app.post("/api/tasks/{task_id}/review-session", status_code=204)
+def create_task_review_session(task_id: str, payload: TaskReviewSessionRequest):
+    task_id = _ensure_usable_identifier(task_id, "Task ID")
+    session = redeem_review_link(task_manager, task_id, payload.code)
+    response = Response(status_code=204)
+    response.set_cookie(review_cookie_name(task_id), session, max_age=REVIEW_SESSION_SECONDS,
+                        httponly=True, secure=True, samesite="strict", path="/api")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse, status_code=202)
 def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
-    task = task_manager.create(
-        "full_pipeline",
-        pdf_id=pdf_id,
-        params={
-            "structure_filter_strictness": payload.structure_filter_strictness,
-            "assemble_markush": payload.assemble_markush,
-            "lang": payload.lang,
-            "assay_names": payload.assay_names or [],
-            "perception_provider": payload.perception_provider or "deployment",
-        },
-    )
-    _enqueue_work_item(
-        task,
-        "full_pipeline",
-        args=[],
-        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
-    )
+    params = {
+        "structure_filter_strictness": payload.structure_filter_strictness,
+        "assemble_markush": payload.assemble_markush,
+        "lang": payload.lang,
+        "assay_names": payload.assay_names or [],
+        "perception_provider": payload.perception_provider or "deployment",
+    }
+    if params["perception_provider"] == "agent":
+        task = _queue_agent_full_pipeline(pdf_id, params, require_connection(task_manager), payload.previous_task_id)
+    else:
+        if payload.previous_task_id:
+            raise HTTPException(status_code=422, detail="previous_task_id applies to agent extractions")
+        task = _queue_full_pipeline(pdf_id, params)
+    return _task_status_response(task)
+
+
+@app.post("/api/tasks/{task_id}/resume", response_model=TaskStatusResponse, status_code=202)
+def resume_agent_task(task_id: str) -> TaskStatusResponse:
+    task = _get_task_or_404(task_id)
+    if not task.metadata.get("connection") or (task.params or {}).get("perception_provider") != "agent":
+        raise HTTPException(status_code=409, detail="Resume requires a private agent task")
+    if task.status in {"pending", "running", "completed"}:
+        return _task_status_response(task)
+    if task.status == "awaiting_perception":
+        _resume_after_perception(task.id)
+    elif task.status in {"failed", "canceled"}:
+        if not enqueue_resume(task, resumable_statuses=frozenset({"failed", "canceled"})):
+            current = _get_task_or_404(task.id)
+            if current.status not in _ACTIVE_EXTRACTION:
+                raise HTTPException(status_code=409, detail="The previous execution is still being released")
+    else:
+        raise HTTPException(status_code=409, detail="Task cannot be resumed")
     return _task_status_response(_get_task_or_404(task.id))
 
 
@@ -3338,9 +3559,13 @@ def retry_measurement_review(task_id: str) -> TaskStatusResponse:
     _ensure_pdf_or_404(source.pdf_id)
     params = {**source.params, "retry_of": source.id}
     params.pop("measurement_review_failures", None)
-    task = task_manager.create(source.type, pdf_id=source.pdf_id, params=params)
-    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, task.pdf_id))
-    return _task_status_response(_get_task_or_404(task.id))
+    if params.get("perception_provider") == "agent":
+        connection = source.metadata.get("connection")
+        if not connection:
+            raise HTTPException(status_code=409, detail="This task predates private task connections")
+        return resume_agent_task(source.id)
+    task = _queue_full_pipeline(source.pdf_id, params)
+    return _task_status_response(task)
 
 
 @app.get("/api/tasks", response_model=TaskListResponse)
@@ -3360,10 +3585,16 @@ def list_tasks(
         page = 1
         page_size = max(1, min(int(limit or 20), 500))
 
-    tasks = [task for task in task_manager.list_summaries() if task.get("status") != "deleted"]
+    tasks = [
+        task for task in task_manager.list_summaries()
+        if task.get("status") != "deleted" and can_access_task(
+            task_manager, task["task_id"], task.get("connection"), task.get("review_task_id"),
+        )
+    ]
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")
     pending_count = sum(1 for task in tasks if task.get("status") == "pending")
+    awaiting_perception_count = sum(1 for task in tasks if task.get("status") == "awaiting_perception")
 
     normalized_search = (search or "").strip().lower()
     normalized_status = (status or "all").strip().lower()
@@ -3458,6 +3689,7 @@ def list_tasks(
     for task in page_tasks:
         item = dict(task)
         item["params"] = {}
+        item["private"] = bool(item.get("connection"))
         item["queue_position"] = queue_positions.get(str(item.get("task_id") or ""))
         if position := item["queue_position"]:
             item["queued_ahead"] = position - 1
@@ -3473,6 +3705,7 @@ def list_tasks(
             str(total_count),
             str(running_count),
             str(pending_count),
+            str(awaiting_perception_count),
             str(page),
             str(page_size),
             *[
@@ -3496,6 +3729,7 @@ def list_tasks(
         revision=revision,
         running_count=running_count,
         pending_count=pending_count,
+        awaiting_perception_count=awaiting_perception_count,
         max_concurrent_tasks=MAX_CONCURRENT_TASKS,
         structure_task_concurrency=max(1, STRUCTURE_TASK_CONCURRENCY),
         total_count=total_count,
@@ -3526,6 +3760,9 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
     if task.status in {"completed", "failed", "canceled"}:
         return TaskStatusResponse(**task.to_dict())
+
+    if task.metadata.get("connection"):
+        raise HTTPException(status_code=409, detail="Private agent tasks cannot be canceled through the task API")
 
     if task.status == "pending":
         cancel_queued_task(task_id)
@@ -3825,13 +4062,17 @@ def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
     if not 1 <= payload.max_actions <= 16:
         raise HTTPException(status_code=422, detail="Recovery budget must be between 1 and 16 actions")
     source_params = source.params or {}
+    provider = payload.perception_provider or source_params.get("perception_provider") or "deployment"
+    connection = require_connection(task_manager) if provider == "agent" else source.metadata.get("connection")
+    if source.metadata.get("connection") and provider != "agent":
+        raise HTTPException(status_code=409, detail="This task requires agent perception")
     task = task_manager.create("structure_extraction", pdf_id=source.pdf_id, params={
         "source_task_id": task_id,
         "goal": "SAR evidence recovery",
         "max_actions": payload.max_actions,
         "assemble_markush": bool(source_params.get("assemble_markush", True)),
-        "perception_provider": payload.perception_provider or source_params.get("perception_provider") or "deployment",
-    })
+        "perception_provider": provider,
+    }, metadata={"connection": connection} if connection else None)
     output = TASK_OUTPUT_ROOT / task.id
     output.mkdir(parents=True, exist_ok=True)
     (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))
@@ -4171,7 +4412,7 @@ def delete_task(task_id: str) -> TaskStatusResponse:
     """
     _require_editable_task(task_id)
     task = _get_task_or_404(task_id)
-    if task.status in ("running", "pending"):
+    if task.status in _ACTIVE_EXTRACTION:
         raise HTTPException(status_code=409, detail="Cancel the task before deleting it")
     output_dir = _task_output_dir(task)
     if output_dir.exists():
@@ -4475,7 +4716,8 @@ def queue_results_export(task_id: str) -> TaskStatusResponse:
         raise HTTPException(status_code=409, detail="Task has not completed")
     if source.type == "results_export" or not source.result_path:
         raise HTTPException(status_code=404, detail="No result set to export")
-    export = task_manager.create("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id})
+    metadata = {"connection": source.metadata["connection"], "review_task_id": source.id} if source.metadata.get("connection") else None
+    export = task_manager.create("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id}, metadata=metadata)
     _enqueue_work_item(export, export.type, args=[task_id])
     return _task_status_response(_get_task_or_404(export.id))
 
@@ -4593,6 +4835,11 @@ def _prepare_results_export(task_id: str) -> Path:
 def get_artifact(path: str) -> dict:
     artifact_path = Path(path).expanduser().resolve()
     ensure_within_root(artifact_path, DATA_ROOT.resolve())
+    task_root = TASK_OUTPUT_ROOT.resolve()
+    if artifact_path.is_relative_to(task_root):
+        owner_path = artifact_path.relative_to(task_root)
+        if owner_path.parts:
+            _get_task_or_404(owner_path.parts[0])
 
     if not artifact_path.exists():
         raise HTTPException(status_code=404, detail="Artifact not found")

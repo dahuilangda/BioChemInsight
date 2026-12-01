@@ -62,11 +62,12 @@ class Task:
     created_at: datetime = field(default_factory=datetime.utcnow)
     updated_at: datetime = field(default_factory=datetime.utcnow)
     last_progress_at: Optional[str] = None
+    work_progress: Optional[Dict[str, Any]] = None
 
     def to_dict(self, include_data: bool = False) -> Dict[str, Any]:
         payload = asdict(self)
         status = str(payload.get("status") or "")
-        if status in {"completed", "canceled"}:
+        if status == "completed":
             payload["progress"] = 1.0
         if status == "completed":
             message = str(payload.get("message") or "").strip()
@@ -149,6 +150,9 @@ def _task_summary_payload(task: Task) -> Dict[str, Any]:
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
         "last_progress_at": task.last_progress_at,
+        "work_progress": task.work_progress,
+        "connection": task.metadata.get("connection"),
+        "review_task_id": task.metadata.get("review_task_id"),
     }
 
 
@@ -164,6 +168,8 @@ _TASK_SUMMARY_FIELDS = {
     "created_at",
     "updated_at",
     "last_progress_at",
+    "work_progress",
+    "metadata",
 }
 
 
@@ -256,7 +262,7 @@ def _task_summary_from_storage(raw: str | bytes | Dict[str, Any]) -> Dict[str, A
 
     status = str(payload.get("status") or "")
     message = str(payload.get("message") or "").strip()
-    if status in {"completed", "canceled"}:
+    if status == "completed":
         payload["progress"] = 1.0
     if status == "completed" and (not message or _looks_like_non_terminal_message(message)):
         payload["message"] = "Completed"
@@ -275,6 +281,9 @@ def _task_summary_from_storage(raw: str | bytes | Dict[str, Any]) -> Dict[str, A
         "created_at": str(payload.get("created_at") or ""),
         "updated_at": str(payload.get("updated_at") or ""),
         "last_progress_at": payload.get("last_progress_at"),
+        "work_progress": payload.get("work_progress"),
+        "connection": (payload.get("metadata") or {}).get("connection"),
+        "review_task_id": (payload.get("metadata") or {}).get("review_task_id"),
     }
 
 
@@ -296,14 +305,17 @@ class RedisTaskManager:
     def task_summary_key(self, task_id: str) -> str:
         return f"{self.key_prefix}:tasks:{task_id}:summary"
 
-    def create(self, task_type: str, pdf_id: Optional[str] = None, params: Optional[Dict[str, Any]] = None, metadata: Optional[Dict[str, Any]] = None) -> Task:
-        task_id = uuid.uuid4().hex
-        task = Task(id=task_id, type=task_type, pdf_id=pdf_id, params=params or {}, metadata=metadata or {})
-        pipe = self.redis.pipeline()
-        pipe.set(self.task_key(task_id), _task_to_storage(task))
-        pipe.set(self.task_summary_key(task_id), json.dumps(_task_summary_payload(task), ensure_ascii=False))
-        pipe.zadd(self.index_key, {task_id: task.created_at.timestamp()})
-        pipe.execute()
+    def create(
+        self, task_type: str, pdf_id: Optional[str] = None, params: Optional[Dict[str, Any]] = None,
+        metadata: Optional[Dict[str, Any]] = None, *, transaction=None,
+    ) -> Task:
+        task = Task(id=uuid.uuid4().hex, type=task_type, pdf_id=pdf_id, params=params or {}, metadata=metadata or {})
+        pipe = transaction if transaction is not None else self.redis.pipeline()
+        pipe.set(self.task_key(task.id), _task_to_storage(task))
+        pipe.set(self.task_summary_key(task.id), json.dumps(_task_summary_payload(task), ensure_ascii=False))
+        pipe.zadd(self.index_key, {task.id: task.created_at.timestamp()})
+        if transaction is None:
+            pipe.execute()
         return task
 
     def get(self, task_id: str) -> Optional[Task]:
@@ -336,8 +348,11 @@ class RedisTaskManager:
                     for key, value in fields.items():
                         if hasattr(task, key):
                             setattr(task, key, _json_safe(value))
+                    if task.type == "full_pipeline" and task.status in {"running", "awaiting_perception"}:
+                        task.progress = max(previous_progress, task.progress)
                     if task.status in {"completed", "canceled", "failed"}:
-                        task.progress = 1.0
+                        task.progress = (previous_progress if task.type == "full_pipeline" and task.status != "completed" else 1.0)
+                        task.work_progress = None
                     task.updated_at = datetime.utcnow()
                     if task.status == "running" and task.progress > previous_progress:
                         task.last_progress_at = task.updated_at.isoformat()
@@ -377,8 +392,7 @@ class RedisTaskManager:
                 try:
                     summary = _task_summary_from_storage(raw)
                 except Exception:
-                    summary = _task_from_storage(raw).to_dict()
-                    summary["params"] = {}
+                    summary = _task_summary_payload(_task_from_storage(raw))
                 summaries.append(summary)
                 pipe.eval(
                     _BACKFILL_SUMMARY_SCRIPT, 2, self.task_key(task_id), self.task_summary_key(task_id),

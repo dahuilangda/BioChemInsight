@@ -44,7 +44,7 @@ async def _run_job(job: dict) -> None:
     if task_record is not None:
         set_provider((task_record.params or {}).get('perception_provider')
                      or os.environ.get('PERCEPTION_PROVIDER') or 'deployment')
-    set_task_id(task_id)
+    set_task_id(task_id, connection=task_record.metadata.get("connection", "") if task_record else "")
 
     from . import main
 

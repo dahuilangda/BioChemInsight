@@ -124,6 +124,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None)
         task = main.task_manager.get(task_id)
         if task is not None:
             metadata = dict(task.metadata or {})
+            metadata.setdefault("first_started_at", time.time())
             metadata.update(
                 {
                     "execution_mode": "isolated_child_process",

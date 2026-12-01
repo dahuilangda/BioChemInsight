@@ -6,6 +6,7 @@ import os
 import shutil
 import hashlib
 import threading
+import tempfile
 import time
 
 
@@ -38,6 +39,7 @@ class _Deferred(_ControlFlow):
 
 _DECLARED_PROVIDER = ""
 _CURRENT_TASK_ID = ""
+_CURRENT_CONNECTION = ""
 _PROVIDER_LOCK = threading.Lock()
 
 
@@ -52,10 +54,11 @@ def set_provider(mode: str) -> None:
         _DECLARED_PROVIDER = mode
 
 
-def set_task_id(task_id: str) -> None:
-    global _CURRENT_TASK_ID
+def set_task_id(task_id: str, *, connection: str = "") -> None:
+    global _CURRENT_TASK_ID, _CURRENT_CONNECTION
     with _PROVIDER_LOCK:
         _CURRENT_TASK_ID = str(task_id or "")
+        _CURRENT_CONNECTION = connection
     with _SERVED_LOCK:
         _SERVED.clear()
     _WAIT_ABORTED.clear()
@@ -81,6 +84,11 @@ def abort_waits() -> None:
 def current_task_id() -> str:
     with _PROVIDER_LOCK:
         return _CURRENT_TASK_ID
+
+
+def current_connection() -> str:
+    with _PROVIDER_LOCK:
+        return _CURRENT_CONNECTION
 
 
 def provider() -> str:
@@ -175,6 +183,8 @@ def _digest(prompt: str, image_path: str, context: dict | None = None,
         if key not in {"attempt", "context_padding", "task_id"}
     }
     payload = {"task_name": task_name, "context": stable_context}
+    if connection := current_connection():
+        payload["connection"] = connection
     if image_path:
         payload["image_sha256"] = _file_sha256(image_path)
     else:
@@ -233,7 +243,9 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
     if not os.path.isfile(request_path):
         record = {"request_id": request_id, "task_name": task_name,
                   "task_id": current_task_id(),
-                  "prompt": prompt, "context": context or {}}
+                  "prompt": prompt, "context": context or {}, "created_at_ns": time.time_ns()}
+        if connection := current_connection():
+            record["connection"] = connection
         if image_path:
             sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
             shutil.copyfile(image_path, sheet_copy)
@@ -302,7 +314,7 @@ def wait_for_answers(requests) -> None:
         _wait_ended()
     if waiting:
         request_id, (base, task_name) = next(iter(waiting.items()))
-        _meter_perception(task_name, False, started)
+        _meter_perception(request_id, task_name, False, started)
         raise PerceptionPromptNeeded(request_id, base)
     if _UNBLOCK_HOOK is not None:
         _UNBLOCK_HOOK(current_task_id())
@@ -485,7 +497,9 @@ def _sheet_records(base, task_name, member_ids, records):
         _render_sheet(numbered, sheet)
         out.append({
             "request_id": merged_id, "task_name": task_name,
+            **({"connection": connection} if (connection := current_connection()) else {}),
             "task_id": current_task_id(), "prompt": _merged_prompt(numbered),
+            "created_at_ns": time.time_ns(),
             "sheet": sheet,
             "members": [{"number": number, "request_id": member["request_id"],
                          **({"rejected_answers": member["rejected"]} if member["rejected"] else {})}
@@ -667,14 +681,14 @@ def _joins_waiters(record: dict) -> bool:
     return True
 
 
-def _meter_perception(task_name: str, answered: bool, started: float) -> None:
+def _meter_perception(request_id: str, task_name: str, answered: bool, started: float) -> None:
     """One metering row per blocking visual_call so the answering agent's
     consumption is visible in the same ledgers as every other call."""
     try:
         from utils.metering import record_model
         record_model(f"perception:{task_name}", "perception", answered,
                      attempts=1, elapsed_ms=int((time.monotonic() - started) * 1000),
-                     provider="agent", task_id=current_task_id())
+                     provider="agent", task_id=current_task_id(), request_id=request_id)
     except Exception:
         pass
 
@@ -691,7 +705,7 @@ def _meter_served(request_id: str, task_name: str, started: float) -> None:
         first_use = request_id not in _SERVED
         _SERVED.add(request_id)
     if first_use:
-        _meter_perception(task_name, True, started)
+        _meter_perception(request_id, task_name, True, started)
 
 
 REASK_LIMIT = 3
@@ -862,23 +876,30 @@ def _split_answer(record, answer, contract):
             for member in members], ""
 
 
-def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dict:
+def request_record(request_id: str) -> dict | None:
+    if not request_id.isascii() or not request_id.isalnum():
+        return None
+    path = os.path.join(request_dir(), "requests", f"{request_id}.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return None
+
+
+def store_answer(request_id: str, answer: str, *, contract: bool = False, task_id: str = "") -> dict:
     """Validate and write one answer. A sheet's answer names each of its
     images and is written as one answer per image. With ``contract`` the
     reply must be the JSON object the task's output contract asks for, of
     each image for a sheet. Returns {"ok": True, "answered", "request"} or
     {"error", "status"}."""
     base = request_dir()
-    safe = "".join(c for c in request_id if c.isalnum())
-    if not safe:
-        return {"error": "invalid request id", "status": 422}
-    request_path = os.path.join(base, "requests", f"{safe}.json")
-    if not os.path.isfile(request_path):
+    request = request_record(request_id)
+    if request is None or (task_id and not waits_for(request, task_id)) or (not task_id and request.get("connection")):
         return {"error": "unknown request", "status": 404}
     if not str(answer or "").strip():
         return {"error": "answer is empty", "status": 422}
-    with open(request_path, "r", encoding="utf-8") as handle:
-        request = json.load(handle)
+    safe = request_id
     if contract:
         try:
             json.loads(answer)
@@ -903,10 +924,14 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False) -> dic
     answers_dir = os.path.join(base, "answers")
     os.makedirs(answers_dir, exist_ok=True)
     for name, text in writes:
-        tmp = os.path.join(answers_dir, f".{name}.tmp")
-        with open(tmp, "w", encoding="utf-8") as handle:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=answers_dir, delete=False) as handle:
             handle.write(text)
-        os.replace(tmp, os.path.join(answers_dir, f"{name}.json"))
+        try:
+            os.link(handle.name, os.path.join(answers_dir, f"{name}.json"))
+        except FileExistsError:
+            pass
+        finally:
+            os.unlink(handle.name)
     return {"ok": True, "answered": safe, "request": request}
 
 

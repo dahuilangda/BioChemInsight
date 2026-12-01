@@ -3322,3 +3322,52 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   .review-toolbar__pager { background: #ffffff; }
   .review-table thead th { z-index: 9; }
 }
+
+.jobs-panel__refresh, .jobs-progress__detail {
+  color: #475569;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.jobs-progress__detail { margin-top: 4px; }
+
+.job-execution {
+  white-space: normal;
+  margin-top: 6px;
+  color: #334155;
+  font-size: 12px;
+}
+
+.job-execution > summary {
+  width: fit-content;
+  color: #285578;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.job-execution__plan { padding-left: 22px; margin: 8px 0; }
+
+.job-execution__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 6px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-execution__steps { list-style: none; margin: 4px 0; padding: 0; }
+.job-execution__steps li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid #e2e8f0;
+  padding: 5px 0;
+}
+.job-execution__steps small { display: block; color: #475569; }
+
+.workbench-access {
+  max-width: 520px;
+  margin: 12vh auto;
+  padding: 24px;
+  color: #334155;
+}

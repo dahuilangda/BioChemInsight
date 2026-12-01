@@ -190,6 +190,8 @@ def _vision_cache_settings():
     }
     if perception_provider.provider() == 'agent':
         settings['perception'] = 'agent'
+        if connection := perception_provider.current_connection():
+            settings['connection'] = connection
     return settings
 
 
