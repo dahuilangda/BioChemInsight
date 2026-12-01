@@ -63,6 +63,7 @@ class Task:
     created_at: datetime = field(default_factory=datetime.utcnow)
     updated_at: datetime = field(default_factory=datetime.utcnow)
     last_progress_at: Optional[str] = None
+    archived_at: Optional[str] = None
     work_progress: Optional[Dict[str, Any]] = None
 
     def to_dict(self, include_data: bool = False) -> Dict[str, Any]:
@@ -151,6 +152,7 @@ def _task_summary_payload(task: Task) -> Dict[str, Any]:
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
         "last_progress_at": task.last_progress_at,
+        "archived_at": task.archived_at,
         "work_progress": task.work_progress,
         "connection": task.metadata.get("connection"),
         "browser_owner": task.metadata.get("browser_owner"),
@@ -170,6 +172,7 @@ _TASK_SUMMARY_FIELDS = {
     "created_at",
     "updated_at",
     "last_progress_at",
+    "archived_at",
     "work_progress",
     "metadata",
 }
@@ -283,6 +286,7 @@ def _task_summary_from_storage(raw: str | bytes | Dict[str, Any]) -> Dict[str, A
         "created_at": str(payload.get("created_at") or ""),
         "updated_at": str(payload.get("updated_at") or ""),
         "last_progress_at": payload.get("last_progress_at"),
+        "archived_at": payload.get("archived_at"),
         "work_progress": payload.get("work_progress"),
         "connection": (payload.get("metadata") or {}).get("connection"),
         "browser_owner": (payload.get("metadata") or {}).get("browser_owner"),
@@ -339,6 +343,9 @@ class RedisTaskManager:
                         return None
                     task = _task_from_storage(raw)
                     requested_status = fields.get("status")
+                    archiving = fields.get("archived_at") is not None
+                    if archiving and (task.archived_at is not None or task.status not in TERMINAL_STATUSES):
+                        return task
                     if task.status == "deleted":
                         return task
                     if requested_status == "deleted" and task.status in {"running", "pending", "awaiting_perception"}:
@@ -353,10 +360,11 @@ class RedisTaskManager:
                             setattr(task, key, _json_safe(value))
                     if task.type == "full_pipeline" and task.status in {"running", "awaiting_perception"}:
                         task.progress = max(previous_progress, task.progress)
-                    if task.status in {"completed", "canceled", "failed"}:
+                    if not archiving and task.status in {"completed", "canceled", "failed"}:
                         task.progress = (previous_progress if task.type == "full_pipeline" and task.status != "completed" else 1.0)
                         task.work_progress = None
-                    task.updated_at = datetime.utcnow()
+                    if not archiving:
+                        task.updated_at = datetime.utcnow()
                     if task.status == "running" and task.progress > previous_progress:
                         task.last_progress_at = task.updated_at.isoformat()
                     pipe.multi()

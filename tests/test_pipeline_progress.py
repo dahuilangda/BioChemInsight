@@ -182,3 +182,22 @@ def test_jobs_allow_read_only_access_without_task_ownership(monkeypatch):
     assert client.get(f"/api/tasks/{task.id}").status_code == 200
     assert client.get(f"/api/tasks/{task.id}/perception/requests").status_code == 404
     assert client.post(f"/api/tasks/{task.id}/cancel").status_code == 404
+
+
+def test_jobs_hide_archived_records_and_keep_homepage_examples(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from frontend.backend import main
+    from frontend.backend.task_manager import Task, _task_summary_payload
+
+    archived = "2026-12-01T00:00:00+00:00"
+    homepage = next(iter(main.PROTECTED_EXAMPLE_TASKS))
+    tasks = [
+        Task("archived-job", "full_pipeline", status="failed", archived_at=archived),
+        Task(homepage, "structure_extraction", status="completed", archived_at=archived),
+        Task("running-job", "full_pipeline", status="running"),
+    ]
+    monkeypatch.setattr(main.task_manager, "list_summaries", lambda: [_task_summary_payload(t) for t in tasks])
+    monkeypatch.setattr(main, "get_queue_positions", lambda: {})
+    result = TestClient(main.app).get("/api/tasks").json()
+    assert {task["task_id"] for task in result["tasks"]} == {homepage, "running-job"}

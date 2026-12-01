@@ -3655,7 +3655,9 @@ def list_tasks(
 
     tasks = []
     for summary in task_manager.list_summaries():
-        if summary.get("status") == "deleted":
+        if summary.get("status") == "deleted" or (
+            summary.get("archived_at") and summary["task_id"] not in PROTECTED_EXAMPLE_TASKS
+        ):
             continue
         item = dict(summary)
         owner = item.get("connection")
