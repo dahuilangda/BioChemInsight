@@ -1,5 +1,7 @@
 # BioChemInsight
 
+[https://www.biocheminsight.top](https://www.biocheminsight.top/)
+
 [工作台](https://www.biocheminsight.top/workbench) · [操作文档](https://www.biocheminsight.top/docs) · [Harness](https://github.com/dahuilangda/biocheminsight-harness) · [English](README.md)
 
 **从论文和专利 PDF 提取可复核的数据。** BioChemInsight 将结构图、序列清单和实验表格转换为可查看的记录。在工作台逐条核对原文，再导出结构、序列和测量值。
@@ -47,23 +49,6 @@ docker compose up --build -d web worker dispatcher redis
 
 工作台使用 [cyclopeptide2d](packages/cyclopeptide2d) 绘制结构，使用 [peptidecore](packages/peptidecore) 处理多肽残基图和 HELM。
 
-### CLI
-
-```bash
-# 全自动：检测结构页、活性页与实验名称
-python pipeline.py data/sample.pdf --output output
-
-# 指定页码
-python pipeline.py data/sample.pdf --structure-pages "242-267" \
-    --assay-pages "30,35,270-272" --assay-names "IC50,FRET EC50" --output output
-
-# Docker 内运行
-docker run --rm --gpus all -e http_proxy= -e https_proxy= \
-    -v $(pwd)/data:/app/data -v $(pwd)/output:/app/output \
-    --entrypoint python biocheminsight \
-    pipeline.py data/sample.pdf --output output
-```
-
 ### REST API
 
 ```bash
@@ -92,7 +77,7 @@ curl -fsS "$API/tasks/$EXPORT_ID/download" -o results.zip
 ## 输出
 
 - `structures.csv` — 化合物编号、SMILES、molblock、证据列。
-- `assays.csv`（web）/ `{assay}_assay_data.json`（CLI）— 每个实验的活性数值。
+- `assays.csv`— 每个实验的活性数值。
 - `merged.csv` — 结构与活性按化合物编号合并。
 
 `structures.csv` 是刻意保守的：被质量或组装门槛拦下的结构不会丢失——原因记录在
