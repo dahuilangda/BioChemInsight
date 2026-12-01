@@ -1,5 +1,17 @@
 # Model deployment
 
+## Primary structure recognizer
+
+The document worker reads the fine-tuned MolNexTR checkpoint from
+`STRUCTURE_RECOGNITION_CHECKPOINT`. The Compose default is
+`/app/data/models/structure-recognition.pth`, mapped from `data/models` in the checkout.
+The [inference release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
+includes download instructions and SHA-256 checksums. The checkpoint takes a
+structure crop as input. Page detection, cropping and linking results to source
+evidence are handled by the document pipeline.
+
+## MolSight artifact
+
 The inference services read the model release from `/models/molsight`. The directory contains `model.pth`, `artifact.json` and `vocabulary.json`. Configure its host location with `MOLSIGHT_MODEL_DIR` in `.env`.
 
 Store releases under `models/molsight/<sha256-prefix>/`, using the checkpoint's SHA-256 digest. Keep each release immutable. The current release is `491c648a203c`, with checkpoint digest `491c648a203c6ebdf90911dfe0716effbcf5bd1796a985ef28391351d432041e`.
