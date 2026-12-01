@@ -4198,6 +4198,9 @@ const App: React.FC = () => {
   const downloadResults = (taskId: string | undefined) =>
     downloadFile(taskId, 'biocheminsight_results.zip', fetchTaskDownload);
 
+  const completedActivityId = assayTask?.status === 'completed' ? assayTask.task_id : undefined;
+  const workspaceExportTaskId = reviewTaskId ?? completedActivityId;
+
   const downloadWorkspace = (includeSource: boolean) => {
     const { pageSize, query, hidden, columns, rows, widths } = gridLayout;
     const view: WorkspaceView = {
@@ -4206,12 +4209,10 @@ const App: React.FC = () => {
       collapsedGroups: [...collapsedGroups], density: reviewDensity, smiles: showReviewSmiles,
       thumbnails: showPageThumbnails, assemblyEvidence: showAssemblyEvidence, rowHeight, page: boundedReviewPage,
     };
-    const activity = assayTask?.status === 'completed' ? assayTask.task_id : undefined;
-    const taskId = reviewTaskId ?? activity;
-    const linkedAssay = reviewTask?.type === 'structure_extraction' ? activity : undefined;
+    const linkedAssay = reviewTask?.type === 'structure_extraction' ? completedActivityId : undefined;
     const sourceName = pdfInfo?.filename ?? 'workspace';
     const filename = (sourceName.toLowerCase().endsWith('.pdf') ? sourceName.slice(0, -4) : sourceName) + '.bci';
-    return downloadFile(taskId, filename, id => exportWorkspace(id, view, includeSource, linkedAssay));
+    return downloadFile(workspaceExportTaskId, filename, id => exportWorkspace(id, view, includeSource, linkedAssay));
   };
 
   const downloadStructuresCsv = () => { void downloadResults(reviewTaskId); };
@@ -5480,13 +5481,13 @@ const App: React.FC = () => {
                   onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
                   onUndo={()=>void restorePreviousReview()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
                   onExport={()=>void downloadStructuresCsv()} exporting={isDownloading}
-                  exportOptions={<>
+                  exportOptions={workspaceExportTaskId && pendingResultRestores.size === 0 ? <>
                     <button type="button" onClick={() => void downloadWorkspace(false)} disabled={isDownloading}>Workspace (.bci)</button>
                     <button type="button" onClick={() => void downloadWorkspace(true)} disabled={isDownloading}>Workspace with PDF</button>
                     {reviewTaskId && <button type="button" onClick={downloadStructuresCsv} disabled={isDownloading}>Results ZIP</button>}
                     {fullPipelineTask?.status !== 'completed' && assayRecords.length > 0 &&
                       <button type="button" onClick={downloadAssayCsv} disabled={isDownloading}>Activity &amp; ADME ZIP</button>}
-                  </>}
+                  </> : undefined}
                   onCollapseGroups={()=>setCollapsedGroups(new Set(reviewGroups.keys()))} onExpandGroups={()=>setCollapsedGroups(new Set())}
                   pager={renderReviewPagination('top')} columns={<>                        <input type="search" className="review-field-search" aria-label="Find a field" placeholder="Find a field…" value={columnSearch} onChange={(event) => setColumnSearch(event.target.value)} />
                         <p className="review-field-hint">Drag headers or use Arrange columns to change field order. Drag a header edge to resize.</p>
