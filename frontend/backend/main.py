@@ -1,22 +1,26 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import shutil
 import base64
 import hashlib
+import logging
 import json
 import tempfile
 import io
 import os
-import queue
 import re
 import sys
 import threading
-import time as time_module
+import time
 import zipfile
 from collections import OrderedDict
-from datetime import datetime, time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from functools import lru_cache, partial, wraps
 
-try:  # optional user runtime configuration
+try:
     import constants as project_constants
 except ImportError:  # pragma: no cover
     project_constants = None
@@ -37,19 +41,21 @@ for _ek, _ev in [
 
 import torch
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Literal
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import fitz  # PyMuPDF
+import fitz
+from anyio import CapacityLimiter, to_thread
 import pandas as pd
 from PIL import Image
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
 
 try:
     from rdkit import Chem
@@ -66,22 +72,36 @@ except ImportError:  # pragma: no cover - optional dependency
     rdchem = None
     Point3D = None
 
+from activity_parser import ASSAY_FAILURE_SCOPES, AssayOCRPageError, merge_assay_results
 from pipeline import (
     auto_detect_assay_names,
     auto_detect_assay_pages,
-    auto_detect_structure_pages,
+    auto_detect_structure_pages_cached,
+    auto_detect_assay_pages_cached,
     extract_assays,
     extract_structures,
+    detect_sequence_pages,
+    get_total_pages,
+    load_assay_name_sources,
     verify_assay_names_for_pages,
 )
+from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure
+from utils.perception_provider import PerceptionPromptNeeded
+from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
+from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
+from utils.pose_refinement import recover_source_coordinates
 
 from .pdf_manager import PDFManager
 from .schemas import (
+    AnnotationItemsResponse,
+    AnnotationUpsertRequest,
+    AnnotationsResponse,
     AutoDetectTaskRequest,
     AssayResultResponse,
     AssayTaskRequest,
     FullPipelineRequest,
+    PerceptionProvider,
     MergeResultResponse,
     MergeTaskRequest,
     StructureTaskRequest,
@@ -91,8 +111,8 @@ from .schemas import (
     UpdateStructuresRequest,
     UploadPDFResponse,
 )
-from .render_utils import apply_atom_render_labels, get_atom_render_label
-from .work_queue import cancel_queued_task, clear_inflight, enqueue_task, get_queue_positions
+from .render_utils import get_atom_render_label
+from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
 from .task_manager import Task, create_task_manager
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -107,7 +127,6 @@ for path in (DATA_ROOT, PDF_STORAGE, TASK_OUTPUT_ROOT):
 pdf_manager = PDFManager(PDF_STORAGE)
 task_manager = create_task_manager()
 
-# 限制并发任务数量，避免系统资源耗尽
 def _int_setting(name: str, default: int) -> int:
     env_value = os.getenv(name)
     if env_value not in (None, ""):
@@ -122,21 +141,103 @@ def _float_setting(name: str, default: float) -> float:
     return float(getattr(project_constants, name, default)) if project_constants else default
 
 
-MAX_CONCURRENT_TASKS = _int_setting("MAX_CONCURRENT_TASKS", 2)
-STRUCTURE_TASK_CONCURRENCY = _int_setting("STRUCTURE_TASK_CONCURRENCY", 2)
+MAX_CONCURRENT_TASKS = _int_setting("MAX_CONCURRENT_TASKS", 3)
+STRUCTURE_TASK_CONCURRENCY = _int_setting("STRUCTURE_TASK_CONCURRENCY", 3)
 TASK_STEP_HEARTBEAT_SECONDS = max(1.0, _float_setting("TASK_STEP_HEARTBEAT_SECONDS", 10.0))
 TASK_STEP_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_STEP_TIMEOUT_SECONDS", 0.0))
 task_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
 
-app = FastAPI(title="BioChemInsight API", version="0.1.0")
+PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWEEP_SECONDS", 5.0))
+
+
+def _task_pending_requests(task_id: str) -> list[dict]:
+    from utils.perception_provider import pending_requests, waits_for
+    return [r for r in pending_requests() if waits_for(r, task_id)]
+
+
+def _perception_batch(requests: list[dict]) -> list[dict]:
+    raw = os.environ.get("PERCEPTION_BATCH_SIZE", "")
+    try:
+        size = int(raw)
+    except ValueError:
+        size = 8
+    ordered = sorted(requests,
+                     key=lambda r: (str(r.get("task_name", "")),
+                                    str(r.get("request_id", ""))))
+    return ordered[:max(1, size)]
+
+
+def _resume_after_perception(task_id: str) -> bool:
+    if not task_id or _task_pending_requests(task_id):
+        return False
+    if has_execution_lock(task_id):
+        return False
+    task = task_manager.get(task_id)
+    if task is None or task.status != "awaiting_perception":
+        return False
+    return enqueue_resume(task)
+
+
+def _resume_unblocked_awaiting_tasks() -> int:
+    resumed = 0
+    for summary in task_manager.list_summaries():
+        if summary.get("status") != "awaiting_perception":
+            continue
+        if _resume_after_perception(str(summary.get("task_id") or "")):
+            resumed += 1
+    return resumed
+
+
+def _perception_resume_sweeper() -> None:
+    while True:
+        time.sleep(PERCEPTION_RESUME_SWEEP_SECONDS)
+        try:
+            _resume_unblocked_awaiting_tasks()
+        except Exception:
+            continue
+
+
+def limit_request_work(capacity: CapacityLimiter):
+    def decorate(function):
+        @wraps(function)
+        async def endpoint(*args, **kwargs):
+            return await to_thread.run_sync(partial(function, *args, **kwargs), limiter=capacity)
+
+        return endpoint
+
+    return decorate
+
+
+render_capacity = CapacityLimiter(2)
+upload_capacity = CapacityLimiter(2)
+search_capacity = CapacityLimiter(2)
+metering_capacity = CapacityLimiter(1)
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    threading.Thread(target=_perception_resume_sweeper,
+                     name="perception-resume-sweeper", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="BioChemInsight API", version="0.1.0", lifespan=_lifespan)
+
+
+@app.exception_handler(RedisConnectionError)
+@app.exception_handler(RedisTimeoutError)
+async def task_store_unavailable(_: Request, exc: Exception) -> JSONResponse:
+    logging.getLogger(__name__).warning("Task store unavailable: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": "Task storage is temporarily unavailable"})
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=str(getattr(project_constants, 'API_ALLOWED_ORIGINS', '') or '').split(',') if str(getattr(project_constants, 'API_ALLOWED_ORIGINS', '') or '').strip() else [],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Accept-Ranges", "Content-Length", "Content-Range", "Content-Disposition"],
 )
 
 
@@ -145,11 +246,24 @@ class RenderSmilesRequest(BaseModel):
     width: int | None = None
     height: int | None = None
     molblock: str | None = None
+    image_format: Literal["png", "svg"] | None = None
+    structure_type: str | None = None
+    preserve_source_pose: bool = False
 
 
 class RenderSmilesResponse(BaseModel):
     smiles: str
     image: str
+
+
+class NormalizeMolblockRequest(BaseModel):
+    molblock: str
+    smiles: str = ""
+
+
+class NormalizeMolblockResponse(BaseModel):
+    molblock: str
+    changed: bool = False
 
 
 class RenderSmilesBatchItem(BaseModel):
@@ -158,10 +272,12 @@ class RenderSmilesBatchItem(BaseModel):
     width: int | None = None
     height: int | None = None
     molblock: str | None = None
+    structure_type: str | None = None
+    preserve_source_pose: bool = False
 
 
 class RenderSmilesBatchRequest(BaseModel):
-    items: List[RenderSmilesBatchItem]
+    items: List[RenderSmilesBatchItem] = Field(max_length=32)
 
 
 class RenderSmilesBatchResult(BaseModel):
@@ -207,49 +323,86 @@ async def _run_interruptible_step(
     timeout_seconds: Optional[float] = None,
     heartbeat_seconds: Optional[float] = None,
 ):
-    """Run blocking work in a daemon thread while cancellation remains responsive.
-
-    Threads cannot be safely killed in CPython. This wrapper lets the Celery task
-    thread stop waiting when a task is canceled or when a configured outer
-    timeout is exceeded; the underlying daemon worker may finish later.
-    """
     heartbeat = max(1.0, float(heartbeat_seconds or TASK_STEP_HEARTBEAT_SECONDS))
     timeout = TASK_STEP_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds or 0)
-    result_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+    loop = asyncio.get_running_loop()
+    outcome = loop.create_future()
 
-    def _target() -> None:
+    def publish(result):
+        if not outcome.done():
+            outcome.set_result(result)
+
+    def target():
         try:
-            result_queue.put(("ok", fn()))
+            result = (True, fn())
         except BaseException as exc:
-            result_queue.put(("err", exc))
-
-    thread = threading.Thread(target=_target, name=f"task-step-{task_id[:8]}-{label[:24]}", daemon=True)
-    thread.start()
-    started = time_module.monotonic()
-    last_heartbeat = 0.0
-
-    while True:
+            result = (False, exc)
         try:
-            status, payload = result_queue.get_nowait()
-        except queue.Empty:
-            pass
-        else:
-            if status == "ok":
-                return payload
-            if isinstance(payload, TaskCanceled):
-                raise payload
-            raise payload
+            loop.call_soon_threadsafe(publish, result)
+        except RuntimeError:
+            if not loop.is_closed():
+                raise
 
-        _raise_if_task_canceled(task_id)
-        elapsed = time_module.monotonic() - started
-        if timeout > 0 and elapsed > timeout:
-            raise TaskStepTimeout(f"{label} exceeded {int(timeout)}s")
-        if elapsed - last_heartbeat >= heartbeat:
-            task = task_manager.get(task_id)
-            if task is not None and task.status == "running":
-                task_manager.update(task_id, message=task.message or label)
-            last_heartbeat = elapsed
-        await asyncio.sleep(min(heartbeat, 2.0))
+    _raise_if_task_canceled(task_id)
+    started_at_ms = time.time_ns() // 1_000_000
+    started = time.monotonic()
+    threading.Thread(target=target, name=f"task-step-{task_id[:8]}-{label[:24]}", daemon=True).start()
+    last_heartbeat = 0.0
+    status = "failed"
+    failure = {}
+
+    try:
+        while True:
+            _raise_if_task_canceled(task_id)
+            elapsed = time.monotonic() - started
+            if timeout > 0 and elapsed >= timeout:
+                raise TaskStepTimeout(f"{label} exceeded {int(timeout)}s")
+            if elapsed - last_heartbeat >= heartbeat:
+                task = task_manager.get(task_id)
+                if task is not None and task.status == "running":
+                    task_manager.update(task_id, message=task.message or label)
+                last_heartbeat = elapsed
+            wait = min(heartbeat, 2.0)
+            if timeout > 0:
+                wait = min(wait, timeout - elapsed)
+            done, _ = await asyncio.wait({outcome}, timeout=wait)
+            if done:
+                ok, payload = outcome.result()
+                if ok:
+                    status = "completed"
+                    return payload
+                raise payload
+    except (TaskCanceled, asyncio.CancelledError):
+        status = "canceled"
+        raise
+    except TaskStepTimeout:
+        status = "timed_out"
+        raise
+    except Exception as exc:
+        failure["error_type"] = type(exc).__name__
+        if isinstance(exc, AssayOCRPageError):
+            failure["failed_pages"] = exc.failed_pages
+        raise
+    finally:
+        outcome.cancel()
+        append_jsonl(TASK_OUTPUT_ROOT / task_id / "task_steps.jsonl", {
+            "step": label,
+            "status": status,
+            "started_at_ms": started_at_ms,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+            **failure,
+        })
+
+
+async def _run_parallel_steps(*steps):
+    tasks = [asyncio.create_task(step) for step in steps]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class EditorAtom(BaseModel):
@@ -283,47 +436,17 @@ class BuildMoleculeResponse(BaseModel):
     image: str
 
 
-class RenderSmilesRequest(BaseModel):
-    smiles: str
-    width: int | None = None
-    height: int | None = None
-    molblock: str | None = None
-
-
-class RenderSmilesResponse(BaseModel):
-    smiles: str
-    image: str
-
-
-class RenderSmilesBatchItem(BaseModel):
-    key: str
-    smiles: str = ""
-    width: int | None = None
-    height: int | None = None
-    molblock: str | None = None
-
-
-class RenderSmilesBatchRequest(BaseModel):
-    items: List[RenderSmilesBatchItem]
-
-
-class RenderSmilesBatchResult(BaseModel):
-    key: str
-    smiles: str
-    image: str = ""
-    error: str | None = None
-
-
-class RenderSmilesBatchResponse(BaseModel):
-    results: List[RenderSmilesBatchResult]
-
-
 _RENDER_IMAGE_CACHE: "OrderedDict[str, str]" = OrderedDict()
 _RENDER_IMAGE_CACHE_MAX = 512
+_RENDER_IMAGE_CACHE_LOCK = threading.Lock()
 
 
-def _render_cache_key(smiles: str, width: int, height: int, molblock: str | None = None) -> str:
+def _render_cache_key(
+    smiles: str, width: int, height: int, molblock: str | None = None, image_format: str | None = None,
+    structure_type: str | None = None, preserve_source_pose: bool = False,
+) -> str:
     hasher = hashlib.sha256()
+    hasher.update(f"shared-depiction-v4:{image_format or 'auto'}:{structure_type or ''}:{preserve_source_pose}:".encode())
     hasher.update(str(width).encode("utf-8"))
     hasher.update(b"x")
     hasher.update(str(height).encode("utf-8"))
@@ -336,7 +459,6 @@ def _render_cache_key(smiles: str, width: int, height: int, molblock: str | None
 
 def _mol_from_molblock(molblock: str) -> Chem.Mol:
     def normalize_molblock(value: str) -> str:
-        import re
         normalized = value.strip().lstrip("\ufeff")
         if (normalized.startswith('"') and normalized.endswith('"')) or (
             normalized.startswith("'") and normalized.endswith("'")
@@ -405,25 +527,110 @@ def _prepare_mol_for_render(mol: Chem.Mol) -> Chem.Mol:
     return Chem.Mol(mol)
 
 
-def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, molblock: str | None = None) -> str:
+def normalize_molblock(molblock: str, smiles: str = "") -> tuple[str, bool]:
+    normalized_molblock = (molblock or "").strip()
+    if not normalized_molblock and not smiles:
+        return "", False
+    try:
+        if normalized_molblock:
+            mol = _mol_from_molblock(normalized_molblock)
+            if smiles and not smiles_molblock_consistent(smiles, normalized_molblock):
+                from utils.pose_refinement import transfer_source_pose
+                mol = transfer_source_pose(smiles, mol) or mol_from_smiles_coordgen(smiles)
+        else:
+            mol = Chem.MolFromSmiles(smiles)
+            if mol is None: return "", False
+            rdDepictor.Compute2DCoords(mol)
+        prepared = Chem.Mol(mol)
+        optimize_2d_layout(prepared)
+        try:
+            Chem.Kekulize(prepared, clearAromaticFlags=True)
+        except Exception:
+            return normalized_molblock, False
+        prepared_molblock = Chem.MolToMolBlock(prepared, kekulize=True)
+        if prepared_molblock.strip():
+            return prepared_molblock, prepared_molblock.strip() != normalized_molblock
+    except Exception:
+        return normalized_molblock, False
+    return normalized_molblock, False
+
+
+def _image_data_url(drawing: bytes | str, image_format: str) -> str:
+    mime_type = "image/svg+xml" if image_format == "svg" else "image/png"
+    encoded = base64.b64encode(drawing.encode() if isinstance(drawing, str) else drawing).decode("ascii")
+    return f"data:{mime_type};base64,{encoded}"
+
+
+def _render_cyclic_peptide(
+    mol: Chem.Mol, width: int, height: int, image_format: str, *, has_source_pose: bool, preserve_source_pose: bool,
+) -> str | None:
+    from packages.cyclopeptide2d.src.cyclopeptide2d import depict, depict_source_pose, render_png, render_svg
+    from packages.cyclopeptide2d.src.cyclopeptide2d.chemistry import peptide_macroring
+
+    if not peptide_macroring(mol):
+        return None
+    try:
+        layout = depict_source_pose(mol) if has_source_pose else None
+        if (layout is None or not layout.accepted) and not preserve_source_pose:
+            layout = depict(
+                Chem.MolToSmiles(mol, isomericSmiles=True),
+                time_budget=2.0,
+                device=os.getenv("PEPTIDE_LAYOUT_DEVICE", "cpu"),
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if layout is None or not layout.accepted:
+        raise HTTPException(status_code=422, detail="peptide_layout_unverified")
+    render = render_png if image_format == "png" else render_svg
+    return _image_data_url(render(layout, width=width, height=height), image_format)
+
+
+def render_smiles_to_image(
+    smiles: str, width: int = 280, height: int = 220, molblock: str | None = None,
+    image_format: Literal["png", "svg"] | None = None,
+    structure_type: str | None = None, preserve_source_pose: bool = False,
+) -> str:
     if Chem is None or Draw is None:
-        raise HTTPException(status_code=503, detail="RDKit 未安装，无法生成结构图像")
+        raise HTTPException(status_code=503, detail="结构图像生成服务不可用")
 
     normalized_smiles = (smiles or "").strip()
     normalized_molblock = (molblock or "").strip()
     normalized_width = int(width or 280)
     normalized_height = int(height or 220)
-    cache_key = _render_cache_key(normalized_smiles, normalized_width, normalized_height, normalized_molblock)
-    cached = _RENDER_IMAGE_CACHE.get(cache_key)
-    if cached:
-        _RENDER_IMAGE_CACHE.move_to_end(cache_key)
-        return cached
+    cache_key = _render_cache_key(
+        normalized_smiles, normalized_width, normalized_height, normalized_molblock, image_format, structure_type, preserve_source_pose,
+    )
+    with _RENDER_IMAGE_CACHE_LOCK:
+        cached = _RENDER_IMAGE_CACHE.get(cache_key)
+        if cached:
+            _RENDER_IMAGE_CACHE.move_to_end(cache_key)
+            return cached
 
+    if structure_type == "complete_compound" and normalized_smiles:
+        graph = Chem.MolFromSmiles(normalized_smiles)
+        if graph is None or any(atom.GetAtomicNum() == 0 or atom.GetNumRadicalElectrons() for atom in graph.GetAtoms()):
+            raise HTTPException(status_code=422, detail="incomplete_molecular_graph")
+
+    has_source_pose = bool(normalized_molblock)
+    if preserve_source_pose and not has_source_pose:
+        raise HTTPException(status_code=422, detail="source_pose_unavailable")
     if normalized_molblock:
         try:
             mol = _mol_from_molblock(normalized_molblock)
         except Exception:
             raise HTTPException(status_code=400, detail="无法解析提供的 Molfile")
+        if normalized_smiles and mol is not None and not smiles_molblock_consistent(normalized_smiles, normalized_molblock):
+            has_source_pose = False
+            if preserve_source_pose:
+                raise HTTPException(status_code=422, detail="source_graph_mismatch")
+            try:
+                from utils.pose_refinement import transfer_source_pose
+                fresh_mol = transfer_source_pose(normalized_smiles, mol) or mol_from_smiles_coordgen(normalized_smiles)
+                if (fresh_mol is not None and fresh_mol.GetNumConformers() > 0
+                        and smiles_molblock_consistent(normalized_smiles, Chem.MolToMolBlock(fresh_mol))):
+                    mol = fresh_mol
+            except Exception:  # pragma: no cover - keep the molblock version on failure
+                pass
     else:
         if not normalized_smiles:
             raise HTTPException(status_code=400, detail="SMILES 不能为空")
@@ -435,24 +642,46 @@ def render_smiles_to_image(smiles: str, width: int = 280, height: int = 220, mol
         except Exception:  # pragma: no cover - coordinates may already exist
             pass
 
-    mol = _prepare_mol_for_render(mol)
+    if structure_type == "complete_compound" and not normalized_smiles and any(
+        atom.GetAtomicNum() == 0 or atom.GetNumRadicalElectrons() for atom in mol.GetAtoms()
+    ):
+        raise HTTPException(status_code=422, detail="incomplete_molecular_graph")
+    image = _render_cyclic_peptide(
+        mol, normalized_width, normalized_height, image_format or "svg",
+        has_source_pose=has_source_pose, preserve_source_pose=preserve_source_pose,
+    )
+    if image is None:
+        from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
 
-    drawer = Draw.MolDraw2DCairo(normalized_width, normalized_height)
-    apply_atom_render_labels(drawer, mol)
-    drawer.DrawMolecule(mol)
-    drawer.FinishDrawing()
-    png_bytes = drawer.GetDrawingText()
-    encoded = base64.b64encode(png_bytes).decode("utf-8")
-    image = f"data:image/png;base64,{encoded}"
-    _RENDER_IMAGE_CACHE[cache_key] = image
-    if len(_RENDER_IMAGE_CACHE) > _RENDER_IMAGE_CACHE_MAX:
-        _RENDER_IMAGE_CACHE.popitem(last=False)
+        if preserve_source_pose and (not mol.GetNumConformers() or mol.GetConformer().Is3D()):
+            raise HTTPException(status_code=422, detail="source_pose_unavailable")
+        if not preserve_source_pose:
+            mol = _prepare_mol_for_render(mol)
+        conformer = mol.GetConformer()
+        if conformer.Is3D():
+            if any(abs(point[2]) > 1e-6 for point in conformer.GetPositions()):
+                rdDepictor.Compute2DCoords(mol)
+            else:
+                conformer.Set3D(False)
+        if not preserve_source_pose:
+            optimize_2d_layout(mol)
+        labels = {atom.GetIdx(): label for atom in mol.GetAtoms() if (label := get_atom_render_label(atom))}
+        small_format = image_format or ("svg" if preserve_source_pose else "png")
+        drawing = render_small_molecule(
+            mol, width=normalized_width, height=normalized_height, atom_labels=labels, image_format=small_format,
+        )
+        image = _image_data_url(drawing, small_format)
+
+    with _RENDER_IMAGE_CACHE_LOCK:
+        _RENDER_IMAGE_CACHE[cache_key] = image
+        if len(_RENDER_IMAGE_CACHE) > _RENDER_IMAGE_CACHE_MAX:
+            _RENDER_IMAGE_CACHE.popitem(last=False)
     return image
 
 
 def smiles_to_graph(smiles: str) -> MoleculeGraph:
     if Chem is None:
-        raise HTTPException(status_code=503, detail="RDKit 未安装，无法解析结构")
+        raise HTTPException(status_code=503, detail="结构解析服务不可用")
 
     normalized = (smiles or "").strip()
     if not normalized:
@@ -494,7 +723,7 @@ def smiles_to_graph(smiles: str) -> MoleculeGraph:
 
 def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
     if Chem is None or rdchem is None or AllChem is None:
-        raise HTTPException(status_code=503, detail="RDKit 未安装，无法构建结构")
+        raise HTTPException(status_code=503, detail="结构构建服务不可用")
 
     if not graph.atoms:
         raise HTTPException(status_code=400, detail="请至少提供一个原子")
@@ -536,7 +765,7 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
     for atom_data in graph.atoms:
         idx = id_map[atom_data.id]
         if Point3D is None:
-            raise HTTPException(status_code=503, detail="RDKit 缺少坐标支持")
+            raise HTTPException(status_code=503, detail="结构坐标生成功能不可用")
         conf.SetAtomPosition(idx, Point3D(float(atom_data.x), float(atom_data.y), 0.0))
 
     mol.RemoveAllConformers()
@@ -546,38 +775,44 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
 
 
 @app.post("/api/chem/render", response_model=RenderSmilesResponse)
-async def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
-    image = render_smiles_to_image(payload.smiles, payload.width or 280, payload.height or 220, payload.molblock)
+@limit_request_work(render_capacity)
+def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
+    image = render_smiles_to_image(
+        payload.smiles, payload.width or 280, payload.height or 220, payload.molblock, payload.image_format, payload.structure_type, payload.preserve_source_pose,
+    )
     return RenderSmilesResponse(smiles=payload.smiles.strip(), image=image)
 
 
+@app.post("/api/chem/normalize-molblock", response_model=NormalizeMolblockResponse)
+@limit_request_work(render_capacity)
+def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
+    molblock, changed = normalize_molblock(payload.molblock, payload.smiles)
+    return NormalizeMolblockResponse(molblock=molblock, changed=changed)
+
+
 @app.post("/api/chem/parse", response_model=ParseSmilesResponse)
-async def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResponse:
+@limit_request_work(render_capacity)
+def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResponse:
     graph = smiles_to_graph(payload.smiles)
     return ParseSmilesResponse(smiles=payload.smiles.strip(), atoms=graph.atoms, bonds=graph.bonds)
 
 
 @app.post("/api/chem/build", response_model=BuildMoleculeResponse)
-async def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeResponse:
+@limit_request_work(render_capacity)
+def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeResponse:
     mol = graph_to_mol(payload)
     smiles = Chem.MolToSmiles(mol)
     image = render_smiles_to_image(smiles, 280, 220)
     return BuildMoleculeResponse(smiles=smiles, image=image)
 
-@app.post("/api/chem/render", response_model=RenderSmilesResponse)
-async def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
-    image = render_smiles_to_image(payload.smiles, payload.width or 280, payload.height or 220, payload.molblock)
-    return RenderSmilesResponse(smiles=payload.smiles.strip(), image=image)
-
 
 @app.post("/api/chem/render-batch", response_model=RenderSmilesBatchResponse)
-async def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmilesBatchResponse:
+@limit_request_work(render_capacity)
+def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmilesBatchResponse:
     results: List[RenderSmilesBatchResult] = []
-    # Keep the endpoint bounded so a table scroll cannot create an oversized
-    # single request. The frontend sends small viewport batches.
-    for item in (payload.items or [])[:32]:
+    for item in payload.items:
         try:
-            image = render_smiles_to_image(item.smiles, item.width or 220, item.height or 170, item.molblock)
+            image = render_smiles_to_image(item.smiles, item.width or 220, item.height or 170, item.molblock, structure_type=item.structure_type, preserve_source_pose=item.preserve_source_pose)
             results.append(RenderSmilesBatchResult(key=item.key, smiles=item.smiles.strip(), image=image))
         except HTTPException as exc:
             results.append(
@@ -600,6 +835,10 @@ async def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> Ren
     return RenderSmilesBatchResponse(results=results)
 
 
+MAX_PAGE_RANGE_SPAN = 10000
+MAX_ZOOM = 8.0
+
+
 def parse_pages_input(pages_str: Optional[str], explicit_pages: Optional[List[int]]) -> List[int]:
     if explicit_pages:
         return sorted({p for p in explicit_pages if isinstance(p, int) and p > 0})
@@ -616,12 +855,17 @@ def parse_pages_input(pages_str: Optional[str], explicit_pages: Optional[List[in
                 start, end = int(start_s), int(end_s)
                 if start > end:
                     start, end = end, start
+                if start < 1 or end - start + 1 > MAX_PAGE_RANGE_SPAN:
+                    raise ValueError(f"Invalid page range '{part}'")
                 pages.update(range(start, end + 1))
             except ValueError as exc:
                 raise ValueError(f"Invalid page range '{part}'") from exc
         else:
             try:
-                pages.add(int(part))
+                page = int(part)
+                if page < 1:
+                    raise ValueError
+                pages.add(page)
             except ValueError as exc:
                 raise ValueError(f"Invalid page number '{part}'") from exc
     if not pages:
@@ -640,6 +884,8 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
     if not value:
         return value
     candidate = Path(value)
+    if value.startswith("/app/"):
+        candidate = Path(value[5:])
     if candidate.is_absolute() and candidate.exists():
         return str(candidate)
     alt = (base_dir / candidate).resolve()
@@ -648,10 +894,41 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
     return value
 
 
-def _normalize_records(records_raw: List[dict], base_dir: Path) -> List[dict]:
-    internal_columns = {"CANDIDATE_SOURCE"}
+def _markush_fragment_page(record: dict) -> int | None:
+    for key, pattern in (
+        ("BOX_COORDS_FILE", r"highlight_([1-9]\d*)_\d+\.json"),
+        ("PAGE_IMAGE_FILE", r"page_([1-9]\d*)\.png"),
+    ):
+        name = re.split(r"[/\\]", str(record.get(key) or ""))[-1]
+        match = re.fullmatch(pattern, name)
+        if match:
+            return int(match[1])
+    explicit = str(record.get("MARKUSH_FRAGMENT_PAGE") or "").strip()
+    match = re.fullmatch(r"([1-9]\d*)(?:\.0+)?", explicit)
+    return int(match[1]) if match else None
+
+
+def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_ids: bool = False) -> List[dict]:
+    internal_columns = {
+        "CANDIDATE_SOURCE",
+        "FRAGMENT_SMILES",
+        "MOLNEXTR_EXPECTED_STRUCTURE_TYPE",
+        "MOLNEXTR_EXPERT_WEIGHTS",
+        "MOLNEXTR_ROUTED_EXPERT",
+        "MOLNEXTR_ROUTING_CONFIDENCE",
+        "MOLNEXTR_ROUTING_FORCED_COMPLETE",
+        "MOLNEXTR_ROUTING_FORCED_DEFAULT",
+        "MOLNEXTR_ROUTING_REQUIRED_THRESHOLD",
+        "MOLNEXTR_ROUTING_STRATEGY",
+        "MOLNEXTR_CONFIDENCE",
+        "STRUCTURE_POSE_CLEANUP",
+        "REJECTED_ORIG_SMILES",
+        "REJECTED_ORIG_MOLBLOCK",
+        "MOLNEXTR_RAW_MOLBLOCK",
+        "ROUTER_BACKEND",
+    }
     records: List[dict] = []
-    for item in records_raw:
+    for record_index, item in enumerate(records_raw):
         normalized = {}
         for key, value in item.items():
             if key in internal_columns:
@@ -664,15 +941,41 @@ def _normalize_records(records_raw: List[dict], base_dir: Path) -> List[dict]:
                     normalized[key] = value
             else:
                 normalized[key] = value
+        if str(normalized.get("STRUCTURE_TYPE") or "").strip() == "markush_assembled":
+            fragment_page = _markush_fragment_page(normalized)
+            if fragment_page is not None:
+                normalized["MARKUSH_FRAGMENT_PAGE"] = fragment_page
+                normalized["PAGE_NUM"] = fragment_page
+        if with_record_ids and not str(normalized.get("RECORD_ID") or "").strip():
+            import uuid
+            normalized["RECORD_ID"] = uuid.uuid5(uuid.NAMESPACE_URL, f"biocheminsight:{base_dir.resolve()}:{record_index}").hex
         records.append(normalized)
     return records
+
+
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_frame(frame: "pd.DataFrame") -> "pd.DataFrame":
+    """Neutralize spreadsheet formula injection in cells destined for CSV.
+
+    Cells beginning with = + - @ or a tab are written with a leading single
+    quote so Excel/WPS treat them as text, not formulas.
+    """
+    def _clean(value):
+        if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+            return "'" + value
+        return value
+    return frame.map(_clean)
 
 
 def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
     if not csv_path.exists():
         return []
     try:
-        df = pd.read_csv(csv_path).fillna("")
+        df = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
     except pd.errors.EmptyDataError:
         return []
     return _normalize_records(df.to_dict(orient="records"), base_dir)
@@ -681,13 +984,13 @@ def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
 def _get_filtered_structures_csv_path(task: Task) -> Path:
     if task.result_path:
         return Path(task.result_path).with_name("filtered_structures.csv")
-    return TASK_OUTPUT_ROOT / task.task_id / "filtered_structures.csv"
+    return TASK_OUTPUT_ROOT / task.id / "filtered_structures.csv"
 
 
 def _get_markush_relationships_path(task: Task) -> Path:
     if task.result_path:
         return Path(task.result_path).with_name("markush_relationships.json")
-    return TASK_OUTPUT_ROOT / task.task_id / "markush_relationships.json"
+    return TASK_OUTPUT_ROOT / task.id / "markush_relationships.json"
 
 
 def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
@@ -701,11 +1004,87 @@ def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
     return payload if isinstance(payload, list) else []
 
 
+def _include_markush_fragment_sources(records, relationships, output_dir):
+    from utils.markush_evidence import fragment_source_key, recorded_fragment_sources
+
+    archived = recorded_fragment_sources(relationships)
+    for record in records:
+        if record.get("STRUCTURE_TYPE") != "markush_assembled":
+            continue
+        stored = record.get("MARKUSH_FRAGMENT_SOURCES")
+        if isinstance(stored, str) and stored:
+            stored = json.loads(stored)
+        if not stored:
+            refs = str(record.get("MARKUSH_FRAGMENT_REFS") or "").split(",")
+            key = fragment_source_key(record.get("COMPOUND_ID"), record.get("MARKUSH_SCAFFOLD_REF"), refs)
+            stored = archived.get(key, [])
+        record["MARKUSH_FRAGMENT_SOURCES"] = json.dumps([
+            {
+                **source,
+                **{
+                    key: _normalize_artifact_path(source[key], output_dir)
+                    for key in ("box_path", "image_path") if source.get(key)
+                },
+            }
+            for source in stored
+        ], ensure_ascii=False)
+
+
+def _task_timing(task: Task) -> tuple[int | None, int | None]:
+    started = (task.metadata or {}).get("child_started_at")
+    if not isinstance(started, (int, float)) or task.status not in {"running", "awaiting_perception"}:
+        return None, None
+    elapsed = max(0, int(time.time() - started))
+    remaining = None
+    if task.status == "running" and elapsed >= 15 and 0.1 <= task.progress < 1:
+        remaining = round(elapsed * (1 - task.progress) / task.progress)
+    return elapsed, remaining
+
+
+def _estimate_next_task_start(task_id: str) -> int | None:
+    from .queue_dispatcher import MAX_RUNNING, STRUCTURE_HEAVY_TASKS, STRUCTURE_MAX_RUNNING
+
+    job = get_job(task_id)
+    if job is None:
+        return None
+    active = inflight_jobs()
+    resources = []
+    same_document = [item for item in active if item["partition_id"] == job["partition_id"]]
+    if same_document and job["partition_id"].startswith(("pdf:", "patent:")):
+        resources.append(same_document)
+    if len(active) >= MAX_RUNNING:
+        resources.append(active)
+    if job["task_name"] in STRUCTURE_HEAVY_TASKS:
+        structures = [item for item in active if item["task_name"] in STRUCTURE_HEAVY_TASKS]
+        if len(structures) >= STRUCTURE_MAX_RUNNING:
+            resources.append(structures)
+    if not resources:
+        return 0
+    delays = []
+    for jobs in resources:
+        tasks = [task_manager.get(item["task_id"]) for item in jobs]
+        estimates = [_task_timing(task)[1] if task is not None else None for task in tasks]
+        if any(estimate is None for estimate in estimates):
+            return None
+        delays.append(min(estimates))
+    return max(delays)
+
+
 def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskStatusResponse:
     item = task.to_dict()
     if compact_params:
         item["params"] = _compact_task_params_for_detail(item.get("params") or {})
     item["filename"] = _resolve_task_filename(item)
+    if task.status == "pending":
+        positions = get_queue_positions(task_id=task.id)
+        position = positions.get(task.id)
+        item.update(queue_position=position, queue_size=len(positions))
+        if position is not None:
+            item["queued_ahead"] = position - 1
+            if position == 1:
+                item["estimated_start_seconds"] = _estimate_next_task_start(task.id)
+    elapsed, remaining = _task_timing(task)
+    item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=remaining)
     return TaskStatusResponse(**item)
 
 
@@ -714,7 +1093,7 @@ def _resolve_task_filename(task: Dict[str, Any]) -> Optional[str]:
     if not pdf_id:
         return None
     try:
-        return pdf_manager.ensure_pdf(str(pdf_id)).filename
+        return _ensure_pdf_or_404(str(pdf_id)).filename
     except Exception:
         return None
 
@@ -723,6 +1102,19 @@ def _ensure_usable_identifier(value: str, label: str) -> str:
     if not value or value.strip() in {"undefined", "null"}:
         raise HTTPException(status_code=400, detail=f"{label} is missing")
     return value
+
+
+PUBLIC_EXAMPLES = json.loads(Path(__file__).with_name("public_examples.json").read_text(encoding="utf-8"))
+PROTECTED_EXAMPLE_TASKS = frozenset(
+    task_id
+    for example in PUBLIC_EXAMPLES.values()
+    for task_id in (example["taskId"], *example["artifactTasks"])
+)
+
+
+def _require_editable_task(task_id: str) -> None:
+    if task_id in PROTECTED_EXAMPLE_TASKS:
+        raise HTTPException(status_code=403, detail="Published examples are read-only")
 
 
 def _get_task_or_404(task_id: str) -> Task:
@@ -768,13 +1160,9 @@ def _split_value_unit(value: Any) -> tuple[str, str]:
 
 
 def _assay_column_name(name: str, unit: str = "") -> str:
-    base = str(name or "").strip() or "Assay"
-    unit = _clean_unit(unit)
-    if not unit:
-        return base
-    if re.search(rf"\({re.escape(unit)}\)\s*$", base):
-        return base
-    return f"{base} ({unit})"
+    from utils.measurement_evidence import assay_column_with_unit
+
+    return assay_column_with_unit(str(name or "").strip() or "Assay", _clean_unit(unit))
 
 
 def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, Any]]:
@@ -788,6 +1176,7 @@ def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, An
     if isinstance(value, dict):
         raw_value = value.get("value") if "value" in value else value.get("VALUE")
         text_value, inline_unit = _split_value_unit(raw_value)
+        metadata.update({key: str(value.get(key) or "") for key in ("endpoint", "target", "source_kind")})
         metadata["unit"] = _clean_unit(value.get("unit") or value.get("UNIT") or inline_unit or metadata["unit"])
         metadata["method"] = str(value.get("method") or value.get("METHOD") or metadata["method"]).strip()
         metadata["description"] = str(value.get("description") or value.get("DESCRIPTION") or "").strip()
@@ -801,9 +1190,18 @@ def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, An
 
 
 def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dict[str, object]], Dict[str, Dict[str, str]]]:
+    from utils.measurement_evidence import (
+        assigned_assay,
+        assay_source_columns,
+        condition_measurement_values,
+        is_result_label,
+    )
+
     record_map: Dict[str, Dict[str, object]] = {}
     metadata_by_column: Dict[str, Dict[str, str]] = {}
     for assay_name, assay_data in (assay_results or {}).items():
+        if not is_result_label(assay_name):
+            continue
         if isinstance(assay_data, dict) and "records" in assay_data:
             for record in assay_data.get("records") or []:
                 if isinstance(record, dict):
@@ -812,15 +1210,33 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                         continue
                     merged_record = record_map.setdefault(compound_key, {"COMPOUND_ID": compound_key})
                     for key, value in record.items():
-                        if key != "COMPOUND_ID":
+                        if key != "COMPOUND_ID" and is_result_label(key):
                             merged_record[key] = _stringify(value)
             continue
         for compound_id, value in (assay_data or {}).items():
             compound_key = str(compound_id)
             record = record_map.setdefault(compound_key, {"COMPOUND_ID": compound_key})
+            qualified = condition_measurement_values(value)
+            if qualified:
+                record.update(qualified)
+                continue
             value_text, metadata = _flatten_assay_value(str(assay_name), value)
-            column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
+            assigned = assigned_assay(value)
+            if metadata.get("endpoint") and not is_result_label(metadata["endpoint"]):
+                continue
+            if metadata.get("endpoint") and not assigned:
+                from utils.measurement_evidence import measurement_column
+                column_name = measurement_column(metadata)
+            elif assigned:
+                column_name = _assay_column_name(str(assigned), str(metadata.get("unit") or ""))
+            else:
+                column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
+            if not is_result_label(column_name):
+                continue
             record[column_name] = value_text
+            record.update(assay_source_columns(column_name, value))
+            if metadata.get("source_kind"):
+                record[f"{column_name}__source_kind"] = metadata["source_kind"]
             if metadata.get("method"):
                 record[f"{column_name}__method"] = metadata["method"]
             if metadata.get("description"):
@@ -834,7 +1250,7 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 "method": str(metadata.get("method") or ""),
                 "description": str(metadata.get("description") or ""),
             })
-    return list(record_map.values()), metadata_by_column
+    return [row for row in record_map.values() if len(row) > 1], metadata_by_column
 
 
 def _write_assay_metadata(metadata: Dict[str, Dict[str, str]], output_path: Path) -> None:
@@ -842,6 +1258,7 @@ def _write_assay_metadata(metadata: Dict[str, Dict[str, str]], output_path: Path
         "Bioactivity metadata",
         "",
         "Columns ending with __method, __description, __confidence, and __reason preserve extraction context.",
+        "The __source_page column records PDF page numbers. A false __structure_id_supported value marks an unlinked measurement.",
         "For symbolic values such as ++, +++, ND, or inactive, check the matching __description column and this summary.",
         "",
     ]
@@ -901,27 +1318,96 @@ def _compact_task_params_for_detail(params: Dict[str, Any]) -> Dict[str, Any]:
     return compact
 
 
-def _request_partition_id(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for", "")
-    if forwarded_for:
-        first = forwarded_for.split(",", 1)[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+def _work_partition(task: Task) -> str:
+    if task.type == "patent_import":
+        return f"patent:{task.params['number']}"
+    document = _ensure_pdf_or_404(task.pdf_id)
+    return f"pdf:{document.content_sha256}"
 
 
-def _enqueue_work_item(task: Task, task_name: str, partition_id: str, args: list, kwargs: Optional[dict] = None) -> None:
-    metadata = dict(task.metadata or {})
-    metadata["queue_partition"] = partition_id
+def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
+    partition = _work_partition(task)
+    metadata = {**(task.metadata or {}), "queue_partition": partition}
     task_manager.update(task.id, metadata=metadata)
-    enqueue_task(task.id, task_name, partition_id, args=args, kwargs=kwargs or {})
+    enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs or {})
 
 
-async def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> str:
+VERIFICATION_ROOT = Path(os.getenv("VERIFICATION_ROOT", str(PROJECT_ROOT / "data" / "verification")))
+
+
+def _load_verification_items() -> List[dict]:
+    items_path = VERIFICATION_ROOT / "items.json"
+    if not items_path.exists():
+        return []
+    try:
+        items = json.loads(items_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _save_verification_items(items: List[dict]) -> None:
+    items_path = VERIFICATION_ROOT / "items.json"
+    items_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = items_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(items_path)
+
+
+@app.get("/api/verification/items")
+def list_verification_items() -> dict:
+    return {"items": _load_verification_items()}
+
+
+@app.post("/api/verification/items/{item_id}/decision")
+def record_verification_decision(item_id: str, decision: dict = Body(...)) -> dict:
+    verdict = str(decision.get("verdict") or "").strip().lower()
+    if verdict not in {"match", "mismatch", "uncertain"}:
+        raise HTTPException(status_code=400, detail="verdict must be match|mismatch|uncertain")
+    items = _load_verification_items()
+    for item in items:
+        if str(item.get("id")) == item_id:
+            item["human_verdict"] = verdict
+            item["human_note"] = str(decision.get("note") or "").strip()
+            _save_verification_items(items)
+            return item
+    raise HTTPException(status_code=404, detail=f"Verification item {item_id!r} not found")
+
+
+@app.get("/api/verification/sheet/{item_id}")
+def get_verification_sheet(item_id: str):
+    for item in _load_verification_items():
+        if str(item.get("id")) == item_id:
+            sheet_rel = str(item.get("sheet") or "")
+            if not sheet_rel:
+                raise HTTPException(status_code=404, detail="Item has no comparison sheet")
+            sheet_path = (VERIFICATION_ROOT / sheet_rel).resolve()
+            ensure_within_root(sheet_path, VERIFICATION_ROOT.resolve())
+            if not sheet_path.is_file():
+                raise HTTPException(status_code=404, detail="Comparison sheet missing")
+            return FileResponse(sheet_path, media_type="image/png")
+    raise HTTPException(status_code=404, detail=f"Verification item {item_id!r} not found")
+
+
+def _heartbeat(task_id: str, message: str) -> None:
+    """Refresh a task's liveness timestamp during a long synchronous stage."""
+    try:
+        task_manager.update(task_id, message=message)
+    except Exception:
+        pass
+
+
+def _ensure_pdf_or_404(pdf_id: str):
+    try:
+        return pdf_manager.ensure_pdf(pdf_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"PDF '{pdf_id}' not found")
+
+
+def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> str:
     if page_num < 1:
         raise HTTPException(status_code=400, detail="Page numbers are 1-based")
+    zoom = max(0.1, min(float(zoom), MAX_ZOOM))
     try:
         with fitz.open(pdf_path) as doc:
             if page_num > doc.page_count:
@@ -930,6 +1416,8 @@ async def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_
             matrix = fitz.Matrix(zoom, zoom)
             pix = page.get_pixmap(matrix=matrix)
             img_bytes = pix.tobytes("png")
+    except HTTPException:
+        raise
     except Exception as exc:  # pragma: no cover - defensive
         raise HTTPException(status_code=500, detail=f"Failed to render page: {exc}") from exc
 
@@ -956,8 +1444,6 @@ def _assay_names_from_detection_diagnostics(diagnostics: List[dict]) -> List[str
     names: List[str] = []
     seen = set()
 
-    # Prefer the verified summary emitted by pipeline.py. Page-level names are
-    # raw detector evidence and are only used when no summary was produced.
     for item in diagnostics or []:
         if not isinstance(item, dict):
             continue
@@ -998,7 +1484,14 @@ async def launch_auto_detect_task(
     detect_assay_names: bool,
 ) -> None:
     async with task_semaphore:
-        pdf_doc = pdf_manager.ensure_pdf(pdf_id)
+        try:
+            pdf_doc = _ensure_pdf_or_404(pdf_id)
+        except HTTPException as exc:
+            task_manager.update(
+                task_id, status="failed", progress=1.0,
+                message="Invalid PDF reference", error=str(exc.detail),
+            )
+            return
         selected_assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
         detected_structure_pages: List[int] = []
         detected_assay_pages: List[int] = []
@@ -1017,7 +1510,10 @@ async def launch_auto_detect_task(
                 detected_structure_pages, structure_diagnostics = await _run_interruptible_step(
                     task_id,
                     "Detecting structure pages",
-                    lambda: auto_detect_structure_pages(str(pdf_doc.stored_path), audit_path=str(model_audit_path)),
+                    lambda: auto_detect_structure_pages_cached(
+                        str(pdf_doc.stored_path), audit_path=str(model_audit_path),
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    ),
                 )
                 _raise_if_task_canceled(task_id)
                 task = _get_task_or_404(task_id)
@@ -1060,11 +1556,12 @@ async def launch_auto_detect_task(
                 detected_assay_pages, assay_diagnostics = await _run_interruptible_step(
                     task_id,
                     "Detecting bioactivity pages",
-                    lambda: auto_detect_assay_pages(
+                    lambda: auto_detect_assay_pages_cached(
                         str(pdf_doc.stored_path),
                         assay_names=selected_assay_names,
                         progress_callback=assay_detection_progress,
                         audit_path=str(model_audit_path),
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
                     ),
                 )
                 _raise_if_task_canceled(task_id)
@@ -1100,7 +1597,7 @@ async def launch_auto_detect_task(
                             assay_pages=detected_assay_pages if detected_assay_pages else None,
                         ),
                     )
-                if len(detected_assay_names) > 1 and detected_assay_pages:
+                if detected_assay_names and detected_assay_pages:
                     raw_detected_assay_names = list(detected_assay_names)
                     task_manager.update(task_id, progress=0.88, message="Verifying assay names")
                     detected_assay_names = await _run_interruptible_step(
@@ -1153,6 +1650,9 @@ async def launch_auto_detect_task(
                 message="Automatic detection timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            _mark_awaiting_perception(task_id, exc)
+            return
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -1170,12 +1670,11 @@ async def launch_structure_task(
     structure_filter_strictness: str,
     auto_detect_pages: bool = False,
 ) -> None:
-    # 使用信号量限制并发任务数量
     async with task_semaphore, structure_task_semaphore:
         try:
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, status="running", progress=0.05, message="Preparing extraction")
-            pdf_doc = pdf_manager.ensure_pdf(pdf_id)
+            pdf_doc = _ensure_pdf_or_404(pdf_id)
 
             output_dir = TASK_OUTPUT_ROOT / task_id
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -1188,7 +1687,10 @@ async def launch_structure_task(
                 selected_pages, detection_diagnostics = await _run_interruptible_step(
                     task_id,
                     "Auto-detecting structure pages",
-                    lambda: auto_detect_structure_pages(str(pdf_doc.stored_path), audit_path=str(output_dir / "model_calls.jsonl")),
+                    lambda: auto_detect_structure_pages_cached(
+                        str(pdf_doc.stored_path), audit_path=str(output_dir / "model_calls.jsonl"),
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    ),
                 )
                 _raise_if_task_canceled(task_id)
                 task = _get_task_or_404(task_id)
@@ -1200,7 +1702,7 @@ async def launch_structure_task(
             def progress_callback(current_page, total_pages, message):
                 _raise_if_task_canceled(task_id)
                 if total_pages > 0:
-                    progress = 0.05 + (current_page / total_pages) * 0.8  # Scale progress
+                    progress = 0.05 + (current_page / total_pages) * 0.8 
                     task_manager.update(task_id, progress=min(progress, 0.85), message=message)
 
             def task_runner() -> Optional[pd.DataFrame]:
@@ -1211,6 +1713,7 @@ async def launch_structure_task(
                     structure_filter_strictness=structure_filter_strictness,
                     progress_callback=progress_callback,
                     audit_path=str(output_dir / "model_calls.jsonl"),
+                    check_cancel=lambda: _raise_if_task_canceled(task_id),
                 )
 
             df = await _run_interruptible_step(task_id, "Extracting structures", task_runner)
@@ -1218,6 +1721,9 @@ async def launch_structure_task(
             task_manager.update(task_id, progress=0.85, message="Post-processing results")
             csv_path = output_dir / "structures.csv"
             filtered_csv_path = output_dir / "filtered_structures.csv"
+            failed_pages = _failed_extraction_pages(output_dir, "structure")
+            params = {**(_get_task_or_404(task_id).params or {}), "failed_structure_pages": failed_pages}
+            coverage_message = f". Structure extraction failed on {len(failed_pages)} pages" if failed_pages else ""
 
             if df is None or df.empty:
                 empty_df = pd.DataFrame()
@@ -1234,18 +1740,21 @@ async def launch_structure_task(
                             if filtered_records
                             else ""
                         )
+                        + coverage_message
                     ),
+                    params=params,
                     data=[],
                     result_path=str(csv_path),
                 )
                 return
 
             df = df.fillna("")
-            records = _normalize_records(df.to_dict(orient="records"), output_dir)
+            raw_rows = df.to_dict(orient="records")
+            records = _normalize_records(raw_rows, output_dir)
+            _csv_safe_frame(pd.DataFrame(raw_rows)).to_csv(csv_path, index=False, encoding="utf-8-sig")
             filtered_records = _load_csv_records(filtered_csv_path, output_dir)
-            pd.DataFrame(records).to_csv(csv_path, index=False, encoding="utf-8-sig")
             if filtered_records:
-                pd.DataFrame(filtered_records).to_csv(filtered_csv_path, index=False, encoding="utf-8-sig")
+                _csv_safe_frame(pd.DataFrame(filtered_records)).to_csv(filtered_csv_path, index=False, encoding="utf-8-sig")
             task_manager.update(
                 task_id,
                 status="completed",
@@ -1253,7 +1762,9 @@ async def launch_structure_task(
                 message=(
                     f"Extracted {len(records)} structures (strictness: {structure_filter_strictness})"
                     + (f"; filtered {len(filtered_records)} candidates" if filtered_records else "")
+                    + coverage_message
                 ),
+                params=params,
                 data=records,
                 result_path=str(csv_path),
             )
@@ -1267,6 +1778,9 @@ async def launch_structure_task(
                 message="Structure extraction timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            _mark_awaiting_perception(task_id, exc)
+            return
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -1287,33 +1801,34 @@ async def launch_assay_task(
     auto_detect_pages: bool = False,
     auto_detect_assay_names_flag: bool = False,
 ) -> None:
-    # 使用信号量限制并发任务数量
     async with task_semaphore:
         try:
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, status="running", progress=0.05, message="Preparing assay extraction")
-            pdf_doc = pdf_manager.ensure_pdf(pdf_id)
+            pdf_doc = _ensure_pdf_or_404(pdf_id)
 
             output_dir = TASK_OUTPUT_ROOT / task_id
             output_dir.mkdir(parents=True, exist_ok=True)
             selected_pages = list(pages or [])
             selected_assay_names = list(assay_names or [])
 
-            # 获取化合物列表（如果提供了结构来源任务ID）
             compound_id_list = None
             structure_records = None
+            structure_source_sha256 = None
             if structure_task_id:
                 try:
                     structure_task = _get_task_or_404(structure_task_id)
                     if structure_task.status == "completed" and structure_task.type in {"structure_extraction", "full_pipeline"}:
                         structure_csv_path = Path(structure_task.result_path)
                         if structure_csv_path.exists():
-                            structures_df = pd.read_csv(structure_csv_path)
+                            structure_source = structure_csv_path.read_bytes()
+                            structures_df = pd.read_csv(io.BytesIO(structure_source), dtype={"COMPOUND_ID": str})
                             structure_records = _normalize_records(
                                 structures_df.fillna("").to_dict(orient="records"),
                                 structure_csv_path.parent,
                             )
-                            compound_id_list = structures_df['COMPOUND_ID'].astype(str).tolist()
+                            compound_id_list = assay_subject_ids(structure_records)
+                            structure_source_sha256 = hashlib.sha256(structure_source).hexdigest()
                             print(f"Using {len(compound_id_list)} compounds from structure source task for matching")
                             task_manager.update(
                                 task_id, 
@@ -1369,12 +1884,15 @@ async def launch_assay_task(
 
             if auto_detect_assay_names_flag and not selected_assay_names:
                 _raise_if_task_canceled(task_id)
-                task_manager.update(task_id, progress=0.08, message="Auto-detecting assay names")
-                selected_assay_names = await _run_interruptible_step(
-                    task_id,
-                    "Auto-detecting assay names",
-                    lambda: auto_detect_assay_names(str(pdf_doc.stored_path), assay_pages=selected_pages),
-                )
+                if auto_detect_pages:
+                    selected_assay_names = _assay_names_from_detection_diagnostics(detection_diagnostics)
+                else:
+                    task_manager.update(task_id, progress=0.08, message="Auto-detecting assay names")
+                    selected_assay_names = await _run_interruptible_step(
+                        task_id,
+                        "Auto-detecting assay names",
+                        lambda: auto_detect_assay_names(str(pdf_doc.stored_path), assay_pages=selected_pages),
+                    )
                 _raise_if_task_canceled(task_id)
                 task = _get_task_or_404(task_id)
                 next_params = dict(task.params or {})
@@ -1389,36 +1907,39 @@ async def launch_assay_task(
                     ),
                 )
 
-            if len(selected_assay_names) > 1 and selected_pages:
+            if selected_assay_names and selected_pages:
                 _raise_if_task_canceled(task_id)
                 raw_assay_names = list(selected_assay_names)
                 task_manager.update(task_id, progress=0.09, message="Verifying assay names")
-                selected_assay_names = await _run_interruptible_step(
-                    task_id,
-                    "Verifying assay names",
-                    lambda: verify_assay_names_for_pages(
-                        str(pdf_doc.stored_path),
-                        selected_pages,
-                        raw_assay_names,
-                        output_dir=str(output_dir),
-                        lang=lang,
-                        audit_path=str(output_dir / "model_calls.jsonl"),
-                    ),
-                )
-                _raise_if_task_canceled(task_id)
-                task = _get_task_or_404(task_id)
-                next_params = dict(task.params or {})
-                next_params["raw_assay_names"] = raw_assay_names
-                next_params["assay_names"] = selected_assay_names
-                next_params["verified_assay_names"] = selected_assay_names
-                task_manager.update(
-                    task_id,
-                    params=next_params,
-                    message=(
-                        f"Verified {len(raw_assay_names)} assay name candidate"
-                        f"{'s' if len(raw_assay_names) != 1 else ''} to {len(selected_assay_names)}"
-                    ),
-                )
+                try:
+                    selected_assay_names = await _run_interruptible_step(
+                        task_id,
+                        "Verifying assay names",
+                        lambda: verify_assay_names_for_pages(
+                            str(pdf_doc.stored_path),
+                            selected_pages,
+                            raw_assay_names,
+                            output_dir=str(output_dir),
+                            lang=lang,
+                            audit_path=str(output_dir / "model_calls.jsonl"),
+                        ),
+                    )
+                    _raise_if_task_canceled(task_id)
+                    task = _get_task_or_404(task_id)
+                    next_params = dict(task.params or {})
+                    next_params["raw_assay_names"] = raw_assay_names
+                    next_params["assay_names"] = selected_assay_names
+                    next_params["verified_assay_names"] = selected_assay_names
+                    task_manager.update(
+                        task_id,
+                        params=next_params,
+                        message=(
+                            f"Verified {len(raw_assay_names)} assay name candidate"
+                            f"{'s' if len(raw_assay_names) != 1 else ''} to {len(selected_assay_names)}"
+                        ),
+                    )
+                except AssayOCRPageError:
+                    task_manager.update(task_id, message="Assay name verification skipped due to incomplete OCR")
 
             def task_runner(compound_list: Optional[List[str]] = None) -> Dict[str, Dict[str, object]]:
                 def progress_callback(current_group, total_groups, message):
@@ -1442,6 +1963,7 @@ async def launch_assay_task(
                     lang=lang,
                     progress_callback=progress_callback,
                     structure_records=structure_records,
+                    check_cancel=lambda: _raise_if_task_canceled(task_id),
                 )
                 _raise_if_task_canceled(task_id)
                 task_manager.update(
@@ -1451,8 +1973,6 @@ async def launch_assay_task(
                 )
                 return results
 
-            if not selected_assay_names:
-                raise ValueError("No assay names available for extraction. Provide assay names or enable auto detection.")
             raw_results = await _run_interruptible_step(
                 task_id,
                 "Extracting bioactivity data",
@@ -1464,16 +1984,32 @@ async def launch_assay_task(
 
             records, assay_metadata = _records_from_assay_results(raw_results)
             if records:
-                pd.DataFrame(records).to_csv(csv_path, index=False, encoding="utf-8-sig")
+                _csv_safe_frame(pd.DataFrame(records)).to_csv(csv_path, index=False, encoding="utf-8-sig")
                 _write_assay_metadata(assay_metadata, output_dir / "assay_metadata.txt")
             else:
                 pd.DataFrame().to_csv(csv_path, index=False, encoding="utf-8-sig")
 
+            from utils.measurement_evidence import missing_result_endpoints
+
+            missing_assays = missing_result_endpoints(selected_assay_names, raw_results)
+            message = f"Extracted assay data for {len(records)} compounds"
+            if missing_assays:
+                message += f". No records for {len(missing_assays)} requested endpoints"
+            failed_pages = _failed_extraction_pages(output_dir, "assay", ASSAY_FAILURE_SCOPES)
+            if failed_pages:
+                message += f". Assay processing incomplete on {len(failed_pages)} pages"
+            params = {
+                **(_get_task_or_404(task_id).params or {}),
+                "missing_assay_names": missing_assays,
+                "failed_assay_pages": failed_pages,
+                "structure_source_sha256": structure_source_sha256,
+            }
             task_manager.update(
                 task_id,
                 status="completed",
                 progress=1.0,
-                message=f"Extracted assay data for {len(records)} compounds",
+                message=message,
+                params=params,
                 data=records,
                 result_path=str(csv_path),
             )
@@ -1487,6 +2023,9 @@ async def launch_assay_task(
                 message="Assay extraction timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            _mark_awaiting_perception(task_id, exc)
+            return
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -1502,52 +2041,77 @@ async def launch_merge_task(
     structure_task_id: str,
     assay_task_ids: List[str],
 ) -> None:
-    # 使用信号量限制并发任务数量
     async with task_semaphore:
         task_manager.update(task_id, status="running", progress=0.1, message="Preparing data merge")
         
-        # 获取结构任务数据
-        structure_task = _get_task_or_404(structure_task_id)
-        if structure_task.status != "completed":
-            raise ValueError("Structure task must be completed")
-        if structure_task.type != "structure_extraction":
-            raise ValueError("Invalid structure task type")
+        try:
+            structure_task = _get_task_or_404(structure_task_id)
+            if structure_task.status != "completed":
+                raise ValueError("Structure task must be completed")
+            if structure_task.type != "structure_extraction":
+                raise ValueError("Invalid structure task type")
+        except (HTTPException, ValueError) as exc:
+            detail = str(getattr(exc, "detail", exc))
+            task_manager.update(
+                task_id, status="failed", progress=1.0,
+                message="Merge not started", error=detail,
+            )
+            return
         
         output_dir = TASK_OUTPUT_ROOT / task_id
         output_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            # 加载结构数据
             structure_csv_path = Path(structure_task.result_path)
-            structures_df = pd.read_csv(structure_csv_path)
-            structures_df['COMPOUND_ID'] = structures_df['COMPOUND_ID'].astype(str)
-            compound_id_list = structures_df['COMPOUND_ID'].tolist()
+            structure_source = structure_csv_path.read_bytes()
+            structures_df = pd.read_csv(io.BytesIO(structure_source), dtype={"COMPOUND_ID": str})
+            structure_source_sha256 = hashlib.sha256(structure_source).hexdigest()
+            compound_id_list = assay_subject_ids(structures_df.fillna("").to_dict(orient="records"))
             
-            task_manager.update(task_id, progress=0.2, message=f"Loaded {len(structures_df)} structures, extracting assays with structure matching")
+            task_manager.update(task_id, progress=0.2, message=f"Loaded {len(structures_df)} structures")
             
-            # 按照 pipeline.py 的逻辑：使用结构中的化合物ID重新提取活性数据
             def task_runner() -> Dict[str, Dict[str, object]]:
                 assay_data_dicts = {}
+                reused_page_text = {}
                 
                 for idx, assay_task_id in enumerate(assay_task_ids):
+                    _raise_if_task_canceled(task_id)
                     assay_task = _get_task_or_404(assay_task_id)
                     if assay_task.status != "completed":
                         raise ValueError(f"Assay task {assay_task_id} must be completed")
                     if assay_task.type != "bioactivity_extraction":
                         raise ValueError(f"Invalid assay task type: {assay_task_id}")
                     
-                    # 获取原始任务参数
-                    params = assay_task.params
+                    params = assay_task.params or {}
                     pdf_id = assay_task.pdf_id
                     pages = params.get("pages", [])
                     assay_names = params.get("assay_names", [])
                     lang = params.get("lang", DEFAULT_OCR_LANG)
                     
-                    # 获取PDF文件路径
-                    pdf_doc = pdf_manager.ensure_pdf(pdf_id)
-                    
-                    if assay_names:
-                        print(f"Re-extracting assays with shared OCR/chunk path: {assay_names}")
+                    batch_results = {}
+                    if (
+                        _linked_structure_task_id(assay_task) == structure_task_id
+                        and params.get("structure_source_sha256") == structure_source_sha256
+                        and not params.get("failed_assay_pages")
+                        and pdf_id == structure_task.pdf_id
+                    ):
+                        folder = _task_output_dir(assay_task)
+                        saved = _assay_dicts_from_json_files(folder, assay_names)
+                        if assay_names and set(assay_names).issubset(saved):
+                            batch_results = {name: saved[name] for name in assay_names}
+                            inputs = output_dir / "assay_inputs" / assay_task_id
+                            inputs.mkdir(parents=True, exist_ok=True)
+                            for source in [folder / "assay_results.json", *folder.glob("*_assay_data.json")]:
+                                if source.is_file():
+                                    shutil.copyfile(source, inputs / source.name)
+                            try:
+                                text = json.loads((folder / "assay_page_contents.json").read_text(encoding="utf-8"))
+                                if isinstance(text, dict):
+                                    reused_page_text.update(text)
+                            except (OSError, ValueError):
+                                pass
+                    if assay_names and not batch_results:
+                        pdf_doc = _ensure_pdf_or_404(pdf_id)
                         batch_results = extract_assays(
                             pdf_file=str(pdf_doc.stored_path),
                             assay_pages=pages,
@@ -1556,34 +2120,49 @@ async def launch_merge_task(
                             output_dir=str(output_dir),
                             lang=lang,
                             structure_records=structures_df.fillna("").to_dict(orient="records"),
+                            check_cancel=lambda: _raise_if_task_canceled(task_id),
                         )
-                        for assay_name, assay_data in (batch_results or {}).items():
-                            if assay_data:
-                                assay_data_dicts[assay_name] = assay_data
-                    
+                    for assay_name, assay_data in (batch_results or {}).items():
+                        if assay_data:
+                            merge_assay_results(assay_data_dicts.setdefault(assay_name, {}), assay_data)
+
                     progress = 0.2 + (idx + 1) / len(assay_task_ids) * 0.6
                     task_manager.update(
                         task_id, 
                         progress=progress, 
-                        message=f"Re-extracted assay data {idx + 1}/{len(assay_task_ids)} with structure matching"
+                        message=f"Prepared assay results {idx + 1}/{len(assay_task_ids)}"
                     )
                 
+                if reused_page_text:
+                    snapshot = output_dir / "assay_page_contents.json"
+                    if snapshot.is_file():
+                        reused_page_text.update(json.loads(snapshot.read_text(encoding="utf-8")))
+                    snapshot.write_text(json.dumps(reused_page_text, ensure_ascii=False), encoding="utf-8")
                 return assay_data_dicts
             
-            # 在后台线程执行重新提取
             assay_data_dicts = await _run_interruptible_step(
                 task_id,
-                "Re-extracting assay data with structure matching",
+                "Preparing assay results",
                 task_runner,
             )
             
             task_manager.update(task_id, progress=0.9, message="Merging structure and assay data")
-            
-            # 使用pipeline.py中的merge_data函数进行合并
-            from pipeline import merge_data
+
+            from pipeline import merge_data, synthesize_series_members_stage
+            _heartbeat(task_id, "Synthesizing series member structures")
+            try:
+                structures_df, _series_report = synthesize_series_members_stage(
+                    str(output_dir),
+                    structures_df=structures_df,
+                    audit_path=str(output_dir / "model_calls.jsonl"),
+                )
+            except Exception as exc:
+                print(f"Warning: series member synthesis failed during merge: {exc}")
+            _heartbeat(task_id, "Merging structure and assay data")
+
             merged_csv_path = merge_data(structures_df, assay_data_dicts, str(output_dir))
+            _heartbeat(task_id, "Finalizing merged results")
             
-            # 读取合并后的数据
             merged_df = pd.read_csv(merged_csv_path)
             records = merged_df.to_dict('records')
             
@@ -1615,46 +2194,432 @@ async def launch_merge_task(
             )
 
 
-@app.post("/api/pdfs", response_model=UploadPDFResponse)
-async def upload_pdf(file: UploadFile = File(...)) -> UploadPDFResponse:
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported")
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+
+
+_PATENT_PROXY = os.getenv("PATENT_DOWNLOAD_PROXY", "")
+
+
+def _normalize_patent_number(raw: str) -> str:
+    text = re.sub(r"[^A-Za-z0-9]", "", str(raw or "")).upper()
+    if not re.fullmatch(r"[A-Z]{2}[0-9]{6,}[A-Z]?[0-9]?", text):
+        raise HTTPException(status_code=400, detail=(
+            f"'{raw}' is not a recognized patent number (expected e.g. WO2024163691A1, US10887749B2)"))
+    return text
+
+
+@app.post("/api/patents/fetch", response_model=TaskStatusResponse, status_code=202)
+def queue_patent_import(payload: dict) -> TaskStatusResponse:
+    number = _normalize_patent_number(payload.get("number", ""))
+    task = task_manager.create("patent_import", params={"number": number})
+    _enqueue_work_item(task, task.type, args=[], kwargs={"number": number})
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+async def launch_patent_import(task_id: str, number: str) -> None:
+    task_manager.update(task_id, status="running", progress=.1, message="Downloading patent PDF")
+    try:
+        imported = await _download_patent(number)
+        _raise_if_task_canceled(task_id)
+        task_manager.update(task_id, status="completed", progress=1, pdf_id=imported.pdf_id, message="Patent imported")
+    except TaskCanceled:
+        _mark_task_canceled(task_id)
+    except HTTPException as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Patent import failed")
+    except Exception as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Patent import failed")
+
+
+async def _download_patent(number: str) -> UploadPDFResponse:
+    """Download a patent PDF by number (Google Patents) through the
+    configured HTTP proxy and register it like a manual upload."""
+    import httpx
+    async with httpx.AsyncClient(
+            proxy=_PATENT_PROXY or None, timeout=90, follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}) as client:
+        try:
+            page = await client.get(f"https://patents.google.com/patent/{number}/en")
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=(
+                f"Download proxy {_PATENT_PROXY} unreachable: "
+                f"{type(exc).__name__}. Retry when the proxy is back."))
+        if page.status_code != 200:
+            raise HTTPException(status_code=404, detail=(
+                f"Google Patents has no page for {number}"))
+        pdf_url = None
+        meta = re.search(r'<meta name="citation_pdf_url" content="([^"]+)"', page.text)
+        if meta:
+            pdf_url = meta.group(1)
+        if not pdf_url:
+            raise HTTPException(status_code=404, detail=(
+                f"No downloadable PDF found for {number}"))
+        pdf_resp = await client.get(pdf_url)
+        if pdf_resp.status_code != 200 or not pdf_resp.content.startswith(b"%PDF"):
+            raise HTTPException(status_code=502, detail=(
+                f"PDF download failed for {number} ({pdf_resp.status_code})"))
+        content = pdf_resp.content
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-        content = await file.read()
         tmp.write(content)
         tmp_path = Path(tmp.name)
-
     try:
-        pdf_doc = pdf_manager.register(tmp_path, filename=file.filename)
+        pdf_doc = await asyncio.to_thread(pdf_manager.register, tmp_path, filename=f"{number}.pdf")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid PDF for {number}: {exc}")
     finally:
         tmp_path.unlink(missing_ok=True)
+    return UploadPDFResponse(pdf_id=pdf_doc.id, filename=pdf_doc.filename, total_pages=pdf_doc.total_pages)
+
+
+@app.post("/api/pdfs", response_model=UploadPDFResponse)
+@limit_request_work(upload_capacity)
+def upload_pdf(file: UploadFile = File(...)) -> UploadPDFResponse:
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported")
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "upload.pdf"
+        written = 0
+        with path.open("wb") as target:
+            while chunk := file.file.read(UPLOAD_CHUNK_BYTES):
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="PDF exceeds the 500 MB upload limit")
+                target.write(chunk)
+        if not written:
+            raise HTTPException(status_code=400, detail="Empty upload")
+        try:
+            pdf_doc = pdf_manager.register(path, filename=file.filename)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid PDF file: {exc}") from exc
 
     return UploadPDFResponse(pdf_id=pdf_doc.id, filename=pdf_doc.filename, total_pages=pdf_doc.total_pages)
 
 
 @app.get("/api/pdfs/{pdf_id}", response_model=UploadPDFResponse)
-async def get_pdf(pdf_id: str) -> UploadPDFResponse:
+def get_pdf(pdf_id: str) -> UploadPDFResponse:
     pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
-    pdf_doc = pdf_manager.ensure_pdf(pdf_id)
+    pdf_doc = _ensure_pdf_or_404(pdf_id)
     return UploadPDFResponse(pdf_id=pdf_doc.id, filename=pdf_doc.filename, total_pages=pdf_doc.total_pages)
 
 
-@app.get("/api/pdfs/{pdf_id}/pages/{page_num}")
-async def get_pdf_page(pdf_id: str, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> dict:
+@app.get("/api/pdfs/{pdf_id}/file")
+def get_pdf_file(pdf_id: str) -> FileResponse:
     pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
-    pdf_doc = pdf_manager.ensure_pdf(pdf_id)
-    encoded = await render_pdf_page(pdf_doc.stored_path, page_num, zoom, max_width)
+    pdf_doc = _ensure_pdf_or_404(pdf_id)
+    return FileResponse(pdf_doc.stored_path, media_type="application/pdf",
+                        filename=pdf_doc.filename)
+
+
+@app.get("/api/pdfs/{pdf_id}/search/pages")
+@limit_request_work(search_capacity)
+def get_pdf_search_pages(
+    pdf_id: str, numbers: str = Query(..., max_length=128)
+) -> dict:
+    from .pdf_search import pages_text
+
+    document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
+    try:
+        pages = list(dict.fromkeys(int(value) for value in numbers.split(",")))
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail="Page numbers must be integers"
+        ) from None
+    if not 1 <= len(pages) <= 8 or any(
+        not 1 <= page <= document.total_pages for page in pages
+    ):
+        raise HTTPException(
+            status_code=422, detail="Request between 1 and 8 valid pages"
+        )
+    return pages_text(
+        document.stored_path,
+        pages,
+        str(getattr(project_constants, "PADDLEOCR_SERVER_URL", "") or ""),
+        DEFAULT_OCR_LANG,
+    )
+
+
+@app.get("/api/pdfs/{pdf_id}/search/pages/{page_num}")
+@limit_request_work(search_capacity)
+def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
+    from .pdf_search import SearchBusy, page_text
+
+    document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
+    if not 1 <= page_num <= document.total_pages:
+        raise HTTPException(status_code=404, detail="Page not found")
+    try:
+        return page_text(
+            document.stored_path,
+            page_num,
+            ocr,
+            str(getattr(project_constants, "PADDLEOCR_SERVER_URL", "") or ""),
+            DEFAULT_OCR_LANG,
+        )
+    except SearchBusy:
+        raise HTTPException(
+            status_code=429,
+            detail="OCR is busy. Retry shortly.",
+            headers={"Retry-After": "2"},
+        )
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "PDF search failed: %s page %s", pdf_id, page_num
+        )
+        raise HTTPException(
+            status_code=503, detail="Could not index this page. Retry search."
+        ) from None
+
+
+@app.get("/api/pdfs/{pdf_id}/pages/{page_num}")
+@limit_request_work(render_capacity)
+def get_pdf_page(pdf_id: str, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> dict:
+    pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
+    pdf_doc = _ensure_pdf_or_404(pdf_id)
+    encoded = render_pdf_page(pdf_doc.stored_path, page_num, zoom, max_width)
     return {"page": page_num, "image": encoded}
 
 
-@app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse)
-async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Request) -> TaskStatusResponse:
+@lru_cache(maxsize=24)
+def _pdf_preview_image(path: str, modified: int, page_num: int) -> bytes:
+    with fitz.open(path) as document:
+        page = document[page_num - 1]
+        scale = min(1.5, 1100 / max(1, page.rect.width))
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+        with Image.open(io.BytesIO(pixmap.tobytes("png"))) as image:
+            output = io.BytesIO()
+            image.save(output, format="WEBP", quality=82)
+            return output.getvalue()
+
+
+@app.get("/api/pdfs/{pdf_id}/preview/{page_num}")
+@limit_request_work(render_capacity)
+def get_pdf_preview(pdf_id: str, page_num: int) -> Response:
+    """Readable first paint while the PDF.js module and vector page load."""
+    document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
+    if not 1 <= page_num <= document.total_pages:
+        raise HTTPException(status_code=404, detail="Page not found")
+    content = _pdf_preview_image(str(document.stored_path), document.stored_path.stat().st_mtime_ns, page_num)
+    return Response(content, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+
+
+class ManualRegionRequest(BaseModel):
+    page: int
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+@app.post("/internal/structures/recognize", include_in_schema=False)
+@limit_request_work(render_capacity)
+def recognize_structure_image(
+    file: UploadFile = File(...), include_image_pose: bool = False, unique_pose_cells: bool = False,
+) -> dict:
+    from structure_parser import predict_lock_guard
+    from utils.structure_recognition import StructureRecognizer
+
+    with tempfile.NamedTemporaryFile(suffix=".png") as crop:
+        shutil.copyfileobj(file.file, crop)
+        crop.flush()
+        with predict_lock_guard():
+            prediction, = StructureRecognizer(disable_moe_config=True).predict_segment_files(
+                [crop.name], batch_size=1, return_confidence=True,
+                return_image_pose=include_image_pose,
+                unique_pose_cells=unique_pose_cells,
+            )
+    smiles = prediction.smiles or ""
+    result = {"smiles": smiles, "ok": bool(smiles),
+              "error": None if smiles else "recognition_failed"}
+    if include_image_pose and isinstance(prediction.raw, dict):
+        pose = prediction.raw.get("input_pixel_projection")
+        if pose is not None:
+            result["input_pixel_projection"] = pose
+    return result
+
+
+def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
+    """Recognize a user-selected region using the shared inference service.
+
+    Coordinates are normalized XYWH in the displayed PDF page, independent
+    of browser zoom and device pixel ratio. The result retains source evidence.
+    """
+    import math
+    import uuid
+    from utils.api_harness import APIHarness
+
+    pdf_doc = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
+    values = (payload.x, payload.y, payload.w, payload.h)
+    if (not all(math.isfinite(value) for value in values)
+            or payload.x < 0 or payload.y < 0 or payload.w < .005 or payload.h < .005
+            or payload.x + payload.w > 1.000001 or payload.y + payload.h > 1.000001
+            or not 1 <= payload.page <= pdf_doc.total_pages):
+        raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
+    with fitz.open(pdf_doc.stored_path) as document:
+        page = document[payload.page - 1]
+        bounds = page.rect
+        clip = fitz.Rect(payload.x * bounds.width, payload.y * bounds.height,
+                         (payload.x + payload.w) * bounds.width,
+                         (payload.y + payload.h) * bounds.height)
+        zoom = min(2.5, 2400 / max(clip.width, clip.height))
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False)
+        image_bytes = pixmap.tobytes("png")
+        page_width, page_height = bounds.width, bounds.height
+    with tempfile.TemporaryDirectory(prefix="bci-region-") as temporary:
+        crop_path = Path(temporary) / "region.png"
+        crop_path.write_bytes(image_bytes)
+        base_url = os.environ.get("STRUCTURE_API_BASE_URL", "http://harness-api:8011")
+        try:
+            client = APIHarness(base_url, timeout=180)
+            client.session.trust_env = False
+            result = client.image(
+                'recognize', crop_path, {}, {'include_image_pose': 'true', 'unique_pose_cells': 'true'},
+            )
+            candidate_smiles = result.get('smiles')
+            pose_block = recover_source_coordinates(candidate_smiles, crop_path) if isinstance(candidate_smiles, str) and candidate_smiles.strip() else None
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Structure recognition unavailable; keep the box and retry") from exc
+    smiles = result.get("smiles", "")
+    if not isinstance(smiles, str) or not smiles.strip():
+        raise HTTPException(status_code=422, detail="No structure recognized. Draw a tighter box around one molecule and retry")
+    evidence = pdf_doc.stored_path.parent / "manual_regions" / uuid.uuid4().hex
+    evidence.mkdir(parents=True, exist_ok=False)
+    segment = evidence / "segment.png"
+    segment.write_bytes(image_bytes)
+    box_file = evidence / "box.json"
+    box_file.write_text(json.dumps({"box": list(clip), "page_width": page_width,
+                                    "page_height": page_height, "source": "manual"}))
+    source_pose = result.get("input_pixel_projection")
+    pose_fields = {}
+    if (isinstance(source_pose, dict)
+            and source_pose.get("frame") == "recognizer_input_pixels"
+            and (source_pose.get("width"), source_pose.get("height")) == (pixmap.width, pixmap.height)
+            and source_pose.get("rgb_sha256") == hashlib.sha256(pixmap.samples).hexdigest()):
+        pose_fields["STRUCTURE_IMAGE_POSE"] = json.dumps(source_pose, allow_nan=False)
+    return {**pose_fields, "COMPOUND_ID": "", "SMILES": smiles, "MOLBLOCK": pose_block or "",
+            "SOURCE_MOLBLOCK": pose_block or "",
+            "STRUCTURE_POSE_SOURCE": "source_image_coordinate_graph_mapping" if pose_block else "source_coordinates_unavailable", "page_num": payload.page,
+            "source_pages": str(payload.page), "SEGMENT_FILE": str(segment),
+            "BOX_COORDS_FILE": str(box_file), "SOURCE": "manual",
+            "REVIEW_STATUS": "pending", "STRUCTURE_MODEL": "structure_recognition",
+            "STRUCTURE_MODEL_BRANCH": str((result.get("model") or {}).get("branch") or ""),
+            "STRUCTURE_MODEL_POLICY": str((result.get("model") or {}).get("policy") or ""),
+            "STRUCTURE_MODEL_SHA256": str((result.get("model") or {}).get("model_sha256") or "")}
+
+
+def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
+    import math
+    import uuid
+    from utils.measurement_evidence import parse_measurement_table
+    from utils.llm_utils import run_vision_json_task
+    from utils.skill_prompt_loader import render_skill_reference
+    pdf = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
+    values = (payload.x, payload.y, payload.w, payload.h)
+    if not all(math.isfinite(value) for value in values) or min(payload.x, payload.y) < 0 or min(payload.w, payload.h) < .005 or payload.x + payload.w > 1.000001 or payload.y + payload.h > 1.000001 or not 1 <= payload.page <= pdf.total_pages:
+        raise HTTPException(status_code=422, detail="Select a valid table region inside the PDF page")
+    folder = pdf.stored_path.parent / "manual_regions" / uuid.uuid4().hex
+    with fitz.open(pdf.stored_path) as document:
+        page = document[payload.page - 1]
+        bounds = page.rect
+        clip = fitz.Rect(payload.x*bounds.width, payload.y*bounds.height, (payload.x+payload.w)*bounds.width, (payload.y+payload.h)*bounds.height)
+        scale = min(3, 2400/max(clip.width, clip.height))
+        image = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False).tobytes("png")
+    with tempfile.TemporaryDirectory(prefix="bci-user-table-") as temporary:
+        crop = Path(temporary) / "table.png"; crop.write_bytes(image)
+        try:
+            result = run_vision_json_task(task_name="read_measurement_table", image_file=str(crop),
+                prompt=render_skill_reference('biocheminsight-vision-models', 'references/read_measurement_table_prompt.md', {}),
+                parser=parse_measurement_table, metadata={"scope": "manual_measurement_region", "page": payload.page})
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Table extraction unavailable; keep the box and retry") from exc
+    if not result['tables'] or not any(table['rows'] for table in result['tables']):
+        raise HTTPException(status_code=422, detail="No result rows found. Include the column headers and compound identifiers in the selection")
+    folder.mkdir(parents=True, exist_ok=False)
+    crop = folder / "table.png"; crop.write_bytes(image)
+    box = folder / "box.json"; box.write_text(json.dumps({"box": list(clip), "page_width": bounds.width, "page_height": bounds.height, "source": "manual_table"}))
+    records = []
+    for table_index, table in enumerate(result['tables']):
+        for row in table['rows']:
+            observations = [{**column, "subject_id": row['compound_id'], "value": str(value), "evidence": row['row_evidence'],
+                "page": payload.page, "table_index": table_index, "source_region": folder.name} for column, value in zip(table['columns'], row['values']) if value is not None]
+            record = {"RECORD_ID": uuid.uuid4().hex, "COMPOUND_ID": row['compound_id'], "SMILES": "", "PAGE_NUM": payload.page,
+                "STRUCTURE_TYPE": "measurement_record", "RESULT_ONLY": "true", "BIOACTIVITY_OBSERVATIONS": json.dumps(observations, ensure_ascii=False),
+                "RESULT_SOURCE_PAGES": json.dumps([payload.page]), "SOURCE": "manual_table", "SEGMENT_FILE": str(crop), "BOX_COORDS_FILE": str(box),
+                "MEASUREMENT_REVIEW_SOURCE": "region_model", "MEASUREMENT_LINK_STATUS": "needs_structure_identity"}
+            records.append(record)
+    return {"records": records, "gaps": result['gaps']}
+
+
+REGION_OPERATIONS = {
+    "recognize": recognize_pdf_region,
+    "measurements": parse_manual_measurement_region,
+}
+
+
+@app.post("/api/pdfs/{pdf_id}/regions/{operation}", response_model=TaskStatusResponse, status_code=202)
+def queue_region_extraction(pdf_id: str, operation: str, payload: ManualRegionRequest):
+    import math
+
+    pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
+    document = _ensure_pdf_or_404(pdf_id)
+    if operation not in REGION_OPERATIONS:
+        raise HTTPException(status_code=404, detail="Unknown region operation")
+    if (
+        not all(math.isfinite(value) for value in (payload.x, payload.y, payload.w, payload.h))
+        or min(payload.x, payload.y) < 0 or min(payload.w, payload.h) < .005
+        or max(payload.x + payload.w, payload.y + payload.h) > 1.000001
+        or not 1 <= payload.page <= document.total_pages
+    ):
+        raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
+    params = {"operation": operation, "region": payload.model_dump()}
+    task = task_manager.create("region_extraction", pdf_id=pdf_id, params=params)
+    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+async def launch_region_extraction(task_id: str, pdf_id: str, operation: str, region: dict):
+    task_manager.update(task_id, status="running", progress=.1, message="Extracting selected region")
+    try:
+        result = await _run_interruptible_step(
+            task_id, "Extracting selected region",
+            lambda: REGION_OPERATIONS[operation](pdf_id, ManualRegionRequest.model_validate(region)),
+        )
+        folder = TASK_OUTPUT_ROOT / task_id
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "region.json"
+        path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        task_manager.update(task_id, status="completed", progress=1, result_path=str(path), message="Region extracted")
+    except TaskCanceled:
+        _mark_task_canceled(task_id)
+    except HTTPException as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Region extraction failed")
+    except Exception as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Region extraction failed")
+
+
+@app.get("/api/tasks/{task_id}/region")
+def get_region_extraction(task_id: str):
+    task = _get_task_or_404(task_id)
+    if task.type != "region_extraction":
+        raise HTTPException(status_code=404, detail="Region task not found")
+    if task.status != "completed" or not task.result_path:
+        raise HTTPException(status_code=409, detail="Region extraction has not completed")
+    return FileResponse(task.result_path, media_type="application/json")
+
+
+@app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse, status_code=202)
+def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse:
     if not (payload.detect_structure_pages or payload.detect_assay_pages or payload.detect_assay_names):
         raise HTTPException(status_code=400, detail="Enable at least one automatic detection target")
 
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
-    pdf_manager.ensure_pdf(pdf_id)
+    _ensure_pdf_or_404(pdf_id)
 
     task = task_manager.create(
         "auto_detect_plan",
@@ -1664,26 +2629,20 @@ async def queue_auto_detect_task(payload: AutoDetectTaskRequest, request: Reques
             "detect_structure_pages": payload.detect_structure_pages,
             "detect_assay_pages": payload.detect_assay_pages,
             "detect_assay_names": payload.detect_assay_names,
+            "perception_provider": payload.perception_provider or "deployment",
         },
     )
     _enqueue_work_item(
         task,
         "auto_detect_plan",
-        _request_partition_id(request),
-        args=[
-            pdf_id,
-            payload.assay_names,
-            payload.detect_structure_pages,
-            payload.detect_assay_pages,
-            payload.detect_assay_names,
-        ],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/structures", response_model=TaskStatusResponse)
-async def queue_structure_task(payload: StructureTaskRequest, request: Request) -> TaskStatusResponse:
+@app.post("/api/tasks/structures", response_model=TaskStatusResponse, status_code=202)
+def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -1693,7 +2652,7 @@ async def queue_structure_task(payload: StructureTaskRequest, request: Request) 
             raise HTTPException(status_code=400, detail=str(exc))
 
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
-    pdf_manager.ensure_pdf(pdf_id)
+    _ensure_pdf_or_404(pdf_id)
 
     task = task_manager.create(
         "structure_extraction",
@@ -1701,26 +2660,22 @@ async def queue_structure_task(payload: StructureTaskRequest, request: Request) 
         params={
             "pages": pages,
             "structure_filter_strictness": payload.structure_filter_strictness,
+            "assemble_markush": payload.assemble_markush,
             "auto_detect_pages": payload.auto_detect_pages,
+            "perception_provider": payload.perception_provider or "deployment",
         },
     )
     _enqueue_work_item(
         task,
         "structure_extraction",
-        _request_partition_id(request),
-        args=[
-            pdf_id,
-            pages,
-            payload.structure_filter_strictness,
-            payload.auto_detect_pages,
-        ],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/assays", response_model=TaskStatusResponse)
-async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskStatusResponse:
+@app.post("/api/tasks/assays", response_model=TaskStatusResponse, status_code=202)
+def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -1730,7 +2685,7 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
             raise HTTPException(status_code=400, detail=str(exc))
 
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
-    pdf_manager.ensure_pdf(pdf_id)
+    _ensure_pdf_or_404(pdf_id)
 
     task = task_manager.create(
         "bioactivity_extraction",
@@ -1742,6 +2697,7 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
             "auto_detect_assay_names": payload.auto_detect_assay_names,
             "lang": payload.lang,
             "structure_task_id": payload.structure_task_id,
+            "perception_provider": payload.perception_provider or "deployment",
         },
         metadata={
             "structure_task_id": payload.structure_task_id,
@@ -1750,25 +2706,18 @@ async def queue_assay_task(payload: AssayTaskRequest, request: Request) -> TaskS
     _enqueue_work_item(
         task,
         "bioactivity_extraction",
-        _request_partition_id(request),
-        args=[
-            pdf_id,
-            pages,
-            payload.assay_names,
-            payload.lang,
-            payload.structure_task_id,
-            payload.auto_detect_pages,
-            payload.auto_detect_assay_names,
-        ],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/merge", response_model=TaskStatusResponse)
-async def queue_merge_task(payload: MergeTaskRequest, request: Request) -> TaskStatusResponse:
+@app.post("/api/tasks/merge", response_model=TaskStatusResponse, status_code=202)
+def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
+    structure_task = _get_task_or_404(payload.structure_task_id)
     task = task_manager.create(
         "data_merge",
+        pdf_id=structure_task.pdf_id,
         params={
             "structure_task_id": payload.structure_task_id,
             "assay_task_ids": payload.assay_task_ids,
@@ -1777,11 +2726,28 @@ async def queue_merge_task(payload: MergeTaskRequest, request: Request) -> TaskS
     _enqueue_work_item(
         task,
         "data_merge",
-        _request_partition_id(request),
         args=[payload.structure_task_id, payload.assay_task_ids],
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+def _failed_extraction_pages(output_dir: Path, stage: str, scopes=None) -> list[int]:
+    pages = set()
+    for path in output_dir.rglob(f"{stage}_extraction_warnings.json"):
+        try:
+            warnings = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(warnings, list):
+            continue
+        for entry in warnings:
+            if not isinstance(entry, dict) or (scopes is not None and entry.get("scope") not in scopes):
+                continue
+            affected = entry.get("pages")
+            if not isinstance(affected, list):
+                affected = [entry.get("page")]
+            pages.update(page for page in affected if type(page) is int and page > 0)
+    return sorted(pages)
 
 
 async def launch_full_pipeline_task(
@@ -1789,31 +2755,16 @@ async def launch_full_pipeline_task(
     pdf_id: str,
     structure_filter_strictness: str = "strict",
     lang: str = DEFAULT_OCR_LANG,
+    assay_names: Optional[List[str]] = None,
 ) -> None:
     async with task_semaphore, structure_task_semaphore:
-        pdf_doc = pdf_manager.ensure_pdf(pdf_id)
+        pdf_doc = _ensure_pdf_or_404(pdf_id)
         output_dir = TASK_OUTPUT_ROOT / task_id
         output_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            # Phase 1: Auto-detect (0.00 - 0.15)
             _raise_if_task_canceled(task_id)
-            task_manager.update(task_id, status="running", progress=0.02, message="Auto-detecting structure pages")
-
-            detected_structure_pages, _structure_diagnostics = await _run_interruptible_step(
-                task_id,
-                "Auto-detecting structure pages",
-                lambda: auto_detect_structure_pages(
-                    str(pdf_doc.stored_path),
-                    audit_path=str(output_dir / "model_calls.jsonl"),
-                ),
-            )
-            _raise_if_task_canceled(task_id)
-            task_manager.update(
-                task_id,
-                progress=0.07,
-                message=f"Detected {len(detected_structure_pages)} structure page{'s' if len(detected_structure_pages) != 1 else ''}",
-            )
+            task_manager.update(task_id, status="running", progress=0.02, message="Detecting structure and assay pages")
 
             def assay_detection_progress(event: dict) -> None:
                 _raise_if_task_canceled(task_id)
@@ -1829,67 +2780,73 @@ async def launch_full_pipeline_task(
                     progress = 0.07
                 task_manager.update(task_id, progress=min(progress, 0.12), message=str((event or {}).get("message") or "Detecting bioactivity pages"))
 
-            detected_assay_pages, assay_diagnostics = await _run_interruptible_step(
-                task_id,
-                "Detecting bioactivity pages",
-                lambda: auto_detect_assay_pages(
-                    str(pdf_doc.stored_path),
-                    progress_callback=assay_detection_progress,
-                    audit_path=str(output_dir / "model_calls.jsonl"),
+            audit_path = str(output_dir / "model_calls.jsonl")
+            sequence_pages, (detected_structure_pages, _), (detected_assay_pages, assay_diagnostics) = await _run_parallel_steps(
+                _run_interruptible_step(
+                    task_id,
+                    "Detecting sequence pages",
+                    lambda: detect_sequence_pages(
+                        str(pdf_doc.stored_path), audit_path=audit_path,
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    ),
+                ),
+                _run_interruptible_step(
+                    task_id,
+                    "Auto-detecting structure pages",
+                    lambda: auto_detect_structure_pages_cached(
+                        str(pdf_doc.stored_path), audit_path=audit_path,
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    ),
+                ),
+                _run_interruptible_step(
+                    task_id,
+                    "Detecting bioactivity pages",
+                    lambda: auto_detect_assay_pages_cached(
+                        str(pdf_doc.stored_path),
+                        progress_callback=assay_detection_progress,
+                        audit_path=audit_path,
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    ),
                 ),
             )
             _raise_if_task_canceled(task_id)
-            detected_assay_names = _assay_names_from_detection_diagnostics(assay_diagnostics)
 
-            if not detected_assay_names:
-                _raise_if_task_canceled(task_id)
-                task_manager.update(task_id, progress=0.12, message="Detecting assay names")
-                detected_assay_names = await _run_interruptible_step(
-                    task_id,
-                    "Detecting assay names",
-                    lambda: auto_detect_assay_names(
-                        str(pdf_doc.stored_path),
-                        assay_pages=detected_assay_pages if detected_assay_pages else None,
-                    ),
-                )
+            selected_assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
 
-            if len(detected_assay_names) > 1 and detected_assay_pages:
-                _raise_if_task_canceled(task_id)
-                raw_detected_assay_names = list(detected_assay_names)
-                task_manager.update(task_id, progress=0.13, message="Verifying assay names")
-                detected_assay_names = await _run_interruptible_step(
+            async def resolve_assay_names():
+                raw_names = selected_assay_names or _assay_names_from_detection_diagnostics(assay_diagnostics)
+                if not raw_names and detected_assay_pages:
+                    raw_names = await _run_interruptible_step(
+                        task_id,
+                        "Detecting assay names",
+                        lambda: auto_detect_assay_names(str(pdf_doc.stored_path), assay_pages=detected_assay_pages),
+                    )
+                if not raw_names or not detected_assay_pages:
+                    return raw_names, raw_names
+                try:
+                    page_markdowns = await _run_interruptible_step(
+                        task_id,
+                        "Reading assay source pages",
+                        lambda: load_assay_name_sources(
+                            str(pdf_doc.stored_path), detected_assay_pages, str(output_dir), lang,
+                            check_cancel=lambda: _raise_if_task_canceled(task_id),
+                        ),
+                    )
+                except AssayOCRPageError:
+                    return raw_names, raw_names
+                verified_names = await _run_interruptible_step(
                     task_id,
                     "Verifying assay names",
                     lambda: verify_assay_names_for_pages(
                         str(pdf_doc.stored_path),
                         detected_assay_pages,
-                        raw_detected_assay_names,
-                        output_dir=str(output_dir),
-                        lang=lang,
-                        audit_path=str(output_dir / "model_calls.jsonl"),
+                        raw_names,
+                        audit_path=audit_path,
+                        page_markdowns=page_markdowns,
                     ),
                 )
-            else:
-                raw_detected_assay_names = list(detected_assay_names)
+                return raw_names, verified_names
 
-            _raise_if_task_canceled(task_id)
-            task_manager.update(
-                task_id,
-                progress=0.15,
-                message=(
-                    f"Detected {len(detected_structure_pages)} structure pages, "
-                    f"{len(detected_assay_pages)} assay pages, "
-                    f"{len(detected_assay_names)} assay names"
-                ),
-                params={
-                    "detected_structure_pages": detected_structure_pages,
-                    "detected_assay_pages": detected_assay_pages,
-                    "raw_detected_assay_names": raw_detected_assay_names,
-                    "detected_assay_names": detected_assay_names,
-                },
-            )
-
-            # Phase 2: Structure extraction (0.15 - 0.55)
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, progress=0.16, message="Extracting structures")
 
@@ -1907,23 +2864,46 @@ async def launch_full_pipeline_task(
                     structure_filter_strictness=structure_filter_strictness,
                     progress_callback=structure_progress_callback,
                     audit_path=str(output_dir / "model_calls.jsonl"),
+                    check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    include_table_measurements=False,
+                    sequence_pages=sequence_pages,
                 )
 
-            structures_df = await _run_interruptible_step(task_id, "Extracting structures", structure_runner)
+            (raw_detected_assay_names, detected_assay_names), structures_df = await _run_parallel_steps(
+                resolve_assay_names(),
+                _run_interruptible_step(task_id, "Extracting structures", structure_runner),
+            )
             _raise_if_task_canceled(task_id)
+            params = dict(_get_task_or_404(task_id).params or {})
+            params.update(
+                detected_structure_pages=detected_structure_pages,
+                detected_sequence_pages=sequence_pages,
+                detected_assay_pages=detected_assay_pages,
+                raw_detected_assay_names=raw_detected_assay_names,
+                detected_assay_names=detected_assay_names,
+            )
+            task_manager.update(
+                task_id,
+                params=params,
+            )
 
             structure_records = []
             compound_id_list = []
+            csv_path = output_dir / "structures.csv"
             if structures_df is not None and not structures_df.empty:
                 structures_df = structures_df.fillna("")
-                structure_records = _normalize_records(structures_df.to_dict(orient="records"), output_dir)
-                compound_id_list = [str(r.get("COMPOUND_ID", "")) for r in structure_records if r.get("COMPOUND_ID")]
-                csv_path = output_dir / "structures.csv"
-                pd.DataFrame(structure_records).to_csv(csv_path, index=False, encoding="utf-8-sig")
+                raw_rows = structures_df.to_dict(orient="records")
+                structure_records = _normalize_records(raw_rows, output_dir)
+                compound_id_list = assay_subject_ids(structure_records)
+                _csv_safe_frame(pd.DataFrame(raw_rows)).to_csv(csv_path, index=False, encoding="utf-8-sig")
                 filtered_csv_path = output_dir / "filtered_structures.csv"
                 filtered_records = _load_csv_records(filtered_csv_path, output_dir)
                 if filtered_records:
-                    pd.DataFrame(filtered_records).to_csv(filtered_csv_path, index=False, encoding="utf-8-sig")
+                    _csv_safe_frame(pd.DataFrame(filtered_records)).to_csv(filtered_csv_path, index=False, encoding="utf-8-sig")
+            else:
+                pd.DataFrame(columns=["COMPOUND_ID", "PAGE_NUM", "SMILES"]).to_csv(
+                    csv_path, index=False, encoding="utf-8-sig"
+                )
 
             _raise_if_task_canceled(task_id)
             task = _get_task_or_404(task_id)
@@ -1936,11 +2916,10 @@ async def launch_full_pipeline_task(
                 params=params,
             )
 
-            # Phase 3: Assay extraction (0.55 - 0.90)
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, progress=0.56, message="Extracting bioactivity data")
 
-            if not detected_assay_pages:
+            if not detected_assay_pages and detected_assay_names:
                 total_pages = len(fitz.open(str(pdf_doc.stored_path)))
                 detected_assay_pages = list(range(1, total_pages + 1))
 
@@ -1960,6 +2939,7 @@ async def launch_full_pipeline_task(
                     lang=lang,
                     progress_callback=assay_progress_callback,
                     structure_records=structure_records,
+                    check_cancel=lambda: _raise_if_task_canceled(task_id),
                 )
 
             assay_results = await _run_interruptible_step(task_id, "Extracting bioactivity data", assay_runner)
@@ -1968,8 +2948,24 @@ async def launch_full_pipeline_task(
             assay_records = []
             if assay_results:
                 assay_records, assay_metadata = _records_from_assay_results(assay_results)
-                pd.DataFrame(assay_records).to_csv(output_dir / "assays.csv", index=False, encoding="utf-8-sig")
+                _csv_safe_frame(pd.DataFrame(assay_records)).to_csv(output_dir / "assays.csv", index=False, encoding="utf-8-sig")
                 _write_assay_metadata(assay_metadata, output_dir / "assay_metadata.txt")
+
+            if assay_results and detected_assay_names:
+                from pipeline import synthesize_series_members_stage
+
+                _heartbeat(task_id, "Synthesizing series member structures")
+                try:
+                    structures_frame = pd.read_csv(output_dir / "structures.csv") if (output_dir / "structures.csv").exists() else None
+                    structures_frame, _series_report = synthesize_series_members_stage(
+                        str(output_dir),
+                        structures_df=structures_frame,
+                        audit_path=str(output_dir / "model_calls.jsonl"),
+                    )
+                    if structures_frame is not None:
+                        structure_records = structures_frame.fillna("").to_dict(orient="records")
+                except Exception as exc:
+                    print(f"Warning: series member synthesis failed for task {task_id}: {exc}")
 
             _raise_if_task_canceled(task_id)
             task_manager.update(
@@ -1978,24 +2974,72 @@ async def launch_full_pipeline_task(
                 message=f"Extracted {len(assay_records)} assay records",
             )
 
-            # Phase 4: Done (0.92 - 1.0)
             _raise_if_task_canceled(task_id)
+            from utils.measurement_evidence import missing_result_endpoints
+
+            missing_assays = missing_result_endpoints(detected_assay_names, assay_results)
+            failed_structure_pages = _failed_extraction_pages(output_dir, "structure")
+            failed_assay_pages = _failed_extraction_pages(output_dir, "assay", ASSAY_FAILURE_SCOPES)
+            coverage_path = output_dir / "coverage_report.json"
+            coverage = json.loads(coverage_path.read_text(encoding="utf-8")) if coverage_path.is_file() else {}
+            incomplete_sequences = coverage.get("sequence_records_incomplete", 0)
+            sequence_listing = coverage.get("sequence_listing") or {}
+            from utils.sar_harness import save_sar_report
+
+            sar_report = save_sar_report(
+                output_dir, structure_records, page_entities=coverage.get("page_entities"),
+                result_pages=detected_assay_pages, assay_records=assay_records,
+            )
+            structure_evidence_gaps = sum(
+                gap["field"] in {"coverage", "smiles", "identity_conflict"}
+                for gap in sar_report["gaps"]
+            )
+            result_evidence_gaps = sum(gap["field"] == "result_records" for gap in sar_report["gaps"])
+            sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
+            structure_count = len(structure_records) - sequence_count
+            incomplete = (
+                failed_structure_pages or failed_assay_pages or missing_assays
+                or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps or result_evidence_gaps
+            )
+            outcome = "Pipeline finished with incomplete coverage" if incomplete else "Pipeline complete"
+            message = f"{outcome}: {structure_count} structures, {sequence_count} sequence records, {len(assay_records)} assay records"
+            if structure_evidence_gaps:
+                message += f". {structure_evidence_gaps} structure evidence gaps require review"
+            if result_evidence_gaps:
+                message += f". {result_evidence_gaps} result evidence gaps require review"
+            if failed_structure_pages:
+                message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
+            if failed_assay_pages:
+                message += f". Assay processing incomplete on {len(failed_assay_pages)} pages"
+            if missing_assays:
+                message += f". No records for {len(missing_assays)} detected endpoints"
+            if incomplete_sequences:
+                message += f". {incomplete_sequences} sequence records could not be verified in full"
+            if sequence_listing.get("count_mismatch"):
+                message += ". The observed sequence count differs from the source listing count"
             task_manager.update(
                 task_id,
                 status="completed",
                 progress=1.0,
-                message=(
-                    f"Pipeline complete: {len(structure_records)} structures, "
-                    f"{len(assay_records)} assay records"
-                ),
+                message=message,
                 result_path=str(output_dir / "structures.csv"),
                 params={
+                    **(_get_task_or_404(task_id).params or {}),
                     "detected_structure_pages": detected_structure_pages,
                     "detected_assay_pages": detected_assay_pages,
+                    "raw_detected_assay_names": raw_detected_assay_names,
                     "detected_assay_names": detected_assay_names,
                     "structure_task_id": task_id,
                     "structure_records_count": len(structure_records),
+                    "sequence_records_count": sequence_count,
+                    "sequence_records_incomplete": incomplete_sequences,
+                    "sequence_listing": sequence_listing,
+                    "structure_evidence_gaps": structure_evidence_gaps,
+                    "result_evidence_gaps": result_evidence_gaps,
                     "assay_records_count": len(assay_records),
+                    "missing_assay_names": missing_assays,
+                    "failed_structure_pages": failed_structure_pages,
+                    "failed_assay_pages": failed_assay_pages,
                 },
             )
         except TaskCanceled:
@@ -2008,6 +3052,10 @@ async def launch_full_pipeline_task(
                 message="Full pipeline timed out",
                 error=str(exc),
             )
+        except PerceptionPromptNeeded as exc:
+            _mark_awaiting_perception(task_id, exc)
+            return
+
         except Exception as exc:
             task_manager.update(
                 task_id,
@@ -2018,33 +3066,217 @@ async def launch_full_pipeline_task(
             )
 
 
-@app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse)
-async def queue_full_pipeline_task(payload: FullPipelineRequest, request: Request) -> TaskStatusResponse:
+@app.middleware("http")
+async def meter_api_requests(request: Request, call_next):
+    started = time.monotonic()
+    response = await call_next(request)
+    try:
+        if request.url.path.startswith("/api/metering"):
+            return response
+        from utils.metering import record_api
+        route_path = request.scope.get("route")
+        record = partial(
+            record_api, route_path.path if route_path else request.url.path,
+            request.method, response.status_code, int((time.monotonic() - started) * 1000),
+            caller=request.client.host if request.client else "",
+        )
+        await to_thread.run_sync(record, limiter=metering_capacity)
+    except Exception:
+        pass
+    return response
+
+
+@app.get("/api/metering/summary")
+def metering_summary(since_ts: Optional[float] = None):
+    from utils.metering import summary
+    return summary(since_ts)
+
+
+@app.get("/api/capabilities")
+def platform_capabilities():
+    from utils.structure_mode import markush_assembly_enabled
+    return {"markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True}}
+
+
+TASK_KWARGS_BUILDERS = {
+    "region_extraction": lambda params, pdf_id: dict(
+        pdf_id=pdf_id, operation=params["operation"], region=params["region"],
+    ),
+    "full_pipeline": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        structure_filter_strictness=params.get("structure_filter_strictness", "strict"),
+        lang=params.get("lang", DEFAULT_OCR_LANG),
+        assay_names=params.get("assay_names") or [],
+    ),
+    "auto_detect_plan": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        assay_names=params.get("assay_names") or [],
+        detect_structure_pages=params.get("detect_structure_pages", True),
+        detect_assay_pages=params.get("detect_assay_pages", True),
+        detect_assay_names=params.get("detect_assay_names", True),
+    ),
+    "structure_extraction": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        pages=params.get("pages") or [],
+        structure_filter_strictness=params.get("structure_filter_strictness", "strict"),
+        auto_detect_pages=params.get("auto_detect_pages", True),
+    ),
+    "bioactivity_extraction": lambda params, pdf_id: dict(
+        pdf_id=pdf_id,
+        pages=params.get("pages") or [],
+        assay_names=params.get("assay_names") or [],
+        lang=params.get("lang", DEFAULT_OCR_LANG),
+        structure_task_id=params.get("structure_task_id"),
+        auto_detect_pages=params.get("auto_detect_pages", True),
+        auto_detect_assay_names_flag=params.get("auto_detect_assay_names", True),
+    ),
+}
+
+def enqueue_resume(task: Task) -> bool:
+    params = task.params or {}
+    partition = _work_partition(task)
+    if params.get("goal") == "SAR evidence recovery":
+        return queue_perception_resume(
+            task_manager, task.id, "sar_recovery", partition,
+            args=[params["source_task_id"], params["max_actions"]],
+        )
+    builder = TASK_KWARGS_BUILDERS.get(task.type)
+    if builder is None:
+        task_manager.update(task.id, status="failed", message=f"no resume path for task type {task.type}")
+        return False
+    return queue_perception_resume(
+        task_manager, task.id, task.type, partition,
+        args=[], kwargs=builder(params, task.pdf_id),
+    )
+
+
+def _mark_awaiting_perception(task_id: str, exc) -> None:
+    pending = _task_pending_requests(task_id)
+    task = task_manager.get(task_id)
+    if task is None:
+        return
+    task_manager.update(
+        task_id,
+        status="awaiting_perception",
+        message=f"{len(pending)} perception request(s) pending",
+        params={
+            **(task.params or {}),
+            "perception_pending": len(pending),
+            "perception_request_dir": str(getattr(exc, "request_dir", "")),
+        },
+    )
+
+
+def _publish_waiting(task_id: str) -> None:
+    """A call has started waiting for an answer: surface the task as waiting
+    now, not when its wait budget runs out, so the next status poll returns
+    the request."""
+    task = task_manager.get(task_id) if task_id else None
+    if task is None or task.status not in {"running", "pending"}:
+        return
+    task_manager.update(task_id, status="awaiting_perception",
+                        message="Perception request(s) pending")
+
+
+def _publish_running(task_id: str) -> None:
+    """An answer landed: back to running while the process continues, so the
+    resume sweep does not start a second process for the same task."""
+    task = task_manager.get(task_id) if task_id else None
+    if task is None or task.status != "awaiting_perception":
+        return
+    task_manager.update(task_id, status="running",
+                        message="Processing perception answers")
+
+
+def _install_perception_wait_hooks() -> None:
+    from utils.perception_provider import set_wait_hooks
+    set_wait_hooks(_publish_waiting, _publish_running)
+
+
+@app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
+def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
+    """The rendered sheet image for one perception request, so a coding
+    agent on another host can read it with its own vision."""
+    import os as _os
+    from utils.perception_provider import request_dir
+    safe = "".join(c for c in request_id if c.isalnum())
+    sheet = _os.path.join(request_dir(), "requests", f"{safe}.png")
+    if not _os.path.isfile(sheet):
+        raise HTTPException(status_code=404, detail="sheet not found")
+    return FileResponse(sheet, media_type="image/png")
+
+
+@app.get("/api/tasks/{task_id}/perception/requests")
+def task_perception_requests(task_id: str):
+    """Pending perception requests for one task as a bounded batch
+    (PERCEPTION_BATCH_SIZE, default 8): every sheet is an image in the
+    answering agent's context, so never surface the whole backlog at
+    once. `pending` is the true total; answer the batch and re-poll —
+    answered requests drop out and the next batch appears."""
+    pending = _task_pending_requests(task_id)
+    batch = _perception_batch(pending)
+    for r in batch:
+        if r.get("sheet"):
+            r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
+                              f"{r['request_id']}/sheet")
+    return {"task_id": task_id, "requests": batch,
+            "pending": len(pending)}
+
+
+@app.post("/api/tasks/{task_id}/perception/{request_id}/answer")
+def task_perception_answer(task_id: str, request_id: str,
+                           payload: dict = Body(...)):
+    """Answer one perception request. When the last pending request for
+    the task is answered the task returns to pending and re-enqueues —
+    the run resumes from its checkpoints with every prior call replayed
+    from answer files. A request that holds several images is answered
+    with one object keyed by image number."""
+    from utils.perception_provider import store_answer
+    outcome = store_answer(request_id, str(payload.get("answer") or ""),
+                           contract=True)
+    if "error" in outcome:
+        return JSONResponse(status_code=outcome.get("status", 422),
+                            content={"error": outcome["error"]})
+    safe = outcome["answered"]
+
+    remaining = _task_pending_requests(task_id)
+    if remaining:
+        return {"answered": safe, "task_id": task_id,
+                "pending": len(remaining)}
+    resumed = _resume_after_perception(task_id)
+    return {"answered": safe, "task_id": task_id, "pending": 0,
+            "resumed": resumed}
+
+
+@app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse, status_code=202)
+def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
-    pdf_manager.ensure_pdf(pdf_id)
+    _ensure_pdf_or_404(pdf_id)
     task = task_manager.create(
         "full_pipeline",
         pdf_id=pdf_id,
         params={
             "structure_filter_strictness": payload.structure_filter_strictness,
+            "assemble_markush": payload.assemble_markush,
             "lang": payload.lang,
+            "assay_names": payload.assay_names or [],
+            "perception_provider": payload.perception_provider or "deployment",
         },
     )
     _enqueue_work_item(
         task,
         "full_pipeline",
-        _request_partition_id(request),
-        args=[pdf_id, payload.structure_filter_strictness, payload.lang],
+        args=[],
+        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
-    queued = _get_task_or_404(task.id)
-    return TaskStatusResponse(**queued.to_dict())
+    return _task_status_response(_get_task_or_404(task.id))
 
 
 @app.get("/api/tasks", response_model=TaskListResponse)
-async def list_tasks(
+def list_tasks(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=5, le=100),
-    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
     search: str = Query(default=""),
     status: str = Query(default="all"),
     task_type: str = Query(default="all"),
@@ -2055,9 +3287,9 @@ async def list_tasks(
 ) -> TaskListResponse:
     if limit is not None:
         page = 1
-        page_size = max(1, min(int(limit or 20), 200))
+        page_size = max(1, min(int(limit or 20), 500))
 
-    tasks = task_manager.list_summaries()
+    tasks = [task for task in task_manager.list_summaries() if task.get("status") != "deleted"]
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")
     pending_count = sum(1 for task in tasks if task.get("status") == "pending")
@@ -2091,12 +3323,12 @@ async def list_tasks(
     date_end = None
     if date_from:
         try:
-            date_start = datetime.combine(datetime.fromisoformat(date_from).date(), time.min)
+            date_start = datetime.combine(datetime.fromisoformat(date_from).date(), datetime.min.time())
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date_from")
     if date_to:
         try:
-            date_end = datetime.combine(datetime.fromisoformat(date_to).date(), time.max)
+            date_end = datetime.combine(datetime.fromisoformat(date_to).date(), datetime.max.time())
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date_to")
 
@@ -2144,6 +3376,11 @@ async def list_tasks(
         item = dict(task)
         item["params"] = {}
         item["queue_position"] = queue_positions.get(str(item.get("task_id") or ""))
+        if position := item["queue_position"]:
+            item["queued_ahead"] = position - 1
+            item["queue_size"] = len(queue_positions)
+            if position == 1:
+                item["estimated_start_seconds"] = _estimate_next_task_start(str(item["task_id"]))
         item["filename"] = _resolve_task_filename(item)
         payload.append(TaskStatusResponse(**item))
     revision_source = "|".join(
@@ -2192,111 +3429,702 @@ async def list_tasks(
 
 @app.get("/api/tasks/{task_id}", response_model=TaskStatusResponse)
 async def get_task_status(task_id: str) -> TaskStatusResponse:
-    task = _get_task_or_404(task_id)
-    return _task_status_response(task, compact_params=task.type == "full_pipeline")
+    def read_status():
+        task = _get_task_or_404(task_id)
+        return _task_status_response(task, compact_params=task.type == "full_pipeline")
+
+    return await asyncio.to_thread(read_status)
 
 
 @app.post("/api/tasks/{task_id}/cancel", response_model=TaskStatusResponse)
-async def cancel_task(task_id: str) -> TaskStatusResponse:
+def cancel_task(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
     if task.status in {"completed", "failed", "canceled"}:
-        clear_inflight(task_id)
         return TaskStatusResponse(**task.to_dict())
 
     if task.status == "pending":
         cancel_queued_task(task_id)
         updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Canceled", error=None)
-        clear_inflight(task_id)
         return TaskStatusResponse(**(updated or task).to_dict())
 
     updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Cancel requested" if task.status == "running" else "Canceled", error=None)
-    # Running tasks are isolated child processes. Keep the inflight slot until
-    # the Celery parent observes cancellation and terminates the child, avoiding
-    # a brief concurrency oversubscription while cleanup is still in progress.
     return TaskStatusResponse(**(updated or task).to_dict())
 
 
 @app.get("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
-async def get_task_structures(task_id: str) -> StructuresResultResponse:
+def get_task_structures(task_id: str) -> StructuresResultResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
-    output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.task_id)
+    output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
     if task.type == "full_pipeline":
         csv_path = Path(task.result_path) if task.result_path else (output_dir / "structures.csv")
         records = _load_csv_records(csv_path, output_dir)
-        if not records:
+        if not csv_path.exists():
             raw_records = task.params.get("structure_records") if isinstance(task.params, dict) else []
             records = _normalize_records(list(raw_records or []), output_dir)
-        filtered_records = []
+        filtered_records = _load_csv_records(output_dir / "filtered_structures.csv", output_dir)
     else:
         records = _normalize_records(list(task.data or []), output_dir)
         filtered_records = _load_csv_records(_get_filtered_structures_csv_path(task), output_dir)
+    from utils.measurement_evidence import structure_result_fields
+
+    records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
+    _include_markush_fragment_sources(records, markush_relationships, output_dir)
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
-        filtered_records=filtered_records,
+        filtered_records=[structure_result_fields(row) for row in filtered_records],
         markush_relationships=markush_relationships,
     )
 
 
 @app.get("/api/tasks/{task_id}/assays", response_model=AssayResultResponse)
-async def get_task_assays(task_id: str) -> AssayResultResponse:
+def get_task_assays(task_id: str) -> AssayResultResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"bioactivity_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain assay data")
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
     if task.type == "full_pipeline":
-        output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.task_id)
+        output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
     else:
         records = task.data or []
-    return AssayResultResponse(task=_task_status_response(task, compact_params=task.type == "full_pipeline"), records=records or [])
+    from utils.measurement_evidence import result_fields
+
+    return AssayResultResponse(
+        task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
+        records=[result_fields(row) for row in records or []],
+    )
 
 
 @app.get("/api/tasks/{task_id}/merged", response_model=MergeResultResponse)
-async def get_task_merged(task_id: str) -> MergeResultResponse:
+def get_task_merged(task_id: str) -> MergeResultResponse:
     task = _get_task_or_404(task_id)
     if task.type != "data_merge":
         raise HTTPException(status_code=400, detail="Task does not contain merged data")
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
     records = task.data or []
-    return MergeResultResponse(task=TaskStatusResponse(**task.to_dict()), records=records)
+    from utils.measurement_evidence import structure_result_fields
+
+    return MergeResultResponse(
+        task=TaskStatusResponse(**task.to_dict()),
+        records=[structure_result_fields(row) for row in records],
+    )
 
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
-async def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
+def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
+    _require_editable_task(task_id)
+    import fcntl
+    folder = _task_output_dir(_get_task_or_404(task_id))
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / '.review-write.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _commit_structure_edit(task_id, payload)
+
+
+def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
     task = _get_task_or_404(task_id)
-    if task.type != "structure_extraction":
+    if task.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
 
+    current_revision = str((task.params or {}).get("records_revision") or "0")
+    if payload.base_revision is not None and payload.base_revision != current_revision:
+        raise HTTPException(status_code=409, detail="These records changed in another session. Reload before applying your edit.")
     records = payload.records
     if not isinstance(records, list):
         raise HTTPException(status_code=400, detail="Records must be a list")
 
+    from utils.measurement_evidence import observation_values, structure_result_fields, user_measurement_edits
+
+    records = [structure_result_fields({**row, **observation_values(row), **user_measurement_edits(row)}) for row in records]
     csv_path = Path(task.result_path or (TASK_OUTPUT_ROOT / task_id / "structures.csv"))
     filtered_csv_path = _get_filtered_structures_csv_path(task)
-    df = pd.DataFrame(records)
+    import uuid
+    revision = uuid.uuid4().hex
+    revision_dir = csv_path.parent / "record_revisions"
+    revision_dir.mkdir(parents=True, exist_ok=True)
+    previous_records = _load_csv_records(csv_path, csv_path.parent) if csv_path.exists() else list(task.data or [])
+    revision_path = revision_dir / f"{datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')}_{revision}.json"
+    from utils.review_audit import changes, digest
+    previous_records = _normalize_records(previous_records, csv_path.parent, with_record_ids=True)
+    records = _normalize_records(records, csv_path.parent, with_record_ids=True)
+    ids = [row['RECORD_ID'] for row in records]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(status_code=400, detail="Each record must have a unique identity")
+    record_changes = changes(previous_records, records)
+    if not record_changes:
+        return StructuresResultResponse(
+            task=TaskStatusResponse(**task.to_dict()),
+            records=previous_records,
+            filtered_records=_load_csv_records(filtered_csv_path, csv_path.parent),
+            markush_relationships=_load_markush_relationships(_get_markush_relationships_path(task)),
+        )
+    session = str(payload.actor_session or '')[:128]
+    actor = ({"kind": "browser_session", "label": "Browser " + hashlib.sha256(session.encode()).hexdigest()[:8]}
+             if session else {"kind": "unknown", "label": "API · author not recorded"})
+    event = {"revision": revision, "base_revision": current_revision,
+        "saved_at": datetime.utcnow().isoformat() + "Z", "records": previous_records,
+        "after_records": records, "changes": record_changes, "actor": actor,
+        "reason": payload.reason[:200], "restore_of": payload.restore_of,
+        "before_sha256": digest(previous_records), "after_sha256": digest(records)}
+    pending_event = revision_path.with_suffix('.tmp')
+    pending_event.write_text(json.dumps(event, ensure_ascii=False))
+    original_csv = csv_path.read_bytes() if csv_path.exists() else None
+    df = pd.DataFrame(records) if records else pd.DataFrame(columns=["COMPOUND_ID", "SMILES"])
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=csv_path.parent, suffix=".csv", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+        _csv_safe_frame(df).to_csv(temporary_path, index=False, encoding="utf-8-sig")
+        temporary_path.replace(csv_path)
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
 
-    task_manager.update(task_id, data=records, result_path=str(csv_path), message="Structures updated")
+    params = dict(task.params or {})
+    params["records_revision"] = revision
+    if task.type == "full_pipeline":
+        params["structure_records_count"] = len(records)
+        if "structure_records" in params:
+            params["structure_records"] = records
+        (csv_path.parent / "merged.csv").unlink(missing_ok=True)
+    try:
+        task_manager.update(task_id, data=records, params=params,
+                            result_path=str(csv_path), message="Structures updated")
+    except Exception:
+        rollback_path = csv_path.with_suffix('.rollback.tmp')
+        if original_csv is None:
+            csv_path.unlink(missing_ok=True)
+        else:
+            rollback_path.write_bytes(original_csv)
+            rollback_path.replace(csv_path)
+        raise
+    pending_event.replace(revision_path)
     updated = _get_task_or_404(task_id)
+    try:
+        _write_sar_review_report(updated, records)
+    except Exception as exc:
+        print(f"SAR report refresh failed after save: {type(exc).__name__}")
     filtered_records = _load_csv_records(filtered_csv_path, csv_path.parent)
     return StructuresResultResponse(
         task=TaskStatusResponse(**updated.to_dict()),
         records=records,
         filtered_records=filtered_records,
         markush_relationships=_load_markush_relationships(_get_markush_relationships_path(updated)),
+    )
+
+
+def _write_sar_review_report(task, records, *, persist=True):
+    from utils.sar_harness import save_sar_report
+    folder = _task_output_dir(task)
+    try:
+        coverage = json.loads((folder / "coverage_report.json").read_text())
+    except (OSError, ValueError):
+        coverage = {}
+    params = task.params or {}
+    pages = params.get("detected_assay_pages") if "detected_assay_pages" in params else params.get("assay_pages")
+    if pages is not None and not isinstance(pages, list):
+        pages = parse_pages_input(str(pages), None)
+    assay_records = _load_csv_records(folder / "assays.csv", folder) if task.type == "full_pipeline" else None
+    return save_sar_report(
+        folder, records, page_entities=coverage.get("page_entities"),
+        result_pages=pages, assay_records=assay_records, persist=persist,
+    )
+
+
+@app.get("/api/tasks/{task_id}/sar")
+def get_sar_review_report(task_id: str):
+    task = _get_task_or_404(task_id)
+    from skills.registry import canonical_skill_name
+    from utils.measurement_evidence import structure_result_fields
+
+    try:
+        report = json.loads((_task_output_dir(task) / 'sar_harness.json').read_text())
+    except (OSError, ValueError):
+        report = None
+    if not isinstance(report, dict) or not isinstance(report.get('gaps'), list):
+        records = [structure_result_fields(row) for row in _structure_records_for_task(task)]
+        report = _write_sar_review_report(task, records, persist=False)
+    for key in ("attempts", "next_actions"):
+        report[key] = [
+            {**entry, "operation": canonical_skill_name(entry["operation"])}
+            for entry in report.get(key, ())
+        ]
+    report["operations"] = {canonical_skill_name(name): details for name, details in report.get("operations", {}).items()}
+    return report
+
+
+def _structure_records_for_task(task):
+    path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
+    return _load_csv_records(path, path.parent) if path.exists() else list(task.data or [])
+
+
+def _review_events(task):
+    from utils.review_audit import read_events
+    path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
+    revision_dir = path.parent / "record_revisions"
+    committed = str((task.params or {}).get('records_revision') or '0')
+    for pending in revision_dir.glob('*.tmp'):
+        try:
+            if json.loads(pending.read_text()).get('revision') == committed:
+                pending.replace(pending.with_suffix('.json'))
+        except (OSError, ValueError): pass
+    events = read_events(path.parent / "record_revisions", _structure_records_for_task(task))
+    from utils.review_audit import changes
+    for event in events:
+        event['records'] = _normalize_records(event['records'], path.parent, with_record_ids=True)
+        event['after_records'] = _normalize_records(event['after_records'], path.parent, with_record_ids=True)
+        event['changes'] = changes(event['records'], event['after_records'])
+    return [event for event in events if event['changes']]
+
+
+@app.get("/api/tasks/{task_id}/structures/history")
+def structure_revision_history(task_id: str, record_id: Optional[str] = None):
+    task = _get_task_or_404(task_id)
+    entries = []
+    for item in reversed(_review_events(task)):
+        if record_id and not any(c['record_id'] == record_id for c in item['changes']): continue
+        entries.append({key: item.get(key) for key in ("revision", "base_revision", "saved_at", "reason", "actor", "restore_of", "changes")})
+    return {"revisions": entries, "current_revision": str((task.params or {}).get("records_revision") or "0")}
+
+
+@app.post("/api/tasks/{task_id}/structures/restore", response_model=StructuresResultResponse)
+def restore_structure_revision(task_id: str, payload: dict = Body(...)):
+    _require_editable_task(task_id)
+    from utils.review_audit import restore_records
+    if not isinstance(payload.get('base_revision'), str):
+        raise HTTPException(status_code=400, detail="A current revision is required")
+    task = _get_task_or_404(task_id)
+    event = next((e for e in _review_events(task) if e['revision'] == payload.get('revision')), None)
+    if event is None: raise HTTPException(status_code=404, detail="Revision not found")
+    try:
+        records = restore_records(_structure_records_for_task(task), event,
+            scope=payload.get('scope', 'version'), record_id=payload.get('record_id'),
+            field=payload.get('field'), side=payload.get('side', 'before'))
+    except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
+    return update_task_structures(task_id, UpdateStructuresRequest(records=records,
+        base_revision=payload['base_revision'], actor_session=payload.get('actor_session'),
+        reason='restore_' + payload.get('scope', 'version'), restore_of=event['revision']))
+
+
+@app.post("/api/tasks/{task_id}/structures/undo", response_model=StructuresResultResponse)
+def undo_last_structure_edit(task_id: str, payload: dict = Body(default={})):
+    _require_editable_task(task_id)
+    events = _review_events(_get_task_or_404(task_id))
+    if not events: raise HTTPException(status_code=404, detail="No saved edit to restore")
+    return restore_structure_revision(task_id, {**payload, 'revision': events[-1]['revision'], 'side': 'before'})
+
+
+class SARRecoveryRequest(BaseModel):
+    max_actions: int = 8
+    perception_provider: PerceptionProvider | None = None
+
+
+@app.post("/api/tasks/{task_id}/sar/recover", response_model=TaskStatusResponse, status_code=202)
+def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
+    source = _get_task_or_404(task_id)
+    if source.status != "completed" or source.type not in {"structure_extraction", "full_pipeline"}:
+        raise HTTPException(status_code=409, detail="Open a completed structure task before recovery")
+    if not 1 <= payload.max_actions <= 16:
+        raise HTTPException(status_code=422, detail="Recovery budget must be between 1 and 16 actions")
+    source_params = source.params or {}
+    task = task_manager.create("structure_extraction", pdf_id=source.pdf_id, params={
+        "source_task_id": task_id,
+        "goal": "SAR evidence recovery",
+        "max_actions": payload.max_actions,
+        "assemble_markush": bool(source_params.get("assemble_markush", True)),
+        "perception_provider": payload.perception_provider or source_params.get("perception_provider") or "deployment",
+    })
+    output = TASK_OUTPUT_ROOT / task.id
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))
+    _enqueue_work_item(task, "sar_recovery", args=[task_id, payload.max_actions])
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_actions: int):
+    async with task_semaphore:
+        source = _get_task_or_404(source_task_id)
+        pdf = _ensure_pdf_or_404(source.pdf_id)
+        folder = TASK_OUTPUT_ROOT / task_id
+        try:
+            records = json.loads((folder / "source_records.json").read_text())
+            from utils.sar_harness import new_recovery_session
+            source_report = new_recovery_session(_write_sar_review_report(source, records, persist=False))
+            try:
+                coverage = json.loads((_task_output_dir(source) / "coverage_report.json").read_text())
+            except (OSError, ValueError): coverage = {}
+            (folder / "sar_harness.json").write_text(json.dumps(source_report, ensure_ascii=False))
+            inventory = coverage.get("page_entities") or []
+            from utils.page_extractor import PAGE_INVENTORY_VERSION, PageEntityExtractor
+
+            inventory_cache = folder / f"recovery_page_inventory_v{PAGE_INVENTORY_VERSION}.json"
+            inventory_refreshed = any(int(item.get("inventory_version") or 0) < PAGE_INVENTORY_VERSION for item in inventory)
+            if inventory_refreshed:
+                if inventory_cache.exists():
+                    inventory = json.loads(inventory_cache.read_text())
+                else:
+                    task_manager.update(task_id, status="running", progress=.03, message="Refreshing document evidence inventory")
+                    inventory = await _run_interruptible_step(task_id, "Refreshing evidence inventory",
+                        lambda: PageEntityExtractor(check_cancel=lambda: _raise_if_task_canceled(task_id)).extract_pages(
+                            str(pdf.stored_path), [int(item['page_num']) for item in inventory],
+                        ))
+                    inventory_cache.write_text(json.dumps(inventory, ensure_ascii=False))
+                coverage["page_entities"] = inventory
+            if source.type == "full_pipeline" and "sequence_pages" not in coverage:
+                from utils.document_harness import DocumentHarness
+
+                def refresh_sequence_evidence():
+                    audit_path = str(folder / "model_calls.jsonl")
+                    def check_cancel():
+                        _raise_if_task_canceled(task_id)
+
+                    sequence_pages = detect_sequence_pages(str(pdf.stored_path), audit_path, check_cancel=check_cancel)
+                    harness = DocumentHarness(
+                        str(pdf.stored_path), str(folder),
+                        structure_pages=[int(item["page_num"]) for item in inventory],
+                        sequence_pages=sequence_pages, check_cancel=check_cancel,
+                        failed_structure_pages=coverage.get("failed_structure_pages", ()) or (),
+                    )
+                    harness.ensure_sequences()
+                    reconciled = harness.reconcile_structures(records)
+                    reconciled.extend(harness.sequence_rows(reconciled))
+                    return reconciled, harness.write_outputs(reconciled)
+
+                records, evidence_paths = await _run_interruptible_step(
+                    task_id, "Refreshing source sequences", refresh_sequence_evidence,
+                )
+                coverage = json.loads(Path(evidence_paths["coverage"]).read_text(encoding="utf-8"))
+            result_pages = (source.params or {}).get("detected_assay_pages")
+            if result_pages is not None: result_pages = list(result_pages)
+            inventory = coverage.get("page_entities") or []
+            inventoried_pages = {item["page_num"] for item in inventory}
+            if inventory:
+                from utils.document_harness import DocumentHarness
+
+                missing_pages = sorted(set(range(1, pdf.total_pages + 1)) - inventoried_pages)
+                if missing_pages:
+                    extractor = PageEntityExtractor(
+                        audit_path=str(folder / "model_calls.jsonl"),
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    )
+                    additions = await _run_interruptible_step(
+                        task_id, "Reading remaining document pages",
+                        lambda: extractor.extract_pages(str(pdf.stored_path), missing_pages),
+                    )
+                    inventory = sorted([*inventory, *additions], key=lambda item: item["page_num"])
+                    coverage["page_entities"] = inventory
+                    sequence_pages = set(coverage.get("sequence_pages") or ())
+                    sequence_pages.update(
+                        item["page_num"] for item in additions
+                        if item.get("sequences") or item.get("sequence_annotations")
+                    )
+                    coverage["sequence_pages"] = sorted(sequence_pages)
+                harness = DocumentHarness(str(pdf.stored_path))
+                harness.page_entities = inventory
+                harness.attach_sequence_evidence(records)
+                if inventory_refreshed or missing_pages:
+                    records.extend(harness.sequence_rows(records))
+            task_manager.update(task_id, status="running", progress=.05, message="Inspecting document-wide SAR evidence gaps")
+            from skills.registry import canonical_skill_name
+            from utils.sar_harness import recover_sar_rows
+
+            filtered = _load_csv_records(_get_filtered_structures_csv_path(source), _task_output_dir(source))
+            markush_groups = _load_markush_relationships(_get_markush_relationships_path(source))
+            def progress(current, total, action):
+                _raise_if_task_canceled(task_id)
+                task_manager.update(task_id, progress=min(.95, .05 + .85*current/max(1,total)), message=f"Recovering evidence: {canonical_skill_name(action['operation'])}")
+            updated, report = await _run_interruptible_step(task_id, "Recovering SAR evidence",
+                lambda: recover_sar_rows(records, str(pdf.stored_path), str(folder), page_entities=coverage.get("page_entities"),
+                    result_pages=result_pages, max_actions=max_actions, audit_path=str(folder / "model_calls.jsonl"), progress=progress,
+                    filtered_structures=filtered, markush_groups=markush_groups))
+            _raise_if_task_canceled(task_id)
+            path = folder / "structures.csv"
+            _csv_safe_frame(pd.DataFrame(updated)).to_csv(path, index=False, encoding="utf-8-sig")
+            if filtered:
+                _csv_safe_frame(pd.DataFrame(filtered)).to_csv(folder / "filtered_structures.csv", index=False, encoding="utf-8-sig")
+            for path_to_group in sorted(folder.glob("assembly_recovery_*/markush_relationships.json")):
+                markush_groups.append(json.loads(path_to_group.read_text(encoding="utf-8")))
+            if markush_groups:
+                (folder / "markush_relationships.json").write_text(json.dumps(markush_groups, ensure_ascii=False), encoding="utf-8")
+            if coverage:
+                from utils.sequence_evidence import sequence_listing_coverage
+
+                if coverage.get("page_entities"):
+                    coverage["sequence_listing"] = sequence_listing_coverage(coverage["page_entities"])
+                (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
+            params = dict(_get_task_or_404(task_id).params or {})
+            params['sar_open_gaps'] = report['coverage']['open_gaps']
+            params['sar_gaps_by_field'] = report['coverage']['gaps_by_field']
+            params['sar_execution_status'] = report['execution_status']
+            if report.get('result_pages') is not None: params['detected_assay_pages'] = report['result_pages']
+            blocked = report.get('execution_status') == 'blocked_provider'
+            task_manager.update(task_id, status="failed" if blocked else "completed", progress=1, data=updated, result_path=str(path), params=params,
+                error="Model recovery planning failed; saved evidence was preserved" if blocked else None,
+                message="Recovery stopped: model planning failed" if blocked else f"Recovery finished: {len(updated)} records, {report['coverage']['open_gaps']} evidence gaps require review")
+        except PerceptionPromptNeeded as exc:
+            _mark_awaiting_perception(task_id, exc)
+        except TaskCanceled:
+            _mark_task_canceled(task_id)
+        except Exception as exc:
+            task_manager.update(task_id, status="failed", progress=1, message="SAR recovery failed", error=str(exc))
+
+
+
+def _task_output_dir(task) -> Path:
+    return Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
+
+
+def _annotation_artifact_path(value: str, task_dir: Path) -> str:
+    """Resolve a structure artifact path recorded in task outputs.
+
+    Values may be container-absolute, host-absolute (backfilled tasks) or
+    task-relative; anything under structures_group_N is remapped into the
+    task directory, where a copy always exists.
+    """
+    if not value:
+        return value
+    marker = "structures_group_"
+    idx = value.find(marker)
+    if idx != -1:
+        candidate = task_dir / value[idx:]
+        if candidate.exists():
+            return str(candidate)
+    candidate = Path(value)
+    if candidate.is_absolute() and candidate.exists():
+        return str(candidate)
+    alt = (task_dir / candidate).resolve()
+    if alt.exists():
+        return str(alt)
+    return value
+
+
+def _load_annotation_items(task) -> List[dict]:
+    import csv as _csv
+    output_dir = _task_output_dir(task)
+    if task.type == "full_pipeline":
+        csv_path = Path(task.result_path) if task.result_path else (output_dir / "structures.csv")
+        records = []
+        if csv_path.exists():
+            with open(csv_path, newline="", encoding="utf-8-sig") as fh:
+                records = [dict(r) for r in _csv.DictReader(fh)]
+    else:
+        records = list(task.data or [])
+    items: List[dict] = []
+    seen_keys = set()
+    for idx, rec in enumerate(records):
+        if str(rec.get("STRUCTURE_TYPE") or "") != "complete_compound":
+            continue
+        smiles = str(rec.get("SMILES") or "").strip()
+        if not smiles or str(rec.get("FILTERED_OUT") or "").lower() == "true":
+            continue
+        segment = str(rec.get("SEGMENT_FILE") or rec.get("IMAGE_FILE") or "")
+        row_key = os.path.basename(segment) if segment else "row_%d" % idx
+        if row_key in seen_keys:
+            row_key = "%s_%d" % (row_key, idx)
+        seen_keys.add(row_key)
+        items.append({
+            "row_key": row_key,
+            "kind": "complete",
+            "compound_id": str(rec.get("COMPOUND_ID") or ""),
+            "smiles": smiles,
+            "molblock": str(rec.get("MOLNEXTR_RAW_MOLBLOCK") or rec.get("MOLBLOCK") or ""),
+            "segment_file": _annotation_artifact_path(segment, output_dir),
+            "page": rec.get("PAGE_NUM"),
+        })
+    for entry in _load_markush_relationships(_get_markush_relationships_path(task)):
+        for cand in entry.get("structure_candidates") or []:
+            molblock = str(cand.get("molblock_full") or cand.get("molblock") or "")
+            smiles = str(cand.get("smiles") or "").strip()
+            ref = str(cand.get("ref") or "")
+            if not ref or (not molblock and not smiles):
+                continue
+            items.append({
+                "row_key": "raw_%s" % ref,
+                "kind": "raw_%s" % (str(cand.get("structure_type") or "candidate")),
+                "compound_id": str(cand.get("markush_cell") or ""),
+                "smiles": smiles,
+                "molblock": str(cand.get("molblock_molnextr_raw") or molblock),
+                "segment_file": _annotation_artifact_path(
+                    str(cand.get("segment_file") or ""), output_dir),
+                "page": cand.get("page"),
+            })
+    return items
+
+
+def _annotations_path(task) -> Path:
+    return _task_output_dir(task) / "annotations.json"
+
+
+def _load_annotations(task) -> Dict[str, dict]:
+    path = _annotations_path(task)
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload.get("annotations") or {}
+    except (OSError, ValueError) as exc:
+        corrupt = path.with_name(path.name + ".corrupt-%d" % int(time.time()))
+        try:
+            os.replace(path, corrupt)
+        except OSError:
+            pass
+        raise HTTPException(status_code=500,
+                            detail="annotations.json unreadable; moved to %s (recover "
+                                   "from data/annotations/all.jsonl)" % corrupt.name) from exc
+
+
+def _save_annotations(task, annotations: Dict[str, dict]) -> None:
+    path = _annotations_path(task)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"annotations": annotations}, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _smiles_from_molblock(molblock: str) -> str:
+    """Canonical SMILES derived from the molblock (single source of truth)."""
+    try:
+        from rdkit import Chem, RDLogger
+        RDLogger.DisableLog("rdApp.*")
+        mol = Chem.MolFromMolBlock(molblock)
+        if mol is None:
+            return ""
+        return Chem.MolToSmiles(mol)
+    except Exception:
+        return ""
+
+
+_ANNOTATION_BUCKET = {
+    "complete": "ordinary_structure",
+    "raw_markush": "markush_layout",
+    "raw_fragment": "attachment_fragment",
+    "raw_text_substituent": "markush_layout",
+}
+
+
+
+
+
+@app.get("/api/tasks/{task_id}/annotation-items", response_model=AnnotationItemsResponse)
+def get_annotation_items(task_id: str) -> AnnotationItemsResponse:
+    task = _get_task_or_404(task_id)
+    if task.type not in {"structure_extraction", "full_pipeline"}:
+        raise HTTPException(status_code=400, detail="Task does not contain structure data")
+    if task.status != "completed":
+        raise HTTPException(status_code=409, detail="Task has not completed")
+    items = _load_annotation_items(task)
+    counts = {"complete": 0, "raw": 0}
+    for item in items:
+        counts["raw" if item["kind"].startswith("raw_") else "complete"] += 1
+    return AnnotationItemsResponse(items=items, counts=counts)
+
+
+@app.get("/api/tasks/{task_id}/annotations", response_model=AnnotationsResponse)
+def get_task_annotations(task_id: str) -> AnnotationsResponse:
+    task = _get_task_or_404(task_id)
+    return AnnotationsResponse(annotations=_load_annotations(task))
+
+
+@app.post("/api/tasks/{task_id}/annotations", response_model=AnnotationsResponse)
+def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> AnnotationsResponse:
+    _require_editable_task(task_id)
+    task = _get_task_or_404(task_id)
+    if payload.status not in {"confirmed", "wrong", "corrected"}:
+        raise HTTPException(status_code=400, detail="status must be confirmed|wrong|corrected")
+    annotations = _load_annotations(task)
+    record = dict(annotations.get(payload.row_key) or {})
+    if payload.status != "corrected":
+        record.pop("corrected_molblock", None)
+        record.pop("corrected_smiles", None)
+    record.update({
+        "row_key": payload.row_key,
+        "status": payload.status,
+        "original_smiles": payload.original_smiles or record.get("original_smiles"),
+        "segment_file": payload.segment_file or record.get("segment_file"),
+        "compound_id": payload.compound_id or record.get("compound_id"),
+        "kind": payload.kind or record.get("kind"),
+        "updated_at": datetime.utcnow().isoformat(timespec="seconds"),
+    })
+    if payload.status == "corrected":
+        if not payload.corrected_molblock:
+            raise HTTPException(status_code=400,
+                                detail="corrected requires the editor molblock")
+        smiles = _smiles_from_molblock(payload.corrected_molblock)
+        if not smiles:
+            raise HTTPException(status_code=400, detail="editor molblock is not readable")
+        record["corrected_molblock"] = payload.corrected_molblock
+        record["corrected_smiles"] = smiles
+    annotations[payload.row_key] = record
+    _save_annotations(task, annotations)
+    store = DATA_ROOT / "annotations"
+    store.mkdir(parents=True, exist_ok=True)
+    with open(store / "all.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"task_id": task.id, **record}, ensure_ascii=False) + "\n")
+    return AnnotationsResponse(annotations=annotations)
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str) -> TaskStatusResponse:
+    """Delete a task's output directory and registry entries.
+
+    The task record itself is kept with status "deleted" so history stays
+    auditable; only the (potentially large) artifacts are removed.
+    """
+    _require_editable_task(task_id)
+    task = _get_task_or_404(task_id)
+    if task.status in ("running", "pending"):
+        raise HTTPException(status_code=409, detail="Cancel the task before deleting it")
+    output_dir = _task_output_dir(task)
+    if output_dir.exists():
+        shutil.rmtree(output_dir, ignore_errors=True)
+    updated = task_manager.update(task_id, status="deleted", data=None,
+                                  message="Task artifacts deleted")
+    return TaskStatusResponse(**_get_task_or_404(task_id).to_dict())
+
+
+@app.get("/api/tasks/{task_id}/annotations/export")
+@limit_request_work(upload_capacity)
+def export_task_annotations(task_id: str):
+    task = _get_task_or_404(task_id)
+    items = {item["row_key"]: item for item in _load_annotation_items(task)}
+    annotations = _load_annotations(task)
+    lines = []
+    for row_key, record in annotations.items():
+        item = items.get(row_key, {})
+        line = {
+            "row_key": row_key,
+            "label": record.get("status"),
+            "source": item.get("kind") or record.get("kind"),
+            "structure_type_bucket": _ANNOTATION_BUCKET.get(item.get("kind") or ""),
+            "raw_molblock": item.get("molblock"),
+            "compound_id": record.get("compound_id"),
+            "segment_file": item.get("segment_file") or record.get("segment_file"),
+            "page": item.get("page"),
+            "original_smiles": item.get("smiles") or record.get("original_smiles"),
+            "corrected_smiles": record.get("corrected_smiles"),
+            "corrected_molblock": record.get("corrected_molblock"),
+            "updated_at": record.get("updated_at"),
+        }
+        lines.append(json.dumps(line, ensure_ascii=False))
+    content = "\n".join(lines) + ("\n" if lines else "")
+    return Response(
+        content=content,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="%s_annotations.jsonl"' % task_id},
     )
 
 
@@ -2310,12 +4138,10 @@ def merge_structure_activity_records(
         print("Structure data does not contain COMPOUND_ID")
         return None
 
-    # 将活性数据转换为字典格式 {compound_id: assay_value}
     assay_data_dict: Dict[str, Dict[str, Any]] = {}
     for record in activity_data:
         if 'COMPOUND_ID' in record and record['COMPOUND_ID']:
             compound_id = str(record['COMPOUND_ID'])
-            # 收集所有非 COMPOUND_ID 的字段作为活性数据
             assay_values: Dict[str, Any] = {}
             for key, value in record.items():
                 if key == 'COMPOUND_ID':
@@ -2330,30 +4156,54 @@ def merge_structure_activity_records(
     
     print(f"Activity data for {len(assay_data_dict)} compounds")
     
-    # COMPOUND_ID 转为字符串，防止匹配错误
     merged_df = structures_df.copy()
     merged_df['COMPOUND_ID'] = merged_df['COMPOUND_ID'].astype(str)
     
-    # 为每个活性数据字段创建新列
     all_assay_fields = set()
     for assay_values in assay_data_dict.values():
         all_assay_fields.update(assay_values.keys())
     
-    # 初始化所有活性列为 NaN
     for field in all_assay_fields:
         if field not in merged_df.columns:
             merged_df[field] = None
     
-    # 填充活性数据
+    from utils.measurement_evidence import measurement_link_status, split_unverified_measurements
+
+    assay_subjects = pd.Series(
+        [is_assay_subject_structure(row) for row in merged_df.to_dict("records")],
+        index=merged_df.index,
+        dtype=bool,
+    )
+    assay_only_rows = []
     for compound_id, assay_values in assay_data_dict.items():
-        mask = merged_df['COMPOUND_ID'] == compound_id
+        assay_values, unverified = split_unverified_measurements(assay_values)
+        mask = assay_subjects & (merged_df['COMPOUND_ID'] == compound_id)
+        matches = merged_df.loc[mask]
+        status = measurement_link_status(matches.get('SMILES', pd.Series(dtype=str)).fillna(''))
+        if status:
+            unverified = {**assay_values, **unverified}
+            assay_values = {}
+        if unverified:
+            assay_only_rows.append({'COMPOUND_ID': compound_id, 'SMILES': '', **unverified,
+                'MEASUREMENT_LINK_STATUS': status or 'identifier_unverified'})
         for field, value in assay_values.items():
             merged_df.loc[mask, field] = value
     
-    # 保存合并后的数据
+    if assay_only_rows:
+        merged_df = pd.concat([merged_df, pd.DataFrame(assay_only_rows)], ignore_index=True)
+
+    from utils.measurement_evidence import observation_values, result_fields, user_measurement_edits
+
+    merged_df = merged_df[list(result_fields(dict.fromkeys(merged_df.columns)))].copy()
+    for index, row in merged_df.iterrows():
+        for column, value in {**observation_values(row), **user_measurement_edits(row)}.items():
+            merged_df.at[index, column] = value
+
+    from utils.measurement_evidence import removed_measurements
+    merged_df = merged_df.drop(columns=list(removed_measurements(merged_df.to_dict('records'))), errors='ignore')
     merged_csv_path = output_dir / filename
     output_dir.mkdir(parents=True, exist_ok=True)
-    merged_df.to_csv(merged_csv_path, index=False, encoding="utf-8-sig")
+    _csv_safe_frame(merged_df).to_csv(merged_csv_path, index=False, encoding="utf-8-sig")
     print(f"Merged data saved to {merged_csv_path}")
     
     return merged_csv_path
@@ -2363,7 +4213,6 @@ def merge_structure_activity_data(structure_task_id: str, activity_data: List[Di
     """
     合并结构数据和活性数据，类似 pipeline.py 的 merge_data 函数
     """
-    # 加载结构数据
     try:
         structure_task = task_manager.get(structure_task_id)
         if not structure_task or structure_task.status != "completed" or not structure_task.result_path:
@@ -2398,60 +4247,189 @@ def _linked_structure_task_id(task: Task) -> str:
     return ""
 
 
-def _build_results_zip(task: Task, task_output_dir: Path, merged_csv_path: Optional[Path] = None) -> Path:
+def _assay_dicts_from_json_files(task_output_dir: Path, assay_names=()) -> Dict[str, Dict[str, Any]]:
+    try:
+        aggregate = json.loads((task_output_dir / "assay_results.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        aggregate = None
+    if isinstance(aggregate, dict) and all(isinstance(value, dict) for value in aggregate.values()):
+        return aggregate
+
+    names_by_stem: Dict[str, set[str]] = {}
+    for name in assay_names:
+        stem = name.replace(" ", "_").replace("/", "_")
+        names_by_stem.setdefault(stem, set()).add(name)
+    assay_dicts: Dict[str, Dict[str, Any]] = {}
+    for json_path in sorted(task_output_dir.glob("*_assay_data.json")):
+        try:
+            payload = json.loads(json_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload:
+            stem = json_path.stem[: -len("_assay_data")]
+            names = names_by_stem.get(stem, {stem})
+            if len(names) == 1:
+                assay_dicts[next(iter(names))] = payload
+    return assay_dicts
+
+
+_EXPORT_AUDIT_PATTERNS = (
+    "model_calls.jsonl", "*warnings.json", "task_steps.jsonl", "task_queue.jsonl", "extraction_ledger.json",
+)
+
+
+def _full_pipeline_zip_key(task: Task, directory: Path) -> bytes:
+    inputs = {path for path in directory.iterdir() if path.is_file() and path.suffix in {'.csv', '.txt', '.json', '.jsonl'}}
+    for pattern in ('*assay_data.json', 'assay_results.json', *_EXPORT_AUDIT_PATTERNS):
+        inputs.update(directory.rglob(pattern))
+    artifacts = []
+    for path in sorted(inputs):
+        try:
+            stat = path.stat()
+        except OSError:
+            return b''
+        artifacts.append((str(path.relative_to(directory)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    payload = json.dumps((7, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest().encode('ascii')
+
+
+def _export_result_table(path: Path) -> bytes | None:
+    from utils.measurement_evidence import result_fields, structure_result_fields
+
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        if not reader.fieldnames:
+            return None
+        fields = list(result_fields(dict.fromkeys(reader.fieldnames)))
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        changed = fields != reader.fieldnames
+        for row in reader:
+            result = structure_result_fields(row)
+            changed |= result != row
+            writer.writerow(result)
+    return output.getvalue().encode("utf-8-sig") if changed else None
+
+
+def _build_results_zip(
+    task: Task,
+    task_output_dir: Path,
+    merged_csv_path: Optional[Path] = None,
+    *,
+    cache_key: bytes = b"",
+    molecule_csv_path: Optional[Path] = None,
+) -> Path:
     zip_path = task_output_dir / f"{task.id}_results.zip"
     task_output_dir.mkdir(parents=True, exist_ok=True)
     if not (task_output_dir / "assay_metadata.txt").exists():
         _write_assay_metadata({}, task_output_dir / "assay_metadata.txt")
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        written_arcnames: set[str] = set()
+    with tempfile.TemporaryDirectory(dir=task_output_dir) as staging:
+        temporary_zip = Path(staging) / zip_path.name
+        with zipfile.ZipFile(temporary_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.comment = cache_key
+            written_arcnames: set[str] = set()
 
-        def write_file(path: Path | None, arcname: str) -> None:
-            if not path or not path.exists() or not path.is_file():
-                return
-            if arcname in written_arcnames:
-                return
-            archive.write(path, arcname)
-            written_arcnames.add(arcname)
+            def write_file(path: Path | None, arcname: str) -> None:
+                if not path or not path.exists() or not path.is_file():
+                    return
+                if arcname in written_arcnames:
+                    return
+                result_tables = {"structures.csv", "filtered_structures.csv", "bioactivity.csv", "merged_results.csv"}
+                contents = _export_result_table(path) if arcname in result_tables else None
+                if contents is None:
+                    archive.write(path, arcname)
+                else:
+                    archive.writestr(arcname, contents)
+                written_arcnames.add(arcname)
 
-        candidates = [
-            (merged_csv_path, "merged_results.csv"),
-            (task_output_dir / "structures.csv", "structures.csv"),
-            (task_output_dir / "filtered_structures.csv", "filtered_structures.csv"),
-            (task_output_dir / "markush_relationships.json", "markush_relationships.json"),
-            (task_output_dir / "assays.csv", "bioactivity.csv"),
-            (task_output_dir / "assay_metadata.txt", "assay_metadata.txt"),
-            (task_output_dir / "model_calls.jsonl", "audit/model_calls.jsonl"),
-            (task_output_dir / "assay_extraction_warnings.json", "audit/assay_extraction_warnings.json"),
-            (task_output_dir / "structure_extraction_warnings.json", "audit/structure_extraction_warnings.json"),
-        ]
-        if task.result_path:
-            result_path = Path(task.result_path)
-            candidates.append((result_path, result_path.name))
-        for path, arcname in candidates:
-            write_file(path, arcname)
+            source_structures = task_output_dir / "structures.csv"
+            candidates = [
+                (merged_csv_path, "merged_results.csv"),
+                (molecule_csv_path or source_structures, "structures.csv"),
+                (task_output_dir / "filtered_structures.csv", "filtered_structures.csv"),
+                (task_output_dir / "markush_relationships.json", "markush_relationships.json"),
+                (task_output_dir / "sequences.csv", "sequences.csv"),
+                (task_output_dir / "coverage_report.json", "audit/coverage_report.json"),
+                (task_output_dir / "document_ledger.json", "audit/document_ledger.json"),
+                (task_output_dir / "sar_harness.json", "audit/sar_harness.json"),
+                (task_output_dir / "series_member_synthesis.json", "audit/series_member_synthesis.json"),
+                (task_output_dir / "assay_page_contents.json", "audit/assay_page_contents.json"),
+                (task_output_dir / "assays.csv", "bioactivity.csv"),
+                (task_output_dir / "assay_metadata.txt", "assay_metadata.txt"),
+            ]
+            if molecule_csv_path is not None:
+                candidates.append((source_structures, "audit/structure_candidates.csv"))
+            if task.result_path:
+                result_path = Path(task.result_path)
+                candidates.append((result_path, result_path.name))
+            for path, arcname in candidates:
+                write_file(path, arcname)
 
-        if task.data:
-            archive.writestr(
-                "raw_task_records.json",
-                json.dumps(task.data, ensure_ascii=False, indent=2),
-            )
+            if task.data:
+                archive.writestr(
+                    "raw_task_records.json",
+                    json.dumps(task.data, ensure_ascii=False, indent=2),
+                )
 
-        for json_path in sorted(task_output_dir.rglob("*assay_data.json")):
-            if json_path.is_file():
-                write_file(json_path, f"raw_assay_json/{json_path.relative_to(task_output_dir)}")
-        for audit_path in sorted(task_output_dir.rglob("model_calls.jsonl")):
-            if audit_path.is_file() and audit_path != task_output_dir / "model_calls.jsonl":
-                write_file(audit_path, f"audit/{audit_path.relative_to(task_output_dir)}")
-        for warning_path in sorted(task_output_dir.rglob("*warnings.json")):
-            if warning_path.is_file() and warning_path not in {task_output_dir / "assay_extraction_warnings.json", task_output_dir / "structure_extraction_warnings.json"}:
-                write_file(warning_path, f"audit/{warning_path.relative_to(task_output_dir)}")
+            for json_path in sorted([*task_output_dir.rglob("*assay_data.json"), *task_output_dir.rglob("assay_results.json")]):
+                if json_path.is_file():
+                    write_file(json_path, f"raw_assay_json/{json_path.relative_to(task_output_dir)}")
+            for pattern in _EXPORT_AUDIT_PATTERNS:
+                for audit_path in sorted(task_output_dir.rglob(pattern)):
+                    write_file(audit_path, f"audit/{audit_path.relative_to(task_output_dir)}")
+        temporary_zip.replace(zip_path)
     return zip_path
 
 
+@app.post("/api/tasks/{task_id}/exports", response_model=TaskStatusResponse, status_code=202)
+def queue_results_export(task_id: str) -> TaskStatusResponse:
+    source = _get_task_or_404(task_id)
+    if source.status != "completed":
+        raise HTTPException(status_code=409, detail="Task has not completed")
+    if source.type == "results_export" or not source.result_path:
+        raise HTTPException(status_code=404, detail="No result set to export")
+    export = task_manager.create("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id})
+    _enqueue_work_item(export, export.type, args=[task_id])
+    return _task_status_response(_get_task_or_404(export.id))
+
+
+async def launch_results_export(task_id: str, source_task_id: str) -> None:
+    task_manager.update(task_id, status="running", progress=.1, message="Packaging results")
+    try:
+        path = await _run_interruptible_step(task_id, "Packaging results", lambda: _prepare_results_export(source_task_id))
+        _raise_if_task_canceled(task_id)
+        folder = TASK_OUTPUT_ROOT / task_id
+        folder.mkdir(parents=True, exist_ok=True)
+        artifact = folder / "results.zip"
+        temporary = folder / ".results.zip"
+        temporary.unlink(missing_ok=True)
+        os.link(path, temporary)
+        temporary.replace(artifact)
+        task_manager.update(task_id, status="completed", progress=1, result_path=str(artifact), message="Export ready")
+    except TaskCanceled:
+        _mark_task_canceled(task_id)
+    except HTTPException as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Export failed")
+    except Exception as exc:
+        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Export failed")
+
+
 @app.get("/api/tasks/{task_id}/download")
-async def download_task_artifact(task_id: str) -> FileResponse:
+def download_task_artifact(task_id: str) -> FileResponse:
+    task = _get_task_or_404(task_id)
+    if task.status != "completed":
+        raise HTTPException(status_code=409, detail="Task has not completed")
+    if task.type != "results_export" or not task.result_path:
+        raise HTTPException(status_code=409, detail="Queue an export before downloading results")
+    path = Path(task.result_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Export file missing")
+    return FileResponse(path, filename="biocheminsight_results.zip", media_type="application/zip")
+
+
+def _prepare_results_export(task_id: str) -> Path:
     task = _get_task_or_404(task_id)
 
     if task.status != "completed":
@@ -2461,39 +4439,61 @@ async def download_task_artifact(task_id: str) -> FileResponse:
 
     if task.type == "full_pipeline":
         task_output_dir = Path(task.result_path).parent
-        merged_csv_path = task_output_dir / "full_pipeline_merged.csv"
-        if not merged_csv_path.exists():
-            structure_records = _load_csv_records(Path(task.result_path), task_output_dir)
-            assay_records = _load_csv_records(task_output_dir / "assays.csv", task_output_dir)
-            if structure_records and assay_records:
-                merged_csv_path = merge_structure_activity_records(
-                    pd.DataFrame(structure_records),
-                    assay_records,
-                    task_output_dir,
-                    filename="full_pipeline_merged.csv",
-                )
-        if merged_csv_path and merged_csv_path.exists():
-            zip_path = _build_results_zip(task, task_output_dir, merged_csv_path)
-            return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+        structures_path = task_output_dir / "structures.csv"
+        cached_zip = task_output_dir / f"{task.id}_results.zip"
+        cache_key = _full_pipeline_zip_key(task, task_output_dir)
+        try:
+            with zipfile.ZipFile(cached_zip) as archive:
+                if cache_key and archive.comment == cache_key:
+                    return cached_zip
+        except (OSError, zipfile.BadZipFile):
+            pass
+        with tempfile.TemporaryDirectory() as staging:
+            merged_csv_path = None
+            molecule_csv_path = None
+            merge_failed = False
+            if structures_path.is_file():
+                try:
+                    from pipeline import merge_data
 
-    # 对于活性提取任务，尝试生成合并的 CSV
+                    structures_df = pd.read_csv(structures_path, dtype=str, keep_default_na=False)
+                    if "STRUCTURE_TYPE" in structures_df:
+                        kinds = structures_df["STRUCTURE_TYPE"].fillna("").str.strip().str.lower()
+                        evidence = kinds.isin({"markush", "fragment", "text_substituent"})
+                        if evidence.any():
+                            structures_df = structures_df.loc[~evidence].copy()
+                            molecule_csv_path = Path(staging) / "structures.csv"
+                            structures_df.to_csv(molecule_csv_path, encoding="utf-8-sig", index=False)
+                    assay_data_dicts = _assay_dicts_from_json_files(
+                        task_output_dir, (task.params or {}).get("detected_assay_names") or ()
+                    )
+                    if assay_data_dicts:
+                        merged_csv_path = Path(merge_data(structures_df, assay_data_dicts, staging, resolve_with_model=False))
+                except Exception as exc:
+                    merge_failed = True
+                    print(f"Warning: full-pipeline merge for download failed: {exc}")
+            zip_path = _build_results_zip(
+                task, task_output_dir, merged_csv_path, cache_key=b'' if merge_failed else cache_key,
+                molecule_csv_path=molecule_csv_path,
+            )
+        return zip_path
+
     if task.type == "bioactivity_extraction":
         structure_task_id = _linked_structure_task_id(task)
         if structure_task_id:
-            # 创建合并输出目录
             task_output_dir = Path(task.result_path).parent
             merged_csv_path = merge_structure_activity_data(structure_task_id, task.data or [], task_output_dir)
 
             if merged_csv_path and merged_csv_path.exists():
                 zip_path = _build_results_zip(task, task_output_dir, merged_csv_path)
-                return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+                return zip_path
 
     if task.type == "data_merge":
         csv_path = Path(task.result_path)
         if not csv_path.exists():
             raise HTTPException(status_code=404, detail="Artifact file missing")
         zip_path = _build_results_zip(task, csv_path.parent, csv_path)
-        return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+        return zip_path
 
     csv_path = Path(task.result_path)
     
@@ -2501,11 +4501,11 @@ async def download_task_artifact(task_id: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Artifact file missing")
 
     zip_path = _build_results_zip(task, csv_path.parent, csv_path)
-    return FileResponse(zip_path, filename="biocheminsight_results.zip", media_type="application/zip")
+    return zip_path
 
 
 @app.get("/api/artifacts")
-async def get_artifact(path: str) -> dict:
+def get_artifact(path: str) -> dict:
     artifact_path = Path(path).expanduser().resolve()
     ensure_within_root(artifact_path, DATA_ROOT.resolve())
 

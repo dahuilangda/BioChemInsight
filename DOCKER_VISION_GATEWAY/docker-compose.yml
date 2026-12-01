@@ -1,0 +1,21 @@
+services:
+  image-recognition:
+    image: image-recognition
+    container_name: image-recognition
+    ports:
+      - "8015:8015"
+    environment:
+      UPSTREAM_URL: ${UPSTREAM_URL:-http://219.146.211.42:29568/v1}
+      UPSTREAM_TIMEOUT_S: "300"
+      RETRY_AFTER_S: "15"
+    restart: unless-stopped
+    networks:
+      - image_net
+
+networks:
+  image_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.26.0.0/16
+          gateway: 172.26.0.1

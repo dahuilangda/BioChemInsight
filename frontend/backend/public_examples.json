@@ -1,0 +1,59 @@
+{
+  "markush": {
+    "pdfId": "3962467f66c24329976c664e11ca6a50",
+    "taskId": "81394e109cee4b43a1ca5b336f212afb",
+    "taskParam": "structureTask",
+    "artifactTasks": [
+      "119e834874f74a6ebf4f4d6aefcd1f25",
+      "18e1dc5385b049efa96168abc9383901",
+      "22ffdea6d2024d8b9b9ce32eb02f6175",
+      "38203b96c4744308982e951e3d57a8b7",
+      "399f577c78b14984b830974cc2eb4261",
+      "4990c5bb06a748ad80a4cd8e947ef7c7",
+      "7cc71158fff04fb5b8d8e0a28db6781a",
+      "8305cd7de3374c0e8acc4a6e3a09b567",
+      "8acc05b4dcd5491aac05c9d694404bb7",
+      "92fbad0fa9e345be8846c9a0f85780fc",
+      "9698a4ff84b04db18517d5e98fd1a29d",
+      "9f70c24509884b04b3eac1985b18f7b3",
+      "a79b13f8af8a4b0596b3d56bc6019258",
+      "c0b58eba085d480c901e75a7c6df793d",
+      "d08260b89c5047b38ac500c92c108420",
+      "d2f15c31ac124ada8dc03c3cbd63f681",
+      "d5ac8e7681eb4c2a9de4043d167cd4f4",
+      "f7265b0027274609954e0e5c1d80bd4a",
+      "fac441f74c45409f839374d95543a550"
+    ]
+  },
+  "smallMolecule": {
+    "pdfId": "aaa2b5a982a14a2c91c85f74d7e8068d",
+    "taskId": "af863392907f4a2e9e92c78e2e06f700",
+    "taskParam": "structureTask",
+    "artifactTasks": [
+      "63bfdc03fe664b5dbbd95779ae8faa0b"
+    ]
+  },
+  "peptide": {
+    "pdfId": "c2cae46e92c04f92a76aab711f594d9c",
+    "taskId": "32e1d6764eea43e0b2a569c1a5b07308",
+    "taskParam": "structureTask",
+    "artifactTasks": [
+      "66370a1fa4ba4431a8f75c22efc122c3",
+      "79e0e695573a49859c47ebcaf3560ef9"
+    ]
+  },
+  "antibody": {
+    "pdfId": "8e60ac81df2c4b74aa58e2a1a4db8223",
+    "taskId": "50ac40a17c1540e39c239d53287b3d5e",
+    "taskParam": "structureTask",
+    "artifactTasks": [
+      "3ae46779e72e4b55906b34bba6c93974"
+    ]
+  },
+  "parp": {
+    "pdfId": "71d315677a5e4dd8b3d7e2b65001b3e6",
+    "taskId": "06091e24da9642b2a3ed86af488658fa",
+    "taskParam": "fullPipelineTask",
+    "artifactTasks": []
+  }
+}

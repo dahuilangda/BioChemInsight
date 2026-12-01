@@ -2,15 +2,22 @@ import os
 import sys
 import json
 import re
-import hashlib
 import tempfile
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
+from threading import Lock
 from typing import Dict, Optional
 
 import requests
 
-from utils.paddleocr_client import request_pdf_to_markdown
+from utils.paddleocr_client import (
+    OcrJobError,
+    extract_page_images,
+    extract_page_markdowns,
+    request_pdf_to_markdown,
+    wait_for_ocr_retry,
+)
 from utils.llm_utils import (
     build_review_assay_values_prompt,
     content_to_dict,
@@ -22,13 +29,18 @@ from utils.llm_utils import (
     resolve_compound_id_alias,
     route_assays_for_content,
     run_vision_json_task,
+    text_model_capacity,
 )
-from utils.model_harness import classify_exception
-from utils.file_utils import write_json_file
+from utils import perception_provider
+from utils.model_harness import ModelCapacityError, classify_exception
+from utils.perception_provider import PerceptionPromptNeeded
+from utils.file_utils import file_sha256, write_json_file
 from utils.compound_id_utils import (
+    normalize_compound_id_text,
     parse_compound_id_parts,
     remap_assay_dict_to_official_ids,
 )
+from utils.series_id_utils import expand_official_ids_with_series_members
 
 try:
     SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +57,9 @@ except ImportError:
 PADDLEOCR_SERVER_URL: Optional[str] = getattr(constants, 'PADDLEOCR_SERVER_URL', None)
 DEFAULT_OCR_LANG = str(getattr(constants, 'PADDLEOCR_LANG', 'auto') or 'auto')
 ASSAY_PAGE_TEXT_CACHE_ENABLED = bool(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_ENABLED', True))
+ASSAY_PLANNER_MAX_PAGES = max(0, int(getattr(constants, 'ASSAY_PLANNER_MAX_PAGES', 48)))
+ASSAY_OCR_SINGLE_PAGE_RETRIES = max(0, int(getattr(constants, 'ASSAY_OCR_SINGLE_PAGE_RETRIES', 3)))
+ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS = max(1, int(getattr(constants, 'ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS', 20)))
 ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES = max(1, int(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES', 4) or 4))
 ASSAY_PAGE_TEXT_CACHE_MAX_PAGES = max(1, int(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_MAX_PAGES', 64) or 64))
 ASSAY_VISUAL_VALUE_REVIEW_ENABLED = bool(getattr(constants, 'ASSAY_VISUAL_VALUE_REVIEW_ENABLED', True))
@@ -57,6 +72,7 @@ ASSAY_VISUAL_VALUE_REVIEW_MAX_ITEMS_PER_CALL = max(
 )
 ASSAY_EXTRACTION_LLM_MAX_RETRIES = max(1, int(getattr(constants, 'ASSAY_EXTRACTION_LLM_MAX_RETRIES', 1) or 1))
 ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS = max(30, int(getattr(constants, 'ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS', 120) or 120))
+ASSAY_CHUNK_WORKERS = max(1, int(getattr(constants, 'ASSAY_CHUNK_WORKERS', 3)))
 ASSAY_EXTRACTION_MODE = str(getattr(constants, 'ASSAY_EXTRACTION_MODE', 'per_assay_page') or 'per_assay_page').strip().lower()
 ASSAY_EXTRACTION_MAX_PAGE_CANDIDATE_IDS = max(
     16,
@@ -93,6 +109,7 @@ ASSAY_EXTRACTION_STICKY_TABLE_HEADER_CONTEXT_CHARS = max(
 
 
 _ASSAY_PAGE_CONTENT_CACHE = OrderedDict()
+_ASSAY_PAGE_CONTENT_CACHE_LOCK = Lock()
 
 
 class _SimpleHtmlTableParser(HTMLParser):
@@ -229,11 +246,15 @@ def _build_assay_model_content(page_content):
         table_lines.append(f"Parsed OCR table {table_index}:")
         for row_index, row in enumerate(table, 1):
             cells = [re.sub(r'\s+', ' ', str(cell or '')).strip() for cell in row]
-            table_lines.append(f"row {row_index}: " + " | ".join(cells))
+            indexed_cells = (
+                f"[{column_index}] {cell}" for column_index, cell in enumerate(cells, 1)
+            )
+            table_lines.append(f"row {row_index}: " + " | ".join(indexed_cells))
     return (
         f"{compact_text}\n\n"
-        "Parsed OCR table grids for the same page/chunk. Row and column order are preserved; "
-        "use these grids as the authoritative table structure when the Markdown/HTML table is noisy:\n"
+        "Parsed OCR table grids for the same page/chunk. Bracketed numbers are column positions. "
+        "Follow the same column through every header tier and the result row. "
+        "Report a gap when printed headers or ownership cannot be established.\n"
         "<PARSED_OCR_TABLE_GRIDS>\n"
         f"{chr(10).join(table_lines)}\n"
         "</PARSED_OCR_TABLE_GRIDS>"
@@ -269,9 +290,11 @@ def _build_page_candidate_compound_ids(page_content, compound_id_list, max_candi
         if pattern.search(page_text) and official_id not in matched:
             matched.append(official_id)
 
-    if len(matched) >= 2:
-        return matched[:max_candidates]
-    return official_ids[:max_candidates]
+    base_ids = matched if len(matched) >= 2 else official_ids
+    candidate_ids, expansion = expand_official_ids_with_series_members(base_ids, page_text)
+    for series_id, members in expansion.items():
+        print(f"Series {series_id}: expanded to {len(members)} member IDs named in page text")
+    return candidate_ids[:max_candidates]
 
 
 def _has_any_assay_records(assay_payload):
@@ -568,6 +591,17 @@ def _split_pipe_table_block_for_model(lines, max_chars):
     return [chunk for chunk in chunks if chunk]
 
 
+def _html_table_rowspan(row, remaining):
+    spans = re.findall(
+        r"""<(?:td|th)\b[^>]*?\srowspan\s*=\s*["']?(\d+)""",
+        row,
+        flags=re.IGNORECASE,
+    )
+    if '0' in spans:
+        return float('inf')
+    return max(max(0, remaining - 1), max(map(int, spans), default=1) - 1)
+
+
 def _split_html_table_block_for_model(lines, max_chars):
     table_text = '\n'.join(str(line) for line in lines if str(line or '').strip()).strip()
     if not table_text:
@@ -583,37 +617,62 @@ def _split_html_table_block_for_model(lines, max_chars):
     prefix = table_text[: row_matches[0].start()]
     suffix = table_text[row_matches[-1].end():]
     rows = [match.group(0) for match in row_matches]
-    header_index = next(
-        (
-            idx
-            for idx, row in enumerate(rows)
-            if re.search(r'<th\b', row, flags=re.IGNORECASE) or _is_probable_table_header(re.sub(r'<[^>]+>', ' ', row))
-        ),
-        None,
-    )
-    header_rows = [rows[header_index]] if header_index is not None else []
+    gaps = [
+        table_text[previous.end():following.start()]
+        for previous, following in zip(row_matches, row_matches[1:])
+    ]
+    header_end = 0
+    if re.search(r'<thead\b', prefix, flags=re.IGNORECASE):
+        header_end = next(
+            (index + 1 for index, gap in enumerate(gaps) if re.search(r'</thead\s*>', gap, flags=re.IGNORECASE)),
+            len(rows),
+        )
+    else:
+        for row in rows:
+            if not re.search(r'<th\b', row, flags=re.IGNORECASE) or re.search(r'<td\b', row, flags=re.IGNORECASE):
+                break
+            header_end += 1
+        if not header_end and _is_probable_table_header(re.sub(r'<[^>]+>', ' ', rows[0])):
+            header_end = 1
+
+    if header_end == len(rows):
+        return [table_text]
+    header_gap = header_end - 1
+    if any(gap.strip() for index, gap in enumerate(gaps) if index != header_gap):
+        return [table_text]
+    header_rows = rows[:header_end]
+    if header_rows:
+        prefix += ''.join(header_rows) + gaps[header_gap]
+
+    rowspan = 0
+    for row in header_rows:
+        rowspan = _html_table_rowspan(row, rowspan)
+    if rowspan:
+        return [table_text]
 
     chunks = []
-    current_rows = list(header_rows)
-    current_len = len(prefix) + len(suffix) + sum(len(row) for row in current_rows)
-    data_rows = [row for idx, row in enumerate(rows) if idx != header_index]
+    current_rows = []
+    base_len = len(prefix) + len(suffix)
+    current_len = base_len
 
-    for row in data_rows:
+    for row in rows[header_end:]:
         row_len = len(row)
         if (
-            len(current_rows) > len(header_rows)
+            not rowspan
+            and current_rows
             and (
                 current_len + row_len > max_chars
-                or (row_limit > 0 and len(current_rows) - len(header_rows) >= row_limit)
+                or (row_limit > 0 and len(current_rows) >= row_limit)
             )
         ):
             chunks.append(f"{prefix}{''.join(current_rows)}{suffix}".strip())
-            current_rows = list(header_rows)
-            current_len = len(prefix) + len(suffix) + sum(len(item) for item in current_rows)
+            current_rows = []
+            current_len = base_len
         current_rows.append(row)
         current_len += row_len
+        rowspan = _html_table_rowspan(row, rowspan)
 
-    if len(current_rows) > len(header_rows) or current_rows:
+    if current_rows:
         chunks.append(f"{prefix}{''.join(current_rows)}{suffix}".strip())
     return [chunk for chunk in chunks if chunk]
 
@@ -755,6 +814,21 @@ def _summarize_structure_anchor(record):
         'VISUAL_ROLE',
         'STRUCTURE_TYPE',
         'FILTERED_OUT',
+        'CANONICAL_COMPOUND_ID',
+        'RAW_COMPOUND_ID',
+        'ALIAS_RESOLUTION_SOURCE',
+        'MARKUSH_ASSEMBLY_STATUS',
+        'MARKUSH_SCAFFOLD_REF',
+        'MARKUSH_FRAGMENT_REFS',
+        'MARKUSH_VARIABLE_POSITIONS',
+        'MARKUSH_ASSEMBLY_METHOD',
+        'MOLNEXTR_ROUTED_EXPERT',
+        'MOLNEXTR_EXPERT_WEIGHTS',
+        'MOLNEXTR_ROUTING_STRATEGY',
+        'MOLNEXTR_ROUTING_CONFIDENCE',
+        'MOLNEXTR_ROUTING_REQUIRED_THRESHOLD',
+        'MOLNEXTR_CONFIDENCE',
+        'MOLNEXTR_QUALITY_ISSUES',
     ):
         value = record.get(key)
         if value not in (None, ''):
@@ -788,9 +862,15 @@ def _build_structure_anchors_by_page(structure_records):
     return anchors_by_page
 
 
-def _build_assay_planner_page_contexts(content_list, page_numbers, structure_records=None, max_chars_per_page=1800):
+def _build_assay_planner_page_contexts(content_list, page_numbers, structure_records=None, max_chars_per_page=1800, max_pages=ASSAY_PLANNER_MAX_PAGES):
+    """Per-page planning contexts for the assay context planner.
+
+    Signal-less pages are pre-decided non_assay (matching the planner's own
+    rule) to keep the prompt bounded without changing decision semantics.
+    """
     structure_anchors_by_page = _build_structure_anchors_by_page(structure_records)
     contexts = []
+    pre_decided = []
     for index, page_content in enumerate(content_list or []):
         page_number = page_numbers[index] if index < len(page_numbers) else index + 1
         tables = _extract_ocr_tables(page_content)
@@ -809,16 +889,30 @@ def _build_assay_planner_page_contexts(content_list, page_numbers, structure_rec
                 })
         prose_context = _strip_assay_tables_for_context(page_content)
         header_context = _extract_assay_table_header_context(page_content, max_chars=max_chars_per_page // 2)
+        anchors = structure_anchors_by_page.get(int(page_number), [])
+        has_signal = bool(tables or header_context or anchors)
+        if not has_signal:
+            pre_decided.append(int(page_number))
+            continue
         contexts.append({
             'page': int(page_number),
             'has_tables': bool(tables or header_context),
-            'has_same_page_structure_anchors': bool(structure_anchors_by_page.get(int(page_number))),
-            'same_page_structure_anchors': structure_anchors_by_page.get(int(page_number), [])[:12],
+            'has_same_page_structure_anchors': bool(anchors),
+            'same_page_structure_anchors': anchors[:12],
             'candidate_table_header_context': header_context,
             'table_previews': table_previews,
             'nearby_text': prose_context[:max_chars_per_page].rstrip(),
         })
-    return contexts
+    if max_pages > 0 and len(contexts) > max_pages:
+        if max_pages == 1:
+            keep = [0]
+        else:
+            keep = sorted(set(
+                [0, len(contexts) - 1]
+                + [round(i * (len(contexts) - 1) / (max_pages - 1)) for i in range(max_pages)]
+            ))
+        contexts = [contexts[i] for i in keep[:max_pages]]
+    return contexts, pre_decided
 
 
 def _build_assay_document_context(
@@ -971,7 +1065,7 @@ def _attach_assay_runtime_contexts(
 def _split_assay_content_for_model(page_content, max_chars=ASSAY_EXTRACTION_MAX_MODEL_CONTENT_CHARS):
     text = str(page_content or '')
     if not text.strip():
-        return [text]
+        return []
 
     raw_lines = text.splitlines()
     lines = [str(line) for line in raw_lines]
@@ -1215,6 +1309,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
         if not isinstance(raw_match, dict):
             raw_match = {}
         return {
+            **{key: str(value.get(key) or '') for key in ('endpoint', 'target', 'source_kind')},
             'value': _assay_value_field(value, 'value'),
             'unit': _assay_value_field(value, 'unit'),
             'method': _assay_value_field(value, 'method') or str(assay_name or '').strip(),
@@ -1222,6 +1317,15 @@ def _ensure_rich_assay_value(value, assay_name=''):
             'confidence': _assay_value_field(value, 'confidence'),
             'reason': _assay_value_field(value, 'reason'),
             'assay_match': {
+                **{key: raw_match[key] for key in (
+                    'compound_id_verified_by', 'compound_id_verification_confidence',
+                    'compound_id_verification_reason', 'structure_id_supported',
+                    'verified_by', 'verification_confidence', 'verification_reason',
+                    'value_verified_by', 'value_verification_confidence', 'value_verification_reason',
+                    'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
+                    'visual_table_index', 'visual_source_region', 'visual_source_bbox',
+                'visual_table_caption',
+                ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
                 'candidate': str(raw_match.get('candidate') or raw_match.get('CANDIDATE') or '').strip(),
                 'compatible': raw_match.get('compatible') if isinstance(raw_match.get('compatible'), bool) else raw_match.get('COMPATIBLE'),
@@ -1282,6 +1386,227 @@ def _apply_high_confidence_visual_corrections(assay_dicts, visual_report):
     return merged
 
 
+def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, audit_path, *, known_subjects=(), warnings=None):
+    from unicodedata import normalize
+    from utils.compound_id_utils import resolve_compound_id_with_trace
+    from utils.measurement_evidence import measurement_column, normalize_assay_units, normalize_unit, read_measurement_page, visual_measurement_reason
+
+    subjects = dict.fromkeys(subject for values in assay_dicts.values() for subject in values)
+    subjects.update(dict.fromkeys(known_subjects or ()))
+    grouped_table = re.search(r"""<t[dh]\b[^>]*\bcolspan\s*=\s*["']?(?:[2-9]|[1-9][0-9]+)\b""", ocr_context, re.I)
+    if ocr_context.strip() and not grouped_table:
+        if _has_any_assay_records(assay_dicts) or not _extract_ocr_tables(ocr_context):
+            return assay_dicts
+    try:
+        report = read_measurement_page(pdf_file, page_number, audit_path=audit_path)
+    except Exception as exc:
+        print(f"Warning: independent table read failed on page {page_number}: {exc}")
+        if warnings is not None:
+            warnings.append({
+                'scope': 'assay_table_review',
+                'page': page_number,
+                'error_type': classify_exception(exc),
+                'error': str(exc),
+            })
+        return assay_dicts
+
+    if warnings is not None:
+        warnings.extend(
+            {'scope': 'assay_table_review', 'page': page_number, **error}
+            for error in report.get('window_errors', ())
+        )
+
+    source_subjects = dict.fromkeys(
+        row['compound_id'].strip() for row in report['records'] if row['compound_id'].strip()
+    )
+    def subject_key(label):
+        return ''.join(normalize('NFKC', label).casefold().split())
+
+    subjects_by_key = {}
+    for subject in subjects:
+        subjects_by_key.setdefault(subject_key(subject), []).append(subject)
+    source_subject_keys = {subject_key(subject) for subject in source_subjects}
+
+    def endpoint_key(name):
+        return " ".join(normalize("NFKC", normalize_assay_units(name)).casefold().split())
+
+    cells = {}
+    conditioned = {}
+    observed_subjects = {}
+    unlinked_subjects = set()
+    endpoints = set()
+    unitless_endpoints = {}
+    for row in report["records"]:
+        subject = str(row["compound_id"]).strip()
+        label_matches = subjects_by_key.get(subject_key(subject), ())
+        if subject in subjects:
+            linked_subject = subject
+        elif len(label_matches) == 1:
+            linked_subject = label_matches[0]
+        elif label_matches:
+            linked_subject = None
+        else:
+            linked_subject = resolve_compound_id_with_trace(subject, subjects).get("canonical")
+        if not linked_subject:
+            linked_subject = subject
+            unlinked_subjects.add(subject)
+        observed_subjects[linked_subject] = None
+        for cell in row["observations"]:
+            key = (linked_subject, endpoint_key(cell["column"]))
+            cells.setdefault(key, {})[cell["value"]] = (subject, cell)
+            has_conditions = bool(cell.get("conditions"))
+            endpoint = endpoint_key(measurement_column({**cell, "conditions": ""})) if has_conditions else key[1]
+            endpoints.add(endpoint)
+            unit = normalize_unit(cell.get("unit"))
+            if unit:
+                suffix = endpoint_key(f"({unit})")
+                unitless = endpoint.removesuffix(f" {suffix}")
+                if unitless != endpoint:
+                    unitless_endpoints.setdefault(unitless, set()).add(endpoint)
+            if linked_subject and has_conditions:
+                conditions = cell["conditions"]
+                if len(subject) > 1 and any(char.isalpha() for char in subject):
+                    prefix = r"\s*".join(re.escape(part) for part in subject.split())
+                    shared_conditions = re.sub(rf"^{prefix}\s+", "", conditions, count=1, flags=re.I)
+                    if shared_conditions != conditions:
+                        cell = {**cell, "source_conditions": conditions, "conditions": shared_conditions}
+                        cell["column"] = measurement_column(cell)
+                qualified = conditioned.setdefault((linked_subject, endpoint), {})
+                source = (cell["column"], cell.get("table_index"))
+                qualified.setdefault(source, {})[cell["value"]] = cell
+    for assay_name, values in assay_dicts.items():
+        requested = endpoint_key(assay_name)
+        alternatives = unitless_endpoints.get(requested, set())
+        if requested not in endpoints and len(alternatives) == 1:
+            requested = next(iter(alternatives))
+        for subject in observed_subjects:
+            variants = conditioned.get((subject, requested), {})
+            verified = [
+                next(iter(candidates.values())) for candidates in variants.values()
+                if len(candidates) == 1
+            ]
+            if verified:
+                current = _ensure_rich_assay_value(values.get(subject), assay_name)
+                if subject in unlinked_subjects:
+                    current['assay_match']['structure_id_supported'] = False
+                current['condition_observations'] = verified
+                values[subject] = current
+                prefix = f'{subject}_'
+                for key, value in list(values.items()):
+                    if not key.startswith(prefix) or subject_key(key) in source_subject_keys:
+                        continue
+                    qualifier = endpoint_key(key[len(prefix):])
+                    if not qualifier:
+                        continue
+                    for cell in verified:
+                        conditions = endpoint_key(cell['conditions'])
+                        if (qualifier == conditions or conditions.startswith(f'{qualifier} (')) and (
+                            normalize_unit(_assay_value_field(value, 'unit')) == normalize_unit(cell['unit'])
+                            and ''.join(_assay_value_field(value).split()) == ''.join(cell['value'].split())
+                        ):
+                            del values[key]
+                            break
+                continue
+            matches = cells.get((subject, requested), {})
+            if len(matches) != 1:
+                continue
+            candidate, (visual_subject, evidence) = next(iter(matches.items()))
+            current = values.get(subject)
+            if not candidate.strip():
+                continue
+            revised = _ensure_rich_assay_value(current, assay_name)
+            if subject in unlinked_subjects:
+                revised['assay_match']['structure_id_supported'] = False
+            if revised['value'] and revised['value'] != candidate:
+                revised['assay_match']['original_value'] = revised['value']
+            revised['assay_match']['value_verified_by'] = 'read_measurement_table'
+            revised['assay_match']['visual_header'] = evidence['header_evidence']
+            revised['assay_match']['visual_row'] = evidence['evidence']
+            revised['assay_match']['visual_subject'] = visual_subject
+            revised['assay_match']['visual_page'] = page_number
+            for field in ('table_index', 'source_region', 'source_bbox'):
+                if evidence.get(field) is not None:
+                    revised['assay_match'][f'visual_{field}'] = evidence[field]
+            revised['value'] = candidate
+            revised['unit'] = evidence['unit']
+            revised['source_kind'] = evidence.get('source_kind') or revised.get('source_kind', '')
+            revised['reason'] = visual_measurement_reason({**evidence, 'page': page_number})
+            values[subject] = revised
+    return assay_dicts
+
+
+def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warnings=None):
+    """Result tables of one page as the answering agent read them, shaped
+    {assay: {subject: value}}. None when the page shows no compound-level
+    result table; a failed read also returns None, after recording why."""
+    from utils.measurement_evidence import read_measurement_page, visual_measurement_reason
+
+    requested = set(assay_names or ())
+    try:
+        report = read_measurement_page(pdf_file, page_number, audit_path=audit_path,
+                                       assay_names=list(assay_names or []))
+    except (ModelCapacityError, PerceptionPromptNeeded):
+        raise
+    except Exception as exc:
+        print(f"Warning: result table read failed on page {page_number}: {exc}")
+        if warnings is not None:
+            warnings.append({'scope': 'assay_table_review', 'page': page_number,
+                             'error_type': classify_exception(exc), 'error': str(exc)})
+        return None
+    if warnings is not None:
+        errors = report.get('window_errors', ())
+        warnings.extend({'scope': 'assay_table_review', 'page': page_number, **error} for error in errors)
+        failed_regions = {f"Table region {item['source_region']}: {item['error']}" for item in errors}
+        warnings.extend(
+            {'scope': 'assay_table_review', 'page': page_number, 'error_type': 'source_gap', 'error': gap}
+            for gap in report.get('gaps', ()) if gap not in failed_regions
+        )
+    results = {}
+    for record in report['records']:
+        subject = record['compound_id']
+        for cell in record['observations']:
+            assigned = cell.get('assay')
+            assay_name = assigned if assigned in requested and not cell.get('conditions') else cell['column']
+            header = cell.get('header_evidence') or ''
+            match = {
+                'compound_id_verified_by': 'read_measurement_table',
+                'compound_id_verification_confidence': 'high',
+                'compound_id_verification_reason': f'Identifier read from the table row on PDF page {page_number}',
+                'verified_by': 'read_measurement_table',
+                'verification_confidence': 'high',
+                'verification_reason': header,
+                'value_verified_by': 'read_measurement_table',
+                'value_verification_confidence': 'high',
+                'value_verification_reason': header,
+                'target': assay_name,
+                'candidate': header,
+                'compatible': True,
+                'best_requested_assay': assay_name,
+                'reason': header,
+                'visual_header': header,
+                'visual_row': cell.get('evidence') or '',
+                'visual_subject': subject,
+                'visual_page': page_number,
+            }
+            for field in ('table_index', 'source_region', 'source_bbox'):
+                if cell.get(field) is not None:
+                    match[f'visual_{field}'] = cell[field]
+            if cell.get('table_caption'):
+                match['visual_table_caption'] = cell['table_caption']
+            current = _ensure_rich_assay_value({
+                'endpoint': cell.get('endpoint') or '',
+                'target': cell.get('target') or '',
+                'value': cell['value'],
+                'unit': cell.get('unit') or '',
+                'source_kind': cell.get('source_kind') or '',
+                'confidence': 'high',
+                'assay_match': match,
+            }, assay_name)
+            current['reason'] = visual_measurement_reason(cell)
+            merge_assay_results(results.setdefault(assay_name, {}), {subject: current})
+    return results or None
+
+
 def _apply_visual_value_review(pdf_file, page_numbers, assay_dicts, ocr_context, audit_path=None):
     if not ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
         return assay_dicts
@@ -1309,6 +1634,9 @@ def _apply_visual_value_review(pdf_file, page_numbers, assay_dicts, ocr_context,
         return assay_dicts
 
     visual_report = _downgrade_low_confidence_visual_replacements(visual_report)
+    corrections = visual_report.get('corrections')
+    if isinstance(corrections, list) and all(item.get('action') == 'keep' for item in corrections):
+        return assay_dicts
     fallback = _apply_high_confidence_visual_corrections(assay_dicts, visual_report)
     try:
         reconciled = reconcile_assay_values_with_visual_report(
@@ -1376,6 +1704,35 @@ def build_alias_resolution_context(chunk, assay_name, raw_key, raw_value):
     )
 
 
+def _write_assay_page_contents_snapshot(output_dir, assay_page_start, content_list):
+    """Persist the shared OCR page text so later stages can reuse it.
+
+    The file accumulates page text across assay groups so a document-level
+    view is available regardless of which page ranges were extracted.
+    """
+    snapshot_path = os.path.join(output_dir, 'assay_page_contents.json')
+    pages = {}
+    try:
+        with open(snapshot_path, 'r', encoding='utf-8') as handle:
+            pages = json.load(handle)
+    except (OSError, ValueError):
+        pages = {}
+    changed = False
+    for offset, content in enumerate(content_list or []):
+        page = int(assay_page_start) + offset
+        text = str(content or '')
+        if pages.get(str(page)) != text:
+            pages[str(page)] = text
+            changed = True
+    if not changed:
+        return
+    try:
+        with open(snapshot_path, 'w', encoding='utf-8') as handle:
+            json.dump(pages, handle, ensure_ascii=False, indent=1)
+    except OSError as exc:
+        print(f"Warning: could not write assay page contents snapshot: {exc}")
+
+
 def _build_assay_page_cache_key(pdf_file, assay_page_start, assay_page_end, lang):
     stat = os.stat(pdf_file)
     return (
@@ -1388,58 +1745,25 @@ def _build_assay_page_cache_key(pdf_file, assay_page_start, assay_page_end, lang
     )
 
 
-def _build_ocr_document_key(pdf_file):
-    stat = os.stat(pdf_file)
-    return hashlib.sha256(
-        json.dumps(
-            {
-                'path': os.path.abspath(pdf_file),
-                'size': int(stat.st_size),
-                'mtime_ns': int(stat.st_mtime_ns),
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-        ).encode('utf-8')
-    ).hexdigest()
-
-
 def _get_cached_assay_page_contents(cache_key):
     if not ASSAY_PAGE_TEXT_CACHE_ENABLED:
         return None
-    cached = _ASSAY_PAGE_CONTENT_CACHE.get(cache_key)
-    if cached is None:
-        return None
-    _ASSAY_PAGE_CONTENT_CACHE.move_to_end(cache_key)
-    return list(cached)
+    with _ASSAY_PAGE_CONTENT_CACHE_LOCK:
+        cached = _ASSAY_PAGE_CONTENT_CACHE.get(cache_key)
+        if cached is None:
+            return None
+        _ASSAY_PAGE_CONTENT_CACHE.move_to_end(cache_key)
+        return list(cached)
 
 
 def _set_cached_assay_page_contents(cache_key, content_list):
     if not ASSAY_PAGE_TEXT_CACHE_ENABLED:
         return
-    _ASSAY_PAGE_CONTENT_CACHE[cache_key] = list(content_list)
-    _ASSAY_PAGE_CONTENT_CACHE.move_to_end(cache_key)
-    while len(_ASSAY_PAGE_CONTENT_CACHE) > ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES:
-        _ASSAY_PAGE_CONTENT_CACHE.popitem(last=False)
-
-
-def _extract_payload_page_markdowns(payload):
-    if not isinstance(payload, dict):
-        return []
-
-    direct = payload.get('page_markdowns')
-    if isinstance(direct, list):
-        return [str(item or '').strip() for item in direct]
-
-    pages = payload.get('pages')
-    if isinstance(pages, list):
-        page_markdowns = []
-        for item in pages:
-            if not isinstance(item, dict):
-                continue
-            page_markdowns.append(str(item.get('markdown') or '').strip())
-        if page_markdowns:
-            return page_markdowns
-    return []
+    with _ASSAY_PAGE_CONTENT_CACHE_LOCK:
+        _ASSAY_PAGE_CONTENT_CACHE[cache_key] = list(content_list)
+        _ASSAY_PAGE_CONTENT_CACHE.move_to_end(cache_key)
+        while len(_ASSAY_PAGE_CONTENT_CACHE) > ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES:
+            _ASSAY_PAGE_CONTENT_CACHE.popitem(last=False)
 
 
 def _normalize_multi_assay_payload(payload, assay_names):
@@ -1455,35 +1779,21 @@ def _normalize_multi_assay_payload(payload, assay_names):
         for raw_key, raw_value in assay_payload.items():
             compound_id = str(raw_key or '').strip()
             if isinstance(raw_value, dict):
-                value = raw_value.get('value') if 'value' in raw_value else raw_value.get('VALUE')
-                assay_value = '' if value is None else str(value).strip()
-                if compound_id and assay_value:
-                    raw_match = raw_value.get('assay_match') or raw_value.get('ASSAY_MATCH') or {}
-                    if not isinstance(raw_match, dict):
-                        raw_match = {}
-                    assay_values[compound_id] = {
-                        'value': assay_value,
-                        'unit': str(raw_value.get('unit') or raw_value.get('UNIT') or '').strip(),
-                        'method': str(raw_value.get('method') or raw_value.get('METHOD') or assay_name).strip(),
-                        'description': str(raw_value.get('description') or raw_value.get('DESCRIPTION') or '').strip(),
-                        'confidence': str(raw_value.get('confidence') or raw_value.get('CONFIDENCE') or '').strip(),
-                        'reason': str(raw_value.get('reason') or raw_value.get('REASON') or '').strip(),
-                        'assay_match': {
-                            'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
-                            'candidate': str(raw_match.get('candidate') or raw_match.get('CANDIDATE') or '').strip(),
-                            'compatible': raw_match.get('compatible') if isinstance(raw_match.get('compatible'), bool) else raw_match.get('COMPATIBLE'),
-                            'best_requested_assay': str(
-                                raw_match.get('best_requested_assay') or raw_match.get('BEST_REQUESTED_ASSAY') or ''
-                            ).strip(),
-                            'reason': str(raw_match.get('reason') or raw_match.get('REASON') or '').strip(),
-                        },
-                    }
+                value = _ensure_rich_assay_value(raw_value, assay_name)
+                if compound_id and value['value']:
+                    assay_values[compound_id] = value
                 continue
             assay_value = '' if raw_value is None else str(raw_value).strip()
             if compound_id and assay_value:
                 assay_values[compound_id] = assay_value
         normalized[assay_name] = assay_values
     return normalized
+
+
+class AssayOCRPageError(RuntimeError):
+    def __init__(self, message, *, failed_pages=None):
+        super().__init__(message)
+        self.failed_pages = failed_pages or {}
 
 
 def load_assay_page_contents(
@@ -1493,8 +1803,13 @@ def load_assay_page_contents(
     output_dir,
     lang=DEFAULT_OCR_LANG,
     progress_callback=None,
+    page_list=None,
+    *,
+    warnings=None,
+    check_cancel=None,
 ):
-    total_pages = assay_page_end - assay_page_start + 1
+    requested_pages = [int(page) for page in page_list] if page_list else list(range(assay_page_start, assay_page_end + 1))
+    total_pages = len(requested_pages)
 
     class _PaddleOCRBatchError(RuntimeError):
         pass
@@ -1509,10 +1824,10 @@ def load_assay_page_contents(
     cache_key = None
     if total_pages <= ASSAY_PAGE_TEXT_CACHE_MAX_PAGES:
         try:
-            cache_key = _build_assay_page_cache_key(pdf_file, assay_page_start, assay_page_end, lang)
+            cache_key = (*_build_assay_page_cache_key(pdf_file, assay_page_start, assay_page_end, lang), tuple(requested_pages))
             cached = _get_cached_assay_page_contents(cache_key)
             if cached is not None:
-                report_progress(0, total_pages, f"♻️ Reusing cached page text for pages {assay_page_start}-{assay_page_end}")
+                report_progress(0, total_pages, f"Reusing OCR for pages {assay_page_start}-{assay_page_end}")
                 return cached
         except OSError:
             cache_key = None
@@ -1520,14 +1835,16 @@ def load_assay_page_contents(
     if not PADDLEOCR_SERVER_URL:
         raise RuntimeError("PaddleOCR server URL not configured. Set PADDLEOCR_SERVER_URL in constants.py.")
 
-    document_key = _build_ocr_document_key(pdf_file)
-    failed_pages = []
+    document_key = file_sha256(pdf_file)
+    failed_pages = {}
 
     def fetch_page_markdowns(page_numbers):
+        if check_cancel:
+            check_cancel()
         page_numbers = [int(page) for page in page_numbers]
         page_start = page_numbers[0]
         page_end = page_numbers[-1]
-        report_progress(0, total_pages, f"📖 Calling PaddleOCR service for pages {page_start}-{page_end}")
+        report_progress(0, total_pages, f"Running OCR for pages {page_start}-{page_end}")
         try:
             payload = request_pdf_to_markdown(
                 pdf_file,
@@ -1539,8 +1856,9 @@ def load_assay_page_contents(
                 document_key=document_key,
                 page_number_offset=0,
                 timeout_seconds=600,
+                check_cancel=check_cancel,
             )
-            content_list = _extract_payload_page_markdowns(payload)
+            content_list = extract_page_markdowns(payload, page_numbers)
             if not content_list:
                 raise _PaddleOCRBatchError(
                     f"PaddleOCR returned empty markdown for pages {page_start}-{page_end}."
@@ -1550,8 +1868,22 @@ def load_assay_page_contents(
                     f"PaddleOCR page split mismatch for pages {page_start}-{page_end}: "
                     f"expected {len(page_numbers)}, got {len(content_list)}."
                 )
+            saved_images, undecodable = extract_page_images(
+                payload, page_numbers, os.path.join(output_dir, 'imgs'))
+            if saved_images and warnings is not None:
+                warnings.append({
+                    "scope": "assay_page_images",
+                    "message": f"saved chart crops for pages {sorted(saved_images)}",
+                })
+            if undecodable and warnings is not None:
+                warnings.append({
+                    "scope": "assay_page_images",
+                    "message": "undecodable chart crops: " + ", ".join(undecodable),
+                })
+            if len(page_numbers) == 1 and not str(content_list[0] or '').strip():
+                return content_list
             return content_list
-        except (requests.RequestException, ValueError, _PaddleOCRBatchError) as exc:  # pragma: no cover - network dependant
+        except (requests.RequestException, ValueError, OcrJobError, _PaddleOCRBatchError) as exc:  # pragma: no cover - network dependant
             if len(page_numbers) > 1:
                 midpoint = max(1, len(page_numbers) // 2)
                 left_pages = page_numbers[:midpoint]
@@ -1563,23 +1895,137 @@ def load_assay_page_contents(
                 left_content = fetch_page_markdowns(left_pages)
                 right_content = fetch_page_markdowns(right_pages)
                 return left_content + right_content
-            if len(page_numbers) == 1:
-                failed_pages.append(page_start)
+            if isinstance(exc, (requests.RequestException, OcrJobError)) and (
+                single_page_attempts.get(page_start, 0) < ASSAY_OCR_SINGLE_PAGE_RETRIES
+            ):
+                single_page_attempts[page_start] = single_page_attempts.get(page_start, 0) + 1
+                delay = ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS * single_page_attempts[page_start]
                 print(
-                    f"Warning: PaddleOCR failed for page {page_start}; continuing with blank markdown."
+                    f"Warning: PaddleOCR failed for page {page_start} "
+                    f"({exc}); retrying in {delay}s"
                 )
-                return [""]
-            failed_pages.append(page_start)
-            print(
-                f"Warning: PaddleOCR failed for page {page_start}; continuing with blank markdown."
-            )
+                wait_for_ocr_retry(delay, check_cancel)
+                return fetch_page_markdowns(page_numbers)
+            failed_pages[page_start] = exc
+            print(f"Warning: PaddleOCR could not read page {page_start}: {exc}")
             return [""]
 
-    content_list = fetch_page_markdowns(list(range(assay_page_start, assay_page_end + 1)))
+    single_page_attempts = {}
+    content_list = []
+    chunk_size = 3
+    batch = []
+    for page in requested_pages:
+        if batch and (len(batch) == chunk_size or page != batch[-1] + 1):
+            content_list.extend(fetch_page_markdowns(batch))
+            batch = []
+        batch.append(page)
+    if batch:
+        content_list.extend(fetch_page_markdowns(batch))
 
-    if cache_key is not None and not failed_pages and len(content_list) <= ASSAY_PAGE_TEXT_CACHE_MAX_PAGES:
+    if failed_pages:
+        if warnings is None:
+            raise AssayOCRPageError(
+                f"PaddleOCR could not read pages {sorted(failed_pages)}",
+                failed_pages={page: type(error).__name__ for page, error in failed_pages.items()},
+            )
+        warnings.extend(
+            {'scope': 'assay_ocr', 'page': page, 'error_type': classify_exception(error), 'error': str(error)}
+            for page, error in failed_pages.items()
+        )
+    elif cache_key is not None and len(content_list) <= ASSAY_PAGE_TEXT_CACHE_MAX_PAGES:
         _set_cached_assay_page_contents(cache_key, content_list)
     return content_list
+
+
+def _from_another_table(previous, value):
+    """Whether a value contradicts the one already held for the subject and
+    comes from a different printed table."""
+    if not isinstance(previous, dict) or not isinstance(value, dict):
+        return False
+    before, after = previous.get('assay_match') or {}, value.get('assay_match') or {}
+    if not before.get('visual_table_caption') or not after.get('visual_table_caption'):
+        return False
+    return previous.get('value') != value.get('value') and (
+        before.get('visual_table_caption') != after.get('visual_table_caption')
+        or before.get('visual_page') != after.get('visual_page'))
+
+
+def _table_observation(assay_name, value, caption=''):
+    """A table-read value as a cell qualified by its table's caption."""
+    match = value.get('assay_match') or {}
+    return {
+        'column': f'{assay_name} · {caption}' if caption else assay_name,
+        'conditions': caption,
+        'value': value.get('value', ''),
+        'unit': value.get('unit', ''),
+        'endpoint': value.get('endpoint', ''),
+        'target': value.get('target', ''),
+        'source_kind': value.get('source_kind', ''),
+        'page': match.get('visual_page'),
+        'table_index': match.get('visual_table_index'),
+        'header_evidence': match.get('visual_header', ''),
+        'evidence': match.get('visual_row', ''),
+    }
+
+
+def merge_assay_results(target, incoming):
+    for subject, value in incoming.items():
+        previous = target.get(subject)
+        if _from_another_table(previous, value):
+            name = (previous.get('assay_match') or {}).get('best_requested_assay') or ''
+            earlier = list(previous.get('condition_observations') or [_table_observation(name, previous)])
+            caption = (value.get('assay_match') or {}).get('visual_table_caption') or ''
+            target[subject] = {**previous, 'condition_observations': [
+                *earlier, _table_observation(name, value, caption)]}
+            continue
+        earlier = previous.get('condition_observations') if isinstance(previous, dict) else None
+        if not earlier:
+            target[subject] = value
+            continue
+        later = value.get('condition_observations') if isinstance(value, dict) else None
+        if not later:
+            continue
+        observations = list(earlier)
+        for cell in later:
+            if cell not in observations:
+                observations.append(cell)
+        target[subject] = {**value, 'condition_observations': observations}
+
+
+ASSAY_FAILURE_SCOPES = frozenset({"page_assay", "chunk", "page", "assay_table_review", "assay_ocr"})
+
+
+def record_assay_warnings(output_dir, warnings, assay_dicts, collected_warnings=None):
+    if collected_warnings is not None:
+        collected_warnings.extend(warnings)
+        return
+    if not warnings:
+        return
+    warnings_path = os.path.join(output_dir, 'assay_extraction_warnings.json')
+    write_json_file(warnings_path, warnings)
+    failures = [
+        warning for warning in warnings
+        if warning.get('scope') in ASSAY_FAILURE_SCOPES
+    ]
+    if failures and not _has_any_assay_records(assay_dicts):
+        raise RuntimeError(f"Assay extraction produced no records after model errors: {failures[0]['error']}")
+
+
+def assay_artifact_stems(assay_names):
+    stems = {name: name.replace(' ', '_').replace('/', '_') for name in assay_names}
+    counts = Counter(stems.values())
+    occupied = set(stems.values())
+    for name in sorted(stems):
+        stem = stems[name]
+        if counts[stem] == 1:
+            continue
+        index = 1
+        while f'{stem}_{index}' in occupied:
+            index += 1
+        distinct = f'{stem}_{index}'
+        stems[name] = distinct
+        occupied.add(distinct)
+    return stems
 
 
 def extract_activity_data_multi(
@@ -1593,10 +2039,15 @@ def extract_activity_data_multi(
     lang=DEFAULT_OCR_LANG,
     progress_callback=None,
     structure_records=None,
+    *,
+    collected_warnings=None,
+    check_cancel=None,
 ):
-    assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
-    if not assay_names:
-        return {}
+    from utils.measurement_evidence import unique_assay_names
+
+    assay_names = unique_assay_names(str(name).strip() for name in (assay_names or []) if str(name).strip())
+    artifact_stems = assay_artifact_stems(assay_names)
+    by_page = not assay_names or ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}
 
     total_pages = assay_page_end - assay_page_start + 1
     assay_dicts: Dict[str, Dict[str, str]] = {assay_name: {} for assay_name in assay_names}
@@ -1608,8 +2059,9 @@ def extract_activity_data_multi(
             except TypeError:
                 progress_callback(message)  # type: ignore[call-arg]
 
-    report_progress(0, total_pages, f"🧪 Starting multi-assay extraction for pages {assay_page_start}-{assay_page_end} ({total_pages} pages)")
+    report_progress(0, total_pages, f"Extracting assays from pages {assay_page_start}-{assay_page_end}")
 
+    extraction_warnings = []
     content_list = load_assay_page_contents(
         pdf_file=pdf_file,
         assay_page_start=assay_page_start,
@@ -1617,19 +2069,22 @@ def extract_activity_data_multi(
         output_dir=output_dir,
         lang=lang,
         progress_callback=progress_callback,
+        warnings=extraction_warnings,
+        check_cancel=check_cancel,
     )
 
+    _write_assay_page_contents_snapshot(output_dir, assay_page_start, content_list)
+
     chunk_count = (len(content_list) + pages_per_chunk - 1) // max(1, pages_per_chunk)
-    if ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}:
-        report_progress(0, total_pages, f"📊 Processing {total_pages} pages with assay-scoped model calls")
+    if by_page:
+        report_progress(0, total_pages, f"Extracting {len(assay_names)} assays across {total_pages} pages")
         print(f"Processing {len(content_list)} pages with assay-scoped model calls for {len(assay_names)} assays.")
     else:
-        report_progress(0, total_pages, f"📊 Dividing {total_pages} pages into {chunk_count} shared processing chunks")
+        report_progress(0, total_pages, f"Extracting assays in {chunk_count} page groups")
         print(f"Total {chunk_count} shared chunks to process for {len(assay_names)} assays.")
-    extraction_warnings = []
     model_audit_path = os.path.join(output_dir, 'model_calls.jsonl')
 
-    if ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}:
+    if by_page:
         page_content_chunks = [
             _split_assay_content_for_model(page_content)
             for page_content in content_list
@@ -1646,27 +2101,40 @@ def extract_activity_data_multi(
         structure_anchors_by_page = _build_structure_anchors_by_page(structure_records)
         planner_decisions_by_page = {}
         try:
-            planner_page_contexts = _build_assay_planner_page_contexts(
+            planner_page_contexts, pre_decided_non_assay = _build_assay_planner_page_contexts(
                 content_list,
                 page_numbers,
                 structure_records=structure_records,
             )
-            extraction_context_plan = plan_assay_extraction_context(
-                planner_page_contexts,
-                assay_names,
-                retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
-                timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
-                audit_path=model_audit_path,
-                metadata={
-                    'scope': 'assay_context_planner',
-                    'pages': page_numbers,
-                },
-            )
+            extraction_context_plan = {}
+            if planner_page_contexts and perception_provider.resampling_enabled():
+                extraction_context_plan = plan_assay_extraction_context(
+                    planner_page_contexts,
+                    assay_names,
+                    retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
+                    timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
+                    audit_path=model_audit_path,
+                    metadata={
+                        'scope': 'assay_context_planner',
+                        'pages': page_numbers,
+                        'planner_input_pages': len(planner_page_contexts),
+                        'pre_decided_non_assay_pages': len(pre_decided_non_assay),
+                    },
+                )
             planner_decisions_by_page = {
                 int(item.get('page')): item
                 for item in extraction_context_plan.get('pages', [])
                 if isinstance(item, dict) and item.get('page') is not None
             }
+            for page_number in pre_decided_non_assay:
+                planner_decisions_by_page.setdefault(page_number, {
+                    'page': page_number,
+                    'role': 'non_assay',
+                    'use_prior_context': False,
+                    'context_source_page': None,
+                    'entity_anchor_strategy': 'unknown',
+                    'confidence': 'high',
+                })
         except Exception as exc:
             print(f"Warning: assay context planner failed; falling back to sticky header heuristic: {exc}")
             extraction_warnings.append({
@@ -1676,27 +2144,65 @@ def extract_activity_data_multi(
                 'error': str(exc),
             })
         total_model_calls = max(1, sum(len(chunks) for chunks in page_content_chunks) * len(assay_names))
+
+        def merge_page_assays(page_results, names, page_content, candidate_ids, *, flag_unlinked=False):
+            """Map a page's raw subject keys onto official compound ids and
+            fold the page into the run's assays."""
+            for assay_name in names:
+                page_assay_dict = page_results.get(assay_name, {}) or {}
+                if not page_assay_dict:
+                    continue
+                context_by_key = {
+                    raw_key: build_alias_resolution_context(page_content, assay_name, raw_key, raw_value)
+                    for raw_key, raw_value in page_assay_dict.items()
+                }
+                page_assay_dict = remap_assay_dict_to_official_ids(
+                    page_assay_dict,
+                    candidate_ids,
+                    resolver_fn=resolve_compound_id_alias,
+                    context_by_key=context_by_key,
+                    preserve_unresolved=True,
+                )
+                if flag_unlinked:
+                    official = {normalize_compound_id_text(name) for name in candidate_ids}
+                    for subject, value in page_assay_dict.items():
+                        if normalize_compound_id_text(subject) not in official:
+                            value['assay_match']['structure_id_supported'] = False
+                merge_assay_results(assay_dicts.setdefault(assay_name, {}), page_assay_dict)
         completed_model_calls = 0
+        chunk_workers = min(ASSAY_CHUNK_WORKERS, text_model_capacity())
         sticky_header_context = ''
         sticky_header_page = None
         for page_offset, page_content in enumerate(content_list):
             page_number = assay_page_start + page_offset
             chunks_for_page = page_content_chunks[page_offset]
             current_header_context = header_context_by_page.get(page_number, '')
-            local_continuation_context = _build_assay_continuation_context(
-                content_list,
-                page_numbers,
-                page_offset,
-            )
             planner_decision = planner_decisions_by_page.get(page_number, {})
+            use_prior_context = planner_decision.get('use_prior_context')
             planned_context_source_page = None
             planned_inherited_context = ''
-            if planner_decision.get('use_prior_context') is True:
-                planned_context_source_page = planner_decision.get('context_source_page')
-                planned_inherited_context = header_context_by_page.get(planned_context_source_page, '')
-            if not planned_inherited_context and sticky_header_context:
+            local_continuation_context = ''
+            if use_prior_context is True:
+                source_page = planner_decision.get('context_source_page')
+                if source_page in header_context_by_page and source_page < page_number:
+                    planned_context_source_page = source_page
+                    planned_inherited_context = header_context_by_page[source_page]
+                    if not planned_inherited_context:
+                        source_content = content_list[source_page - assay_page_start]
+                        planned_inherited_context = _strip_assay_tables_for_context(source_content)[
+                            :ASSAY_EXTRACTION_STICKY_TABLE_HEADER_CONTEXT_CHARS
+                        ].rstrip()
+            elif use_prior_context is None:
                 planned_context_source_page = sticky_header_page
                 planned_inherited_context = sticky_header_context
+                local_continuation_context = _build_assay_continuation_context(
+                    content_list,
+                    page_numbers,
+                    page_offset,
+                )
+            if current_header_context and planner_decision.get('role') != 'non_assay':
+                sticky_header_context = current_header_context
+                sticky_header_page = page_number
             context_packet = _build_assay_context_packet(
                 current_page_number=page_number,
                 planner_decision=planner_decision,
@@ -1707,7 +2213,11 @@ def extract_activity_data_multi(
             )
             continuation_context = _format_assay_context_packet(context_packet)
             page_results = {assay_name: {} for assay_name in assay_names}
-            for chunk_index, chunk_content in enumerate(chunks_for_page, 1):
+            page_candidate_ids = list(compound_id_list or [])
+            def extract_chunk(item):
+                chunk_index, chunk_content = item
+                chunk_results = {}
+                chunk_warnings = []
                 contextual_chunk_content = _attach_assay_runtime_contexts(
                     chunk_content,
                     document_context,
@@ -1725,7 +2235,6 @@ def extract_activity_data_multi(
                     if len(chunks_for_page) > 1
                     else ""
                 )
-                assay_route = {assay_name: True for assay_name in assay_names}
                 try:
                     assay_route = route_assays_for_content(
                         model_chunk_content,
@@ -1750,35 +2259,17 @@ def extract_activity_data_multi(
                         },
                     )
                 except Exception as exc:
-                    print(
-                        f"Warning: assay routing failed for page {page_number}"
-                        f"{chunk_label}; skipping this chunk: {exc}"
-                    )
-                    extraction_warnings.append({
+                    return candidate_ids, chunk_results, [{
                         'scope': 'page_assay_route',
                         'page': page_number,
                         'chunk_index': chunk_index,
                         'chunk_count': len(chunks_for_page),
                         'error_type': classify_exception(exc),
                         'error': str(exc),
-                    })
-                    completed_model_calls += len(assay_names)
-                    continue
+                    }]
                 for assay_name in assay_names:
                     if assay_route.get(assay_name) is False:
-                        completed_model_calls += 1
-                        report_progress(
-                            min(total_pages, page_offset + 1),
-                            total_pages,
-                            f"↷ Skipping {assay_name} on page {page_number}{chunk_label} by assay routing ({completed_model_calls}/{total_model_calls})",
-                        )
                         continue
-                    completed_model_calls += 1
-                    report_progress(
-                        min(total_pages, page_offset + 1),
-                        total_pages,
-                        f"🔍 Extracting {assay_name} from page {page_number}{chunk_label} ({completed_model_calls}/{total_model_calls})",
-                    )
                     try:
                         assay_result = content_to_dict(
                             model_chunk_content,
@@ -1809,13 +2300,13 @@ def extract_activity_data_multi(
                             [assay_name],
                         ).get(assay_name, {})
                         if normalized_assay_result:
-                            page_results[assay_name].update(normalized_assay_result)
+                            chunk_results[assay_name] = normalized_assay_result
                     except Exception as exc:
                         print(
                             f"Warning: assay extraction failed for page {page_number}"
                             f"{chunk_label}, assay {assay_name}: {exc}"
                         )
-                        extraction_warnings.append({
+                        chunk_warnings.append({
                             'scope': 'page_assay',
                             'page': page_number,
                             'chunk_index': chunk_index,
@@ -1824,44 +2315,65 @@ def extract_activity_data_multi(
                             'error_type': classify_exception(exc),
                             'error': str(exc),
                         })
+                        if isinstance(exc, ModelCapacityError):
+                            break
 
-            if not _has_any_assay_records(page_results):
-                print(f"Page {page_number} produced no assay records.")
-                if current_header_context:
-                    sticky_header_context = current_header_context
-                    sticky_header_page = page_number
+                return candidate_ids, chunk_results, chunk_warnings
+
+            chunks = list(enumerate(chunks_for_page, 1))
+            report_progress(page_offset, total_pages, f"Extracting assays from page {page_number}")
+            if not assay_names or not perception_provider.resampling_enabled():
+                table_results = _read_page_tables(
+                    pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
+                if table_results is not None:
+                    merge_page_assays(table_results, list(table_results), page_content,
+                                      list(compound_id_list or []), flag_unlinked=True)
+                    report_progress(page_offset + 1, total_pages, f"Read result tables on page {page_number}")
+                    continue
+            if not assay_names:
                 continue
+            if len(chunks) > 1 and chunk_workers > 1:
+                with ThreadPoolExecutor(max_workers=min(len(chunks), chunk_workers)) as executor:
+                    chunk_outputs = list(executor.map(extract_chunk, chunks))
+            else:
+                chunk_outputs = list(map(extract_chunk, chunks))
 
-            reviewed_page_results = _apply_visual_value_review(
-                pdf_file=pdf_file,
-                page_numbers=[page_number],
-                assay_dicts=page_results,
-                ocr_context=page_content,
-                audit_path=model_audit_path,
+            for candidate_ids, chunk_results, chunk_warnings in chunk_outputs:
+                page_candidate_ids.extend(candidate_ids or [])
+                extraction_warnings.extend(chunk_warnings)
+                for assay_name, values in chunk_results.items():
+                    page_results[assay_name].update(values)
+            page_candidate_ids = list(dict.fromkeys(page_candidate_ids))
+            completed_model_calls += len(chunks) * len(assay_names)
+            report_progress(
+                page_offset + 1,
+                total_pages,
+                f"Processed assay chunks on page {page_number} ({completed_model_calls}/{total_model_calls})",
             )
 
-            for assay_name in assay_names:
-                page_assay_dict = reviewed_page_results.get(assay_name, {}) or {}
-                if not page_assay_dict:
-                    continue
-                context_by_key = {
-                    raw_key: build_alias_resolution_context(page_content, assay_name, raw_key, raw_value)
-                    for raw_key, raw_value in page_assay_dict.items()
-                }
-                page_assay_dict = remap_assay_dict_to_official_ids(
-                    page_assay_dict,
-                    compound_id_list,
-                    resolver_fn=resolve_compound_id_alias,
-                    context_by_key=context_by_key,
+            reviewed_page_results = page_results
+            if _has_any_assay_records(page_results):
+                reviewed_page_results = _apply_visual_value_review(
+                    pdf_file=pdf_file,
+                    page_numbers=[page_number],
+                    assay_dicts=page_results,
+                    ocr_context=page_content,
+                    audit_path=model_audit_path,
                 )
-                assay_dicts[assay_name].update(page_assay_dict)
+            if ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
+                reviewed_page_results = _check_grouped_assay_table(
+                    pdf_file, page_number, reviewed_page_results, page_content, model_audit_path,
+                    known_subjects=page_candidate_ids, warnings=extraction_warnings,
+                )
+            if not _has_any_assay_records(reviewed_page_results):
+                print(f"Page {page_number} produced no assay records.")
+                continue
 
-            if current_header_context:
-                sticky_header_context = current_header_context
-                sticky_header_page = page_number
+            merge_page_assays(reviewed_page_results, assay_names, page_content, page_candidate_ids)
 
+        artifact_stems = assay_artifact_stems(list(assay_dicts))
         for assay_name, assay_dict in assay_dicts.items():
-            assay_name_clean = assay_name.replace(' ', '_').replace('/', '_')
+            assay_name_clean = artifact_stems[assay_name]
             assay_dir = os.path.join(output_dir, assay_name_clean)
             os.makedirs(assay_dir, exist_ok=True)
             assay_json = os.path.join(assay_dir, 'assay_data.json')
@@ -1870,109 +2382,142 @@ def extract_activity_data_multi(
             write_json_file(assay_json_named, assay_dict)
             print(f"Saved per-assay page result for {assay_name} to {assay_json}")
 
-        if extraction_warnings:
-            warnings_path = os.path.join(output_dir, 'assay_extraction_warnings.json')
-            write_json_file(warnings_path, extraction_warnings)
-            print(f"Assay extraction warnings saved to {warnings_path}")
+        record_assay_warnings(output_dir, extraction_warnings, assay_dicts, collected_warnings)
 
-        report_progress(total_pages, total_pages, "✅ Finished multi-assay extraction")
+        report_progress(total_pages, total_pages, "Assay extraction finished")
         return assay_dicts
 
     for idx, start in enumerate(range(0, len(content_list), pages_per_chunk), 1):
-        chunk = "\n\n".join(content_list[start:start + pages_per_chunk])
-        processed_pages = min(total_pages, idx * pages_per_chunk)
-        report_progress(processed_pages, total_pages, f"🔍 Analyzing shared chunk {idx} of {chunk_count}")
+        chunk_pages = content_list[start:start + pages_per_chunk]
+        first_page = assay_page_start + start
+        chunk_page_numbers = list(range(first_page, first_page + len(chunk_pages)))
+        chunk = "\n\n".join(chunk_pages)
+        report_progress(start, total_pages, f"Processing assay page group {idx} of {chunk_count}")
         print(f"Processing shared chunk {idx}/{chunk_count}...")
-        print('Shared chunk content preview:', chunk[:1000])
 
+        chunk_multi_assay_dict = {}
         try:
-            model_chunk = _build_assay_model_content(chunk)
-            chunk_multi_assay_dict = content_to_multi_assay_dict(
-                model_chunk,
-                assay_names,
-                compound_id_list=compound_id_list,
-                retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
-                timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
-                audit_path=model_audit_path,
-                metadata={
-                    'scope': 'chunk',
-                    'chunk_index': idx,
-                    'pages': list(range(assay_page_start + start, assay_page_start + min(len(content_list), start + pages_per_chunk))),
-                    'chunk_chars': len(str(chunk or '')),
-                    'model_chunk_chars': len(str(model_chunk or '')),
-                },
-            )
+            if chunk.strip():
+                model_chunk = _build_assay_model_content(chunk)
+                chunk_candidate_ids = _build_page_candidate_compound_ids(
+                    chunk,
+                    compound_id_list,
+                    max_candidates=ASSAY_EXTRACTION_MAX_PAGE_CANDIDATE_IDS,
+                )
+                chunk_multi_assay_dict = content_to_multi_assay_dict(
+                    model_chunk,
+                    assay_names,
+                    compound_id_list=chunk_candidate_ids or compound_id_list,
+                    retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
+                    timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
+                    audit_path=model_audit_path,
+                    metadata={
+                        'scope': 'chunk',
+                        'chunk_index': idx,
+                        'pages': chunk_page_numbers,
+                        'chunk_chars': len(str(chunk or '')),
+                        'model_chunk_chars': len(str(model_chunk or '')),
+                    },
+                )
         except Exception as exc:
-            if len(content_list[start:start + pages_per_chunk]) <= 1:
+            if len(chunk_pages) <= 1 or isinstance(exc, ModelCapacityError):
                 print(f"Warning: shared assay chunk {idx}/{chunk_count} failed: {exc}")
                 extraction_warnings.append({
                     'scope': 'chunk',
                     'chunk_index': idx,
-                    'pages': list(range(assay_page_start + start, assay_page_start + min(len(content_list), start + pages_per_chunk))),
+                    'pages': chunk_page_numbers,
                     'error_type': classify_exception(exc),
                     'error': str(exc),
                 })
-                continue
-            print(
-                f"Warning: shared assay chunk {idx}/{chunk_count} failed: {exc}; "
-                "retrying page-by-page."
-            )
-            extraction_warnings.append({
-                'scope': 'chunk_retry',
-                'chunk_index': idx,
-                'pages': list(range(assay_page_start + start, assay_page_start + min(len(content_list), start + pages_per_chunk))),
-                'error_type': classify_exception(exc),
-                'error': str(exc),
-                'action': 'retrying page-by-page',
-            })
-            chunk_multi_assay_dict = {assay_name: {} for assay_name in assay_names}
-            for page_offset, page_content in enumerate(content_list[start:start + pages_per_chunk]):
-                page_number = assay_page_start + start + page_offset
-                try:
-                    model_page_content = _build_assay_model_content(page_content)
-                    page_result = content_to_multi_assay_dict(
-                        model_page_content,
-                        assay_names,
-                        compound_id_list=compound_id_list,
-                        retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
-                        timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
-                        audit_path=model_audit_path,
-                        metadata={
-                            'scope': 'page_retry',
+            else:
+                print(
+                    f"Warning: shared assay chunk {idx}/{chunk_count} failed: {exc}; "
+                    "retrying page-by-page."
+                )
+                extraction_warnings.append({
+                    'scope': 'chunk_retry',
+                    'chunk_index': idx,
+                    'pages': chunk_page_numbers,
+                    'error_type': classify_exception(exc),
+                    'error': str(exc),
+                    'action': 'retrying page-by-page',
+                })
+                chunk_multi_assay_dict = {assay_name: {} for assay_name in assay_names}
+                for page_offset, (page_number, page_content) in enumerate(zip(chunk_page_numbers, chunk_pages)):
+                    if not page_content.strip():
+                        continue
+                    try:
+                        model_page_content = _build_assay_model_content(page_content)
+                        page_retry_candidate_ids = _build_page_candidate_compound_ids(
+                            page_content,
+                            compound_id_list,
+                            max_candidates=ASSAY_EXTRACTION_MAX_PAGE_CANDIDATE_IDS,
+                        )
+                        page_result = content_to_multi_assay_dict(
+                            model_page_content,
+                            assay_names,
+                            compound_id_list=page_retry_candidate_ids or compound_id_list,
+                            retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
+                            timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
+                            audit_path=model_audit_path,
+                            metadata={
+                                'scope': 'page_retry',
+                                'chunk_index': idx,
+                                'page': page_number,
+                                'page_chars': len(str(page_content or '')),
+                                'model_page_chars': len(str(model_page_content or '')),
+                            },
+                        )
+                        page_result = _normalize_multi_assay_payload(page_result, assay_names)
+                        for assay_name, assay_payload in page_result.items():
+                            if assay_payload:
+                                chunk_multi_assay_dict.setdefault(assay_name, {}).update(assay_payload)
+                    except Exception as page_exc:
+                        print(f"Warning: shared assay page {page_number} failed: {page_exc}")
+                        extraction_warnings.append({
+                            'scope': 'page',
                             'chunk_index': idx,
                             'page': page_number,
-                            'page_chars': len(str(page_content or '')),
-                            'model_page_chars': len(str(model_page_content or '')),
-                        },
-                    )
-                    page_result = _normalize_multi_assay_payload(page_result, assay_names)
-                    for assay_name, assay_payload in page_result.items():
-                        if assay_payload:
-                            chunk_multi_assay_dict.setdefault(assay_name, {}).update(assay_payload)
-                except Exception as page_exc:
-                    print(f"Warning: shared assay page {page_number} failed: {page_exc}")
-                    extraction_warnings.append({
-                        'scope': 'page',
-                        'chunk_index': idx,
-                        'page': page_number,
-                        'error_type': classify_exception(page_exc),
-                        'error': str(page_exc),
-                    })
-                    continue
+                            'pages': chunk_page_numbers[page_offset:] if isinstance(page_exc, ModelCapacityError) else [page_number],
+                            'error_type': classify_exception(page_exc),
+                            'error': str(page_exc),
+                        })
+                        if isinstance(page_exc, ModelCapacityError):
+                            break
+                        continue
 
         normalized_chunk = _normalize_multi_assay_payload(chunk_multi_assay_dict, assay_names)
-        if not any(normalized_chunk.get(assay_name) for assay_name in assay_names):
+        if _has_any_assay_records(normalized_chunk):
+            normalized_chunk = _apply_visual_value_review(
+                pdf_file=pdf_file,
+                page_numbers=chunk_page_numbers,
+                assay_dicts=normalized_chunk,
+                ocr_context=chunk,
+                audit_path=model_audit_path,
+            )
+
+        if ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
+            if len(chunk_page_numbers) == 1:
+                normalized_chunk = _check_grouped_assay_table(
+                    pdf_file, chunk_page_numbers[0], normalized_chunk, chunk, model_audit_path,
+                    known_subjects=compound_id_list, warnings=extraction_warnings,
+                )
+            else:
+                has_text_results = _has_any_assay_records(normalized_chunk)
+                for offset, page_number in enumerate(chunk_page_numbers, start):
+                    if has_text_results and content_list[offset].strip():
+                        continue
+                    page_results = _check_grouped_assay_table(
+                        pdf_file, page_number, {name: {} for name in assay_names},
+                        content_list[offset], model_audit_path,
+                        known_subjects=compound_id_list, warnings=extraction_warnings,
+                    )
+                    for name, records in page_results.items():
+                        merge_assay_results(normalized_chunk[name], records)
+
+        if not _has_any_assay_records(normalized_chunk):
             print(f"Shared chunk {idx}/{chunk_count} produced no assay records.")
             continue
-
-        chunk_page_numbers = list(range(assay_page_start + start, assay_page_start + min(len(content_list), start + pages_per_chunk)))
-        normalized_chunk = _apply_visual_value_review(
-            pdf_file=pdf_file,
-            page_numbers=chunk_page_numbers,
-            assay_dicts=normalized_chunk,
-            ocr_context=chunk,
-            audit_path=model_audit_path,
-        )
 
         for assay_name in assay_names:
             chunk_assay_dict = normalized_chunk.get(assay_name, {}) or {}
@@ -1987,11 +2532,12 @@ def extract_activity_data_multi(
                 compound_id_list,
                 resolver_fn=resolve_compound_id_alias,
                 context_by_key=context_by_key,
+                preserve_unresolved=True,
             )
-            assay_dicts[assay_name].update(chunk_assay_dict)
+            merge_assay_results(assay_dicts[assay_name], chunk_assay_dict)
 
     for assay_name, assay_dict in assay_dicts.items():
-        assay_name_clean = assay_name.replace(' ', '_').replace('/', '_')
+        assay_name_clean = artifact_stems[assay_name]
         assay_dir = os.path.join(output_dir, assay_name_clean)
         os.makedirs(assay_dir, exist_ok=True)
         assay_json = os.path.join(assay_dir, 'assay_data.json')
@@ -2000,12 +2546,9 @@ def extract_activity_data_multi(
         write_json_file(assay_json_named, assay_dict)
         print(f"Saved shared multi-assay result for {assay_name} to {assay_json}")
 
-    if extraction_warnings:
-        warnings_path = os.path.join(output_dir, 'assay_extraction_warnings.json')
-        write_json_file(warnings_path, extraction_warnings)
-        print(f"Assay extraction warnings saved to {warnings_path}")
+    record_assay_warnings(output_dir, extraction_warnings, assay_dicts, collected_warnings)
 
-    report_progress(total_pages, total_pages, "✅ Finished multi-assay extraction")
+    report_progress(total_pages, total_pages, "Assay extraction finished")
     return assay_dicts
 
 def extract_activity_data(
@@ -2021,24 +2564,8 @@ def extract_activity_data(
     structure_records=None,
 ):
     """
-    根据PDF指定页码范围解析数据：
-    
-    1. 将指定页码范围上传到配置好的 PaddleOCR 服务，并获取 Markdown 结果。
-    2. 根据参数 pages_per_chunk，将多个连续页面的 Markdown 内容组合为一个 chunk，
-       每个 chunk 内部的内容通过页码信息分隔，保持原有页面结构。
-    3. 针对每个 chunk 调用共享的 multi-assay 提取逻辑，并返回当前 assay 的结果。
-    4. 最后将合并后的结果保存为 JSON 文件，并返回 assay_dict。
-    
-    参数:
-      pdf_file (str): PDF 文件路径。
-      assay_page_start (int): 起始页码。
-      assay_page_end (int): 结束页码。
-      assay_name (str): 测定名称。
-      compound_id_list (list): 化合物ID列表，用于提示。
-      output_dir (str): 输出目录。
-      pages_per_chunk (int): 每个 chunk 包含的页数。
-      lang (str): PDF转换时使用的语言，默认为自动。
-      progress_callback (function): 进度回调函数，接收 (current, total, message)。
+    根据PDF指定页码范围解析数据：上传 PaddleOCR 获取 Markdown，按 pages_per_chunk
+    组合连续页面为 chunk（页码分隔），逐 chunk 调用 multi-assay 提取并保存为 JSON。
     """
     multi_result = extract_activity_data_multi(
         pdf_file=pdf_file,

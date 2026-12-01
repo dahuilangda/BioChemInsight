@@ -1,5 +1,5 @@
 import React from 'react';
-import { renderSmiles } from '../api/client';
+import { prepareJSMEMolblock, renderSmiles } from '../api/client';
 import {
   buildJSMEInitOptions,
   getJSMEMolfile,
@@ -86,11 +86,16 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
 
         mountRef.current.innerHTML = '';
         mountRef.current.id = editorIdRef.current;
+        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblockRef.current || '', initialSmilesRef.current || '').catch((err) => {
+          console.warn('Molblock normalization failed; loading raw block.', err);
+          return initialMolblockRef.current || '';
+        });
+        if (cancelled || !mountRef.current) return;
         const editor = new JSApplet.JSME(
           editorIdRef.current,
           '100%',
           '100%',
-          buildJSMEInitOptions(initialSmilesRef.current, initialMolblockRef.current),
+          buildJSMEInitOptions(initialSmilesRef.current, initialMolblockForEditor),
         );
         const markDirty = () => {
           dirtyRef.current = true;
@@ -165,8 +170,8 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
       const editorSmiles = getJSMESmiles(editor);
       const editorMolblock = getJSMEMolfile(editor);
       const nextSmiles = editorSmiles;
-      const nextMolblock = editorMolblock || (initialMolblockRef.current || '').trim();
-      if (!nextSmiles) {
+      const nextMolblock = (editorMolblock || '').trimEnd();
+      if (!nextSmiles || !nextMolblock) {
         setErrorMessage('Draw or import a structure before saving.');
         return;
       }
@@ -209,7 +214,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         {isLoading && (
           <div className="structure-editor__overlay">
             <div className="spinner" />
-            <span>Loading...</span>
+            <span>Loading…</span>
           </div>
         )}
       </div>

@@ -6,11 +6,13 @@ from collections import OrderedDict, defaultdict
 
 COMPOUND_ID_PREFIXES = (
     'Example',
+    'Examples',
     'Ex.',
     'Ex',
     'No.',
     'No',
     'Compound',
+    'Compounds',
     'Embodiment',
     'Intermediate',
     'Int.',
@@ -22,11 +24,13 @@ COMPOUND_ID_PREFIXES = (
 )
 TARGET_COMPOUND_ID_PREFIXES = (
     'Example',
+    'Examples',
     'Ex.',
     'Ex',
     'No.',
     'No',
     'Compound',
+    'Compounds',
     'Formula',
     '实施例',
     '化合物',
@@ -267,6 +271,12 @@ def build_compound_id_alias_map(compound_id_list):
         if not parts:
             continue
         core = normalize_compound_id_text(parts['core'])
+        own_prefix_is_target = (
+            not parts.get('has_keyword')
+            or parts.get('prefix') in TARGET_COMPOUND_ID_PREFIXES
+        )
+        if not own_prefix_is_target:
+            continue
         alias_variants = {
             core,
             f'({core})',
@@ -501,13 +511,58 @@ def canonicalize_record_compound_ids(records, resolver_fn=None, context_builder=
     return records
 
 
-def remap_assay_dict_to_official_ids(assay_dict, compound_id_list, resolver_fn=None, context_by_key=None):
+_NON_ASSAY_STRUCTURE_LABEL = re.compile(
+    rf"(?:intermediate|int\.|preparation|中间体)\s*\(?{_COMPOUND_ID_CORE_PATTERN}\)?",
+    re.IGNORECASE,
+)
+
+
+def is_assay_subject_structure(record):
+    kind = str(record.get("STRUCTURE_TYPE") or "").strip().lower()
+    role = str(record.get("VISUAL_ROLE") or "").strip().lower()
+    if kind in {"markush", "fragment", "noise"} or role in {
+        "intermediate", "reactant", "reagent_or_condition",
+    }:
+        return False
+    return not any(
+        _NON_ASSAY_STRUCTURE_LABEL.fullmatch(str(record.get(key) or "").strip())
+        for key in ("COMPOUND_ID", "COMPOUND_NAME")
+    )
+
+
+def assay_subject_ids(records):
+    return list(dict.fromkeys(
+        compound_id
+        for record in records
+        if is_assay_subject_structure(record)
+        and (compound_id := str(record.get("COMPOUND_ID") or "").strip())
+    ))
+
+
+def remap_assay_dict_to_official_ids(
+    assay_dict, compound_id_list, resolver_fn=None, context_by_key=None, *, preserve_unresolved=False
+):
     if not assay_dict or not compound_id_list:
         return assay_dict or {}
+    exact_officials = {}
+    for official in compound_id_list or []:
+        normalized = normalize_compound_id_text(official)
+        if normalized and normalized not in exact_officials:
+            exact_officials[normalized] = normalized
     remapped = {}
     resolver_cache = {}
     for raw_key, value in (assay_dict or {}).items():
         cache_key = canonicalize_alias_token(raw_key)
+        if preserve_unresolved and isinstance(value, dict):
+            match = value.get("assay_match")
+            if isinstance(match, dict) and match.get("structure_id_supported") is False:
+                remapped[str(raw_key)] = value
+                continue
+        exact = exact_officials.get(normalize_compound_id_text(raw_key))
+        if exact is not None:
+            if exact not in remapped:
+                remapped[exact] = value
+            continue
         if cache_key in resolver_cache:
             resolved_key = resolver_cache[cache_key]
         else:
@@ -525,6 +580,8 @@ def remap_assay_dict_to_official_ids(assay_dict, compound_id_list, resolver_fn=N
                 resolved_key = None
             resolver_cache[cache_key] = resolved_key
         if resolved_key is None:
+            if preserve_unresolved:
+                remapped[str(raw_key)] = value
             continue
         if resolved_key not in remapped:
             remapped[resolved_key] = value

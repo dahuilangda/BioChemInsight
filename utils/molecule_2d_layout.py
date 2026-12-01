@@ -1,15 +1,22 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import math
+import re
 from typing import Any
+
+import numpy as np
 
 try:
     from rdkit import Chem
+    from rdkit.Chem import rdCoordGen, rdDepictor, rdMolAlign
     from rdkit.Geometry import Point3D
+    _HAS_COORDGEN = True
 except ImportError:  # pragma: no cover - RDKit is expected in the runtime image
     Chem = None
     Point3D = None
+    _HAS_COORDGEN = False
 
 
 @dataclass(frozen=True)
@@ -22,6 +29,120 @@ class AttachmentLayoutResult:
 
 def has_conformer(mol) -> bool:
     return mol is not None and mol.GetNumConformers() > 0
+
+
+def heavy_atom_composition(mol) -> dict:
+    """Element-symbol -> count for heavy, non-dummy atoms (excludes H and the
+    R/* dummy, atomic number 0).  Used to compare skeletons regardless of how
+    attachment points are represented.
+    """
+    if mol is None or Chem is None:
+        return {}
+    counts: Counter = Counter()
+    for atom in mol.GetAtoms():
+        atomic_num = atom.GetAtomicNum()
+        if atomic_num == 0 or atomic_num == 1:
+            continue
+        counts[atom.GetSymbol()] += 1
+    return dict(counts)
+
+
+_COUNTS_LINE_RE = re.compile(r"^\s*\d+\s+\d+\s")
+
+
+def normalize_molblock_header(molblock: str) -> str:
+    """Re-align a molblock's 3-line header before the counts line.
+
+    MolNexTR/RDKit molblocks are sometimes stored or stripped such that the
+    leading blank "molecule name" line is lost, which shifts every line up by
+    one and makes RDKit fail to locate the counts line.  This finds the counts
+    line and re-inserts header padding so the block parses reliably.
+    """
+    if not molblock:
+        return molblock or ''
+    lines = molblock.splitlines()
+    for idx, line in enumerate(lines):
+        if _COUNTS_LINE_RE.match(line) and "." not in line and (
+            "V2000" in line or "V3000" in line or "999" in line
+        ):
+            header = lines[max(0, idx - 3):idx]
+            while len(header) < 3:
+                header.insert(0, "")
+            return "\n".join(header + lines[idx:])
+    return molblock
+
+
+def _skeleton_smiles(mol):
+    """Canonical SMILES of the heavy-atom skeleton (no H, no dummies, no stereo)."""
+    from rdkit import Chem as _Chem
+    edit = _Chem.RWMol(mol)
+    for index in sorted((atom.GetIdx() for atom in edit.GetAtoms() if atom.GetAtomicNum() in (0, 1)), reverse=True):
+        edit.RemoveAtom(index)
+    stripped = edit.GetMol()
+    if stripped.GetNumAtoms() == 0:
+        return ''
+    _Chem.SanitizeMol(stripped)
+    return _Chem.MolToSmiles(stripped, isomericSmiles=False)
+
+
+def smiles_molblock_consistent(smiles: str | None, molblock: str | None) -> bool:
+    """Return True when *molblock* and *smiles* describe the same heavy skeleton.
+
+    Compares the canonical skeleton SMILES (heavy atoms, stereochemistry and
+    dummies stripped), falling back to element composition when either side
+    fails to canonicalize. This catches atom loss/gain AND bond-order changes
+    (e.g. an aromatic ring decoded as cyclohexane keeps composition but not
+    the skeleton).
+
+    Fail-open: returns True when either input is missing or unparseable —
+    "nothing to reconcile". Not a fail-closed output check.
+    """
+    if not smiles or not molblock or Chem is None:
+        return True
+    try:
+        mol_smiles = Chem.MolFromSmiles(smiles)
+        mol_mb = Chem.MolFromMolBlock(
+            normalize_molblock_header(molblock), sanitize=False, removeHs=False
+        )
+    except Exception:
+        return True
+    if mol_smiles is None or mol_mb is None:
+        return True
+    try:
+        skel_a = _skeleton_smiles(mol_smiles)
+        skel_b = _skeleton_smiles(mol_mb)
+        if skel_a and skel_b:
+            return skel_a == skel_b
+    except Exception:
+        pass
+    return heavy_atom_composition(mol_smiles) == heavy_atom_composition(mol_mb)
+
+
+def mol_from_smiles_coordgen(smiles: str):
+    """Build a molecule from *smiles* with a clean CoordGen 2D layout.
+
+    Falls back to ``rdDepictor.Compute2DCoords`` when CoordGen is unavailable.
+    Returns None if the SMILES cannot be parsed.
+    """
+    if not smiles or Chem is None:
+        return None
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    if _HAS_COORDGEN:
+        try:
+            rdCoordGen.AddCoords(mol, rdCoordGen.CoordGenParams())
+        except Exception:
+            try:
+                rdDepictor.Compute2DCoords(mol)
+            except Exception:
+                pass
+    else:
+        try:
+            rdDepictor.Compute2DCoords(mol)
+        except Exception:
+            pass
+    return mol
 
 
 def coord(mol, atom_idx: int):
@@ -323,13 +444,6 @@ def optimize_fragment_rigid_pose(scaffold_mol, fragment_mol, scaffold_anchor: in
     return AttachmentLayoutResult(best_mol, note, best_score, angle_degrees)
 
 
-def optimize_fragment_local_2d_pose(scaffold_mol, fragment_mol, scaffold_anchor: int, fragment_anchor: int):
-    if not (has_conformer(scaffold_mol) and has_conformer(fragment_mol)):
-        return AttachmentLayoutResult(fragment_mol, "attachment_layout_pose_preserved")
-    score = fragment_layout_collision_score(scaffold_mol, fragment_mol, scaffold_anchor, fragment_anchor)
-    return AttachmentLayoutResult(fragment_mol, "layout_fragment_pose_preserved", score, 0.0)
-
-
 def layout_fragment_on_scaffold_attachment(
     *,
     fragment_mol,
@@ -390,7 +504,7 @@ def layout_fragment_on_scaffold_attachment(
     if adjusted_fragment_anchor != expected_anchor:
         return AttachmentLayoutResult(fragment_without_dummy, "attachment_layout_anchor_index_mismatch")
 
-    optimized = optimize_fragment_local_2d_pose(
+    optimized = optimize_fragment_rigid_pose(
         scaffold_without_dummy,
         fragment_without_dummy,
         adjusted_scaffold_anchor,
@@ -403,3 +517,84 @@ def layout_fragment_on_scaffold_attachment(
         optimized.score,
         optimized.angle_degrees,
     )
+
+
+def normalize_bond_lengths(mol, target: float = 1.5) -> int:
+    """Scale all 2D coordinates so the median bond length equals *target*.
+
+    Bonds involving dummy atoms (atomic number 0) are excluded from the
+    median calculation.  Returns the number of bonds used (0 = no change).
+    """
+    if not has_conformer(mol):
+        return 0
+    lengths = []
+    for bond in mol.GetBonds():
+        b = bond.GetBeginAtomIdx()
+        e = bond.GetEndAtomIdx()
+        if mol.GetAtomWithIdx(b).GetAtomicNum() == 0 or mol.GetAtomWithIdx(e).GetAtomicNum() == 0:
+            continue
+        d = length(sub(coord(mol, b), coord(mol, e)))
+        if d > 1e-4:
+            lengths.append(d)
+    if not lengths:
+        return 0
+    lengths.sort()
+    mid = len(lengths) // 2
+    median_bl = lengths[mid] if len(lengths) % 2 else (lengths[mid - 1] + lengths[mid]) / 2.0
+    if median_bl < 1e-4:
+        return 0
+    scale = target / median_bl
+    conf = mol.GetConformer()
+    for i in range(mol.GetNumAtoms()):
+        p = conf.GetAtomPosition(i)
+        conf.SetAtomPosition(i, Point3D(p.x * scale, p.y * scale, p.z * scale))
+    return len(lengths)
+
+
+def _regenerate_with_coordgen(mol) -> bool:
+    """Regenerate the 2D layout with CoordGen (Schrodinger), in place.
+
+    Preserves stereochemistry: wedge bond directions (``BondDir``) are captured
+    before regeneration and reapplied afterwards.  Dummy R-group atoms are kept.
+    On any failure the molecule is left untouched and False is returned so the
+    caller can fall back to the pose-preserved layout.
+    """
+    if not _HAS_COORDGEN or not has_conformer(mol):
+        return False
+    try:
+        wedge_dirs = []
+        for bond in mol.GetBonds():
+            d = bond.GetBondDir()
+            if d is not None and d != Chem.BondDir.NONE:
+                wedge_dirs.append((bond.GetIdx(), d))
+
+        params = rdCoordGen.CoordGenParams()
+        rdCoordGen.AddCoords(mol, params)
+
+        if wedge_dirs:
+            for bidx, d in wedge_dirs:
+                bond = mol.GetBondWithIdx(bidx)
+                if bond.GetBondDir() != d:
+                    bond.SetBondDir(d)
+
+        normalize_bond_lengths(mol)
+        return has_conformer(mol)
+    except Exception:
+        return False
+
+
+def optimize_2d_layout(mol, structure_type: str | None = None) -> str:
+    """Polish existing coordinates inside a bounded source-pose trust region."""
+    if not has_conformer(mol):
+        return "skipped_no_conformer"
+    normalize_bond_lengths(mol)
+    try:
+        from utils.pose_refinement import refine_pose
+        result = refine_pose(mol)
+        import json
+        mol.SetProp('_BCIPoseRefinement', json.dumps(result))
+        return f"{result['algorithm']}:{result['status']};rms={result.get('rms_shift_bonds', 0):.4f};max={result.get('max_shift_bonds', 0):.4f}"
+    except Exception:
+        return "pose_refinement_failed_source_coordinates_retained"
+
+

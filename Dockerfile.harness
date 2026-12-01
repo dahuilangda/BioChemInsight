@@ -1,0 +1,77 @@
+FROM docker.io/nvidia/cuda:12.9.1-cudnn-runtime-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        libgl1 \
+        libglib2.0-0 \
+        libstdc++6 \
+        libxrender1 \
+        openjdk-21-jre-headless \
+        python3 \
+        python3-pip \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=1000 \
+    PIP_RETRIES=10
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --index-url https://download.pytorch.org/whl/cu128 \
+        torch==2.9.1+cu128 torchvision==0.24.1+cu128
+
+COPY requirements-harness.txt /tmp/requirements-harness.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install \
+        --timeout 60 --retries 4 \
+        --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+        -r /tmp/requirements-harness.txt && \
+    pip install --no-deps \
+        --timeout 60 --retries 4 \
+        --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+        hgvs==1.5.7 && \
+    python -c "import torch; assert torch.__version__ == '2.9.1+cu128', torch.__version__" && \
+    python -c "import cv2, numpy, pandas, pymupdf, fastapi, uvicorn, openai, anarcii, hgvs, psycopg2, bioutils, parsley; from rdkit.Chem.Draw import rdMolDraw2D; from scipy import optimize; print('harness deps import ok')"
+
+WORKDIR /app
+
+COPY constants.py /app/constants.py
+COPY services /app/services
+COPY skills /app/skills
+COPY utils /app/utils
+COPY packages /app/packages
+COPY model_skills /app/model_skills
+COPY training/retired_runtime /app/training/retired_runtime
+COPY training/retired_spatial /app/training/retired_spatial
+COPY training/ocsr_reboot /app/training/ocsr_reboot
+COPY training/retired_dense /app/training/retired_dense
+COPY training/retired_visible /app/training/retired_visible
+COPY training/retired_proposals /app/training/retired_proposals
+COPY training/peptide_data/spatial_recovery.py /app/training/peptide_data/spatial_recovery.py
+COPY training/fusion /app/training/fusion
+COPY training/retired_hybrid.py training/retired_multiscale.py /app/training/
+
+ENV PYTHONPATH=/app:/app/packages/peptidecore/src:/app/packages/cyclopeptide2d/src \
+    RETIRED_VENV_PYTHON=/opt/venv/bin/python \
+    RETIRED_GPU=0 \
+    RETIRED_DEVICE=cuda:0 \
+    HF_HOME=/data/LLM_Models/huggingface_cache \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    OMP_NUM_THREADS=4 \
+    MKL_NUM_THREADS=4 \
+    OPENBLAS_NUM_THREADS=4
+
+RUN python -c "from skills.registry import load_skills; load_skills()"
+
+EXPOSE 8011
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=10 \
+    CMD curl -fsS http://localhost:8011/healthz || exit 1
+
+CMD ["uvicorn", "services.structure_api:app", "--host", "0.0.0.0", "--port", "8011"]

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Annotated, Literal, Dict, List, Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, BeforeValidator, Field, validator
 
-try:  # optional user runtime configuration
+try:
     import constants as project_constants
 except ImportError:  # pragma: no cover
     project_constants = None
 
 DEFAULT_OCR_LANG = str(getattr(project_constants, "PADDLEOCR_LANG", "auto") or "auto")
+
+PerceptionProvider = Annotated[
+    Literal["deployment", "agent"],
+    BeforeValidator(lambda value: "deployment" if value == "gemma" else value),
+]
 
 SUPPORTED_STRUCTURE_FILTER_STRICTNESS = {'strict', 'balanced', 'permissive'}
 
@@ -33,6 +38,11 @@ class TaskStatusResponse(BaseModel):
     created_at: str
     updated_at: str
     queue_position: Optional[int] = None
+    queued_ahead: Optional[int] = None
+    queue_size: Optional[int] = None
+    elapsed_seconds: Optional[int] = None
+    estimated_remaining_seconds: Optional[int] = None
+    estimated_start_seconds: Optional[int] = None
 
 
 class TaskListResponse(BaseModel):
@@ -56,7 +66,10 @@ class TaskListResponse(BaseModel):
 
 
 class StructureTaskRequest(BaseModel):
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
+    assemble_markush: bool = False
     pages: Optional[str] = Field(None, description="Page selection string, e.g. '1,3,5-7'")
     page_numbers: Optional[List[int]] = Field(None, description="Explicit page numbers to process")
     auto_detect_pages: bool = Field(False, description="Automatically detect likely structure pages")
@@ -64,10 +77,6 @@ class StructureTaskRequest(BaseModel):
         "strict",
         description="Structure filter strictness (strict | balanced | permissive)",
     )
-
-    @validator("page_numbers", always=True)
-    def ensure_pages(cls, v, values):
-        return v
 
     @validator("auto_detect_pages", always=True)
     def default_structure_auto_detect(cls, auto_detect_pages, values):
@@ -88,6 +97,29 @@ class StructureTaskRequest(BaseModel):
 
 class UpdateStructuresRequest(BaseModel):
     records: List[dict]
+    base_revision: Optional[str] = None
+    actor_session: Optional[str] = None
+    reason: str = "user_edit"
+    restore_of: Optional[str] = None
+
+
+class AnnotationUpsertRequest(BaseModel):
+    row_key: str
+    status: str
+    corrected_molblock: Optional[str] = None
+    original_smiles: Optional[str] = None
+    segment_file: Optional[str] = None
+    compound_id: Optional[str] = None
+    kind: Optional[str] = None
+
+
+class AnnotationItemsResponse(BaseModel):
+    items: List[dict]
+    counts: dict
+
+
+class AnnotationsResponse(BaseModel):
+    annotations: Dict[str, dict]
 
 
 class StructuresResultResponse(BaseModel):
@@ -98,6 +130,8 @@ class StructuresResultResponse(BaseModel):
 
 
 class AssayTaskRequest(BaseModel):
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
     assay_names: List[str]
     pages: Optional[str] = Field(None, description="Shared page selection string for all assays")
@@ -114,10 +148,6 @@ class AssayTaskRequest(BaseModel):
             return []
         return cleaned
 
-    @validator("page_numbers", always=True)
-    def ensure_pages(cls, v, values):
-        return v
-
     @validator("auto_detect_pages", always=True)
     def default_assay_page_auto_detect(cls, auto_detect_pages, values):
         if auto_detect_pages:
@@ -128,6 +158,8 @@ class AssayTaskRequest(BaseModel):
 
 
 class AutoDetectTaskRequest(BaseModel):
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
     assay_names: List[str] = Field(default_factory=list)
     detect_structure_pages: bool = True
@@ -155,7 +187,11 @@ class MergeResultResponse(BaseModel):
 
 
 class FullPipelineRequest(BaseModel):
+    perception_provider: Optional[PerceptionProvider] = Field(
+        None, description="Who answers perception requests: the deployment or the calling agent")
     pdf_id: str
+    assemble_markush: bool = False
+    assay_names: Optional[List[str]] = Field(default=None, description="Assay names to extract (overrides auto-detection)")
     structure_filter_strictness: str = Field("strict", description="Structure filter strictness (strict | balanced | permissive)")
     lang: str = Field(DEFAULT_OCR_LANG, description="Language hint for OCR/LLM pipeline")
 

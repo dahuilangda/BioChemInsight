@@ -1,0 +1,50 @@
+import type { StructureRecord } from '../types';
+import { formatCellValue } from './format';
+
+interface ReviewEvidenceRow {
+  record: StructureRecord;
+  boxCoordsPath: string;
+  segmentImage: string | null;
+  structurePreviewKey: string;
+  structurePreview: string | null;
+  isMarkushAssembled: boolean;
+}
+
+export function isMolecularReviewRow(record: StructureRecord): boolean {
+  return record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true';
+}
+
+export function sequenceSourceLabel(record: StructureRecord): string {
+  return record.STRUCTURE_TYPE === 'sequence_only' ? formatCellValue(record.COMPOUND_ID).trim() : '';
+}
+
+export function structureIdentityIssue(record: StructureRecord): string | null {
+  return record.STRUCTURE_RECOVERY_STATUS === 'source_name_graph_conflict'
+    ? 'The source drawing differs from the printed chemical name.'
+    : null;
+}
+
+export function hasSourceStructure(row: ReviewEvidenceRow): boolean {
+  return isMolecularReviewRow(row.record) && Boolean(
+    row.isMarkushAssembled || row.boxCoordsPath || row.segmentImage ||
+    formatCellValue(row.record.Segment || row.record.SEGMENT_FILE).trim(),
+  );
+}
+
+export function hasExtractedStructure(row: ReviewEvidenceRow): boolean {
+  return isMolecularReviewRow(row.record) && Boolean(
+    row.structurePreview || row.structurePreviewKey || formatCellValue(row.record.SMILES || row.record.NAME_STRUCTURE_CANDIDATE).trim(),
+  );
+}
+
+export function structureReviewIssue(record: StructureRecord): string | null {
+  if (record.STRUCTURE_REVIEW_SOURCE === 'user') return null;
+  if (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected') {
+    return 'The extracted graph disagrees with the source drawing.';
+  }
+  if (String(record.STRUCTURE_IMAGE_VERIFIED).toLowerCase() === 'true') return null;
+  if (['partial', 'unresolved'].includes(String(record.PEPTIDE_GRAPH_STATUS))) {
+    return 'The peptide structure could not be verified at residue level.';
+  }
+  return null;
+}

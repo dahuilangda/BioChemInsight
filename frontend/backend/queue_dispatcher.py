@@ -1,23 +1,28 @@
 from __future__ import annotations
 
 import os
+import signal
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Iterable
 
 from .celery_app import celery_app
 from .task_manager import create_task_manager
 from .work_queue import (
+    claim_next_job,
     clear_inflight,
     get_job,
-    inflight_count,
+    has_execution_lock,
     inflight_task_ids,
     is_task_queued,
     iter_job_task_ids,
-    mark_inflight,
-    pop_next_job,
+    queued_task_ids,
+    record_queue_event,
     release_execution_lock,
     requeue_front,
+    reserve_orphan,
 )
 
 try:
@@ -44,16 +49,24 @@ def _float_setting(name: str, default: float) -> float:
     return default
 
 
-MAX_RUNNING = _int_setting("DISPATCHER_MAX_CONCURRENT_TASKS", _int_setting("MAX_CONCURRENT_TASKS", 2))
+MAX_RUNNING = min(
+    _int_setting("DISPATCHER_MAX_CONCURRENT_TASKS", _int_setting("MAX_CONCURRENT_TASKS", 3)),
+    _int_setting("CELERY_WORKER_CONCURRENCY", 3),
+)
 STRUCTURE_MAX_RUNNING = max(1, _int_setting("STRUCTURE_TASK_CONCURRENCY", MAX_RUNNING))
 POLL_SECONDS = _float_setting("QUEUE_DISPATCHER_POLL_SECONDS", 1.0)
-# If Docker is force-recreated while jobs are running, Redis can preserve
-# inflight ids even when Celery no longer has the corresponding task active.
-# After this grace period, dispatcher verifies Celery active/reserved state and
-# requeues orphaned running tasks. Set 0 to disable.
+RECOVERY_INTERVAL_SECONDS = max(POLL_SECONDS, _float_setting("QUEUE_DISPATCHER_RECOVERY_INTERVAL_SECONDS", 15.0))
 STALE_RUNNING_SECONDS = _float_setting("QUEUE_DISPATCHER_STALE_RUNNING_SECONDS", 300.0)
+PENDING_STALE_SECONDS = _float_setting("QUEUE_DISPATCHER_PENDING_STALE_SECONDS", 600.0)
+WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
+_lease_missing_since: dict[str, float] = {}
 TERMINAL_STATUSES = {"completed", "failed", "canceled"}
-STRUCTURE_HEAVY_TASKS = {"structure_extraction", "full_pipeline"}
+STRUCTURE_HEAVY_TASKS = {
+    "structure_extraction",
+    "full_pipeline",
+    "region_extraction",
+    "sar_recovery",
+}
 task_manager = create_task_manager()
 
 
@@ -71,23 +84,20 @@ def _iter_celery_requests(payload: Any) -> Iterable[dict]:
     return requests
 
 
-def _request_mentions_task(request: dict, task_id: str) -> bool:
-    args = request.get("args")
-    if isinstance(args, (list, tuple)):
-        return bool(args and args[0] == task_id)
-    if isinstance(args, str):
-        return task_id in args
-    return False
-
-
 def _active_celery_task_ids() -> set[str] | None:
-    try:
+    def inspect_state(state):
         inspector = celery_app.control.inspect(timeout=1.0)
-        payloads = [inspector.active(), inspector.reserved(), inspector.scheduled()]
+        return getattr(inspector, state)()
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            payloads = list(executor.map(inspect_state, ('active', 'reserved', 'scheduled')))
     except Exception as exc:
         print(f"Queue dispatcher could not inspect Celery workers: {exc}", flush=True)
         return None
-    if all(payload is None for payload in payloads):
+    if any(not isinstance(payload, dict) or not payload for payload in payloads):
+        return None
+    if any(payload.keys() != payloads[0].keys() for payload in payloads[1:]):
         return None
     active_ids: set[str] = set()
     for payload in payloads:
@@ -96,11 +106,18 @@ def _active_celery_task_ids() -> set[str] | None:
             if isinstance(args, (list, tuple)) and args:
                 active_ids.add(str(args[0]))
             elif isinstance(args, str):
-                # Celery may render args as a string in some transports.
                 for token in args.replace("'", " ").replace('"', " ").replace("[", " ").replace("]", " ").split():
                     if len(token) == 32:
                         active_ids.add(token)
     return active_ids
+
+
+def lease_absent_for(task_id: str, now: float) -> float:
+    """Seconds the task's execution lease has been missing without a break."""
+    if has_execution_lock(task_id):
+        _lease_missing_since.pop(task_id, None)
+        return 0.0
+    return now - _lease_missing_since.setdefault(task_id, now)
 
 
 def prune_stale_inflight() -> int:
@@ -114,20 +131,29 @@ def prune_stale_inflight() -> int:
     """
     pruned = 0
     active_celery_ids: set[str] | None = None
+    inspected_workers = False
     for task_id in inflight_task_ids():
         task = task_manager.get(task_id)
-        job = get_job(task_id)
+        if task is not None and task.status == "awaiting_perception":
+            if lease_absent_for(task_id, time.monotonic()) >= WORKER_LOST_SECONDS:
+                clear_inflight(task_id)
+                _lease_missing_since.pop(task_id, None)
+                pruned += 1
+            continue
         if task is None or task.status in TERMINAL_STATUSES:
-            if task is not None and task.status == "canceled":
-                if active_celery_ids is None:
+            if has_execution_lock(task_id) or (task is not None and task.status == "canceled"):
+                if task is not None and (datetime.utcnow() - task.updated_at).total_seconds() < POLL_SECONDS:
+                    continue
+                if not inspected_workers:
                     active_celery_ids = _active_celery_task_ids()
-                if active_celery_ids is not None and task_id in active_celery_ids:
+                    inspected_workers = True
+                if active_celery_ids is None or task_id in active_celery_ids:
                     continue
             clear_inflight(task_id)
             release_execution_lock(task_id)
             pruned += 1
             continue
-        if job is None:
+        if get_job(task_id) is None:
             task_manager.update(
                 task_id,
                 status="failed",
@@ -142,12 +168,18 @@ def prune_stale_inflight() -> int:
             release_execution_lock(task_id)
             pruned += 1
             continue
-        if STALE_RUNNING_SECONDS > 0 and task.status == "running":
+        if STALE_RUNNING_SECONDS > 0 and task.status in {"running", "pending"}:
+            stale_window = STALE_RUNNING_SECONDS if task.status == "running" else max(
+                STALE_RUNNING_SECONDS, PENDING_STALE_SECONDS
+            )
             age_seconds = (datetime.utcnow() - task.updated_at).total_seconds()
-            if age_seconds < STALE_RUNNING_SECONDS:
+            if lease_absent_for(task_id, time.monotonic()) >= WORKER_LOST_SECONDS:
+                stale_window = min(stale_window, WORKER_LOST_SECONDS)
+            if age_seconds < stale_window:
                 continue
-            if active_celery_ids is None:
+            if not inspected_workers:
                 active_celery_ids = _active_celery_task_ids()
+                inspected_workers = True
             if active_celery_ids is None or task_id in active_celery_ids:
                 continue
             task_manager.update(
@@ -155,8 +187,8 @@ def prune_stale_inflight() -> int:
                 status="pending",
                 message="Requeued after stale dispatcher inflight recovery",
             )
-            release_execution_lock(task_id)
-            requeue_front(task_id)
+            if requeue_front(task_id, recover=True):
+                record_queue_event(task_id, "requeued", reason="stale_inflight")
             pruned += 1
     return pruned
 
@@ -175,10 +207,11 @@ def recover_orphaned_jobs() -> int:
     after Celery confirms the task is not active/reserved/scheduled.
     """
     recovered = 0
-    inflight_ids = set(inflight_task_ids())
+    scheduled_ids = queued_task_ids()
+    scheduled_ids.update(inflight_task_ids())
     active_celery_ids: set[str] | None = None
     for task_id in iter_job_task_ids():
-        if task_id in inflight_ids:
+        if task_id in scheduled_ids:
             continue
         task = task_manager.get(task_id)
         job = get_job(task_id)
@@ -205,50 +238,81 @@ def recover_orphaned_jobs() -> int:
             active_celery_ids = _active_celery_task_ids()
         if active_celery_ids is None or task_id in active_celery_ids:
             continue
+        if not reserve_orphan(task_id, partition_id):
+            continue
+        task = task_manager.get(task_id)
+        if task is None or task.status in TERMINAL_STATUSES:
+            clear_inflight(task_id)
+            release_execution_lock(task_id)
+            recovered += 1
+            continue
+        _kill_orphan_child(task_id, task)
         task_manager.update(
             task_id,
             status="pending",
             message="Requeued after stale orphaned job recovery",
         )
-        release_execution_lock(task_id)
-        if requeue_front(task_id):
+        if requeue_front(task_id, recover=True):
+            record_queue_event(task_id, "requeued", reason="orphaned")
             recovered += 1
     return recovered
 
 
-def dispatch_once() -> int:
+def _kill_orphan_child(task_id: str, task) -> None:
+    try:
+        child_pid = int((task.metadata or {}).get("child_pid") or 0)
+    except (TypeError, ValueError):
+        return
+    if child_pid <= 1:
+        return
+    try:
+        with open(f"/proc/{child_pid}/cmdline", encoding="utf-8", errors="replace") as handle:
+            args = handle.read().rstrip("\0").split("\0")
+    except OSError:
+        return
+    if len(args) < 5 or args[1:4] != ["-m", "frontend.backend.task_child_runner", "--job-file"]:
+        return
+    if not Path(args[4]).name.startswith(f"biocheminsight_job_{task_id}_"):
+        return
+    try:
+        os.killpg(child_pid, signal.SIGKILL)
+        print(
+            f"Queue dispatcher killed orphan child {child_pid} for task {task_id}",
+            flush=True,
+        )
+    except OSError:
+        pass
+
+
+def dispatch_once(*, recover_orphans: bool = True) -> int:
     pruned = prune_stale_inflight()
     if pruned:
         print(f"Queue dispatcher pruned {pruned} stale inflight task(s)", flush=True)
-    recovered = recover_orphaned_jobs()
-    if recovered:
-        print(f"Queue dispatcher recovered {recovered} orphaned job(s)", flush=True)
+    if recover_orphans:
+        recovered = recover_orphaned_jobs()
+        if recovered:
+            print(f"Queue dispatcher recovered {recovered} orphaned job(s)", flush=True)
     dispatched = 0
-    structure_running = 0
-    for task_id in inflight_task_ids():
-        job = get_job(task_id)
-        if job and job.get("task_name") in STRUCTURE_HEAVY_TASKS:
-            structure_running += 1
-    while inflight_count() < MAX_RUNNING:
-        job = pop_next_job()
+    while True:
+        job = claim_next_job(MAX_RUNNING, STRUCTURE_MAX_RUNNING, STRUCTURE_HEAVY_TASKS)
         if not job:
             break
         task_id = job["task_id"]
-        if job.get("task_name") in STRUCTURE_HEAVY_TASKS and structure_running >= STRUCTURE_MAX_RUNNING:
-            requeue_front(task_id)
-            break
-        mark_inflight(task_id)
+        claim_id = job["claim_id"]
+        record_queue_event(task_id, "claimed", claim_id=claim_id, enqueued_at=job.get("created_at"))
         try:
             celery_app.send_task(
                 "frontend.backend.celery_tasks.run_queued_task",
                 args=[task_id],
+                headers={"claim_id": claim_id},
                 queue="compute",
             )
-        except Exception:
-            requeue_front(task_id)
+        except Exception as exc:
+            requeued = requeue_front(task_id)
+            record_queue_event(
+                task_id, "publish_failed", claim_id=claim_id, error_type=type(exc).__name__, requeued=requeued,
+            )
             raise
-        if job.get("task_name") in STRUCTURE_HEAVY_TASKS:
-            structure_running += 1
         dispatched += 1
     return dispatched
 
@@ -259,9 +323,14 @@ def main() -> None:
         f"structure_max_running={STRUCTURE_MAX_RUNNING}, poll={POLL_SECONDS}s",
         flush=True,
     )
+    next_recovery = 0.0
     while True:
+        now = time.monotonic()
+        recover_orphans = now >= next_recovery
+        if recover_orphans:
+            next_recovery = now + RECOVERY_INTERVAL_SECONDS
         try:
-            dispatch_once()
+            dispatch_once(recover_orphans=recover_orphans)
         except Exception as exc:
             print(f"Queue dispatcher error: {exc}", flush=True)
         time.sleep(POLL_SECONDS)

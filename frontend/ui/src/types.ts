@@ -18,6 +18,10 @@ export interface TaskStatus {
   created_at: string;
   updated_at: string;
   queue_position?: number | null;
+  queued_ahead?: number | null;
+  queue_size?: number | null;
+  estimated_start_seconds?: number | null;
+  estimated_remaining_seconds?: number | null;
 }
 
 export interface TaskListResponse {
@@ -54,6 +58,7 @@ export interface TaskListParams {
 
 export interface StructureTaskRequest {
   pdf_id: string;
+  assemble_markush?: boolean;
   pages?: string;
   page_numbers?: number[];
   auto_detect_pages?: boolean;
@@ -103,6 +108,7 @@ export interface AssayResult {
 
 export interface FullPipelineRequest {
   pdf_id: string;
+  assemble_markush?: boolean;
   structure_filter_strictness?: 'strict' | 'balanced' | 'permissive';
   lang?: string;
 }

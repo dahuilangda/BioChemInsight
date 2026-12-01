@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
+import json
 import threading
 import uuid
 from dataclasses import dataclass, asdict, field
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import fitz  # PyMuPDF
+import fitz
 
 
 @dataclass
@@ -18,6 +21,11 @@ class PDFDocument:
     stored_path: Path
     total_pages: int
     uploaded_at: datetime = field(default_factory=datetime.utcnow)
+
+    @cached_property
+    def content_sha256(self) -> str:
+        with self.stored_path.open("rb") as source:
+            return hashlib.file_digest(source, "sha256").hexdigest()
 
     def to_dict(self) -> Dict[str, str]:
         payload = asdict(self)
@@ -62,9 +70,16 @@ class PDFManager:
             uploaded_at = datetime.fromtimestamp(stored_path.stat().st_mtime)
         except OSError:
             uploaded_at = datetime.utcnow()
+        filename = stored_path.name
+        try:
+            metadata = json.loads((pdf_dir / "metadata.json").read_text())
+            supplied = metadata.get("filename")
+            if isinstance(supplied, str) and supplied.strip(): filename = Path(supplied).name
+        except (OSError, ValueError, TypeError):
+            pass
         return PDFDocument(
             id=pdf_dir.name,
-            filename=stored_path.name,
+            filename=filename,
             stored_path=stored_path,
             total_pages=total_pages,
             uploaded_at=uploaded_at,
@@ -72,16 +87,22 @@ class PDFManager:
 
     def register(self, src_path: Path, filename: Optional[str] = None) -> PDFDocument:
         pdf_id = uuid.uuid4().hex
-        filename = filename or src_path.name
+        safe_name = Path(filename or src_path.name).name or "upload.pdf"
+        if not safe_name.lower().endswith(".pdf"):
+            safe_name = f"{safe_name}.pdf"
         pdf_dir = self.storage_root / pdf_id
         pdf_dir.mkdir(parents=True, exist_ok=True)
-        target_path = pdf_dir / filename
-        shutil.copy2(src_path, target_path)
+        target_path = pdf_dir / "source.pdf"
+        try:
+            shutil.copy2(src_path, target_path)
+            with fitz.open(target_path) as doc:
+                total_pages = doc.page_count
+        except Exception:
+            shutil.rmtree(pdf_dir, ignore_errors=True)
+            raise
 
-        with fitz.open(target_path) as doc:
-            total_pages = doc.page_count
-
-        pdf_doc = PDFDocument(id=pdf_id, filename=filename, stored_path=target_path, total_pages=total_pages)
+        (pdf_dir / "metadata.json").write_text(json.dumps({"filename": safe_name}, ensure_ascii=False))
+        pdf_doc = PDFDocument(id=pdf_id, filename=safe_name, stored_path=target_path, total_pages=total_pages)
         with self._lock:
             self._pdfs[pdf_id] = pdf_doc
         return pdf_doc
@@ -92,10 +113,6 @@ class PDFManager:
         if pdf is not None:
             return pdf
 
-        # Web uploads register PDFs in the web process, while Celery workers are
-        # long-lived and may have loaded their in-memory PDF index before the
-        # upload happened. Lazily restore the requested PDF from the shared
-        # volume so queued jobs can start without restarting the worker.
         pdf_dir = self.storage_root / pdf_id
         if not pdf_dir.is_dir():
             return None
@@ -105,10 +122,6 @@ class PDFManager:
         with self._lock:
             self._pdfs[pdf_id] = pdf
         return pdf
-
-    def list(self) -> List[PDFDocument]:
-        with self._lock:
-            return list(self._pdfs.values())
 
     def ensure_pdf(self, pdf_id: str) -> PDFDocument:
         pdf = self.get(pdf_id)

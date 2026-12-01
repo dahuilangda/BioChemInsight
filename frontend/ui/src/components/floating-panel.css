@@ -1,0 +1,120 @@
+.floating-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1200;
+}
+
+.floating-layer--structure {
+  z-index: 1350;
+}
+
+.floating-layer__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0);
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: default;
+  pointer-events: auto;
+}
+
+.floating-panel {
+  position: absolute;
+  min-width: 480px;
+  max-width: 90vw;
+  min-height: 440px;
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 24px 52px rgba(15, 23, 42, 0.25);
+  padding: 12px 16px 16px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  cursor: default;
+  z-index: 1201;
+  pointer-events: auto;
+  resize: both;
+  overflow: auto;
+}
+
+
+
+.floating-panel__handle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -12px -16px 12px;
+  padding: 12px 16px;
+  border-radius: 14px 14px 0 0;
+  background: linear-gradient(135deg, rgba(82, 118, 155, 0.14), rgba(59, 130, 246, 0.18));
+  color: #1e1b4b;
+  font-weight: 600;
+  cursor: grab;
+  user-select: none;
+}
+
+.floating-panel__handle:active {
+  cursor: grabbing;
+}
+
+.floating-panel__title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.floating-panel__hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: #4b5563;
+}
+
+.floating-panel__close {
+  border: none;
+  background: transparent;
+  color: #1f2937;
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.floating-panel__close:hover {
+  background: rgba(82, 118, 155, 0.16);
+}
+
+.floating-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 340px;
+}
+
+.floating-panel__footer {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.floating-panel__resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.25), rgba(82, 118, 155, 0.45));
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+.floating-panel__resize-handle::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 10px;
+  height: 10px;
+  border-right: 2px solid rgba(82, 118, 155, 0.8);
+  border-bottom: 2px solid rgba(82, 118, 155, 0.8);
+}

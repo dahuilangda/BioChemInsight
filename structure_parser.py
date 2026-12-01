@@ -1,4 +1,5 @@
 import os
+from pathlib import Path as _FsPath
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'max_split_size_mb:64,garbage_collection_threshold:0.8')
 os.environ.setdefault('OMP_NUM_THREADS', '4')
 os.environ.setdefault('MKL_NUM_THREADS', '4')
@@ -13,21 +14,28 @@ import re
 import gc
 import numpy as np
 import pandas as pd
-from tqdm import tqdm
 import cv2
-import signal
 import threading
+from contextlib import contextmanager
 import ctypes
 import time
+import tempfile
 
 import torch
 from utils.structure_recognition import StructureRecognizer, normalize_segment_array
 
+from utils.structure_mode import markush_assembly_enabled
+from utils import perception_provider
+from utils.perception_provider import PerceptionPromptNeeded
+from utils.structure_router import glyph_backend_available
 import constants as project_constants
 from utils.image_utils import save_box_image
 from utils.pdf_utils import split_pdf_to_images
+from utils.compound_labels import complete_compound_label, resolve_compound_labels
 from utils.file_utils import create_directory
+from utils.model_harness import ModelCapacityError
 from utils.llm_utils import (
+    VISION_MODEL_CONCURRENCY,
     build_label_only_structure_role_review_prompt,
     build_review_structure_primary_id_prompt,
     build_review_structure_id_prompt,
@@ -39,18 +47,32 @@ from utils.llm_utils import (
     structure_to_id,
 )
 
-# 并行处理相关导入
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 import concurrent.futures
 
-# 全局 GPU 锁，避免 MolNexTR 并发冲突和显存碎片化
 predict_lock = threading.Lock()
 
-# 超时设置（秒）。These are intentionally configurable because a slow or
-# unresponsive visual model server can otherwise make every page wait for the
-# old 10-minute hard limit.
+
+@contextmanager
+def predict_lock_guard():
+    """Bounded acquire: a page thread killed mid-recognition can leave the
+    lock held; later pages must fail fast instead of hanging for the full
+    per-page timeout and cascading the stall."""
+    acquired = predict_lock.acquire(timeout=PREDICT_LOCK_WAIT_SECONDS)
+    if not acquired:
+        raise TimeoutError(
+            f'predict_lock held longer than {PREDICT_LOCK_WAIT_SECONDS}s by a stuck recognition'
+        )
+    try:
+        yield
+    finally:
+        predict_lock.release()
+
 MODEL_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_MODEL_TIMEOUT_SECONDS', 180))
 PAGE_PROCESSING_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_PAGE_PROCESSING_TIMEOUT_SECONDS', 240))
+PREDICT_LOCK_WAIT_SECONDS = int(
+    getattr(project_constants, 'STRUCTURE_PREDICT_LOCK_WAIT_SECONDS', 0)
+) or PAGE_PROCESSING_TIMEOUT
 STRUCTURE_FILTER_ENABLED = bool(getattr(project_constants, 'STRUCTURE_FILTER_ENABLED', True))
 SAVE_FILTERED_STRUCTURES = bool(getattr(project_constants, 'SAVE_FILTERED_STRUCTURES', True))
 DEFAULT_STRUCTURE_FILTER_STRICTNESS = str(getattr(project_constants, 'STRUCTURE_FILTER_STRICTNESS', 'strict')).strip().lower()
@@ -58,7 +80,14 @@ DEFAULT_STRUCTURE_PAGE_WORKERS = int(getattr(project_constants, 'STRUCTURE_PAGE_
 DEFAULT_STRUCTURE_ID_BATCH_SIZE = int(getattr(project_constants, 'STRUCTURE_ID_BATCH_SIZE', 0) or 0)
 DEFAULT_STRUCTURE_ID_MAX_INFLIGHT = int(getattr(project_constants, 'STRUCTURE_ID_MAX_INFLIGHT', 0) or 0)
 DEFAULT_STRUCTURE_PAGE_MAX_INFLIGHT = int(getattr(project_constants, 'STRUCTURE_PAGE_MAX_INFLIGHT', 0) or 0)
+_PAGE_ROUNDS = 8
+_ID_STAGES = 3
 STRUCTURE_ID_VERIFIER_ENABLED = bool(getattr(project_constants, 'STRUCTURE_ID_VERIFIER_ENABLED', True))
+STRUCTURE_ID_VERIFIER_CONDITIONAL = bool(getattr(project_constants, 'STRUCTURE_ID_VERIFIER_CONDITIONAL', True))
+STRUCTURE_ID_VERIFIER_SCHEME_SOURCES = set(getattr(
+    project_constants, 'STRUCTURE_ID_VERIFIER_SCHEME_SOURCES',
+    ('heading', 'cross_page_heading', 'row_label'),
+) or ())
 STRUCTURE_PRIMARY_ID_REVIEW_ENABLED = bool(getattr(project_constants, 'STRUCTURE_PRIMARY_ID_REVIEW_ENABLED', True))
 
 
@@ -67,6 +96,181 @@ def _molnextr_issue_reason(prediction):
     if not issues:
         return ''
     return 'MolNexTR output failed structure quality checks: ' + '; '.join(issues)
+
+
+_NON_FATAL_QUALITY_ISSUE_PREFIXES = (
+    'low_confidence_molnextr_attachment_atom:',
+    'superatom_label_kept:',
+    'cardinality_head_mismatch:',
+)
+
+
+STRUCTURE_TTA_SECOND_PASS_ENABLED = bool(
+    getattr(project_constants, 'STRUCTURE_TTA_SECOND_PASS_ENABLED', True))
+STRUCTURE_TTA_VIEWS = ('identity', 'scale110', 'scale90', 'blur', 'rot2', 'pad10')
+STRUCTURE_TTA_VOTE_MIN_WIN = 2
+
+
+def _tta_augmented_views(image):
+    """Six domain-alignment views of one segment crop (identity first)."""
+    views = []
+    height, width = image.shape[:2]
+
+    def _white_border(img, m):
+        return cv2.copyMakeBorder(img, m, m, m, m, cv2.BORDER_CONSTANT,
+                                  value=(255, 255, 255))
+
+    for kind in STRUCTURE_TTA_VIEWS:
+        try:
+            if kind == 'identity':
+                views.append((kind, image))
+            elif kind == 'scale110':
+                views.append((kind, cv2.resize(
+                    image, (int(width * 1.1), int(height * 1.1)),
+                    interpolation=cv2.INTER_CUBIC)))
+            elif kind == 'scale90':
+                views.append((kind, cv2.resize(
+                    image, (max(32, int(width * 0.9)), max(32, int(height * 0.9))),
+                    interpolation=cv2.INTER_CUBIC)))
+            elif kind == 'blur':
+                views.append((kind, cv2.GaussianBlur(image, (3, 3), 0)))
+            elif kind == 'rot2':
+                matrix = cv2.getRotationMatrix2D((width / 2, height / 2), 2, 1.0)
+                views.append((kind, cv2.warpAffine(
+                    image, matrix, (width, height), flags=cv2.INTER_CUBIC,
+                    borderValue=(255, 255, 255))))
+            elif kind == 'pad10':
+                views.append((kind, _white_border(image, 10)))
+        except Exception:
+            continue
+    return views
+
+
+def _tta_vote_smiles(candidate_smiles):
+    """Canonical majority vote over candidate SMILES (fallback: first)."""
+    try:
+        from rdkit import Chem
+        votes = {}
+        for candidate in candidate_smiles:
+            mol = Chem.MolFromSmiles(candidate)
+            if mol is None:
+                continue
+            key = Chem.MolToSmiles(mol)
+            votes[key] = votes.get(key, 0) + 1
+        if not votes:
+            return ''
+        return max(votes.items(), key=lambda kv: kv[1])[0]
+    except Exception:
+        return ''
+
+
+def _tta_second_pass_smiles(recognizer, page_image, segment_bbox,
+                            structure_type, idx=None, page_num=None):
+    """conditional TTA second pass: decode six augmented views of the
+    segment crop and return the canonical majority SMILES ('' if no view
+    decodes or the vote cannot reach STRUCTURE_TTA_VOTE_MIN_WIN)."""
+    try:
+        import os
+        import tempfile
+        x1, y1, x2, y2 = bbox_yxyx_to_xyxy(segment_bbox)
+        height, width = page_image.shape[:2]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width, x2), min(height, y2)
+        base_crop = page_image[y1:y2, x1:x2]
+        if base_crop.size == 0:
+            return ''
+        candidate_smiles = []
+        for view_index, (kind, view) in enumerate(_tta_augmented_views(base_crop)):
+            if view.size == 0:
+                continue
+            temp_path = os.path.join(
+                tempfile.gettempdir(), f'tta_{os.getpid()}_{idx}_{page_num}_{view_index}.png')
+            if not cv2.imwrite(temp_path, view):
+                continue
+            try:
+                prediction = recognizer.predict_segment_files(
+                    [temp_path],
+                    batch_size=1,
+                    return_confidence=True,
+                    expected_structure_types=[structure_type],
+                )[0]
+                candidate = str(getattr(prediction, 'smiles', '') or '').strip()
+                if candidate:
+                    candidate_smiles.append(candidate)
+            except Exception:
+                continue
+            finally:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+        return _tta_vote_smiles(candidate_smiles)
+    except Exception:
+        return ''
+
+
+def _molnextr_has_fatal_quality_issue(prediction) -> bool:
+    """True if any quality issue is fatal (should clear smiles/molblock)."""
+    issues = tuple(getattr(prediction, 'quality_issues', ()) or ())
+    return any(
+        not any(issue.startswith(p) for p in _NON_FATAL_QUALITY_ISSUE_PREFIXES)
+        for issue in issues
+    )
+
+
+def _molnextr_has_fatal_quality_issue_from_dict(row_data: dict) -> bool:
+    """Check fatal quality issues from a row dict (after structure processing)."""
+    issues_str = str(row_data.get('MOLNEXTR_QUALITY_ISSUES', '') or '')
+    if not issues_str:
+        return False
+    issues = [s.strip() for s in issues_str.split(';') if s.strip()]
+    return any(
+        not any(issue.startswith(p) for p in _NON_FATAL_QUALITY_ISSUE_PREFIXES)
+        for issue in issues
+    )
+
+
+def _molnextr_metadata_fields(prediction):
+    if prediction is None:
+        return {}
+    fields = {}
+    quality_reason = _molnextr_issue_reason(prediction)
+    if quality_reason:
+        fields['MOLNEXTR_QUALITY_ISSUES'] = quality_reason
+    routed_expert = str(getattr(prediction, 'routed_expert', '') or '').strip()
+    if routed_expert:
+        fields['MOLNEXTR_ROUTED_EXPERT'] = routed_expert
+    expected_structure_type = str(getattr(prediction, 'expected_structure_type', '') or '').strip()
+    if expected_structure_type:
+        fields['MOLNEXTR_EXPECTED_STRUCTURE_TYPE'] = expected_structure_type
+    expert_weights = tuple(getattr(prediction, 'expert_weights', ()) or ())
+    if expert_weights:
+        fields['MOLNEXTR_EXPERT_WEIGHTS'] = json.dumps(
+            [float(value) for value in expert_weights],
+            ensure_ascii=False,
+        )
+    routing_strategy = str(getattr(prediction, 'routing_strategy', '') or '').strip()
+    if routing_strategy:
+        fields['MOLNEXTR_ROUTING_STRATEGY'] = routing_strategy
+    for attr, key in (
+        ('routing_forced_default', 'MOLNEXTR_ROUTING_FORCED_DEFAULT'),
+        ('routing_forced_complete', 'MOLNEXTR_ROUTING_FORCED_COMPLETE'),
+    ):
+        value = getattr(prediction, attr, None)
+        if value is not None:
+            fields[key] = bool(value)
+    for attr, key in (
+        ('routing_confidence', 'MOLNEXTR_ROUTING_CONFIDENCE'),
+        ('routing_required_threshold', 'MOLNEXTR_ROUTING_REQUIRED_THRESHOLD'),
+        ('confidence', 'MOLNEXTR_CONFIDENCE'),
+    ):
+        try:
+            value = float(getattr(prediction, attr, -1.0))
+        except (TypeError, ValueError):
+            continue
+        if value >= 0.0:
+            fields[key] = value
+    return fields
 
 _SECONDARY_LOCAL_ID_PATTERN = re.compile(
     r'^\s*(?:'
@@ -78,10 +282,41 @@ _SECONDARY_LOCAL_ID_PATTERN = re.compile(
 
 
 def bbox_yxyx_to_xyxy(bbox):
+    """Identity normalization for XYXY boxes (see utils.image_utils)."""
     if bbox is None or len(bbox) != 4:
         raise ValueError(f"Invalid bbox: {bbox}")
-    y1, x1, y2, x2 = [int(v) for v in bbox]
+    x1, y1, x2, y2 = [int(v) for v in bbox]
     return x1, y1, x2, y2
+
+
+def padded_segment_retry_crop(page, bbox, page_num, idx, segmented_dir, pad_frac=0.2):
+    """Expanded re-crop of a segment for one recognition retry.
+
+    Substituent crops sit at the end of a wavy bond; detector boxes varying
+    by a few pixels truncate the substituent and MolNexTR decodes nothing.
+    A 20%-padded crop restores the local drawing context. Returns the padded
+    crop path, or None when the bbox is unusable.
+    """
+    try:
+        x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bbox)
+    except (ValueError, TypeError):
+        return None
+    if page is None or page.size == 0:
+        return None
+    height, width = page.shape[:2]
+    pad_x = max(4, int((x2 - x1) * pad_frac))
+    pad_y = max(4, int((y2 - y1) * pad_frac))
+    x1, x2 = max(0, x1 - pad_x), min(width, x2 + pad_x)
+    y1, y2 = max(0, y1 - pad_y), min(height, y2 + pad_y)
+    crop = page[y1:y2, x1:x2]
+    if crop.size == 0:
+        return None
+    path = os.path.join(segmented_dir, f'segment_{page_num}_{idx}_pad.png')
+    try:
+        cv2.imwrite(path, crop)
+    except Exception:
+        return None
+    return path
 
 
 def get_available_memory_gb():
@@ -184,7 +419,7 @@ def parse_compound_id_response(raw_value):
     compact_value = re.sub(r'\s+', ' ', value).strip()
     if not compact_value:
         return None
-    if compact_value.lower() in {'none', 'null'} or compact_value.lower().startswith('error:'):
+    if not complete_compound_label(compact_value) or compact_value.lower().startswith('error:'):
         return None
     return compact_value
 
@@ -205,6 +440,11 @@ def parse_structure_id_response(raw_value):
     value = str(raw_value).strip() if not isinstance(raw_value, dict) else raw_value
     payload = value if isinstance(value, dict) else None
     if isinstance(value, str) and value:
+        seq_match = re.match(
+            r'^\s*SEQ\.?\s*(?:ID\.?\s*)?NO\.?\s*[:.]?\s*([0-9]{1,5})\s*$', value,
+            flags=re.IGNORECASE)
+        if seq_match:
+            value = f"SEQ{seq_match.group(1)}"
         json_text = value
         if '```' in json_text:
             for part in json_text.split('```'):
@@ -231,6 +471,18 @@ def parse_structure_id_response(raw_value):
                 break
         metadata['visual_role'] = str(payload.get('VISUAL_ROLE') or payload.get('visual_role') or '').strip()
         metadata['id_source'] = str(payload.get('ID_SOURCE') or payload.get('id_source') or '').strip()
+        cpd = metadata.get('compound_id')
+        if isinstance(cpd, str):
+            seq_ref = re.match(
+                r'^\s*SEQ\.?\s*(?:ID\.?\s*)?NO\.?\s*[:.]?\s*([0-9]{1,5})\s*$',
+                cpd, flags=re.IGNORECASE)
+            if seq_ref:
+                metadata['compound_id'] = f"SEQ{seq_ref.group(1)}"
+            else:
+                seq_ref = re.match(r'^\s*SEQ([0-9]{1,5})\s*$', cpd, flags=re.IGNORECASE)
+            if seq_ref:
+                metadata['sequence_ref'] = seq_ref.group(1)
+                metadata['id_source'] = metadata['id_source'] or 'sequence_label'
         metadata['evidence'] = str(payload.get('EVIDENCE') or payload.get('evidence') or '').strip()
         metadata['confidence'] = str(payload.get('CONFIDENCE') or payload.get('confidence') or 'medium').strip()
         contract_error = str(payload.get('OUTPUT_CONTRACT_ERROR') or payload.get('output_contract_error') or '').strip()
@@ -268,6 +520,42 @@ def is_usable_final_compound_id(value):
 def is_nonfinal_visual_role(value):
     role = str(value or '').strip().lower()
     return role in {'reactant', 'intermediate', 'reagent_or_condition'}
+
+
+def role_filter_should_drop(role, compound_id, strictness):
+    """Final-result inclusion policy for recognized complete structures.
+
+    Roles are metadata: every dropped row keeps VISUAL_ROLE/ID_EVIDENCE in
+    filtered_structures.csv, so nothing is destroyed by this decision.
+
+    permissive: keep every recognized complete structure regardless of role.
+    balanced:   drop explicit reaction positions (reactant / intermediate /
+                reagent_or_condition); keep final products, table entries,
+                standalone depictions and unknowns.
+    strict:     additionally require a usable target-compound ID (or a final-
+                product role); drop unidentified or non-target rows.
+    """
+    mode = str(strictness or '').strip().lower()
+    role = str(role or '').strip().lower()
+    if mode == 'permissive':
+        return False, ''
+    nonfinal = is_nonfinal_visual_role(role)
+    if mode == 'strict':
+        if nonfinal:
+            return True, (
+                f'Visual model classified this structure role as {role}; strict mode keeps '
+                f'target/final-product structures only')
+        if not is_usable_final_compound_id(compound_id):
+            return True, (
+                'Strict mode keeps structures with usable target-compound IDs; '
+                'unidentified structures and IDs explicitly labeled as intermediates, '
+                'preparations, or embodiments are excluded')
+        return False, ''
+    if nonfinal:
+        return True, (
+            f'Visual model classified this structure role as {role}; only target, '
+            f'final-product, table, and standalone depictions are kept')
+    return False, ''
 
 
 def is_label_only_product_role(id_result):
@@ -350,6 +638,14 @@ def verify_structure_id_with_visual_review(image_file, initial_result, audit_pat
 
     compound_id = str(initial_result.get('compound_id') or '').strip()
     if not compound_id or compound_id.lower() == 'none':
+        return initial_result
+
+    id_source = str(initial_result.get('id_source') or '').strip().lower()
+    confidence = str(initial_result.get('confidence') or '').strip().lower()
+    if (STRUCTURE_ID_VERIFIER_CONDITIONAL
+            and confidence == 'high'
+            and id_source in STRUCTURE_ID_VERIFIER_SCHEME_SOURCES):
+        initial_result['id_verifier_skipped'] = 'scheme_anchored_high_confidence'
         return initial_result
 
     base_prompt = build_structure_to_id_prompt()
@@ -442,6 +738,8 @@ def resolve_structure_id_candidate(
         raw_result = id_extract_fn(image_file, audit_path=audit_path, metadata={'scope': 'structure_id_initial'})
     except TypeError:
         raw_result = id_extract_fn(image_file)
+    except perception_provider._Deferred:
+        raise
     if isinstance(raw_result, str):
         try:
             strict_payload = parse_visual_structure_id_payload(raw_result)
@@ -458,6 +756,8 @@ def resolve_structure_id_candidate(
                 'OUTPUT_CONTRACT_ERROR': str(e),
             }
     id_result = parse_structure_id_response(raw_result)
+    if not perception_provider.resampling_enabled():
+        return id_result
     if is_label_only_product_role(id_result):
         id_result = review_label_only_structure_role(image_file, id_result, audit_path=audit_path)
     id_result = verify_structure_id_with_visual_review(image_file, id_result, audit_path=audit_path)
@@ -466,17 +766,18 @@ def resolve_structure_id_candidate(
 
 
 def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
-    """
-    批量解析结构 ID。
-    """
+    if not image_jobs:
+        return []
+    workers = min(batch_size, VISION_MODEL_CONCURRENCY, len(image_jobs))
     results = [None] * len(image_jobs)
-    with ThreadPoolExecutor(max_workers=batch_size) as executor:
-        max_inflight = DEFAULT_STRUCTURE_ID_MAX_INFLIGHT if DEFAULT_STRUCTURE_ID_MAX_INFLIGHT > 0 else max(batch_size, batch_size * 2)
+    resolve = perception_provider.propagate(resolve_structure_id_candidate)
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        max_inflight = DEFAULT_STRUCTURE_ID_MAX_INFLIGHT if DEFAULT_STRUCTURE_ID_MAX_INFLIGHT > 0 else workers * 2
         future_to_index = {}
         submit_idx = 0
 
         while submit_idx < len(image_jobs) and len(future_to_index) < max_inflight:
-            future = executor.submit(resolve_structure_id_candidate, audit_path=audit_path, **image_jobs[submit_idx])
+            future = executor.submit(resolve, audit_path=audit_path, **image_jobs[submit_idx])
             future_to_index[future] = submit_idx
             submit_idx += 1
 
@@ -490,86 +791,149 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
                 try:
                     cpd_id = future.result(timeout=MODEL_TIMEOUT)
                     results[index] = cpd_id
-                except TimeoutError:
-                    print(f"Timeout processing image job {image_jobs[index]}")
+                except (TimeoutError, perception_provider._Deferred):
                     results[index] = None
                 except Exception as e:
                     print(f"Error processing image job {image_jobs[index]}: {e}")
                     results[index] = None
 
                 if submit_idx < len(image_jobs):
-                    next_future = executor.submit(resolve_structure_id_candidate, audit_path=audit_path, **image_jobs[submit_idx])
+                    next_future = executor.submit(resolve, audit_path=audit_path, **image_jobs[submit_idx])
                     future_to_index[next_future] = submit_idx
                     submit_idx += 1
     return results
 
 
-def batch_process_structure_ids(data_list, all_image_files, all_segment_info, batch_size=4, audit_path=None):
+
+
+PAGE_SCHEME_REVIEW_MAX_BOXES = 12
+
+SCHEME_BOX_COLORS = [
+    (255, 0, 0), (0, 140, 255), (0, 200, 0),
+    (200, 0, 255), (0, 0, 0), (255, 140, 0),
+]
+
+
+def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
+    """Collectively assign roles and the record box per page with multiple segments.
+
+    Draws all boxes numbered on the page image and asks the vision model for
+    consistent roles plus the record box; rows with a usable ID stay untouched.
     """
-    批量处理结构图像以获取化合物ID
-    """
-    if not all_image_files:
-        return data_list
+    from collections import defaultdict
 
-    pending_image_files = []
-    pending_segment_info = []
+    by_page = defaultdict(list)
+    for job in pending_jobs:
+        page_image = job.get('page_image_path')
+        box_json = job.get('box_json_path')
+        if page_image and box_json and os.path.exists(page_image) and os.path.exists(box_json):
+            by_page[(job.get('page_num'), page_image)].append(job)
 
-    for i, (data_idx, page_num, segment_idx) in enumerate(all_segment_info):
-        if data_idx >= len(data_list):
-            print(f"Warning: data_idx {data_idx} is out of range")
+    multi_pages = {
+        k: v for k, v in by_page.items()
+        if 2 <= len(v) <= PAGE_SCHEME_REVIEW_MAX_BOXES
+    }
+    if not multi_pages:
+        return
+
+    from utils.llm_utils import review_page_scheme_roles
+
+    for (page_num, page_image), jobs in sorted(multi_pages.items(), key=lambda kv: kv[0][0]):
+        try:
+            page = cv2.imread(page_image)
+            if page is None:
+                continue
+            numbered = {}
+            for order, job in enumerate(sorted(jobs, key=lambda j: j.get('segment_idx') or 0)):
+                try:
+                    with open(job['box_json_path']) as fh:
+                        box = json.load(fh).get('box')
+                except (OSError, ValueError):
+                    box = None
+                if not box or len(box) != 4:
+                    continue
+                x1, y1, x2, y2 = box
+                color = SCHEME_BOX_COLORS[order % len(SCHEME_BOX_COLORS)]
+                cv2.rectangle(page, (x1, y1), (x2, y2), color, 4, cv2.LINE_AA)
+                marker = f"BOX-{order}"
+                cv2.putText(page, marker, (max(0, x1 - 6), max(20, y1 - 10)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.4, color, 4, cv2.LINE_AA)
+                numbered[marker] = job
+            if len(numbered) < 2:
+                continue
+            numbered_path = os.path.join(
+                tempfile.gettempdir(), f'scheme_page_{page_num}_{int(time.time() * 1000) % 100000}.png')
+            cv2.imwrite(numbered_path, page)
+            try:
+                review = review_page_scheme_roles(
+                    numbered_path,
+                    audit_path=audit_path,
+                    metadata={'scope': 'page_scheme_roles', 'page': page_num,
+                              'box_count': len(numbered), 'box_markers': list(numbered)},
+                )
+            finally:
+                try:
+                    os.remove(numbered_path)
+                except OSError:
+                    pass
+            boxes = review.get('boxes') or {}
+            for order_str, job in numbered.items():
+                row = job.get('row') or {}
+                verdict = boxes.get(order_str) or {}
+                role = str(verdict.get('role') or '').strip()
+                if role:
+                    row['VISUAL_ROLE'] = role
+                    if row.get('ID_SOURCE') != 'document_text':
+                        row['ID_EVIDENCE'] = (
+                            f"Page scheme review: {str(verdict.get('evidence') or '')[:120]}")
+                local_id = str(verdict.get('compound_id') or '').strip()
+                if complete_compound_label(local_id):
+                    if not complete_compound_label(row.get('COMPOUND_ID')):
+                        row['COMPOUND_ID'] = local_id
+                        row['ID_SOURCE'] = 'local_label'
+                        row['ID_CONFIDENCE'] = str(verdict.get('confidence')
+                                                   or review.get('confidence') or 'low')
+                        row['ID_EVIDENCE'] = (
+                            'Page scheme review: local identifier transcribed next to the box')
+                    print(f"Page {page_num} scheme review transcribed local id '{local_id}' for box {order_str}")
+                annotation_text = str(verdict.get('annotation_text') or '').strip()
+                if annotation_text:
+                    existing = str(row.get('ANNOTATION_TEXT') or '').strip()
+                    row['ANNOTATION_TEXT'] = (
+                        f"{existing}; {annotation_text}" if existing else annotation_text)
+            print(f"Page {page_num} scheme review: boxes={sorted(boxes)}")
+        except perception_provider._Deferred:
             continue
+        except Exception as exc:
+            print(f"Warning: page scheme review failed for page {page_num}: {exc}")
 
-        existing_id = parse_compound_id_response(data_list[data_idx].get('COMPOUND_ID'))
-        if existing_id and existing_id.lower() != 'none':
-            data_list[data_idx]['COMPOUND_ID'] = existing_id
+
+def _apply_document_labels(pdf_file, page_number, jobs):
+    import fitz
+
+    indexed_jobs = []
+    with fitz.open(pdf_file) as document:
+        page = document[page_number - 1]
+        for job in jobs:
+            try:
+                geometry = json.loads(_FsPath(job['box_json_path']).read_text(encoding='utf-8'))
+                x0, y0, x1, y1 = geometry['box']
+                sx = page.rect.width / geometry['page_width']
+                sy = page.rect.height / geometry['page_height']
+            except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+                continue
+            if x0 < x1 and y0 < y1:
+                indexed_jobs.append((job, (x0 * sx, y0 * sy, x1 * sx, y1 * sy)))
+        matches = resolve_compound_labels(page, [box for _, box in indexed_jobs])
+    for index, evidence in matches.items():
+        row = indexed_jobs[index][0]['row']
+        if row.get('ID_SOURCE') == 'manual':
             continue
-
-        if i < len(all_image_files):
-            pending_image_files.append(all_image_files[i])
-            pending_segment_info.append((data_idx, page_num, segment_idx))
-
-    if not pending_image_files:
-        print("All compound IDs were already resolved.")
-        return data_list
-
-    print(f"Processing {len(pending_image_files)} images for compound IDs...")
-    chunk_size = max(batch_size, batch_size * 4)
-    processed_count = 0
-    for start in range(0, len(pending_image_files), chunk_size):
-        end = min(len(pending_image_files), start + chunk_size)
-        chunk_image_files = pending_image_files[start:end]
-        chunk_segment_info = pending_segment_info[start:end]
-        id_results = batch_structure_to_id(
-            [{'image_file': image_file} for image_file in chunk_image_files],
-            batch_size,
-            audit_path=audit_path,
-        )
-        print(f"Received {len(id_results)} compound ID results from batch processing chunk {start}:{end}")
-
-        for i, (data_idx, page_num, segment_idx) in enumerate(chunk_segment_info):
-            if i < len(id_results) and id_results[i] is not None:
-                id_result = id_results[i] if isinstance(id_results[i], dict) else parse_structure_id_response(id_results[i])
-                cpd_id = id_result.get('compound_id')
-                image_file = chunk_image_files[i] if i < len(chunk_image_files) else "unknown"
-                data_list[data_idx]['VISUAL_ROLE'] = id_result.get('visual_role', '')
-                data_list[data_idx]['ID_SOURCE'] = id_result.get('id_source', '')
-                data_list[data_idx]['ID_EVIDENCE'] = id_result.get('evidence', '')
-                data_list[data_idx]['ID_CONFIDENCE'] = id_result.get('confidence', '')
-                data_list[data_idx]['ID_RAW_RESPONSE'] = id_result.get('raw_response', '')
-                data_list[data_idx]['INITIAL_COMPOUND_ID'] = id_result.get('initial_compound_id', '')
-                data_list[data_idx]['INITIAL_ID_EVIDENCE'] = id_result.get('initial_id_evidence', '')
-                data_list[data_idx]['INITIAL_ID_CONFIDENCE'] = id_result.get('initial_id_confidence', '')
-                data_list[data_idx]['INITIAL_ID_RAW_RESPONSE'] = id_result.get('initial_raw_response', '')
-                if cpd_id is not None:
-                    print(f"Assigning compound ID '{cpd_id}' to data item {data_idx} (page {page_num}, segment {segment_idx}) from image {image_file}")
-                    data_list[data_idx]['COMPOUND_ID'] = cpd_id
-                else:
-                    print(f"Warning: No compound ID for item {processed_count + i} (data_idx {data_idx})")
-            else:
-                print(f"Warning: No compound ID for item {processed_count + i} (data_idx {data_idx})")
-        processed_count += len(chunk_segment_info)
-        gc.collect()
-    return data_list
+        previous = row.get('COMPOUND_ID')
+        if previous and previous != evidence['label']:
+            row['PREVIOUS_COMPOUND_ID'] = previous
+        row.update(COMPOUND_ID=evidence['label'], ID_SOURCE='document_text',
+                   ID_CONFIDENCE='high', ID_EVIDENCE=evidence['label'])
 
 
 def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
@@ -579,13 +943,36 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
     if not id_jobs:
         return 0
 
+    from utils.measurement_evidence import review_structure_regions
+
+    def evidence():
+        _apply_page_scheme_reviews(id_jobs, audit_path=audit_path)
+        review_structure_regions(id_jobs, audit_path=audit_path)
+
+    if perception_provider.resampling_enabled():
+        evidence()
+        return _resolve_remaining_ids(id_jobs, batch_size, audit_path)
+    count = 0
+    with perception_provider.collect_requests() as batch:
+        for _ in range(_ID_STAGES * 3):
+            evidence()
+            if batch.flush():
+                continue
+            count = _resolve_remaining_ids(id_jobs, batch_size, audit_path)
+            if not batch.flush():
+                break
+    return count
+
+
+def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
     pending_jobs = []
     for job in id_jobs:
-        row = job.get('row') or {}
+        row = job['row']
         existing_id = parse_compound_id_response(row.get('COMPOUND_ID'))
-        if existing_id and existing_id.lower() != 'none':
+        if existing_id:
             row['COMPOUND_ID'] = existing_id
             continue
+        row.pop('COMPOUND_ID', None)
         image_file = job.get('image_file')
         if image_file:
             pending_jobs.append(job)
@@ -610,7 +997,7 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
         print(f"Received {len(id_results)} compound ID results from streamed batch chunk {start}:{end}")
 
         for i, job in enumerate(chunk_jobs):
-            row = job.get('row') or {}
+            row = job['row']
             page_num = job.get('page_num')
             segment_idx = job.get('segment_idx')
             image_file = job.get('image_file', 'unknown')
@@ -626,7 +1013,9 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
                 row['INITIAL_ID_EVIDENCE'] = id_result.get('initial_id_evidence', '')
                 row['INITIAL_ID_CONFIDENCE'] = id_result.get('initial_id_confidence', '')
                 row['INITIAL_ID_RAW_RESPONSE'] = id_result.get('initial_raw_response', '')
-                if cpd_id is not None:
+                if id_result.get('sequence_ref'):
+                    row['SEQUENCE_REF'] = id_result['sequence_ref']
+                if complete_compound_label(cpd_id):
                     row['COMPOUND_ID'] = cpd_id
                     print(f"Assigning compound ID '{cpd_id}' to streamed row (page {page_num}, segment {segment_idx}) from image {image_file}")
                     resolved_count += 1
@@ -643,6 +1032,7 @@ def classify_segment_image(
     idx,
     page_num,
     structure_filter_strictness=DEFAULT_STRUCTURE_FILTER_STRICTNESS,
+    audit_path=None,
 ):
     if not STRUCTURE_FILTER_ENABLED:
         return {
@@ -655,7 +1045,7 @@ def classify_segment_image(
         }
 
     try:
-        result = classify_structure_candidate(segment_name, strictness=structure_filter_strictness)
+        result = classify_structure_candidate(segment_name, strictness=structure_filter_strictness, audit_path=audit_path)
         structure_type = result.get('structure_type', 'uncertain')
         is_complete_compound = bool(result.get('is_complete_compound'))
 
@@ -664,6 +1054,8 @@ def classify_segment_image(
             f"(complete={is_complete_compound})"
         )
         return result
+    except PerceptionPromptNeeded:
+        raise
     except Exception as e:
         print(f"Error classifying segment {idx} on page {page_num}: {e}")
         return {
@@ -676,7 +1068,85 @@ def classify_segment_image(
         }
 
 
-def review_segment_box_before_molnextr(image_file, segment_file, idx, page_num, candidate_source='detector', audit_path=None):
+def _box_gate_short_circuit(segment_file, page_num, idx, structure_type='', audit_path=None):
+    """Phase-0 efficiency: skip the VLM box gate for high-trust segments.
+
+    The VLM gate exists to compensate for unreliable detector boxes (partial
+    crops, aggregates, multi-structure boxes). When the segment is far from
+    the crop borders (no clipping => complete by construction) and a detector
+    score at/above the trust threshold is on record, the call is pure latency.
+    Returns (short_circuited: bool, review: dict | None).
+    """
+    import json as _json
+    try:
+        import constants as _constants
+    except ImportError:
+        _constants = None
+
+    if not bool(getattr(_constants, 'STRUCTURE_BOX_GATE_CONFIDENCE_SHORT_CIRCUIT', False)):
+        return False, None
+    domains = getattr(_constants, 'STRUCTURE_BOX_GATE_SHORT_CIRCUIT_DOMAINS',
+                      ("complete_compound", "complete"))
+    if structure_type not in domains:
+        return False, None
+    threshold = float(getattr(_constants, 'STRUCTURE_BOX_GATE_TRUST_SCORE', 0.12) or 0.12)
+    margin = int(getattr(_constants, 'STRUCTURE_BOX_GATE_BORDER_MARGIN_PX', 4) or 4)
+    try:
+        import cv2 as _cv2
+        image = _cv2.imread(str(segment_file))
+        if image is None:
+            return False, None
+        height, width = image.shape[:2]
+        gray = _cv2.cvtColor(image, _cv2.COLOR_BGR2GRAY)
+        band = max(1, margin)
+        band_pixels = max(1, 2 * band * (gray.shape[0] + gray.shape[1]))
+        dark = int((gray[:band, :] < 235).sum() + (gray[-band:, :] < 235).sum()
+                   + (gray[:, :band] < 235).sum() + (gray[:, -band:] < 235).sum())
+        if dark / band_pixels > 0.03:
+            return False, None
+        box_path = _FsPath(segment_file).with_name(
+            _FsPath(segment_file).stem.replace('segment_', 'highlight_', 1) + '.json')
+        if not box_path.exists():
+            return False, None
+        score = float(_json.loads(box_path.read_text()).get('detector_score') or 0.0)
+    except Exception:
+        return False, None
+    if score < threshold:
+        return False, None
+    review = {
+        'box_status': 'complete_single_structure',
+        'is_single_structure': True,
+        'is_complete_box': True,
+        'confidence': 'high',
+        'evidence': f'short-circuit: detector score {score:.3f} >= {threshold}, no border ink',
+        'short_circuited': True,
+    }
+    try:
+        import time as _time
+        entry = {
+            'task_name': 'review_structure_box_completeness',
+            'channel': 'vision',
+            'ok': True,
+            'attempts': 0,
+            'elapsed_ms': 0,
+            'short_circuited': True,
+            'detector_score': score,
+            'page': page_num,
+            'segment_idx': idx,
+            'ts': _time.strftime('%Y-%m-%dT%H:%M:%S'),
+        }
+        if audit_path:
+            with open(audit_path, 'a', encoding='utf-8') as _fh:
+                _fh.write(json.dumps(entry, ensure_ascii=False) + chr(10))
+    except Exception as exc:
+        print(f"Warning: box-gate audit entry write failed: {exc}")
+    return True, review
+
+
+def review_segment_box_before_molnextr(image_file, segment_file, idx, page_num, candidate_source='detector', audit_path=None, structure_type=''):
+    short_circuited, review = _box_gate_short_circuit(segment_file, page_num, idx, structure_type, audit_path)
+    if short_circuited:
+        return True, review
     review = review_structure_box_completeness(
         image_file,
         {
@@ -689,6 +1159,8 @@ def review_segment_box_before_molnextr(image_file, segment_file, idx, page_num, 
         audit_path=audit_path,
         metadata={'scope': 'molnextr_box_gate', 'page': page_num, 'segment_idx': idx},
     )
+    if review.get('error_type') == ModelCapacityError.error_type:
+        raise ModelCapacityError(review.get('output_contract_error') or 'Structure box review exceeded model capacity')
     allowed = (
         review.get('box_status') == 'complete_single_structure'
         and bool(review.get('is_single_structure'))
@@ -700,45 +1172,31 @@ def review_segment_box_before_molnextr(image_file, segment_file, idx, page_num, 
 
 def process_segment(
     recognizer,
-    segment,
     idx,
     i,
     segmented_dir,
     output_name,
-    prev_page_path,
     segment_name=None,
     id_image_name=None,
     candidate_source='detector',
     structure_filter_strictness=DEFAULT_STRUCTURE_FILTER_STRICTNESS,
     audit_path=None,
+    page_image=None,
+    segment_bbox=None,
+    ledger=None,
 ):
     try:
         segment_name = segment_name or os.path.join(segmented_dir, f'segment_{i}_{idx}.png')
         candidate_source = str(candidate_source or '').strip() or 'detector'
+        unit_id = None
+        if ledger is not None:
+            unit_id = ledger.open_unit(i, idx, segment_bbox, segment_name)
 
         if id_image_name and os.path.exists(output_name):
             try:
                 shutil.copyfile(output_name, id_image_name)
             except Exception as e:
                 print(f"Warning: Failed to save ID highlight image {id_image_name}: {e}")
-
-        if os.path.exists(prev_page_path):
-            current_highlight_img = cv2.imread(output_name)
-            prev_page_img = cv2.imread(prev_page_path)
-            if current_highlight_img is not None and prev_page_img is not None:
-                ch_height = current_highlight_img.shape[0]
-                pp_height, pp_width, _ = prev_page_img.shape
-                scale_ratio = ch_height / pp_height
-                new_pp_width = int(pp_width * scale_ratio)
-                resized_prev_page = cv2.resize(prev_page_img, (new_pp_width, ch_height))
-                combined_img = cv2.hconcat([resized_prev_page, current_highlight_img])
-                cv2.imwrite(output_name, combined_img)
-
-        if segment is not None:
-            segment = normalize_segment_array(segment)
-            if segment is None:
-                return None
-            cv2.imwrite(segment_name, segment)
 
         if not os.path.exists(segment_name):
             return None
@@ -748,23 +1206,57 @@ def process_segment(
             idx,
             i,
             structure_filter_strictness=structure_filter_strictness,
+            audit_path=audit_path,
         )
-        structure_type = classification.get('structure_type', 'uncertain')
+        if classification.get('ERROR_TYPE') == ModelCapacityError.error_type:
+            raise ModelCapacityError(classification.get('reason') or 'Structure classification exceeded model capacity')
+        structure_type = classification.get('structure_type') or 'uncertain'
         is_complete_compound = bool(classification.get('is_complete_compound'))
         structure_filter_reason = classification.get('reason', '')
+        if unit_id and ledger is not None:
+            ledger.transition(unit_id, 'classified',
+                              detail=structure_type, visual_role='', strictness=structure_filter_strictness)
         structure_filter_raw_response = classification.get('raw_response', '')
         border_contact = classification.get('border_contact') or {}
         structure_filter_strictness = classification.get('strictness', structure_filter_strictness)
         border_contact_sides = ','.join(border_contact.get('sides', [])) if isinstance(border_contact, dict) else ''
+        if not markush_assembly_enabled() and (not is_complete_compound or structure_type in {'markush', 'fragment', 'text_substituent'}):
+            print(f'Skipping non-complete segment {idx} on page {i}: {structure_type}')
+            return {
+                'PAGE_NUM': i,
+                'SMILES': '',
+                'IMAGE_FILE': output_name,
+                'SEGMENT_FILE': segment_name,
+                'STRUCTURE_TYPE': structure_type or 'uncertain',
+                'IS_COMPLETE_COMPOUND': False,
+                'STRUCTURE_FILTER_REASON': (
+                    f"{structure_filter_reason}; segment classified as "
+                    f"{structure_type or 'uncertain'} and markush/fragment assembly is disabled"
+                    if structure_filter_reason else
+                    f"segment classified as {structure_type or 'uncertain'} and "
+                    f"markush/fragment assembly is disabled"
+                ),
+                'STRUCTURE_FILTER_RAW_RESPONSE': structure_filter_raw_response,
+                'STRUCTURE_FILTER_BORDER_SIDES': border_contact_sides,
+                'STRUCTURE_FILTER_STRICTNESS': structure_filter_strictness,
+                'FILTERED_OUT': True,
+                'CANDIDATE_SOURCE': candidate_source,
+                'BOX_REVIEW_STATUS': '',
+                'BOX_REVIEW_CONFIDENCE': '',
+                'BOX_REVIEW_EVIDENCE': '',
+                'BOX_REVIEW_RAW_RESPONSE': '',
+            }
         if not is_complete_compound:
             fragment_smiles = ''
             fragment_molblock = ''
+            fragment_molnextr_meta = {}
             if structure_type in {'markush', 'fragment'}:
                 box_allowed, box_review = review_segment_box_before_molnextr(
                     output_name,
                     segment_name,
                     idx,
                     i,
+                    structure_type=structure_type,
                     candidate_source=candidate_source,
                     audit_path=audit_path,
                 )
@@ -794,24 +1286,101 @@ def process_segment(
                         'BOX_REVIEW_EVIDENCE': box_review.get('evidence', ''),
                         'BOX_REVIEW_RAW_RESPONSE': box_review.get('raw_response', ''),
                     }
-                with predict_lock:
+                with predict_lock_guard():
                     try:
-                        prediction = recognizer.predict_segment_file(segment_name)
+                        prediction = recognizer.predict_segment_files(
+                            [segment_name],
+                            batch_size=1,
+                            return_confidence=True,
+                            expected_structure_types=[structure_type],
+                        )[0]
+                        fragment_molnextr_meta = _molnextr_metadata_fields(prediction)
+                    except Exception as e:
+                        print(f"Warning: fragment recognition failed for segment {idx} on page {i}: {e}")
+                        prediction = None
+                    if (prediction is not None
+                            and structure_type in ('fragment', 'markush')
+                            and not str(prediction.smiles or '').strip()):
+                        try:
+                            padded_path = padded_segment_retry_crop(
+                                page_image, segment_bbox, i, idx, segmented_dir)
+                            if padded_path:
+                                retry_prediction = recognizer.predict_segment_files(
+                                    [padded_path],
+                                    batch_size=1,
+                                    return_confidence=True,
+                                    expected_structure_types=[structure_type],
+                                )[0]
+                                if str(retry_prediction.smiles or '').strip():
+                                    prediction = retry_prediction
+                                    structure_filter_reason = (
+                                        f"{structure_filter_reason}; padded_crop_retry_recovered"
+                                        if structure_filter_reason else 'padded_crop_retry_recovered'
+                                    )
+                        except Exception as retry_error:
+                            print(f"Warning: padded-crop retry failed for segment {idx} on page {i}: {retry_error}")
+                    if prediction is not None:
                         quality_reason = _molnextr_issue_reason(prediction)
                         if quality_reason:
                             structure_filter_reason = (
                                 f"{structure_filter_reason}; {quality_reason}"
                                 if structure_filter_reason else quality_reason
                             )
-                        else:
+                        if (not _molnextr_has_fatal_quality_issue(prediction)
+                                and str(prediction.smiles or '').strip()):
+                            fragment_smiles = prediction.smiles
+                            fragment_molblock = prediction.molblock
+                            _route_decision = None
+                            if os.environ.get('STRUCTURE_ROUTE_HARNESS', '1') != '0':
+                                try:
+                                    from utils.structure_router import judge as _route_judge
+                                    _route_decision = _route_judge(
+                                        structure_type, str(prediction.smiles or ''),
+                                        segment_name,
+                                        drawn_largest_ring=classification.get('largest_ring'))
+                                except Exception as _route_exc:
+                                    print(f"Warning: structure router failed on segment {idx}/{i}: {_route_exc}")
+                            if _route_decision is not None:
+                                fragment_molnextr_meta = dict(fragment_molnextr_meta or {})
+                                fragment_molnextr_meta['ROUTER_KIND'] = _route_decision.kind
+                                fragment_molnextr_meta['ROUTER_BACKEND'] = _route_decision.backend
+                                fragment_molnextr_meta['ROUTER_REASON'] = _route_decision.reason
+                            if (structure_type == 'markush'
+                                    and glyph_backend_available()
+                                    and (_route_decision is None
+                                         or _route_decision.backend == 'glyph')):
+                                try:
+                                    from utils.markush_glyph_service import (
+                                        markush_glyph_service,
+                                        numbered_mol_from_cxsmiles,
+                                    )
+                                    from rdkit import Chem as _Chem
+                                    _glyph = markush_glyph_service().predict(segment_name)
+                                    if _glyph.get('ok') and _glyph.get('cxsmiles'):
+                                        _mol = numbered_mol_from_cxsmiles(_glyph['cxsmiles'])
+                                        if _mol is not None:
+                                            fragment_smiles = _Chem.MolToSmiles(_mol)
+                                            from rdkit.Chem import rdDepictor as _rd
+                                            _rd.SetPreferCoordGen(True)
+                                            _rd.Compute2DCoords(_mol)
+                                            fragment_molblock = _Chem.MolToMolBlock(_mol)
+                                            fragment_molnextr_meta = dict(fragment_molnextr_meta or {})
+                                            fragment_molnextr_meta['markushglyph_backend'] = True
+                                except Exception as _glyph_exc:
+                                    print(f"Warning: MarkushGlyph backend failed on segment {idx}/{i}: {_glyph_exc}")
+                        elif structure_type == 'markush' and prediction is not None and prediction.smiles:
+                            fragment_smiles = prediction.smiles
+                            fragment_molblock = prediction.molblock
+                        elif (structure_type == 'fragment'
+                              and 'missing_expected_fragment_attachment_evidence'
+                              in str(quality_reason)
+                              and prediction.smiles):
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
                         print(
                             f"Structure fragment recognition finished segment {idx} on page {i} in "
                             f"{prediction.elapsed_seconds:.2f}s"
                         )
-                    except Exception as e:
-                        print(f"Warning: fragment recognition failed for segment {idx} on page {i}: {e}")
             print(f"Skipping segment {idx} on page {i} because it is classified as {structure_type}")
             row_data = {
                 'PAGE_NUM': i,
@@ -835,20 +1404,65 @@ def process_segment(
                 })
             if fragment_molblock:
                 row_data['MOLBLOCK'] = fragment_molblock
+                row_data['MOLNEXTR_RAW_MOLBLOCK'] = fragment_molblock
             if fragment_smiles:
                 row_data['FRAGMENT_SMILES'] = fragment_smiles
+            if fragment_molnextr_meta:
+                row_data.update(fragment_molnextr_meta)
             return row_data
 
         smiles = ''
         molblock = ''
+        prediction = None
+        molnextr_meta = {}
         box_allowed, box_review = review_segment_box_before_molnextr(
             output_name,
             segment_name,
             idx,
             i,
+            structure_type=structure_type,
             candidate_source=candidate_source,
             audit_path=audit_path,
         )
+        gate_status = str(box_review.get('box_status') or '')
+        if (not box_allowed and gate_status == 'uncertain'
+                and structure_filter_strictness in ('balanced', 'permissive')):
+            box_allowed = True
+            structure_filter_reason = (
+                f"{structure_filter_reason}; box gate uncertain - allowed in "
+                f"{structure_filter_strictness} mode" if structure_filter_reason
+                else f"box gate uncertain - allowed in {structure_filter_strictness} mode")
+        padded_gate_retry_used = False
+        if (not box_allowed
+                and gate_status == 'partial_or_truncated'
+                and page_image is not None and segment_bbox is not None):
+            try:
+                padded_path = padded_segment_retry_crop(
+                    page_image, segment_bbox, i, idx, segmented_dir)
+                if padded_path:
+                    with predict_lock_guard():
+                        expected_type = structure_type if structure_type in {'complete_compound', 'markush', 'fragment'} else None
+                        retry_prediction = recognizer.predict_segment_files(
+                            [padded_path],
+                            batch_size=1,
+                            return_confidence=True,
+                            expected_structure_types=[expected_type],
+                        )[0]
+                    if (retry_prediction is not None
+                            and str(retry_prediction.smiles or '').strip()
+                            and not _molnextr_has_fatal_quality_issue(retry_prediction)):
+                        recognition_segment_name = padded_path
+                        padded_gate_retry_used = True
+                        if unit_id and ledger is not None:
+                            ledger.note_correction(unit_id, 'padded_crop_retry', 'recovered',
+                                                   detail='gate partial_or_truncated')
+                        structure_filter_reason = (
+                            f"{structure_filter_reason}; padded_crop_gate_retry_recovered"
+                            if structure_filter_reason else 'padded_crop_gate_retry_recovered'
+                        )
+                        box_allowed = True
+            except Exception as retry_error:
+                print(f"Warning: padded gate retry failed for segment {idx} on page {i}: {retry_error}")
         if not box_allowed:
             reason = (
                 f"MolNexTR box gate rejected candidate: {box_review.get('box_status')}; "
@@ -875,17 +1489,50 @@ def process_segment(
                 'BOX_REVIEW_EVIDENCE': box_review.get('evidence', ''),
                 'BOX_REVIEW_RAW_RESPONSE': box_review.get('raw_response', ''),
             }
-        with predict_lock:
+        with predict_lock_guard():
             try:
-                prediction = recognizer.predict_segment_file(segment_name)
+                expected_type = structure_type if structure_type in {'complete_compound', 'markush', 'fragment'} else None
+                prediction = recognizer.predict_segment_files(
+                    [recognition_segment_name if padded_gate_retry_used else segment_name],
+                    batch_size=1,
+                    return_confidence=True,
+                    expected_structure_types=[expected_type],
+                )[0]
+                molnextr_meta = _molnextr_metadata_fields(prediction)
                 quality_reason = _molnextr_issue_reason(prediction)
                 if quality_reason:
                     structure_filter_reason = (
                         f"{structure_filter_reason}; {quality_reason}"
                         if structure_filter_reason else quality_reason
                     )
-                smiles = prediction.smiles
-                molblock = prediction.molblock
+                if _molnextr_has_fatal_quality_issue(prediction):
+                    tta_smiles = ''
+                    if (STRUCTURE_TTA_SECOND_PASS_ENABLED
+                            and page_image is not None and segment_bbox is not None):
+                        try:
+                            tta_smiles = _tta_second_pass_smiles(
+                                recognizer, page_image, segment_bbox,
+                                structure_type)
+                        except Exception as tta_error:
+                            print(f"Warning: TTA second pass failed for segment {idx} on page {i}: {tta_error}")
+                    if tta_smiles:
+                        smiles = tta_smiles
+                        molblock = ''
+                        structure_filter_reason = (
+                            f"{structure_filter_reason}; tta_second_pass_recovered"
+                            if structure_filter_reason else 'tta_second_pass_recovered')
+                    else:
+                        smiles = ''
+                        molblock = ''
+                else:
+                    smiles = prediction.smiles
+                    molblock = prediction.molblock
+                if unit_id and ledger is not None:
+                    if smiles:
+                        ledger.transition(unit_id, 'recognized', smiles=smiles)
+                    else:
+                        ledger.transition(unit_id, 'recognized',
+                                          detail='fatal decode; recovery attempted')
                 print(
                     f"Structure recognition finished segment {idx} on page {i} in "
                     f"{prediction.elapsed_seconds:.2f}s"
@@ -895,9 +1542,62 @@ def process_segment(
                 smiles = ''
                 molblock = ''
 
+        if os.environ.get('STRUCTURE_ROUTE_HARNESS', '1') != '0':
+            _route_decision = None
+            try:
+                from utils.structure_router import (
+                    judge as _route_judge,
+                    arbitrate as _arbitrate,
+                    ROUTE_RETIRED as _ROUTE_RETIRED,
+                )
+                _route_decision = _route_judge(
+                    structure_type, smiles, segment_name,
+                    drawn_largest_ring=classification.get('largest_ring'))
+                if molnextr_meta or _route_decision is not None:
+                    molnextr_meta = dict(molnextr_meta or {})
+                    molnextr_meta['ROUTER_KIND'] = _route_decision.kind
+                    molnextr_meta['ROUTER_BACKEND'] = _route_decision.backend
+                    molnextr_meta['ROUTER_REASON'] = _route_decision.reason
+                if _route_decision.backend == _ROUTE_RETIRED:
+                    from utils.retired_service import retired_service as _retired_service
+                    _ms = _retired_service().predict(segment_name)
+                    _ms_smiles = str(_ms.get('smiles') or '').strip() if _ms.get('ok') else ''
+                    if _ms_smiles:
+                        _take = _arbitrate(smiles, _ms_smiles, segment_name)
+                        if _take:
+                            from rdkit import Chem
+                            from utils.pose_refinement import transfer_source_pose
+                            from utils.pose_preserving_render import mol_from_molblock_tolerant
+                            _source_pose = mol_from_molblock_tolerant(molblock or str(getattr(prediction, 'molblock', '') or ''))
+                            _aligned = transfer_source_pose(_ms_smiles, _source_pose)
+                            smiles = _ms_smiles
+                            molblock = Chem.MolToMolBlock(_aligned) if _aligned is not None else ''
+                            molnextr_meta['STRUCTURE_POSE_SOURCE'] = _aligned.GetProp('_BCIPoseSource') if _aligned is not None else 'source_coordinates_unavailable'
+                            molnextr_meta.update({'STRUCTURE_MODEL': 'retired', 'STRUCTURE_MODEL_BRANCH': str(_ms.get('branch') or ''),
+                                'STRUCTURE_MODEL_POLICY': str(_ms.get('policy') or ''), 'STRUCTURE_MODEL_SHA256': str(_ms.get('model_sha256') or ''),
+                                'STRUCTURE_MODEL_ARTIFACT': str(_ms.get('artifact') or ''), 'STRUCTURE_VISUAL_REVIEW': 'accepted',
+                                'STRUCTURE_IMAGE_DECODED': True, 'STRUCTURE_IMAGE_VERIFIED': False})
+                            structure_filter_reason = (
+                                f"{structure_filter_reason}; retired_route_{_route_decision.reason}"
+                                if structure_filter_reason
+                                else f"retired_route_{_route_decision.reason}"
+                            )
+                            print(
+                                f"Retired route replaced decode for segment {idx} on page {i} "
+                                f"({ _route_decision.reason })"
+                            )
+                        else:
+                            print(
+                                f"Retired route arbitration kept keeper decode for segment {idx} "
+                                f"on page {i} ({ _route_decision.reason })"
+                            )
+            except Exception as _route_exc:
+                print(f"Warning: Retired route failed on segment {idx}/{i}: {_route_exc}")
+
         row_data = {
             'PAGE_NUM': i,
             'SMILES': smiles,
+            'SOURCE_MOLBLOCK': '',
             'IMAGE_FILE': output_name,
             'SEGMENT_FILE': segment_name,
             'STRUCTURE_TYPE': structure_type,
@@ -912,12 +1612,16 @@ def process_segment(
             'BOX_REVIEW_EVIDENCE': box_review.get('evidence', ''),
             'BOX_REVIEW_RAW_RESPONSE': box_review.get('raw_response', ''),
         }
-        quality_reason = _molnextr_issue_reason(prediction) if 'prediction' in locals() else ''
-        if quality_reason:
-            row_data['MOLNEXTR_QUALITY_ISSUES'] = quality_reason
+        if molnextr_meta:
+            row_data.update(molnextr_meta)
         if molblock:
             row_data['MOLBLOCK'] = molblock
+            if row_data.get('STRUCTURE_POSE_SOURCE') != 'constrained_source_core':
+                row_data['SOURCE_MOLBLOCK'] = molblock
+            row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
+    except (ModelCapacityError, PerceptionPromptNeeded, perception_provider._Deferred):
+        raise
     except Exception as e:
         print(f"Error processing segment {idx} on page {i}: {e}")
         return None
@@ -938,9 +1642,9 @@ def process_page(
     page_idx=None,
     structure_filter_strictness=DEFAULT_STRUCTURE_FILTER_STRICTNESS,
     audit_path=None,
+    timeout_page_log=None,
+    ledger=None,
 ):
-    """处理单个页面"""
-    # 创建一个线程来运行页面处理
     result_container = [None]
     exception_container = [None]
     
@@ -951,12 +1655,16 @@ def process_page(
         bboxes = None
         detected_structures = None
         try:
+            perception_provider.reset_wait_clock()
             if progress_callback and page_idx is not None and total_pages is not None:
                 progress_callback(page_idx + 1, total_pages, f"Processing page {i}")
 
             page = cv2.imread(scanned_page_file_path)
             if page is None:
                 print(f"Warning: Could not read image for page {i}")
+                if isinstance(timeout_page_log, dict):
+                    timeout_page_log[page_idx if page_idx is not None else i] = {
+                        'page': i, 'error_type': 'image_read_failed'}
                 result_container[0] = ([], [], [], [])
                 return
 
@@ -966,12 +1674,7 @@ def process_page(
             masks = detected_structures.masks
             segment_sources = ['detector'] * len(segments)
 
-            page_data_list = []
-            filtered_page_data_list = []
-            image_files = []
-            segment_info = []
             segment_jobs = []
-            prev_page_path = os.path.join(images_dir, f'page_{i-1}.png')
 
             for idx, segment in enumerate(segments):
                 segment = normalize_segment_array(segment)
@@ -992,18 +1695,28 @@ def process_page(
                         cv2.rectangle(page_copy, (x1, y1), (x2, y2), (0, 0, 255), 3, cv2.LINE_AA)
                         cv2.imwrite(output_name, page_copy)
 
-                    # Save the bounding box coordinates to a JSON file using built-in ints
                     with open(box_coords_path, 'w') as f_json:
                         import json
                         bbox_coords = np.asarray(bboxes[idx]).astype(int).tolist()
-                        json.dump(
-                            {
-                                "box": bbox_coords,
-                                "page_width": int(page.shape[1]),
-                                "page_height": int(page.shape[0]),
-                            },
-                            f_json,
-                        )
+                        bbox_payload = {
+                            "box": bbox_coords,
+                            "page_width": int(page.shape[1]),
+                            "page_height": int(page.shape[0]),
+                        }
+                        detected_items = getattr(detected_structures, 'structures', None)
+                        if detected_items is not None and idx < len(detected_items):
+                            real_score = float(getattr(
+                                detected_items[idx], "score", 0.0) or 0.0)
+                            if real_score > 0.0:
+                                bbox_payload["detector_score"] = round(real_score, 4)
+                        if "detector_score" not in bbox_payload and masks is not None \
+                                and candidate_source == 'detector' and idx < masks.shape[2]:
+                            m = masks[:, :, idx]
+                            y0, x0, y1, x1 = [int(v) for v in bbox_coords]
+                            area = max(1, (y1 - y0) * (x1 - x0))
+                            bbox_payload["detector_score"] = round(
+                                float(m[y0:y1, x0:x1].sum()) / area, 4)
+                        json.dump(bbox_payload, f_json)
 
                 except Exception as e:
                     print(f"Warning: Failed to save boxed image or coords for segment {idx} on page {i}: {e}")
@@ -1014,8 +1727,9 @@ def process_page(
                     'output_name': output_name,
                     'id_image_name': id_image_name,
                     'box_coords_path': box_coords_path,
-                    'prev_page_path': prev_page_path,
                     'candidate_source': segment_sources[idx] if idx < len(segment_sources) else 'detector',
+                    'page_image': page,
+                    'segment_bbox': bboxes[idx] if bboxes is not None and idx < len(bboxes) else None,
                 })
                 segments[idx] = None
 
@@ -1032,34 +1746,80 @@ def process_page(
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
-            for job in segment_jobs:
-                row_data = process_segment(
+            def _run_one_segment(job):
+                return process_segment(
                     recognizer,
-                    None,
                     job['idx'],
                     i,
                     segmented_dir,
                     job['output_name'],
-                    job['prev_page_path'],
                     segment_name=job['segment_name'],
                     id_image_name=job.get('id_image_name'),
                     candidate_source=job.get('candidate_source') or 'detector',
                     structure_filter_strictness=structure_filter_strictness,
                     audit_path=audit_path,
+                    page_image=job.get('page_image'),
+                    segment_bbox=job.get('segment_bbox'),
                 )
-                if row_data:
-                    row_data['BOX_COORDS_FILE'] = job['box_coords_path']
-                    row_data['PAGE_IMAGE_FILE'] = scanned_page_file_path
-                    row_data['CANDIDATE_SOURCE'] = job.get('candidate_source') or 'detector'
-                    if row_data.get('FILTERED_OUT'):
-                        filtered_page_data_list.append(row_data)
-                    else:
-                        page_data_list.append(row_data)
-                        id_image_file = job.get('id_image_name') or ''
-                        image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
-                        segment_info.append((len(page_data_list) - 1, i, job['idx']))
 
-            result_container[0] = (page_data_list, filtered_page_data_list, image_files, segment_info)
+            def run_segment_jobs():
+                page_data_list = []
+                filtered_page_data_list = []
+                image_files = []
+                segment_info = []
+                for job in segment_jobs:
+                    try:
+                        row_data = _run_one_segment(job)
+                    except perception_provider._Deferred:
+                        continue
+                    except PerceptionPromptNeeded:
+                        raise
+                    except ModelCapacityError as error:
+                        if not isinstance(timeout_page_log, dict):
+                            raise
+                        timeout_page_log[page_idx if page_idx is not None else i] = {
+                            'page': i, 'error_type': error.error_type, 'error': str(error), 'segment': job['idx'],
+                        }
+                        break
+                    if row_data:
+                        row_data['BOX_COORDS_FILE'] = job['box_coords_path']
+                        row_data['PAGE_IMAGE_FILE'] = scanned_page_file_path
+                        row_data['CANDIDATE_SOURCE'] = job.get('candidate_source') or 'detector'
+                        if row_data.get('FILTERED_OUT'):
+                            if (
+                                row_data.get('STRUCTURE_TYPE') in {'markush', 'fragment'}
+                                and (
+                                    row_data.get('SMILES')
+                                    or row_data.get('STRUCTURE_TYPE') == 'markush'
+                                )
+                                and not _molnextr_has_fatal_quality_issue_from_dict(row_data)
+                            ):
+                                row_data['FILTERED_OUT'] = False
+                                page_data_list.append(row_data)
+                                id_image_file = job.get('id_image_name') or ''
+                                image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
+                                segment_info.append((len(page_data_list) - 1, i, job['idx']))
+                            else:
+                                filtered_page_data_list.append(row_data)
+                        else:
+                            page_data_list.append(row_data)
+                            id_image_file = job.get('id_image_name') or ''
+                            image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
+                            segment_info.append((len(page_data_list) - 1, i, job['idx']))
+                return page_data_list, filtered_page_data_list, image_files, segment_info
+
+            if perception_provider.resampling_enabled():
+                result_container[0] = run_segment_jobs()
+            else:
+                with perception_provider.collect_requests() as page_requests:
+                    for _ in range(_PAGE_ROUNDS):
+                        result_container[0] = run_segment_jobs()
+                        if not page_requests.flush():
+                            break
+
+        except PerceptionPromptNeeded as e:
+            exception_container[0] = e
+            result_container[0] = ([], [], [], [])
         except Exception as e:
             print(f"Error processing page {i}: {e}")
             exception_container[0] = e
@@ -1073,17 +1833,24 @@ def process_page(
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
     
-    # 在单独的线程中运行页面处理
     process_thread = threading.Thread(target=run_process_page)
     process_thread.daemon = True
     process_thread.start()
-    process_thread.join(timeout=PAGE_PROCESSING_TIMEOUT)
+    started = time.monotonic()
+    while process_thread.is_alive():
+        waited = perception_provider.waited_seconds(process_thread.ident)
+        remaining = PAGE_PROCESSING_TIMEOUT - (time.monotonic() - started - waited)
+        if remaining <= 0:
+            break
+        process_thread.join(timeout=1.0 if waited else remaining)
+    perception_provider.reset_wait_clock(process_thread.ident)
 
-    # 检查线程是否超时
     if process_thread.is_alive():
         print(f"Timeout processing page {i}, terminating...")
-        # Force-raise exception in the stuck thread so it unwinds instead of
-        # leaking forever.  ctypes is the standard CPython trick for this.
+        if isinstance(timeout_page_log, dict):
+            timeout_page_log[page_idx if page_idx is not None else i] = {
+                'page': i, 'error_type': 'page_processing_timeout',
+            }
         try:
             ctypes.pythonapi.PyThreadState_SetAsyncExc(
                 ctypes.c_ulong(process_thread.ident),
@@ -1098,6 +1865,32 @@ def process_page(
         return result_container[0]
 
 
+def read_structure_page_warnings(output):
+    path = _FsPath(output) / 'structure_extraction_warnings.json'
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return [entry for entry in payload if isinstance(entry, dict) and type(entry.get('page')) is int] if isinstance(payload, list) else []
+
+
+def _write_structure_page_warnings(output, page_start, page_end, failures):
+    path = _FsPath(output) / 'structure_extraction_warnings.json'
+    prior = read_structure_page_warnings(output)
+    retained = {
+        entry['page']: entry for entry in prior
+        if not page_start <= entry['page'] <= page_end
+    }
+    retained.update((entry['page'], entry) for entry in failures)
+    try:
+        if retained:
+            path.write_text(json.dumps(list(retained.values()), ensure_ascii=False, indent=1), encoding='utf-8')
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"Warning: could not update structure extraction warnings: {exc}")
+
+
 def extract_structures_from_pdf(
     pdf_file,
     page_start,
@@ -1109,17 +1902,45 @@ def extract_structures_from_pdf(
     id_batch_size=None,
     structure_filter_strictness=DEFAULT_STRUCTURE_FILTER_STRICTNESS,
     audit_path=None,
+    detection_confidence=None,
 ):
     images_dir = os.path.join(output, 'structure_images')
     segmented_dir = os.path.join(output, 'segment')
+    checkpoint_path = os.path.join(output, 'structure_pages_checkpoint.jsonl')
 
-    shutil.rmtree(segmented_dir, ignore_errors=True)
-    create_directory(segmented_dir)
+    resumed_rows = {}
+    resumed_filtered = {}
+    if os.path.exists(checkpoint_path):
+        try:
+            with open(checkpoint_path, 'r', encoding='utf-8') as fh:
+                for line in fh:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    page_number = int(entry.get('page') or 0)
+                    if page_number:
+                        resumed_rows[page_number] = entry.get('rows') or []
+                        resumed_filtered[page_number] = entry.get('filtered') or []
+            print(f"Resuming structure extraction from checkpoint: {len(resumed_rows)} pages already done")
+        except OSError:
+            resumed_rows, resumed_filtered = {}, {}
+    if resumed_rows:
+        create_directory(segmented_dir)
+    else:
+        shutil.rmtree(segmented_dir, ignore_errors=True)
+        create_directory(segmented_dir)
+        try:
+            os.remove(checkpoint_path)
+        except OSError:
+            pass
 
     extraction_start_page = max(1, page_start - 1)
     split_pdf_to_images(pdf_file, images_dir, page_start=extraction_start_page, page_end=page_end)
 
-    recognizer = StructureRecognizer()
+    recognizer = StructureRecognizer(
+        detection_confidence=detection_confidence, disable_moe_config=True,
+    )
 
     data_list = []
     filtered_data_list = []
@@ -1146,7 +1967,15 @@ def extract_structures_from_pdf(
             else:
                 jobs_to_process = pending_id_jobs[:flush_job_threshold]
                 pending_id_jobs = pending_id_jobs[flush_job_threshold:]
-            return resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
+            resolved = resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
+            for job in jobs_to_process:
+                id_image = job.get('image_file')
+                if id_image and os.path.basename(id_image).startswith('id_highlight_'):
+                    try:
+                        os.remove(id_image)
+                    except OSError:
+                        pass
+            return resolved
 
         def merge_page_result(page_result, current_offset):
             nonlocal pending_id_jobs
@@ -1157,24 +1986,62 @@ def extract_structures_from_pdf(
                 adjusted_segment_info.append((global_data_idx, p_num, segment_idx))
             data_list.extend(page_data)
             filtered_data_list.extend(filtered_page_data)
+            page_jobs = []
             for local_idx, page_num, segment_idx in segment_info:
                 if local_idx >= len(page_data):
                     continue
                 image_file = image_files[local_idx] if local_idx < len(image_files) else ''
-                pending_id_jobs.append({
+                page_image_path = os.path.join(images_dir, f'page_{page_num}.png')
+                box_json_path = os.path.join(
+                    segmented_dir, f'highlight_{page_num}_{segment_idx}.json')
+                page_jobs.append({
                     'row': page_data[local_idx],
                     'image_file': image_file,
                     'page_num': page_num,
                     'segment_idx': segment_idx,
+                    'page_image_path': page_image_path,
+                    'box_json_path': box_json_path,
                 })
+            if page_jobs:
+                _apply_document_labels(pdf_file, page_jobs[0]['page_num'], page_jobs)
+                pending_id_jobs.extend(page_jobs)
             flush_pending_id_jobs(flush_all=False)
+            checkpoint_page = next((p for _, p, _ in adjusted_segment_info), None)
+            if checkpoint_page is None:
+                checkpoint_page = getattr(merge_page_result, '_last_page_hint', None)
+            if checkpoint_page is None or any(entry['page'] == checkpoint_page for entry in failed_pages.values()):
+                return current_offset + len(page_data)
+            try:
+                with open(checkpoint_path, 'a', encoding='utf-8') as ckpt:
+                    ckpt.write(json.dumps({
+                        'page': checkpoint_page,
+                        'rows': page_data,
+                        'filtered': filtered_page_data,
+                    }, ensure_ascii=False, default=str) + '\n')
+            except OSError as exc:
+                print(f"Warning: checkpoint append failed for page {checkpoint_page}: {exc}")
             return current_offset + len(page_data)
 
         pages_to_process = []
+        resumed_page_rows = []
+        resumed_page_filtered = []
+        failed_pages: dict[int, dict] = {}
         for page_idx, i in enumerate(range(page_start, page_end + 1)):
+            if i in resumed_rows:
+                _apply_document_labels(pdf_file, i, [
+                    {'row': row, 'box_json_path': row['BOX_COORDS_FILE']}
+                    for row in resumed_rows[i] if row.get('BOX_COORDS_FILE')
+                ])
+                resumed_page_rows.extend(resumed_rows[i])
+                resumed_page_filtered.extend(resumed_filtered.get(i) or [])
+                continue
             scanned_page_file_path = os.path.join(images_dir, f'page_{i}.png')
             if os.path.exists(scanned_page_file_path):
                 pages_to_process.append((i, page_idx, scanned_page_file_path))
+            else:
+                failed_pages[page_idx] = {'page': i, 'error_type': 'page_image_missing'}
+        data_list.extend(resumed_page_rows)
+        filtered_data_list.extend(resumed_page_filtered)
 
         max_inflight = (
             DEFAULT_STRUCTURE_PAGE_MAX_INFLIGHT
@@ -1184,6 +2051,12 @@ def extract_structures_from_pdf(
         pending_futures = {}
         page_results = {}
         next_flush_page_idx = 0
+        from utils.extraction_ledger import ExtractionLedger
+        ledger = ExtractionLedger(
+            output,
+            goal={'pages': list(range(page_start, page_end + 1)),
+                  'strictness': structure_filter_strictness,
+                  'mode': 'structure_extraction'})
         data_list_offset = 0
         submit_cursor = 0
 
@@ -1193,7 +2066,7 @@ def extract_structures_from_pdf(
                 process_page,
                 recognizer, page_num, scanned_page_file_path,
                 segmented_dir, images_dir, progress_callback, total_pages, page_idx, structure_filter_strictness,
-                audit_path
+                audit_path, failed_pages, ledger
             )
             pending_futures[future] = (page_num, page_idx)
             submit_cursor += 1
@@ -1207,15 +2080,26 @@ def extract_structures_from_pdf(
                 page_num, page_idx = pending_futures.pop(future)
                 try:
                     page_results[page_idx] = future.result(timeout=MODEL_TIMEOUT)
+                except PerceptionPromptNeeded:
+                    perception_provider.abort_waits()
+                    for queued in pending_futures:
+                        queued.cancel()
+                    raise
                 except TimeoutError:
                     print(f"Timeout collecting results for page {page_num}")
+                    failed_pages[page_idx] = {'page': page_num, 'error_type': 'collect_timeout'}
                     page_results[page_idx] = ([], [], [], [])
                 except Exception as e:
                     print(f"Error collecting results for page {page_num}: {e}")
+                    failed_pages[page_idx] = {'page': page_num, 'error_type': type(e).__name__, 'error': str(e)[:200]}
                     page_results[page_idx] = ([], [], [], [])
 
-                while next_flush_page_idx in page_results:
-                    data_list_offset = merge_page_result(page_results.pop(next_flush_page_idx), data_list_offset)
+                while next_flush_page_idx < len(pages_to_process):
+                    flush_page, flush_index, _ = pages_to_process[next_flush_page_idx]
+                    if flush_index not in page_results:
+                        break
+                    merge_page_result._last_page_hint = flush_page
+                    data_list_offset = merge_page_result(page_results.pop(flush_index), data_list_offset)
                     next_flush_page_idx += 1
 
                 if submit_cursor < len(pages_to_process):
@@ -1224,42 +2108,112 @@ def extract_structures_from_pdf(
                         process_page,
                         recognizer, next_page_num, scanned_page_file_path,
                         segmented_dir, images_dir, progress_callback, total_pages, next_page_idx, structure_filter_strictness,
-                        audit_path
+                        audit_path, failed_pages, ledger
                     )
                     pending_futures[next_future] = (next_page_num, next_page_idx)
                     submit_cursor += 1
 
-        while next_flush_page_idx in page_results:
-            data_list_offset = merge_page_result(page_results.pop(next_flush_page_idx), data_list_offset)
-            next_flush_page_idx += 1
-
     flush_pending_id_jobs(flush_all=True)
+
+    _write_structure_page_warnings(output, page_start, page_end, failed_pages.values())
+    if failed_pages:
+        print(f"Warning: {len(failed_pages)} incomplete structure pages will be retried on resume")
+
+    try:
+        failed_page_numbers = {entry['page'] for entry in failed_pages.values()}
+        checkpoint_pages = {
+            page: {'rows': [], 'filtered': []}
+            for page in range(page_start, page_end + 1) if page not in failed_page_numbers
+        }
+        for row in data_list:
+            if isinstance(row, dict):
+                try:
+                    page_number = int(row.get('PAGE_NUM'))
+                except (TypeError, ValueError):
+                    continue
+                checkpoint_pages.setdefault(page_number, {'rows': [], 'filtered': []})['rows'].append(row)
+        for row in filtered_data_list:
+            if isinstance(row, dict):
+                try:
+                    page_number = int(row.get('PAGE_NUM'))
+                except (TypeError, ValueError):
+                    continue
+                checkpoint_pages.setdefault(page_number, {'rows': [], 'filtered': []})['filtered'].append(row)
+        if checkpoint_pages:
+            with open(checkpoint_path, 'w', encoding='utf-8') as ckpt:
+                for page_number in sorted(checkpoint_pages):
+                    if page_number in failed_page_numbers:
+                        continue
+                    ckpt.write(json.dumps({
+                        'page': page_number,
+                        'rows': checkpoint_pages[page_number]['rows'],
+                        'filtered': checkpoint_pages[page_number]['filtered'],
+                    }, ensure_ascii=False) + '\n')
+    except OSError as exc:
+        print(f"Warning: checkpoint rewrite failed: {exc}")
 
     final_data_list = []
     for row in data_list:
-        nonfinal_role = isinstance(row, dict) and is_nonfinal_visual_role(row.get('VISUAL_ROLE'))
-        unusable_id = isinstance(row, dict) and not is_usable_final_compound_id(row.get('COMPOUND_ID'))
-        if isinstance(row, dict) and (nonfinal_role or unusable_id):
+        if not isinstance(row, dict):
+            final_data_list.append(row)
+            continue
+        if str(row.get('STRUCTURE_TYPE') or '').strip() == 'markush':
+            final_data_list.append(row)
+            continue
+        if not str(row.get('SMILES') or '').strip():
             filtered_row = dict(row)
             filtered_row['FILTERED_OUT'] = True
             filtered_row['IS_COMPLETE_COMPOUND'] = False
             filtered_row['STRUCTURE_TYPE'] = 'non_final_or_unidentified_compound'
             reason = str(filtered_row.get('STRUCTURE_FILTER_REASON') or '').strip()
-            if nonfinal_role:
-                intermediate_reason = f"Visual model classified this structure role as {filtered_row.get('VISUAL_ROLE')}; only target/final-product structures are kept"
-            else:
-                intermediate_reason = 'Only structures with usable target-compound IDs are kept; unidentified structures and IDs explicitly labeled as intermediates, preparations, or embodiments are excluded'
+            empty_reason = 'recognition produced no usable SMILES for this segment'
             filtered_row['STRUCTURE_FILTER_REASON'] = (
-                f"{reason}; {intermediate_reason}" if reason else intermediate_reason
+                f"{reason}; {empty_reason}" if reason else empty_reason
+            )
+            filtered_data_list.append(filtered_row)
+            continue
+        should_drop, policy_reason = role_filter_should_drop(
+            row.get('VISUAL_ROLE'), row.get('COMPOUND_ID'),
+            structure_filter_strictness)
+        if should_drop:
+            filtered_row = dict(row)
+            filtered_row['FILTERED_OUT'] = True
+            filtered_row['IS_COMPLETE_COMPOUND'] = False
+            filtered_row['STRUCTURE_TYPE'] = 'non_final_or_unidentified_compound'
+            reason = str(filtered_row.get('STRUCTURE_FILTER_REASON') or '').strip()
+            filtered_row['STRUCTURE_FILTER_REASON'] = (
+                f"{reason}; {policy_reason}" if reason else policy_reason
             )
             filtered_data_list.append(filtered_row)
             continue
         final_data_list.append(row)
     data_list = final_data_list
+    if ledger is not None:
+        try:
+            ledger.finalize_from_rows(data_list, filtered_data_list)
+            ledger.failed_pages = sorted(entry['page'] for entry in failed_pages.values())
+            report = ledger.coverage()
+            ledger.save()
+            print(json.dumps({
+                'event': 'extraction_coverage',
+                'units': report['units_total'],
+                'accepted': report['accepted'],
+                'filtered': report['filtered'],
+                'failed': report['failed'],
+                'failed_pages': report['failed_pages'],
+                'corrections': report['corrections_total'],
+                'complete': report['complete'],
+                'non_terminal': report['non_terminal'][:10],
+            }, ensure_ascii=False))
+        except Exception as ledger_error:
+            print(f"Warning: ledger finalize failed: {ledger_error}")
 
     if SAVE_FILTERED_STRUCTURES and filtered_data_list:
         filtered_csv = os.path.join(output, 'filtered_structures.csv')
-        pd.DataFrame(filtered_data_list).to_csv(filtered_csv, index=False, encoding='utf-8-sig')
+        filtered_frame = pd.DataFrame(filtered_data_list)
+        filtered_frame = filtered_frame.map(
+            lambda v: ("'" + v) if isinstance(v, str) and v.startswith(('=', '+', '-', '@', '\t', '\r')) else v)
+        filtered_frame.to_csv(filtered_csv, index=False, encoding='utf-8-sig')
         print(f"Filtered structures saved to {filtered_csv} ({len(filtered_data_list)} items)")
     gc.collect()
     if torch.cuda.is_available():

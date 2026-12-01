@@ -3,13 +3,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
 
 def _load_job(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
@@ -37,6 +37,16 @@ async def _run_job(job: dict) -> None:
     if task_record is not None and task_record.status in {"completed", "failed", "canceled"}:
         return
 
+    if task_record is not None and "assemble_markush" in (task_record.params or {}):
+        os.environ['BCI_MARKUSH_ASSEMBLY'] = '1' if task_record.params['assemble_markush'] else '0'
+
+    from utils.perception_provider import set_provider, set_task_id
+    if task_record is not None:
+        set_provider((task_record.params or {}).get('perception_provider')
+                     or os.environ.get('PERCEPTION_PROVIDER') or 'deployment')
+    set_task_id(task_id)
+    main._install_perception_wait_hooks()
+
     if task_name == "auto_detect_plan":
         await main.launch_auto_detect_task(task_id, *args, **kwargs)
     elif task_name == "structure_extraction":
@@ -45,8 +55,16 @@ async def _run_job(job: dict) -> None:
         await main.launch_assay_task(task_id, *args, **kwargs)
     elif task_name == "data_merge":
         await main.launch_merge_task(task_id, *args, **kwargs)
+    elif task_name == "sar_recovery":
+        await main.launch_sar_recovery_task(task_id, *args, **kwargs)
     elif task_name == "full_pipeline":
         await main.launch_full_pipeline_task(task_id, *args, **kwargs)
+    elif task_name == "region_extraction":
+        await main.launch_region_extraction(task_id, *args, **kwargs)
+    elif task_name == "patent_import":
+        await main.launch_patent_import(task_id, *args, **kwargs)
+    elif task_name == "results_export":
+        await main.launch_results_export(task_id, *args, **kwargs)
     else:
         main.task_manager.update(
             task_id,
@@ -62,8 +80,19 @@ def main() -> int:
     parser.add_argument("--job-file", required=True)
     args = parser.parse_args()
     job = _load_job(args.job_file)
-    asyncio.run(_run_job(job))
-    return 0
+    import traceback
+
+    code = 0
+    try:
+        asyncio.run(_run_job(job))
+    except Exception:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        code = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":
