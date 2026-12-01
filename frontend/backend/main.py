@@ -51,7 +51,7 @@ import fitz
 from anyio import CapacityLimiter, to_thread
 import pandas as pd
 from PIL import Image
-from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -116,6 +116,7 @@ from .render_utils import get_atom_render_label
 from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
 from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
+from .workspace_archive import WorkspaceView
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -4656,7 +4657,10 @@ def _export_result_table(path: Path) -> bytes | None:
         writer.writeheader()
         changed = fields != reader.fieldnames
         for row in reader:
-            result = structure_result_fields(row)
+            result = {
+                key: "'" + value if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES) else value
+                for key, value in structure_result_fields(row).items()
+            }
             changed |= result != row
             writer.writerow(result)
     return output.getvalue().encode("utf-8-sig") if changed else None
@@ -4767,6 +4771,201 @@ async def launch_results_export(task_id: str, source_task_id: str) -> None:
         task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Export failed")
     except Exception as exc:
         task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Export failed")
+
+
+_WORKSPACE_RESULT_SETTINGS = {
+    "structure_filter_strictness", "assemble_markush", "lang", "pages", "assay_names",
+    "detected_structure_pages", "detected_assay_pages", "detected_assay_names", "detected_pages",
+    "auto_detect_pages", "auto_detect_assay_names",
+}
+
+
+class WorkspaceExportRequest(BaseModel):
+    view: WorkspaceView = Field(default_factory=WorkspaceView)
+    include_source: bool = False
+    assay_task_id: str | None = None
+
+
+@app.post("/api/tasks/{task_id}/workspace")
+def export_workspace(task_id: str, payload: WorkspaceExportRequest):
+    import fcntl
+    from starlette.background import BackgroundTask
+    from . import workspace_archive as archive
+
+    task = _get_task_or_404(task_id)
+    types = {"full_pipeline", "structure_extraction", "bioactivity_extraction"}
+    if task.status != "completed" or task.type not in types:
+        raise HTTPException(status_code=409, detail="Open a completed extraction to export a workspace")
+    pdf = _ensure_pdf_or_404(task.pdf_id)
+    if len(payload.view.model_dump_json().encode()) > 256 * 1024:
+        raise HTTPException(status_code=413, detail="Workspace view exceeds the size limit")
+    assays = task if task.type in {"full_pipeline", "bioactivity_extraction"} else None
+    structure = task if task.type in {"full_pipeline", "structure_extraction"} else None
+    if payload.assay_task_id:
+        assays = _get_task_or_404(payload.assay_task_id)
+        if (task.type != "structure_extraction" or assays.type != "bioactivity_extraction"
+                or assays.status != "completed" or assays.pdf_id != task.pdf_id):
+            raise HTTPException(status_code=409, detail="The activity results must belong to the same PDF")
+    writer = archive.ArchiveWriter()
+    directory = tempfile.TemporaryDirectory()
+    try:
+        fields = dict(structures=[], filtered=[], assays=[], relationships=[], annotations={}, revisions=[],
+                      current_revision="0")
+        if structure:
+            folder = _task_output_dir(structure)
+            with (folder / ".review-write.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                structure = _get_task_or_404(structure.id)
+                result = get_task_structures(structure.id)
+                fields["structures"] = writer.record_refs(result.records, folder)
+                fields["filtered"] = writer.record_refs(result.filtered_records, folder)
+                fields["relationships"] = writer.portable(result.markush_relationships, folder)
+                fields["annotations"] = writer.portable(_load_annotations(structure), folder)
+                fields["current_revision"] = str(structure.params.get("records_revision") or "0")
+                for event in _review_events(structure):
+                    fields["revisions"].append(archive.Revision(
+                        revision=event["revision"], base_revision=str(event.get("base_revision") or "0"),
+                        saved_at=event["saved_at"], actor=event["actor"], reason=event.get("reason"),
+                        restore_of=event.get("restore_of"), before=writer.record_refs(event["records"], folder),
+                        after=writer.record_refs(event["after_records"], folder),
+                    ))
+        if assays:
+            fields["assays"] = writer.record_refs(get_task_assays(assays.id).records,
+                                                  _task_output_dir(assays))
+        workspace = archive.Workspace(
+            source=archive.ArchiveSource(id=pdf.id, name=pdf.filename, sha256=pdf.content_sha256,
+                                         included=payload.include_source),
+            type="full_pipeline" if structure and assays else task.type,
+            view=payload.view, rows=writer.rows,
+            settings={key: value for key, value in task.params.items() if key in _WORKSPACE_RESULT_SETTINGS},
+            **fields,
+        )
+        path = Path(directory.name) / "workspace.bci"
+        writer.write(path, workspace, pdf.stored_path if payload.include_source else None)
+    except archive.ArchiveError as exc:
+        directory.cleanup()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BaseException:
+        directory.cleanup()
+        raise
+    return FileResponse(path, media_type=archive.MEDIA_TYPE, filename=f"{Path(pdf.filename).stem}.bci",
+                        background=BackgroundTask(directory.cleanup), headers={"Cache-Control": "no-store"})
+
+
+def _write_workspace_records(path, rows, columns):
+    columns = list(dict.fromkeys([*columns, *(key for row in rows for key in row)]))
+    with path.open("w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.DictWriter(file, columns)
+        writer.writeheader()
+        writer.writerows({key: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                          if isinstance(value, (dict, list)) else value for key, value in row.items()} for row in rows)
+
+
+@app.post("/api/workspaces/import", status_code=201)
+def import_workspace(file: UploadFile = File(...), pdf_id: str | None = Form(default=None)):
+    from . import workspace_archive as archive
+    from utils.review_audit import digest
+
+    request = http_request.get()
+    if request and request.headers.get("authorization"):
+        owner = {"connection": require_connection(task_manager)}
+    elif browser := workbench_owner(task_manager):
+        owner = {"browser_owner": browser}
+    else:
+        raise HTTPException(status_code=401, detail="A task session is required")
+    task = _create_task("workspace_import", metadata=owner)
+    folder = TASK_OUTPUT_ROOT / task.id
+    registered = None
+    with tempfile.TemporaryDirectory(dir=TASK_OUTPUT_ROOT) as directory:
+        staging = Path(directory)
+        compressed = staging / "upload.bci"
+        content = staging / "content"
+        content.mkdir()
+        size = 0
+        with compressed.open("wb") as output:
+            while chunk := file.file.read(UPLOAD_CHUNK_BYTES):
+                size += len(chunk)
+                if size > archive.MAX_UPLOAD:
+                    raise HTTPException(status_code=413, detail="Workspace archive exceeds the upload limit")
+                output.write(chunk)
+        try:
+            workspace = archive.read_workspace(compressed, content)
+            source_id = pdf_id or workspace.source.id
+            if any(len(value) != 32 or not all(char in "0123456789abcdef" for char in value)
+                   for value in (source_id, workspace.source.id)):
+                raise archive.ArchiveError("Invalid workspace PDF identifier")
+            pdf = pdf_manager.get(workspace.source.id)
+            if pdf is not None and pdf.content_sha256 != workspace.source.sha256:
+                pdf = None
+            if pdf is None and pdf_id and not workspace.source.included:
+                pdf = pdf_manager.get(source_id)
+                if pdf is not None and pdf.content_sha256 != workspace.source.sha256:
+                    raise HTTPException(status_code=409, detail="The selected PDF does not match this workspace")
+            if not pdf and not workspace.source.included:
+                raise HTTPException(status_code=409, detail="Upload the original PDF and open this archive again")
+            if len(workspace.view.model_dump_json().encode()) > 256 * 1024:
+                raise archive.ArchiveError("Workspace view exceeds the size limit")
+
+            restored = [archive.restore_paths(row, content / "evidence", folder / "evidence")
+                        for row in workspace.rows]
+            structures = [restored[ref] for ref in workspace.structures]
+            assays = [restored[ref] for ref in workspace.assays]
+            filtered = [restored[ref] for ref in workspace.filtered]
+            task.type = workspace.type
+            task.status = "completed"
+            task.progress = 1.0
+            task.message = "Workspace imported"
+            task.params = {key: value for key, value in workspace.settings.items() if key in _WORKSPACE_RESULT_SETTINGS}
+            task.params["records_revision"] = workspace.current_revision
+            task.params["workspace_view"] = workspace.view.model_dump(exclude_none=True)
+            if task.type != "bioactivity_extraction":
+                _write_workspace_records(content / "structures.csv", structures, ("RECORD_ID", "COMPOUND_ID", "SMILES"))
+                _write_workspace_records(content / "filtered_structures.csv", filtered, ("COMPOUND_ID", "SMILES"))
+                task.result_path = str(folder / "structures.csv")
+                if task.type == "structure_extraction":
+                    task.data = structures
+            if task.type != "structure_extraction":
+                _write_workspace_records(content / "assays.csv", assays, ("COMPOUND_ID",))
+                if task.type == "bioactivity_extraction":
+                    task.result_path = str(folder / "assays.csv")
+                    task.data = assays
+            for name, value in (("markush_relationships.json", workspace.relationships),
+                                ("annotations.json", {"annotations": workspace.annotations})):
+                restored_value = archive.restore_paths(value, content / "evidence", folder / "evidence")
+                (content / name).write_text(json.dumps(restored_value, ensure_ascii=False), encoding="utf-8")
+            if workspace.revisions:
+                revisions = content / "record_revisions"
+                revisions.mkdir()
+                for index, revision in enumerate(workspace.revisions):
+                    before = [restored[ref] for ref in revision.before]
+                    after = [restored[ref] for ref in revision.after]
+                    event = {**revision.model_dump(exclude={"before", "after"}), "records": before,
+                             "after_records": after, "before_sha256": digest(before), "after_sha256": digest(after)}
+                    (revisions / f"{index:08d}.json").write_text(json.dumps(event, ensure_ascii=False), encoding="utf-8")
+            for blob in (content / "evidence").iterdir():
+                if blob.is_file():
+                    blob.unlink()
+            if not pdf:
+                try:
+                    pdf = registered = pdf_manager.register(content / archive.SOURCE_MEMBER, workspace.source.name)
+                except (ValueError, RuntimeError) as exc:
+                    raise archive.ArchiveError("The archive source is not a readable PDF") from exc
+            if workspace.source.included:
+                (content / archive.SOURCE_MEMBER).unlink()
+            task.pdf_id = pdf.id
+            try:
+                with task_manager.database.transaction() as db:
+                    task_manager.save(task, db, create=True)
+                    content.rename(folder)
+            except BaseException:
+                if folder.is_dir():
+                    shutil.rmtree(folder)
+                if registered:
+                    pdf_manager.remove(registered.id)
+                raise
+        except (archive.ArchiveError, json.JSONDecodeError, RecursionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"task": _task_status_response(task)}
 
 
 @app.get("/api/tasks/{task_id}/download")

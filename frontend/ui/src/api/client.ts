@@ -1,4 +1,5 @@
 import axios from 'axios';
+import type { ReviewLayout } from '../utils/reviewLayout';
 import type {
   ArtifactResponse,
   AutoDetectTaskRequest,
@@ -62,7 +63,7 @@ export const api = axios.create({
 
 const taskSubmissionPaths = new Set([
   '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
-  '/tasks/merge', '/patents/fetch',
+  '/tasks/merge', '/patents/fetch', '/workspaces/import',
 ]);
 
 let taskSession: Promise<void> | undefined;
@@ -353,6 +354,48 @@ export async function fetchTaskDownload(taskId: string): Promise<Blob> {
     }
     throw error;
   }
+}
+
+export interface WorkspaceView {
+  layout: ReviewLayout;
+  search: string;
+  view: 'table' | 'cards';
+  metadataColumns: string[];
+  collapsedGroups: string[];
+  density: 'compact' | 'roomy';
+  smiles: boolean;
+  thumbnails: boolean;
+  assemblyEvidence: boolean;
+  rowHeight: number;
+  page: number;
+}
+
+export async function exportWorkspace(taskId: string, view: WorkspaceView, includeSource: boolean, assayTaskId?: string): Promise<Blob> {
+  try {
+    const response = await api.post<Blob>(`/tasks/${encodeURIComponent(taskId)}/workspace`, {
+      view, include_source: includeSource, assay_task_id: assayTaskId,
+    }, { responseType: 'blob' });
+    return response.data;
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob &&
+        error.response.data.type.includes('application/json')) {
+      const payload = JSON.parse(await error.response.data.text());
+      if (typeof payload.detail === 'string') error.message = payload.detail;
+    }
+    throw error;
+  }
+}
+
+export async function importWorkspace(file: File, pdfId: string | undefined, onProgress: (percent: number) => void) {
+  const form = new FormData();
+  form.append('file', file);
+  if (pdfId) form.append('pdf_id', pdfId);
+  const { data } = await api.post<{task: TaskStatus}>('/workspaces/import', form, {
+    onUploadProgress: (event) => {
+      if (event.total) onProgress(Math.round(event.loaded * 100 / event.total));
+    },
+  });
+  return data;
 }
 
 export const getDownloadUrl = getTaskDownloadUrl;
