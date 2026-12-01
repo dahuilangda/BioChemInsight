@@ -2,19 +2,25 @@
 
 [Workbench](https://www.biocheminsight.top/workbench) · [Documentation](https://www.biocheminsight.top/docs) · [Harness](https://github.com/dahuilangda/biocheminsight-harness) · [中文](README_zh.md)
 
-BioChemInsight extracts molecular structures, peptide and antibody sequences,
-and experimental measurements from PDFs. The workbench shows each result
-alongside its source drawing, sequence listing or table.
+**Extract chemical data from papers and patents.** Turn PDF figures, sequence
+listings and tables into reviewable records. Check structures, sequences and
+measurements against the source pages before exporting.
 
-## Examples
+## Example results
 
-| Markush assembly | Cyclic peptide review |
+| Markush assembly | Small molecule |
 | --- | --- |
-| ![Compound 17 with its scaffold, substituents and assembled structure](frontend/ui/src/assets/markush-review.webp) | ![AR372 with its source drawing, sequence and measurements](frontend/ui/src/assets/peptide-review.webp) |
+| ![Compound 17 with its scaffold, two substituents and assembled structure](images/workbench/markush.webp) | ![Compound 1 with its source drawing, extracted structure and measurements](images/workbench/small-molecule.webp) |
+| [Compound 17](https://www.biocheminsight.top/workbench?pdf=3962467f66c24329976c664e11ca6a50&step=4&structureTask=81394e109cee4b43a1ca5b336f212afb) · Trace the assembled molecule to its shared scaffold and the printed R5 and R6 substituents. | [Tortozanthoxylamide](https://www.biocheminsight.top/workbench?pdf=aaa2b5a982a14a2c91c85f74d7e8068d&step=4&structureTask=af863392907f4a2e9e92c78e2e06f700) · Compare the source drawing with the extracted structure, then check the activity and cell-cycle measurements. |
 
-The [example gallery](https://www.biocheminsight.top/#landing-cases-title)
-also includes a complete small molecule, an antibody and a JSME editing demo.
-In a public result, select an extracted structure to open it in read-only JSME.
+| Antibody sequences | Cyclic peptide |
+| --- | --- |
+| ![Trastuzumab heavy- and light-chain sequences](images/workbench/antibody.webp) | ![AR372 with its source drawing, extracted structure and Seq ID](images/workbench/cyclic-peptide.webp) |
+| [Trastuzumab](https://www.biocheminsight.top/workbench?pdf=8e60ac81df2c4b74aa58e2a1a4db8223&step=4&structureTask=50ac40a17c1540e39c239d53287b3d5e) · Find the heavy and light chains by Seq ID and review the sample measurements. | [AR372](https://www.biocheminsight.top/workbench?pdf=c2cae46e92c04f92a76aab711f594d9c&step=4&structureTask=32e1d6764eea43e0b2a569c1a5b07308) · Follow the structure in Figure 22 to Seq ID 15 and the reported permeability measurements. |
+
+Select an extracted structure in a public result to inspect it in read-only
+JSME. Use the [editing demo](https://www.biocheminsight.top/#example-structure-editor)
+to try changing atoms or bonds.
 
 ## Use the hosted service
 
