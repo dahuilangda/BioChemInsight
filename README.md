@@ -1,5 +1,7 @@
 # BioChemInsight
 
+[https://www.biocheminsight.top](https://www.biocheminsight.top/)
+
 [Workbench](https://www.biocheminsight.top/workbench) · [Documentation](https://www.biocheminsight.top/docs) · [Harness](https://github.com/dahuilangda/biocheminsight-harness) · [中文](README_zh.md)
 
 **Extract chemical data from papers and patents.** Turn PDF figures, sequence
@@ -69,23 +71,6 @@ contains the inference weights and provenance. The default container path is
 The workbench uses [cyclopeptide2d](packages/cyclopeptide2d) for molecular
 depiction and [peptidecore](packages/peptidecore) for peptide graphs and HELM.
 
-### CLI
-
-```bash
-# Fully automatic: detect structure pages, assay pages, and assay names
-python pipeline.py data/sample.pdf --output output
-
-# Constrained
-python pipeline.py data/sample.pdf --structure-pages "242-267" \
-    --assay-pages "30,35,270-272" --assay-names "IC50,FRET EC50" --output output
-
-# Inside Docker
-docker run --rm --gpus all -e http_proxy= -e https_proxy= \
-    -v $(pwd)/data:/app/data -v $(pwd)/output:/app/output \
-    --entrypoint python biocheminsight \
-    pipeline.py data/sample.pdf --output output
-```
-
 ### REST API
 
 ```bash
@@ -114,7 +99,7 @@ Separate structure/assay tasks and cancellation: `POST /api/tasks/structures`,
 ## Output
 
 - `structures.csv` — compound identifiers, SMILES, molblocks, evidence columns.
-- `assays.csv` (web) / `{assay}_assay_data.json` (CLI) — bioactivity values per assay.
+- `assays.csv` — bioactivity values per assay.
 - `merged.csv` — structures joined with bioactivity on compound IDs.
 
 `structures.csv` is deliberately conservative: structures held back by a
