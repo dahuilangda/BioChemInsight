@@ -1,0 +1,74 @@
+import fitz
+import pytest
+
+import pipeline
+from frontend.backend.schemas import TaskStatusResponse
+from utils import measurement_evidence, model_harness, perception_provider
+
+
+def test_structure_review_splits_batches_that_exceed_output_limit(monkeypatch):
+    calls = []
+
+    def run_task(**kwargs):
+        pages = kwargs["metadata"]["pages"]
+        calls.append(pages)
+        if len(pages) > 1:
+            raise model_harness.ModelOutputLimitError("Output limit")
+        return pages, {pages[0]: {"has_structure": True}}
+
+    monkeypatch.setattr(pipeline, "STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE", 4)
+    monkeypatch.setattr(pipeline, "_build_structure_page_contact_sheet", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(pipeline, "run_json_task", run_task)
+    monkeypatch.setattr(perception_provider, "resampling_enabled", lambda: True)
+
+    pages, decisions = pipeline.review_structure_pages_with_vision_contact_sheets("unused.pdf", [1, 2, 3])
+
+    assert pages == sorted(decisions) == [1, 2, 3]
+    assert calls == [[1, 2, 3], [1], [2, 3], [2], [3]]
+
+
+def test_measurement_discovery_reuses_validated_pages_after_timeout(tmp_path, monkeypatch):
+    source = tmp_path / "source.pdf"
+    with fitz.open() as document:
+        document.new_page()
+        document.new_page()
+        document.save(source)
+    checkpoint_dir = tmp_path / "pages"
+    calls = []
+
+    def read(_image, _task, *, audit_path, metadata):
+        page = metadata["page"]
+        calls.append(page)
+        if page == 2 and calls.count(2) == 1:
+            raise model_harness.ModelTimeoutError("Provider timed out")
+        return {"endpoints": [], "has_result_records": False, "confidence": "high", "evidence": ""}
+
+    progress = []
+    monkeypatch.setattr(measurement_evidence, "read_evidence", read)
+    monkeypatch.setattr(perception_provider, "resampling_enabled", lambda: False)
+
+    with pytest.raises(RuntimeError, match=r"pages \[2\]"):
+        measurement_evidence.discover_pdf_measurements(
+            source, [1, 2], checkpoint_dir=checkpoint_dir, progress_callback=progress.append,
+        )
+    assert calls == [1, 2]
+    assert [event["current"] for event in progress] == [1]
+
+    _, _, decisions, _ = measurement_evidence.discover_pdf_measurements(
+        source, [1, 2], checkpoint_dir=checkpoint_dir,
+    )
+    assert sorted(decisions) == [1, 2]
+    assert calls == [1, 2, 2]
+
+
+def test_task_api_declares_utc_for_legacy_timestamps():
+    response = TaskStatusResponse(
+        task_id="task", type="full_pipeline", status="running", progress=0.5,
+        message="", pdf_id=None, result_path=None, error=None, params={},
+        created_at="2026-12-01T03:17:34", updated_at="2026-12-01T11:43:54+08:00",
+        last_progress_at="2026-12-01T03:42:01",
+    )
+
+    assert response.created_at == "2026-12-01T03:17:34+00:00"
+    assert response.updated_at == "2026-12-01T03:43:54+00:00"
+    assert response.last_progress_at == "2026-12-01T03:42:01+00:00"

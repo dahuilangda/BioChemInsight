@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Annotated, Literal, Dict, List, Optional
 
-from pydantic import BaseModel, BeforeValidator, Field, validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, validator
 
 try:
     import constants as project_constants
@@ -37,12 +38,23 @@ class TaskStatusResponse(BaseModel):
     params: dict
     created_at: str
     updated_at: str
+    last_progress_at: Optional[str] = None
     queue_position: Optional[int] = None
     queued_ahead: Optional[int] = None
     queue_size: Optional[int] = None
     elapsed_seconds: Optional[int] = None
     estimated_remaining_seconds: Optional[int] = None
     estimated_start_seconds: Optional[int] = None
+
+    @field_validator("created_at", "updated_at", "last_progress_at")
+    @classmethod
+    def serialize_task_timestamp(cls, value: str | None) -> str | None:
+        if not value:
+            return value
+        timestamp = datetime.fromisoformat(value)
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return timestamp.astimezone(timezone.utc).isoformat()
 
 
 class TaskListResponse(BaseModel):
