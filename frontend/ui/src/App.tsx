@@ -471,8 +471,13 @@ function formatTaskType(type: string): string {
     bioactivity_extraction: 'Bioactivity extraction',
     full_pipeline: 'Document extraction',
     data_merge: 'Merge',
+    results_export: 'Results export',
   };
   return labels[type] ?? type.replace(/_/g, ' ');
+}
+
+function hasJobResultView(type: string): boolean {
+  return ['structure_extraction', 'bioactivity_extraction', 'full_pipeline', 'auto_detect_plan'].includes(type);
 }
 
 function formatTaskTime(value: string): string {
@@ -3148,9 +3153,19 @@ const App: React.FC = () => {
     setPendingResultRestores(new Set()); setOpeningJobId(job.task_id);
     let committed = false;
     try {
-      const updated = await fetchTask(job.task_id);
+      let updated = await fetchTask(job.task_id);
       if (!isCurrent()) return;
-      if (!['structure_extraction', 'bioactivity_extraction', 'full_pipeline', 'auto_detect_plan'].includes(updated.type)) { setToast('This job type has no dedicated result view yet.'); return; }
+      if (updated.type === 'results_export') {
+        const sourceId = updated.params?.source_task_id;
+        if (!isUsableId(sourceId)) throw new Error('This export has no linked source job.');
+        updated = await fetchTask(sourceId).catch(error => {
+          if (isHttpNotFound(error)) throw new Error('The source job for this export is no longer available.');
+          throw error;
+        });
+        if (!isCurrent()) return;
+        if (updated.status === 'deleted') throw new Error('The source job for this export was deleted.');
+      }
+      if (!hasJobResultView(updated.type)) throw new Error('This job has no Workbench results.');
       const pdfId = isUsableId(updated.pdf_id) ? updated.pdf_id : null;
       setPreparingPdfId(pdfId && pdfId !== pdfInfoRef.current?.pdf_id ? pdfId : null);
       let pdfError = false;
@@ -4861,16 +4876,16 @@ const App: React.FC = () => {
                                 <Icon name="download" className="icon-btn__svg" />
                               </button>
                             )}
-                            <button
+                            {(hasJobResultView(job.type) || job.type === 'results_export') && <button
                               className="icon-btn job-row__action job-row__action--open"
                               type="button"
                               onClick={() => void handleOpenJob(job)}
-                              title="Open job"
+                              title={job.type === 'results_export' ? 'Open source job results' : 'Open job'}
                               disabled={isUploading || openingJobId === job.task_id} aria-busy={openingJobId === job.task_id}
                               aria-label={`Open job ${job.task_id}`}
                             >
                               <>{openingJobId === job.task_id ? <span className="upload-progress__indicator" aria-hidden="true" /> : <Icon name="open" className="icon-btn__svg" />}<span>Open</span></>
-                            </button>
+                            </button>}
                           </div>
                         </td>
                       </tr>
