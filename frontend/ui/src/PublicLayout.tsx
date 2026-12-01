@@ -15,17 +15,19 @@ export const smallMoleculeExample = publicExampleHref('smallMolecule');
 export const antibodyExample = publicExampleHref('antibody');
 export const example = publicExampleHref('parp');
 
-export function Screenshot({ src, title, alt, detail, priority = false }: {
+export function Screenshot({ src, title, alt, detail, priority = false, width = 1440, height = 920 }: {
   src: string;
   title: string;
   alt: string;
   detail?: ReactNode;
   priority?: boolean;
+  width?: number;
+  height?: number;
 }) {
   return (
     <figure className="landing-preview">
       <a href={src} aria-label={`View full-size screenshot: ${title}`}>
-        <img src={src} width="1440" height="920" alt={alt} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : undefined} />
+        <img src={src} width={width} height={height} alt={alt} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : undefined} />
       </a>
       <figcaption><strong>{title}</strong>{detail && <span>{detail}</span>}</figcaption>
     </figure>

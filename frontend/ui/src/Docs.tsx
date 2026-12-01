@@ -5,6 +5,8 @@ import peptide from './assets/peptide-review.webp';
 import upload from './assets/parp-upload.webp';
 import table from './assets/parp-table.webp';
 import review from './assets/parp-review.webp';
+import workspaceExport from './assets/workspace-export.webp';
+import workspaceImport from './assets/workspace-import.webp';
 import ExampleStructureEditor from './components/ExampleStructureEditor';
 import antibody from './assets/antibody-review.webp';
 import smallMolecule from './assets/small-molecule-review.webp';
@@ -73,8 +75,14 @@ export default function Docs() {
             <h2>Workspace archives (.bci)</h2>
             <p>A workspace archive preserves extraction results, source evidence, saved revisions and the table layout, including filters, sorting and hidden columns.</p>
             <ol>
-              <li>In <strong>Review</strong>, select <strong>Export → Workspace (.bci)</strong> for a compact archive that reuses the original PDF. Select <strong>Workspace with PDF</strong> to include the source.</li>
-              <li>Drop the <code>.bci</code> file into the <a href={workbench}>Workbench</a> source area or select it in the file picker. If the deployment lacks the source for a compact archive, upload the original PDF first.</li>
+              <li>
+                In <strong>Review</strong>, select <strong>Export → Workspace (.bci)</strong> for a compact archive that reuses the original PDF. Select <strong>Workspace with PDF</strong> to include the source.
+                <Screenshot src={workspaceExport} width={482} height={264} title="Export menu in Review" alt="The Export menu offers Workspace (.bci), Workspace with PDF, and Results ZIP." />
+              </li>
+              <li>
+                Drop the <code>.bci</code> file into the <a href={workbench}>Workbench</a> source area or select it in the file picker. If the deployment lacks the source for a compact archive, upload the original PDF first.
+                <Screenshot src={workspaceImport} width={875} height={375} title="Source area in Workbench" alt="Workbench displays a drop area labeled Drop a PDF or .bci here." />
+              </li>
             </ol>
             <p>A successful import opens a separate completed job in <strong>Jobs</strong>. The importer can edit it. Other users can open and download it.</p>
           </section>
