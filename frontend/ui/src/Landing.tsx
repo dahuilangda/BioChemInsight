@@ -1,5 +1,5 @@
 import ExampleStructureEditor from './components/ExampleStructureEditor';
-import harnessEditors from './assets/harness-editors.webp';
+import HarnessWorkflow from './components/HarnessWorkflow';
 import markush from './assets/markush-review.webp';
 import markushDetail from './assets/markush-review-detail.webp';
 import peptide from './assets/peptide-review.webp';
@@ -158,7 +158,7 @@ export default function Landing() {
               <a className="landing-button landing-secondary" href={harness}>Harness on GitHub</a>
             </div>
           </div>
-          <img className="landing-harness-art" src={harnessEditors} width={1200} height={800} alt="" loading="lazy" decoding="async" />
+          <HarnessWorkflow />
         </section>
       </main>
     </PublicLayout>

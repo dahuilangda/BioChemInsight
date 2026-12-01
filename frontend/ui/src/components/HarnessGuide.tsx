@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import harnessEditors from '../assets/harness-editors.webp';
+import HarnessWorkflow from './HarnessWorkflow';
 import smallMolecule from '../assets/small-molecule-review.webp';
 import { publicExamples } from '../publicExamples';
 import { Screenshot, harness, smallMoleculeExample, workbench } from '../PublicLayout';
@@ -73,16 +73,10 @@ export default function HarnessGuide() {
             <p>Install the Harness from the chat in Codex, Claude Code or WorkBuddy. Once connected, give your agent a PDF and ask for the records you need.</p>
             <a className="landing-button landing-primary" href={harness}>Harness on GitHub</a>
           </div>
-          <img src={harnessEditors} width={1200} height={800} alt="" loading="lazy" decoding="async" />
+          <HarnessWorkflow docs />
         </div>
 
-        <ol className="harness-flow" aria-label="Harness workflow">
-          <li><strong>Install once</strong><span>Register the Harness in your agent.</span></li>
-          <li><strong>Submit a PDF</strong><span>Ask for the records you need.</span></li>
-          <li><strong>Review and export</strong><span>Open the result beside the source PDF.</span></li>
-        </ol>
-
-        <h3>Ask your agent to install the Harness</h3>
+        <h3 id="harness-setup">Ask your agent to install the Harness</h3>
         <p>Copy this message into your agent’s chat. If your client asks you to approve installation or reload its MCP tools, follow the on-screen instructions.</p>
         <div className="harness-choice" role="group" aria-label="Setup prompt language">
           <button type="button" aria-pressed={!chinese} onClick={() => setChinese(false)}>English</button>
@@ -117,7 +111,7 @@ export default function HarnessGuide() {
           <button type="button" aria-pressed={chinese} onClick={() => setChinese(true)}>中文</button>
         </div>
         <div lang={chinese ? 'zh-CN' : 'en'}><CopyBlock label={chinese ? '粘贴到 Agent 聊天框' : 'Agent chat · Start extraction'} text={chinese ? runPromptZh : runPrompt} /></div>
-        <p>The agent handles the tool calls and any page-reading requests. Keep the session open and save the job ID if you need to resume later.</p>
+        <p>You can also start from the <code>/bci</code> shortcut. The agent handles the tool calls and any page-reading requests. Keep the session open and save the job ID if you need to resume later.</p>
         <p>When the job completes, check the ZIP path and review link. In the workbench, click a source image or page link to inspect the matching PDF evidence.</p>
         <p><a href={smallMoleculeExample}>Open the finished sample result</a></p>
         <Screenshot src={smallMolecule} title="Review the result against the source PDF" alt="Compound 1 and its measurements appear next to the source drawing, highlighted on PDF page 4." />
@@ -128,7 +122,7 @@ export default function HarnessGuide() {
         <dl className="docs-status">
           <div><dt>Queued</dt><dd>The server is waiting for capacity. The agent can report how many jobs are ahead and the estimated start time when available.</dd></div>
           <div><dt>Running</dt><dd>Keep the session open. The agent can check progress and any available estimate.</dd></div>
-          <div><dt>Awaiting perception</dt><dd>The job needs the agent to read a page or crop. Ask it to process the pending requests for this job ID.</dd></div>
+          <div><dt>Waiting</dt><dd>The job needs the agent to read a page or crop. Ask it to process the pending requests for this job ID.</dd></div>
           <div><dt>Completed</dt><dd>Ask the agent to download the ZIP and provide the workbench link. Review flagged gaps alongside the source.</dd></div>
         </dl>
         <CopyBlock label="Agent chat · Resume an existing job" text="Use BioChemInsight Harness to check job JOB_ID. Handle any pending page-reading requests, then download the ZIP when it completes. Use this job ID." />

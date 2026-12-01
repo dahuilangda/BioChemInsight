@@ -1,5 +1,5 @@
 import { publicExampleHref } from './publicExamples';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import './landing.css';
 
 export const project = 'https://github.com/dahuilangda/BioChemInsight';
@@ -35,9 +35,24 @@ export function Screenshot({ src, title, alt, detail, priority = false, width = 
 }
 
 export default function PublicLayout({ children, docs = false }: { children: ReactNode; docs?: boolean }) {
+  const header = useRef<HTMLElement>(null);
+  const [showTop, setShowTop] = useState(false);
+  useEffect(() => {
+    if (!header.current) return;
+    const observer = new IntersectionObserver(([entry]) => setShowTop(!entry.isIntersecting));
+    observer.observe(header.current);
+    return () => observer.disconnect();
+  }, []);
+
+  function scrollToTop() {
+    header.current?.querySelector('a')?.focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
+  }
+
   return (
     <div className={docs ? 'landing landing--docs' : 'landing'} id="top">
-      <header className="landing-header landing-width">
+      <header ref={header} className="landing-header landing-width">
         <a className="landing-brand" href="/" aria-label="BioChemInsight home">
           <img src="/brand-mark.svg" width="30" height="30" alt="" />
           BioChemInsight
@@ -60,6 +75,7 @@ export default function PublicLayout({ children, docs = false }: { children: Rea
           <a href={harness}>Harness on GitHub</a>
         </nav>
       </footer>
+      {showTop && <button type="button" className="landing-back-top" aria-label="Back to top" title="Back to top" onClick={scrollToTop}>↑</button>}
     </div>
   );
 }

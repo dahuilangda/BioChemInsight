@@ -27,7 +27,7 @@
 .docs-article .landing-primary:hover { background: #164431; }
 .docs-article .landing-preview { margin-top: 1.25rem; background: #eaf1ed; border-color: #ccddd4; box-shadow: none; }
 #workspace-archives li .landing-preview { max-width: 36rem; margin-bottom: 1rem; }
-#workspace-archives li:first-child .landing-preview { max-width: 23rem; }
+#job-progress .landing-preview { max-width: 21rem; }
 .docs-article figcaption { color: #294c41; }
 .docs-article code { font-size: .9em; overflow-wrap: anywhere; }
 .docs-article pre { white-space: pre-wrap; padding: .85rem 1rem; border-radius: .45rem; background: #eaf1ed; }
@@ -79,7 +79,6 @@
   background: #eaf2ed;
 }
 .docs-harness-intro p { margin: .7rem 0 1rem; }
-.docs-harness-intro img { width: 100%; height: auto; border-radius: .45rem; }
 .docs-article details {
   border: 1px solid #d2e3d9;
   border-radius: .45rem;
