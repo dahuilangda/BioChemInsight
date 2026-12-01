@@ -41,6 +41,7 @@ import {
   queueAutoDetectTask,
   queueAssayTask,
   queueFullPipelineTask,
+  retryMeasurementReview,
   queueStructureTask,
   renderSmiles,
   renderSmilesBatch,
@@ -3238,6 +3239,7 @@ const App: React.FC = () => {
       else setCurrentStep(updated.type === 'bioactivity_extraction' || updated.type === 'full_pipeline' && updated.progress >= .55 ? 3 : 2);
       committed = true; setJobsOpen(false);
       if (pdfError) { setPreparingPdfId(null); setError('The job is open, but its source PDF could not be loaded.'); }
+      else if (updated.status === 'failed') setError(updated.error || updated.message);
       else setToast(completed ? 'Job opened.' : 'Job added to this workspace.');
     } catch (error) {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not open this job.');
@@ -3632,11 +3634,11 @@ const App: React.FC = () => {
       (assayTask && (assayTask.status === 'running' || assayTask.status === 'pending')),
   );
 
-  const handleStartFullPipeline = async () => {
+  const handleStartFullPipeline = async (retryOf?: string) => {
     if (fullPipelineSubmissionRef.current) return;
     resetNotifications();
     if (!pdfInfo) { setError('Upload a PDF first.'); return; }
-    if (!pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
+    if (!retryOf && !pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
     const submission = { cancelRequested: false };
     fullPipelineSubmissionRef.current = submission;
     setIsFullPipelineSubmitting(true);
@@ -3653,7 +3655,7 @@ const App: React.FC = () => {
         structure_filter_strictness: structureFilterStrictness,
         assemble_markush: assembleMarkush && assemblyAvailable,
       };
-      const taskStatus = await queueFullPipelineTask(request);
+      const taskStatus = await (retryOf ? retryMeasurementReview(retryOf) : queueFullPipelineTask(request));
       clearJobResultState();
       setSelectedJobId(taskStatus.task_id);
       suppressAutoStepUntilNextJobRef.current = false;
@@ -3673,7 +3675,7 @@ const App: React.FC = () => {
           setToast('The job finished before cancellation.');
         }
       } else {
-        setToast('Extraction started.');
+        setToast(retryOf ? 'Measurement review retry queued.' : 'Extraction started.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit full pipeline task');
@@ -5086,7 +5088,7 @@ const App: React.FC = () => {
                 <button
                   className={automaticExtractionActive ? 'button--cancel' : 'button--start'}
                   type="button"
-                  onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : handleStartFullPipeline}
+                  onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : () => void handleStartFullPipeline()}
                   disabled={isCanceling || (!automaticExtractionActive && !pdfReadyForDetection)}
                 >
                   {automaticExtractionActive
@@ -5882,7 +5884,18 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
       </div>
 
       {error && (
-        <ErrorNotice message={error} onClose={() => setError(null)} />
+        <ErrorNotice message={error} onClose={() => setError(null)}>
+          {fullPipelineTask?.retry_pages?.length && fullPipelineTask.pdf_id === pdfInfo?.pdf_id ? (
+            <button
+              className="secondary"
+              type="button"
+              disabled={isFullPipelineSubmitting}
+              onClick={() => void handleStartFullPipeline(fullPipelineTask.task_id)}
+            >
+              Retry measurement review
+            </button>
+          ) : null}
+        </ErrorNotice>
       )}
       {toast && !error && (
         <div role="status" className="status-banner" style={{ background: '#ecfdf5', borderColor: '#bbf7d0', color: '#065f46' }}>

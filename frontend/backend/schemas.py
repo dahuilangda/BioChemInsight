@@ -46,6 +46,7 @@ class TaskStatusResponse(BaseModel):
     estimated_remaining_seconds: Optional[int] = None
     estimated_start_seconds: Optional[int] = None
     perception_pending: Optional[int] = None
+    retry_pages: Optional[List[int]] = None
 
     @field_validator("created_at", "updated_at", "last_progress_at")
     @classmethod

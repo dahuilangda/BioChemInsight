@@ -10,7 +10,6 @@ import hashlib
 import math
 import os
 import re
-import time
 import unicodedata
 from pathlib import Path
 
@@ -110,6 +109,10 @@ def measurement_column(observation):
     endpoint = unicodedata.normalize('NFKC', str(observation.get('endpoint') or '').strip())
     if not is_result_label(endpoint):
         raise ValueError('Invalid scientific result endpoint')
+    return _format_measurement_column(observation, endpoint)
+
+
+def _format_measurement_column(observation, endpoint):
     unit = normalize_unit(observation.get('unit'))
     header_unit = re.search(r'\(([^()]*)\)$', endpoint)
     if unit and header_unit and normalize_unit(header_unit[1]) == unit:
@@ -160,22 +163,33 @@ def parse_local_evidence(text):
 def parse_page_evidence(text):
     from utils.model_harness import extract_json_content
     payload = json.loads(extract_json_content(text))
-    if type(payload.get('has_result_records')) is not bool or payload.get('confidence') not in {'high', 'medium', 'low'}:
+    if not isinstance(payload, dict):
+        raise ValueError('Measurement page review must be an object')
+    decision = payload.get('decision')
+    if decision not in ('results', 'no_results', 'unresolved'):
         raise ValueError('Invalid measurement-page decision')
-    if not isinstance(payload.get('endpoints'), list) or not isinstance(payload.get('evidence'), str):
-        raise ValueError('Missing measurement-page evidence')
-    for item in payload['endpoints']:
+    if payload.get('confidence') not in ('high', 'medium', 'low'):
+        raise ValueError('Invalid measurement-page confidence')
+    for field in ('evidence', 'gap'):
+        if not isinstance(payload.get(field), str):
+            raise ValueError(f'Measurement page review requires {field}')
+    endpoints = payload.get('endpoints')
+    if not isinstance(endpoints, list):
+        raise ValueError('Measurement page review requires endpoints')
+    if decision == 'results' and not (payload['evidence'].strip() and (endpoints or payload['gap'].strip())):
+        raise ValueError('Result records require source evidence and endpoints or a coverage gap')
+    if decision == 'no_results' and (endpoints or not payload['evidence'].strip() or payload['gap'].strip()):
+        raise ValueError('A negative review requires evidence and no endpoints or gaps')
+    if decision == 'unresolved' and (endpoints or not payload['gap'].strip()):
+        raise ValueError('Unresolved review requires a specific evidence gap and no confirmed endpoints')
+    for item in endpoints:
         if not isinstance(item, dict) or any(not isinstance(item.get(key), str) for key in ('endpoint', 'target', 'unit', 'source_kind')):
             raise ValueError('Invalid endpoint descriptor')
-        if item['source_kind'] not in KINDS:
-            raise ValueError('Unknown endpoint provenance')
-        item['column'] = measurement_column(item)
-    if payload['has_result_records'] and (
-        not payload['evidence'].strip() or not (payload['endpoints'] or payload.get('gap'))
-    ):
-        raise ValueError('Positive discovery requires evidence and endpoints or a coverage gap')
-    if not payload['has_result_records'] and payload['endpoints']:
-        raise ValueError('Negative discovery cannot contain result endpoints')
+        endpoint = unicodedata.normalize('NFKC', item['endpoint']).strip()
+        if not endpoint or item['source_kind'] not in KINDS:
+            raise ValueError('Endpoint name and measurement provenance are required')
+        item['column'] = _format_measurement_column(item, endpoint)
+    payload['has_result_records'] = None if decision == 'unresolved' else decision == 'results'
     return payload
 
 
@@ -185,6 +199,11 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
     local = task == 'local_structure_evidence'
     reference = 'local_structure_evidence_prompt.md' if local else 'discover_measurement_page_prompt.md'
     prompt = render_skill_reference('biocheminsight-vision-models', f'references/{reference}', {})
+    if task == 'discover_measurement_page':
+        prompt = render_skill_reference(
+            'biocheminsight-vision-models', 'references/review_measurement_scope.md',
+            {'MEASUREMENT_SCOPE': prompt},
+        )
     if preceding_text:
         prompt += '\n' + continuation_context(preceding_text)
     images = source_images(image_file, preceding_image)
@@ -195,7 +214,7 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
         prompt += '\nPanel 1 shows the selected drawing. Panel 2 shows the same drawing outlined on the full page. Use the full page to verify label placement and column boundaries.'
     return run_vision_json_task(task_name=task, **images, prompt=prompt,
         parser=parse_local_evidence if local else parse_page_evidence, audit_path=audit_path, metadata=metadata,
-        context={'contract': 'source_result_columns'})
+        context={'contract': 'source_result_columns' if local else 'measurement_page_review'})
 
 
 def apply_local_evidence(record, evidence):
@@ -341,14 +360,20 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
 _DISCOVERY_ROUNDS = 4
 
 
+class MeasurementDiscoveryIncomplete(RuntimeError):
+    def __init__(self, failures):
+        self.failures = failures
+        super().__init__(f'Measurement page review incomplete on pages {sorted(failures)}')
+
+
 def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_callback=None, check_cancel=None, checkpoint_dir=None):
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from utils.llm_utils import VISION_MODEL_CONCURRENCY
-    from utils.model_harness import ModelCapacityError, is_retryable_exception
+    from utils.model_harness import ModelCapacityError, classify_exception
     decisions = {}
-    retry_pages = []
+    failures = {}
     completed = 0
     if checkpoint_dir is not None:
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -412,13 +437,10 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                     number = futures.pop(future)
                     try:
                         reading = future.result()
-                    except ModelCapacityError:
-                        raise
                     except Exception as exc:
-                        if is_retryable_exception(exc):
-                            retry_pages.append(number)
-                        decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
-                            'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
+                        failures[number] = classify_exception(exc)
+                        if isinstance(exc, ModelCapacityError):
+                            remaining = iter(())
                     else:
                         record(number, reading)
         finally:
@@ -427,45 +449,23 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
         with perception_provider.collect_requests() as batch:
             for _ in range(_DISCOVERY_ROUNDS):
                 for number in pages:
-                    if number in decisions:
+                    if check_cancel:
+                        check_cancel()
+                    if number in decisions or number in failures:
                         continue
                     try:
                         reading = read(number)
                     except perception_provider._Deferred:
                         continue
                     except Exception as exc:
-                        if is_retryable_exception(exc):
-                            retry_pages.append(number)
-                        decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
-                            'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
+                        failures[number] = classify_exception(exc)
                     else:
                         record(number, reading)
                 if not batch.flush():
                     break
-    if retry_pages:
-        deadline = time.monotonic() + getattr(constants, 'MEASUREMENT_RETRY_COOLDOWN_SECONDS', 20)
-        while (remaining_seconds := deadline - time.monotonic()) > 0:
-            if check_cancel:
-                check_cancel()
-            time.sleep(min(remaining_seconds, 0.25) if check_cancel else remaining_seconds)
-        for number in sorted(retry_pages):
-            if check_cancel:
-                check_cancel()
-            if progress_callback:
-                progress_callback({
-                    'stage': 'llm', 'current': completed, 'total': len(pages),
-                    'message': f'Retrying measurement evidence on page {number}',
-                })
-            try:
-                reading = read(number)
-            except ModelCapacityError:
-                raise
-            except Exception:
-                continue
-            record(number, reading)
-    failed = [page for page in pages if decisions.get(page, {}).get('status') != 'reviewed']
-    if failed:
-        raise RuntimeError(f'Measurement page review incomplete on pages {sorted(failed)}; retry discovery')
+    incomplete = {page: failures.get(page, 'not_reviewed') for page in pages if page not in decisions}
+    if incomplete:
+        raise MeasurementDiscoveryIncomplete(incomplete)
     selected = sorted(page for page, decision in decisions.items() if decision['has_assay_data'])
     names = [name for page in selected for name in decisions[page]['assay_names']]
     decisions = {page: decisions[page] for page in sorted(decisions)}

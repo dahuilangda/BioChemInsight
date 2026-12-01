@@ -1024,10 +1024,8 @@ def auto_detect_structure_pages_cached(pdf_file, audit_path=None, *, check_cance
 
 
 def auto_detect_assay_pages_cached(pdf_file, assay_names=None, progress_callback=None, audit_path=None, *, check_cancel=None):
-    from utils.perception_provider import provider
-
     checkpoint_dir = None
-    if DOCUMENT_AUTO_DETECT_CACHE_ENABLED and provider() == 'deployment':
+    if DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
         checkpoint_dir = Path(_get_document_auto_detect_cache_path(pdf_file, assay_names, stage='assay')).with_suffix('.pages')
     return _discover_pages_cached(
         pdf_file, 'assay', assay_names,

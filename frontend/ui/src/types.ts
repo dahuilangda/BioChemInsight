@@ -23,6 +23,7 @@ export interface TaskStatus {
   estimated_start_seconds?: number | null;
   estimated_remaining_seconds?: number | null;
   perception_pending?: number | null;
+  retry_pages?: number[] | null;
 }
 
 export interface TaskListResponse {
