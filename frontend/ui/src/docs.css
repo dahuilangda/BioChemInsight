@@ -36,6 +36,15 @@
 .docs-archive-steps h3 { font-size: 1rem; }
 .docs-archive-steps p { margin-top: .4rem; }
 .docs-archive-steps .landing-preview { margin: 0; }
+.docs-archive-map { border: 1px solid #d7e3dc; border-radius: .55rem; background: #f6f9f7; }
+.docs-article .docs-archive-map { margin-block: 1.15rem; }
+.docs-archive-map figcaption { padding: .7rem .9rem; border: 0; background: #eaf2ed; border-radius: .5rem .5rem 0 0; font-weight: 700; }
+.docs-archive-map dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+.docs-archive-map dl > div { padding: .75rem .9rem; border-top: 1px solid #d7e3dc; }
+.docs-archive-map dl > div + div { border-inline-start: 1px solid #d7e3dc; }
+.docs-archive-map dt { font-weight: 650; }
+.docs-archive-map dt span { color: #496357; font-size: .76rem; font-weight: 500; }
+.docs-archive-map dd { margin: .2rem 0 0; color: #405b51; font-size: .88rem; }
 .docs-article code { font-size: .9em; overflow-wrap: anywhere; }
 .docs-article pre { white-space: pre-wrap; padding: .85rem 1rem; border-radius: .45rem; background: #eaf1ed; }
 
@@ -112,7 +121,8 @@
 }
 
 @media (max-width: 34rem) {
-  .docs-entry, .docs-status div { grid-template-columns: minmax(0, 1fr); }
+  .docs-entry, .docs-status div, .docs-archive-map dl { grid-template-columns: minmax(0, 1fr); }
+  .docs-archive-map dl > div + div { border-inline-start: 0; }
 }
 
 .landing--docs .public-editor { margin-top: 1.25rem; }

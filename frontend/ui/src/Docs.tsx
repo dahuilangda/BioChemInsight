@@ -96,7 +96,20 @@ export default function Docs() {
 
           <section id="workspace-archives">
             <h2>Workspace archives (.bci)</h2>
-            <p>A workspace archive preserves extraction results, source evidence, saved revisions and the table layout, including filters, sorting and hidden columns.</p>
+            <p>A <code>.bci</code> file is a versioned ZIP archive that reopens a saved review workspace in BioChemInsight. It keeps extraction results, source evidence, saved revisions and table settings such as filters, sorting and hidden columns together.</p>
+            <figure className="docs-archive-map">
+              <figcaption><code>.bci</code> workspace archive</figcaption>
+              <dl>
+                <div><dt>Workspace data</dt><dd>Results, saved revisions and table settings</dd></div>
+                <div><dt>Source evidence</dt><dd>Page coordinates and any saved evidence crops</dd></div>
+                <div><dt>Original PDF <span>Optional</span></dt><dd>Included when you choose Workspace with PDF</dd></div>
+              </dl>
+            </figure>
+            <p>A compact archive records a fingerprint of the original PDF. Workbench uses it to verify that the PDF you reopen matches the archive.</p>
+            <details>
+              <summary>File structure</summary>
+              <p><code>workspace.json</code> holds the format version and workspace data. When present, <code>evidence/</code> holds attachments named by their content hash. Archives exported with the original PDF include <code>source.pdf</code>.</p>
+            </details>
             <ol className="docs-archive-steps">
               <li>
                 <div>
