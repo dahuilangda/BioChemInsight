@@ -71,8 +71,7 @@ curl -fsS "$API/tasks/$EXPORT_ID/download" -o results.zip
 
 在发起导出前，确认解析任务已完成。下载前，同样确认导出任务已完成。
 
-结构/活性分离任务与取消：`POST /api/tasks/structures`、
-`POST /api/tasks/assays`、`POST /api/tasks/{id}/cancel`。
+结构/活性分离任务与取消：`POST /api/tasks/structures`、 `POST /api/tasks/assays`、`POST /api/tasks/{id}/cancel`。
 
 ## 输出
 
@@ -80,5 +79,4 @@ curl -fsS "$API/tasks/$EXPORT_ID/download" -o results.zip
 - `assays.csv`— 每个实验的活性数值。
 - `merged.csv` — 结构与活性按化合物编号合并。
 
-`structures.csv` 是刻意保守的：被质量或组装门槛拦下的结构不会丢失——原因记录在
-`filtered_structures.csv` 与 `markush_relationships.json`。
+`structures.csv` 是刻意保守的：被质量或组装门槛拦下的结构不会丢失——原因记录在 `filtered_structures.csv` 与 `markush_relationships.json`。

@@ -4,9 +4,7 @@
 
 [Workbench](https://www.biocheminsight.top/workbench) · [Documentation](https://www.biocheminsight.top/docs) · [Harness](https://github.com/dahuilangda/biocheminsight-harness) · [中文](README_zh.md)
 
-**Extract chemical data from papers and patents.** Turn PDF figures, sequence
-listings and tables into reviewable records. Check structures, sequences and
-measurements against the source pages before exporting.
+**Extract chemical data from papers and patents.** Turn PDF figures, sequence listings and tables into reviewable records. Check structures, sequences and measurements against the source pages before exporting.
 
 ## Example results
 
@@ -20,26 +18,17 @@ measurements against the source pages before exporting.
 | ![Trastuzumab heavy- and light-chain sequences](images/workbench/antibody.webp) | ![AR372 with its source drawing, extracted structure and Seq ID](images/workbench/cyclic-peptide.webp) |
 | [Trastuzumab](https://www.biocheminsight.top/workbench?pdf=8e60ac81df2c4b74aa58e2a1a4db8223&step=4&structureTask=50ac40a17c1540e39c239d53287b3d5e) · Find the heavy and light chains by Seq ID and review the sample measurements. | [AR372](https://www.biocheminsight.top/workbench?pdf=c2cae46e92c04f92a76aab711f594d9c&step=4&structureTask=32e1d6764eea43e0b2a569c1a5b07308) · Follow the structure in Figure 22 to Seq ID 15 and the reported permeability measurements. |
 
-Select an extracted structure in a public result to inspect it in read-only
-JSME. Use the [editing demo](https://www.biocheminsight.top/#example-structure-editor)
-to try changing atoms or bonds.
+Select an extracted structure in a public result to inspect it in read-only JSME. Use the [editing demo](https://www.biocheminsight.top/#example-structure-editor) to try changing atoms or bonds.
 
 ## Use the hosted service
 
-Open the [workbench](https://www.biocheminsight.top/workbench), upload a PDF or
-fetch a patent by publication number, and start extraction. Follow the job in
-**Jobs**. In **Review**, check source evidence and export the result.
+Open the [workbench](https://www.biocheminsight.top/workbench), upload a PDF or fetch a patent by publication number, and start extraction. Follow the job in **Jobs**. In **Review**, check source evidence and export the result.
 
-To run a PDF from Codex, Claude Code or WorkBuddy, give your agent the
-[Harness repository](https://github.com/dahuilangda/biocheminsight-harness)
-and ask it to install the MCP server and connect to
-`https://www.biocheminsight.top`. The [Harness guide](https://www.biocheminsight.top/docs#harness)
-includes copyable prompts for setup and a first run.
+To run a PDF from Codex, Claude Code or WorkBuddy, give your agent the [Harness repository](https://github.com/dahuilangda/biocheminsight-harness) and ask it to install the MCP server and connect to `https://www.biocheminsight.top`. The [Harness guide](https://www.biocheminsight.top/docs#harness) includes copyable prompts for setup and a first run.
 
 ## Deploy locally
 
-Install Docker with NVIDIA Container Toolkit, Node.js, and the Hugging Face CLI. Copy `constants_example.py`
-to `constants.py` and configure the vision provider and OCR service you use.
+Install Docker with NVIDIA Container Toolkit, Node.js, and the Hugging Face CLI. Copy `constants_example.py` to `constants.py` and configure the vision provider and OCR service you use.
 
 ```bash
 git clone https://github.com/dahuilangda/BioChemInsight.git
@@ -52,24 +41,13 @@ npm --prefix frontend/ui run build
 docker compose up --build -d web worker dispatcher redis
 ```
 
-The Compose services listen internally on ports 3000 (UI) and 8000 (API).
-Route `/api/*` to `web:8000` and the rest to `web:3000` through a reverse proxy.
-See the [Caddy example](deploy/Caddyfile). For a single-GPU host set
-`BIOCHEMINSIGHT_GPU=0`. For the optional Harness chemistry API, see
-[model deployment](docs/model-deployment.md).
+The Compose services listen internally on ports 3000 (UI) and 8000 (API). Route `/api/*` to `web:8000` and the rest to `web:3000` through a reverse proxy. See the [Caddy example](deploy/Caddyfile). For a single-GPU host set `BIOCHEMINSIGHT_GPU=0`. For the optional Harness chemistry API, see [model deployment](docs/model-deployment.md).
 
 ### Structure recognition weights
 
-BioChemInsight uses a fine-tuned MolNexTR checkpoint for optical chemical
-structure recognition. The pipeline detects and crops drawings on PDF pages.
-MolNexTR predicts atom identities, positions and bonds from those crops.
-The [Hugging Face release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
-contains the inference weights and provenance. The default container path is
-`/app/data/models/structure-recognition.pth`. To use a different checkpoint, set
-`STRUCTURE_RECOGNITION_CHECKPOINT` and recreate the relevant services.
+BioChemInsight uses a fine-tuned MolNexTR checkpoint for optical chemical structure recognition. The pipeline detects and crops drawings on PDF pages. MolNexTR predicts atom identities, positions and bonds from those crops. The [Hugging Face release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR) contains the inference weights and provenance. The default container path is `/app/data/models/structure-recognition.pth`. To use a different checkpoint, set `STRUCTURE_RECOGNITION_CHECKPOINT` and recreate the relevant services.
 
-The workbench uses [cyclopeptide2d](packages/cyclopeptide2d) for molecular
-depiction and [peptidecore](packages/peptidecore) for peptide graphs and HELM.
+The workbench uses [cyclopeptide2d](packages/cyclopeptide2d) for molecular depiction and [peptidecore](packages/peptidecore) for peptide graphs and HELM.
 
 ### REST API
 
@@ -93,8 +71,7 @@ curl -fsS "$API/tasks/$EXPORT_ID/download" -o results.zip
 
 Wait for the extraction job to complete before requesting an export. Wait for the export job to complete before downloading.
 
-Separate structure/assay tasks and cancellation: `POST /api/tasks/structures`,
-`POST /api/tasks/assays`, `POST /api/tasks/{id}/cancel`.
+Separate structure/assay tasks and cancellation: `POST /api/tasks/structures`, `POST /api/tasks/assays`, `POST /api/tasks/{id}/cancel`.
 
 ## Output
 
@@ -102,6 +79,4 @@ Separate structure/assay tasks and cancellation: `POST /api/tasks/structures`,
 - `assays.csv` — bioactivity values per assay.
 - `merged.csv` — structures joined with bioactivity on compound IDs.
 
-`structures.csv` is deliberately conservative: structures held back by a
-quality or assembly gate are not lost — reasons live in
-`filtered_structures.csv` and `markush_relationships.json`.
+`structures.csv` is deliberately conservative: structures held back by a quality or assembly gate are not lost — reasons live in `filtered_structures.csv` and `markush_relationships.json`.
