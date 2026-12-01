@@ -7,13 +7,15 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
+from uuid import uuid4
 
 import redis
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from kombu.exceptions import OperationalError
 
-from .ocr_core import SUPPORTED_IMAGE_SUFFIXES
+from ocr_core import SUPPORTED_IMAGE_SUFFIXES
 
 LOGGER = logging.getLogger("paddle_ocr_server")
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s - %(message)s")
@@ -21,6 +23,7 @@ logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s - %(
 PADDLEOCR_REDIS_URL = (os.getenv("PADDLEOCR_REDIS_URL", "redis://redis:6379/0") or "redis://redis:6379/0").strip()
 PADDLEOCR_TASK_ROOT = Path(os.getenv("PADDLEOCR_TASK_ROOT", "/workspace/output") or "/workspace/output")
 PADDLEOCR_JOB_TTL_SECONDS = int(os.getenv("PADDLEOCR_JOB_TTL_SECONDS", "86400") or "86400")
+PADDLEOCR_DISPATCH_LEASE_SECONDS = 60
 
 app = FastAPI(
     title="PaddleOCR Queue Service",
@@ -73,6 +76,7 @@ def _build_job_id(
         "return_raw": bool(return_raw),
         "endpoint": endpoint,
         "page_number_offset": int(page_number_offset),
+        "result_version": 2,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -95,6 +99,31 @@ def _load_result(job_id: str) -> Optional[Dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _dispatch_job(job_id: str) -> None:
+    from celery_app import celery_app
+
+    lease = redis_client.lock(f"paddleocr:dispatch:{job_id}", timeout=PADDLEOCR_DISPATCH_LEASE_SECONDS)
+    if not lease.acquire(blocking=False):
+        return
+    try:
+        celery_app.send_task("paddleocr.run_job", args=[job_id], queue="paddleocr")
+    except Exception:
+        try:
+            lease.release()
+        except redis.exceptions.LockNotOwnedError:
+            pass
+        raise
+
+
+def _resume_job(job: dict) -> None:
+    job_id = job["job_id"]
+    status = job.get("status")
+    if status == "pending" or (
+        status == "running" and not redis_client.exists(f"paddleocr:lock:{job_id}")
+    ):
+        _dispatch_job(job_id)
+
+
 def _enqueue_job(
     endpoint: str,
     file: UploadFile,
@@ -111,12 +140,13 @@ def _enqueue_job(
     job_id = _build_job_id(document_key, page_start, page_end, lang, return_raw, endpoint, page_number_offset=page_number_offset)
     existing = _load_job(job_id)
     if existing and existing.get("status") in {"pending", "running", "completed"}:
+        _resume_job(existing)
         return existing
 
     task_dir = PADDLEOCR_TASK_ROOT / job_id
     task_dir.mkdir(parents=True, exist_ok=True)
     source_suffix = source_suffix if source_suffix.startswith(".") else f".{source_suffix}"
-    source_path = task_dir / f"input{source_suffix.lower()}"
+    source_path = task_dir / f"input-{uuid4().hex}{source_suffix.lower()}"
     source_path.write_bytes(contents)
 
     payload = {
@@ -135,11 +165,12 @@ def _enqueue_job(
         "created_at": time.time(),
         "updated_at": time.time(),
     }
+    redis_client.delete(f"paddleocr:cancel:{job_id}")
+    if existing:
+        redis_client.delete(f"paddleocr:dispatch:{job_id}")
     _store_job(payload)
 
-    from .celery_app import celery_app
-
-    celery_app.send_task("paddleocr.run_job", args=[job_id], queue="paddleocr")
+    _dispatch_job(job_id)
     return payload
 
 
@@ -266,12 +297,28 @@ async def image_to_word_endpoint(
     return job
 
 
+@app.post("/v1/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str):
+    job = _load_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job.get("status") not in {"pending", "running"}:
+        return {"job_id": job_id, "cancel_requested": False}
+    key = f"paddleocr:cancel:{job_id}"
+    redis_client.set(key, "1", ex=PADDLEOCR_JOB_TTL_SECONDS)
+    return {"job_id": job_id, "cancel_requested": True}
+
+
 @app.get("/v1/jobs/{job_id}")
 async def get_job(job_id: str) -> dict:
     job = _load_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
-    result = _load_result(job_id)
+    try:
+        _resume_job(job)
+    except (OperationalError, redis.RedisError) as exc:
+        LOGGER.warning("Could not dispatch OCR job %s: %s", job_id, type(exc).__name__)
+    result = _load_result(job_id) if job.get("status") == "completed" else None
     return result if result is not None else job
 
 

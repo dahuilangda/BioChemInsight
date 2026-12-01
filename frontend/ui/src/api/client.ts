@@ -25,20 +25,24 @@ function resolveApiBase(): string {
   }
 
   if (typeof window !== 'undefined') {
-    const { protocol, hostname, port } = window.location;
-    const configuredPort = import.meta.env.VITE_API_PORT?.toString().trim();
-    const hostPrefix = `${protocol}//${hostname}`;
+    const { port } = window.location;
 
+    // Same-origin requests: the 3000 static server proxies /api to the
+    // backend and the Vite dev server proxies /api via vite.config.ts. This
+    // avoids requiring the browser to reach port 8000 directly.
+    if (!port || port === '3000' || port === '5173') {
+      return '/api';
+    }
+
+    // Custom origins (e.g. serving the bundle elsewhere) keep the previous
+    // behavior unless VITE_API_PORT overrides it.
+    const { protocol, hostname } = window.location;
+    const hostPrefix = `${protocol}//${hostname}`;
+    const configuredPort = import.meta.env.VITE_API_PORT?.toString().trim();
     if (configuredPort) {
       return `${hostPrefix}:${configuredPort}/api`;
     }
-
-    if (port === '3000' || port === '5173') {
-      return `${hostPrefix}:8000/api`;
-    }
-
-    const portSegment = port ? `:${port}` : '';
-    return `${hostPrefix}${portSegment}/api`;
+    return `${hostPrefix}:${port}/api`;
   }
 
   return '/api';
@@ -50,9 +54,30 @@ function assertUsableId(value: string, label: string): void {
   }
 }
 
-const api = axios.create({
+export const api = axios.create({
   baseURL: resolveApiBase(),
   withCredentials: false,
+  timeout: 600000,
+});
+
+// Keep the server's actionable error (FastAPI detail / capability error) rather
+// than Axios's generic "Request failed with status code …" throughout the UI.
+api.interceptors.response.use((response) => response, (error: unknown) => {
+  if (axios.isAxiosError(error)) {
+    const payload = error.response?.data;
+    const detail = payload?.detail ?? payload?.error;
+    if (typeof detail === 'string' && detail.trim()) {
+      error.message = detail;
+    } else if (Array.isArray(detail)) {
+      const messages = detail.map((item: { msg?: string }) => item?.msg).filter(Boolean);
+      if (messages.length) error.message = messages.join('; ');
+    } else if (!error.response) {
+      error.message = error.code === 'ECONNABORTED'
+        ? 'The request timed out. Check the job before starting it again.'
+        : 'Cannot reach the service. Check your connection and try again.';
+    }
+  }
+  return Promise.reject(error);
 });
 
 export async function uploadPdf(
@@ -74,10 +99,26 @@ export async function uploadPdf(
   return response.data;
 }
 
+export async function fetchPatentPdf(number: string): Promise<UploadPDFResponse> {
+  const { data: queued } = await api.post<TaskStatus>('/patents/fetch', { number });
+  const task = await waitForQueuedTask(queued);
+  if (!task.pdf_id) throw new Error('The patent task returned no PDF ID.');
+  return fetchPdfInfo(task.pdf_id);
+}
+
 export async function fetchPdfInfo(pdfId: string): Promise<UploadPDFResponse> {
   assertUsableId(pdfId, 'PDF ID');
   const response = await api.get<UploadPDFResponse>(`/pdfs/${pdfId}`);
   return response.data;
+}
+
+export function getPdfPreviewUrl(pdfId: string, page: number): string {
+  return `${api.defaults.baseURL}/pdfs/${encodeURIComponent(pdfId)}/preview/${page}`;
+}
+
+export function getPdfFileUrl(pdfId: string): string {
+  assertUsableId(pdfId, 'PDF ID');
+  return `${(api.defaults.baseURL ?? '/api').replace(/\/$/, '')}/pdfs/${encodeURIComponent(pdfId)}/file`;
 }
 
 export async function fetchPdfPage(
@@ -114,6 +155,22 @@ export async function fetchTask(taskId: string): Promise<TaskStatus> {
   return response.data;
 }
 
+async function waitForQueuedTask(queued: TaskStatus): Promise<TaskStatus> {
+  let task = queued;
+  while (task.status === 'pending' || task.status === 'running') {
+    await new Promise(resolve => setTimeout(resolve, task.status === 'pending' ? 1800 : 1000));
+    task = await fetchTask(task.task_id);
+  }
+  if (task.status !== 'completed') throw new Error(task.error || task.message);
+  return task;
+}
+
+export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements', region: object) {
+  const { data: queued } = await api.post<TaskStatus>(`/pdfs/${pdfId}/regions/${operation}`, region);
+  const task = await waitForQueuedTask(queued);
+  return api.get<T>(`/tasks/${task.task_id}/region`);
+}
+
 export async function cancelTask(taskId: string): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
   const response = await api.post<TaskStatus>(`/tasks/${taskId}/cancel`);
@@ -125,15 +182,19 @@ export async function fetchTasks(params: TaskListParams = {}): Promise<TaskListR
   return response.data;
 }
 
+const structureRevisions = new Map<string, string>();
+
 export async function fetchTaskStructures(taskId: string): Promise<StructuresResult> {
   assertUsableId(taskId, 'Task ID');
   const response = await api.get<StructuresResult>(`/tasks/${taskId}/structures`);
+  structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
   return response.data;
 }
 
 export async function updateTaskStructures(taskId: string, records: StructuresResult['records']): Promise<StructuresResult> {
   assertUsableId(taskId, 'Task ID');
-  const response = await api.put<StructuresResult>(`/tasks/${taskId}/structures`, { records });
+  const response = await api.put<StructuresResult>(`/tasks/${taskId}/structures`, { records, base_revision: structureRevisions.get(taskId) ?? '0', actor_session: reviewActorSession() });
+  structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
   return response.data;
 }
 
@@ -148,9 +209,84 @@ export async function fetchTaskAssays(taskId: string): Promise<AssayResult> {
   return response.data;
 }
 
-export async function fetchArtifact(path: string): Promise<ArtifactResponse> {
-  const response = await api.get<ArtifactResponse>('/artifacts', { params: { path } });
+export interface AnnotationItem {
+  row_key: string;
+  kind: string;
+  compound_id: string;
+  smiles: string;
+  molblock: string;
+  segment_file: string;
+  page?: string | number | null;
+}
+
+export interface AnnotationRecord {
+  row_key: string;
+  status: 'confirmed' | 'wrong' | 'corrected';
+  original_smiles?: string | null;
+  corrected_smiles?: string | null;
+  corrected_molblock?: string | null;
+  segment_file?: string | null;
+  compound_id?: string | null;
+  kind?: string | null;
+  updated_at?: string | null;
+}
+
+export interface AnnotationUpsertPayload {
+  row_key: string;
+  status: 'confirmed' | 'wrong' | 'corrected';
+  corrected_smiles?: string;
+  corrected_molblock?: string;
+  original_smiles?: string;
+  segment_file?: string;
+  compound_id?: string;
+  kind?: string;
+}
+
+export async function fetchAnnotationItems(taskId: string): Promise<{ items: AnnotationItem[]; counts: Record<string, number> }> {
+  assertUsableId(taskId, 'Task ID');
+  const response = await api.get(`/tasks/${taskId}/annotation-items`);
   return response.data;
+}
+
+export async function fetchAnnotations(taskId: string): Promise<Record<string, AnnotationRecord>> {
+  assertUsableId(taskId, 'Task ID');
+  const response = await api.get(`/tasks/${taskId}/annotations`);
+  return response.data.annotations || {};
+}
+
+export async function upsertAnnotation(taskId: string, payload: AnnotationUpsertPayload): Promise<Record<string, AnnotationRecord>> {
+  assertUsableId(taskId, 'Task ID');
+  const response = await api.post(`/tasks/${taskId}/annotations`, payload);
+  return response.data.annotations || {};
+}
+
+export function getAnnotationsExportUrl(taskId: string): string {
+  assertUsableId(taskId, 'Task ID');
+  const base = api.defaults.baseURL ?? '/api';
+  return `${base.endsWith('/') ? base : `${base}/`}tasks/${taskId}/annotations/export`;
+}
+
+const artifactRequests = new Map<string, Promise<ArtifactResponse>>();
+const boxArtifacts = new Map<string, Promise<ArtifactResponse>>();
+export function fetchArtifact(path: string): Promise<ArtifactResponse> {
+  const pending = artifactRequests.get(path);
+  if (pending) return pending;
+  const request = api.get<ArtifactResponse>('/artifacts', { params: { path } })
+    .then((response) => response.data).finally(() => artifactRequests.delete(path));
+  artifactRequests.set(path, request);
+  return request;
+}
+
+// Box coordinates belong to immutable completed-task artifacts. Share their
+// requests between crop generation and PDF navigation; keep images in the
+// workspace's separate, bounded image cache instead.
+export function fetchBoxArtifact(path: string): Promise<ArtifactResponse> {
+  const existing = boxArtifacts.get(path);
+  if (existing) { boxArtifacts.delete(path); boxArtifacts.set(path, existing); return existing; }
+  const request = fetchArtifact(path).catch((error) => { boxArtifacts.delete(path); throw error; });
+  boxArtifacts.set(path, request);
+  if (boxArtifacts.size > 128) boxArtifacts.delete(boxArtifacts.keys().next().value!);
+  return request;
 }
 
 export function getTaskDownloadUrl(taskId: string): string {
@@ -160,6 +296,24 @@ export function getTaskDownloadUrl(taskId: string): string {
     return `${base}tasks/${taskId}/download`;
   }
   return `${base}/tasks/${taskId}/download`;
+}
+
+export async function fetchTaskDownload(taskId: string): Promise<Blob> {
+  assertUsableId(taskId, 'Task ID');
+  try {
+    const { data: queued } = await api.post<TaskStatus>(`/tasks/${encodeURIComponent(taskId)}/exports`);
+    const task = await waitForQueuedTask(queued);
+    const response = await api.get<Blob>(`/tasks/${encodeURIComponent(task.task_id)}/download`, { responseType: 'blob' });
+    return response.data;
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      try {
+        const payload = JSON.parse(await error.response.data.text());
+        if (typeof payload.detail === 'string') error.message = payload.detail;
+      } catch { /* Preserve the network error if the body is not JSON. */ }
+    }
+    throw error;
+  }
 }
 
 export const getDownloadUrl = getTaskDownloadUrl;
@@ -177,12 +331,23 @@ export async function renderSmiles(
   return response.data.image;
 }
 
+export async function prepareJSMEMolblock(molblock: string, smiles = ''): Promise<string> {
+  const normalized = (molblock || '').trimEnd();
+  if (!normalized && !smiles.trim()) return '';
+  const response = await api.post<{ molblock: string; changed: boolean }>('/chem/normalize-molblock', {
+    molblock: normalized, smiles,
+  });
+  return response.data.molblock || normalized;
+}
+
 export interface RenderSmilesBatchItem {
   key: string;
   smiles?: string;
   width?: number;
   height?: number;
   molblock?: string;
+  structure_type?: string;
+  preserve_source_pose?: boolean;
 }
 
 export interface RenderSmilesBatchResult {
@@ -238,4 +403,28 @@ export async function parseSmilesToGraph(smiles: string): Promise<ParseSmilesRes
 export async function buildMoleculeFromGraph(graph: MoleculeGraph): Promise<BuildMoleculeResponse> {
   const response = await api.post<BuildMoleculeResponse>('/chem/build', graph);
   return response.data;
+}
+
+export async function undoStructureEdit(taskId: string): Promise<StructuresResult> {
+  const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/undo`, { base_revision: structureRevisions.get(taskId) ?? '0', actor_session: reviewActorSession() });
+  structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+  return response.data;
+}
+
+export interface ReviewChange { record_id: string; compound_id: string; operation: string; fields: {field: string; before: unknown; after: unknown}[] }
+export interface ReviewRevision { revision: string; saved_at: string; reason: string; restore_of?: string; actor: {kind: string; label: string}; changes: ReviewChange[] }
+export async function fetchReviewHistory(taskId: string): Promise<{revisions: ReviewRevision[]; current_revision: string}> {
+  return (await api.get(`/tasks/${taskId}/structures/history`)).data;
+}
+export async function restoreReviewRevision(taskId: string, revision: string, baseRevision: string, scope: 'version' | 'record' | 'field', recordId?: string, field?: string, side: 'before' | 'after' = 'before'): Promise<StructuresResult> {
+  const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/restore`, {revision, base_revision: baseRevision, scope, record_id: recordId, field, side, actor_session: reviewActorSession()});
+  structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+  return response.data;
+}
+function reviewActorSession(): string {
+  try {
+    let value = localStorage.getItem('bci-review-session');
+    if (!value) { value = crypto.randomUUID(); localStorage.setItem('bci-review-session', value); }
+    return value;
+  } catch { return ''; }
 }

@@ -1,0 +1,117 @@
+from collections import defaultdict
+
+
+def sequence_listing_coverage(page_entities):
+    declared_totals = sorted({
+        page["sequence_listing_total"] for page in page_entities if page.get("sequence_listing_total")
+    })
+    observed_ids = {
+        entry["seq_id"].strip().casefold()
+        for page in page_entities for entry in page.get("sequences", ())
+        if entry.get("in_sequence_listing") and entry["seq_id"].strip()
+        and (entry["sequence_one_letter"] or entry["sequence_text"])
+    }
+    return {
+        "declared_totals": declared_totals,
+        "observed_ids": len(observed_ids),
+        "count_mismatch": bool(declared_totals and declared_totals != [len(observed_ids)]),
+    }
+
+
+def sequence_evidence(page_entities):
+    records = []
+    indexed = defaultdict(list)
+    annotations = defaultdict(list)
+    for page in page_entities:
+        for annotation in page.get("sequence_annotations", ()):
+            annotations[annotation["seq_id"].strip().casefold()].append({
+                **annotation, "page": page["page_num"],
+            })
+        for entry in page["sequences"]:
+            record = {
+                **entry,
+                "page": page["page_num"],
+                "source_pages": [page["page_num"]],
+            }
+            ref = entry["seq_id"].strip().casefold()
+            header_only = not (entry["sequence_one_letter"] or entry["sequence_text"])
+            if ref and (header_only or any(entry.get(key) for key in ("first_residue", "last_residue", "declared_length"))):
+                indexed[(ref, entry.get("in_sequence_listing"))].append(record)
+            else:
+                records.append(record)
+    for parts in indexed.values():
+        merged = _complete_numbered_sequence(parts)
+        if merged is None:
+            records.extend({**part, "status": "incomplete"} for part in parts)
+        else:
+            records.append(merged)
+    for record in records:
+        refs = annotations.get(record["seq_id"].strip().casefold(), ())
+        record["source_labels"] = sorted({
+            label for label in (
+                record.get("source_label", "").strip(),
+                *(ref["source_label"].strip() for ref in refs),
+            ) if label
+        })
+        for key in ("source_label", "chain_role"):
+            values = {record.get(key, "").strip(), *(ref[key].strip() for ref in refs)}
+            values.discard("")
+            if len(values) == 1:
+                record[key] = next(iter(values))
+            elif values:
+                record[key] = ""
+                record["annotation_conflict"] = True
+        record["annotation_pages"] = sorted({ref["page"] for ref in refs})
+    return sorted(records, key=lambda record: record["page"])
+
+
+def _complete_numbered_sequence(parts):
+    lengths = {part["declared_length"] for part in parts if part.get("declared_length")}
+    labels = {part["source_label"] for part in parts if part.get("source_label")}
+    roles = {part["chain_role"] for part in parts if part.get("chain_role")}
+    if len(lengths) != 1 or len(labels) > 1 or len(roles) > 1:
+        return None
+    length = next(iter(lengths))
+    residues = [part for part in parts if part["sequence_one_letter"] or part["sequence_text"]]
+    if not residues:
+        return None
+    if len(residues) == 1:
+        part = residues[0]
+        if (
+            part.get("in_sequence_listing") is False
+            and part.get("first_residue") is None
+            and part.get("last_residue") is None
+            and len(part["sequence_one_letter"]) == length
+        ):
+            return {**part, "status": "complete",
+                    "source_pages": sorted({item["page"] for item in parts})}
+        if (part.get("first_residue") == 1 and part.get("last_residue") == length
+                and part["sequence_text"] and not part["sequence_one_letter"]):
+            return {**part, "declared_length": length, "status": "complete",
+                    "source_pages": sorted({item["page"] for item in parts})}
+    if any(part.get("first_residue") is None or part.get("last_residue") is None for part in residues):
+        return None
+    ordered = sorted(residues, key=lambda part: part["first_residue"])
+    position = 1
+    for part in ordered:
+        sequence = part["sequence_one_letter"]
+        if (
+            part["first_residue"] != position
+            or not sequence
+            or len(sequence) != part["last_residue"] - position + 1
+        ):
+            return None
+        position = part["last_residue"] + 1
+    if position != length + 1:
+        return None
+    return {
+        **ordered[0],
+        "sequence_one_letter": "".join(part["sequence_one_letter"] for part in ordered),
+        "sequence_text": "\n".join(part["sequence_text"] for part in ordered if part["sequence_text"]),
+        "source_label": next(iter(labels), ""),
+        "chain_role": next(iter(roles), ""),
+        "last_residue": length,
+        "declared_length": length,
+        "source_pages": sorted({part["page"] for part in parts}),
+        "status": "complete",
+    }

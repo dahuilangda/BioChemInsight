@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -8,8 +10,11 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Optional
 
-# Thread limits must be set before importing numpy/TF/torch
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
 for _ek, _ev in [
     ("OMP_NUM_THREADS", "4"), ("MKL_NUM_THREADS", "4"),
     ("OPENBLAS_NUM_THREADS", "4"), ("NUMEXPR_NUM_THREADS", "4"),
@@ -23,7 +28,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from .celery_app import celery_app
-from .work_queue import acquire_execution_lock, clear_inflight, get_job, release_execution_lock
+from .work_queue import (
+    acquire_execution_lock,
+    finish_execution,
+    get_job,
+    record_queue_event,
+    renew_execution_lock,
+)
 
 
 def _float_setting(name: str, default: float) -> float:
@@ -47,6 +58,28 @@ class ChildProcessStopped(Exception):
     pass
 
 
+TASK_RUN_LOCK_ROOT = Path(__file__).resolve().parent / "data" / "tasks" / ".run_locks"
+
+
+@contextlib.contextmanager
+def _task_run_lock(task_id: str):
+    """Yield True to the one live runner of a task. The kernel drops the
+    lock when its holder dies, so a task whose worker vanished is free at
+    once and a task with a living worker is never run twice."""
+    path = TASK_RUN_LOCK_ROOT / f"{task_id}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _terminate_child(process: subprocess.Popen, grace_seconds: float) -> None:
     if process.poll() is not None:
         return
@@ -66,12 +99,15 @@ def _terminate_child(process: subprocess.Popen, grace_seconds: float) -> None:
             pass
 
 
-def _run_job_in_child(task_id: str, job: dict) -> None:
+def _run_job_in_child(task_id: str, job: dict, lock_token: Optional[str] = None) -> None:
+    """Run the task in its own process and keep its execution lease alive
+    for as long as the child runs."""
     from . import main
 
     payload = dict(job)
     payload["task_id"] = task_id
     job_file = None
+    process = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", prefix=f"biocheminsight_job_{task_id}_", delete=False) as fh:
             json.dump(payload, fh, ensure_ascii=False)
@@ -97,6 +133,7 @@ def _run_job_in_child(task_id: str, job: dict) -> None:
             )
             main.task_manager.update(task_id, metadata=metadata)
         started = time.monotonic()
+        status_read_failures = 0
         while True:
             return_code = process.poll()
             if return_code is not None:
@@ -107,7 +144,20 @@ def _run_job_in_child(task_id: str, job: dict) -> None:
                     return
                 raise ChildProcessStopped(f"Task child process exited with code {return_code}")
 
-            task = main.task_manager.get(task_id)
+            try:
+                renew_execution_lock(task_id, lock_token)
+            except Exception as exc:
+                print(f"Could not renew the execution lease of {task_id}: {exc}")
+            try:
+                task = main.task_manager.get(task_id)
+            except (RedisConnectionError, RedisTimeoutError) as exc:
+                status_read_failures += 1
+                if status_read_failures >= 3:
+                    raise
+                print(f"Could not read task status for {task_id}: {exc}")
+                time.sleep(TASK_CHILD_POLL_SECONDS)
+                continue
+            status_read_failures = 0
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
                 raise ChildProcessStopped("Task disappeared while child process was running")
@@ -128,6 +178,8 @@ def _run_job_in_child(task_id: str, job: dict) -> None:
                 return
             time.sleep(TASK_CHILD_POLL_SECONDS)
     finally:
+        if process is not None and process.poll() is None:
+            _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
         if job_file:
             try:
                 os.unlink(job_file)
@@ -135,28 +187,35 @@ def _run_job_in_child(task_id: str, job: dict) -> None:
                 pass
 
 
-@celery_app.task(name="frontend.backend.celery_tasks.run_queued_task")
-def run_queued_task(task_id: str) -> None:
-    job = get_job(task_id)
-    if not job:
-        clear_inflight(task_id)
-        return
+@celery_app.task(bind=True, name="frontend.backend.celery_tasks.run_queued_task")
+def run_queued_task(self, task_id: str) -> None:
+    claim_id = (self.request.headers or {}).get("claim_id", "")
+    with _task_run_lock(task_id) as sole_runner:
+        if not sole_runner:
+            print(f"Task {task_id} is already running; delivery {claim_id} skipped")
+            return
+        _execute_claim(task_id, claim_id)
 
-    lock_token = acquire_execution_lock(task_id)
+
+def _execute_claim(task_id: str, claim_id: str) -> None:
+    lock_token = acquire_execution_lock(task_id, claim_id=claim_id)
     if lock_token is None:
-        # A duplicate Celery delivery can happen after Docker/Redis recovery.
-        # Another worker thread already owns this BioChemInsight task id, so do
-        # not clear the inflight/job records here.
         return
 
+    started = None
     try:
+        job = get_job(task_id)
+        if not job:
+            return
         from . import main
 
         task_record = main.task_manager.get(task_id)
-        if task_record is not None and task_record.status in {"completed", "failed", "canceled"}:
+        if task_record is not None and task_record.status in {"completed", "failed", "canceled", "awaiting_perception"}:
             return
 
-        _run_job_in_child(task_id, job)
+        started = time.monotonic()
+        record_queue_event(task_id, "worker_started", claim_id=claim_id)
+        _run_job_in_child(task_id, job, lock_token)
     except ChildProcessStopped as exc:
         from . import main
 
@@ -169,6 +228,25 @@ def run_queued_task(task_id: str) -> None:
                 message="Task child process stopped",
                 error=str(exc),
             )
+    except Exception as exc:
+        from . import main
+
+        try:
+            task = main.task_manager.get(task_id)
+            if task is not None and task.status not in {"completed", "failed", "canceled"}:
+                main.task_manager.update(
+                    task_id,
+                    status="failed",
+                    progress=1.0,
+                    message=f"Task failed: {type(exc).__name__}",
+                    error=str(exc)[:500],
+                )
+        except Exception:
+            pass
+        raise
     finally:
-        clear_inflight(task_id)
-        release_execution_lock(task_id, lock_token)
+        if started is not None:
+            record_queue_event(
+                task_id, "worker_finished", claim_id=claim_id, elapsed_ms=round((time.monotonic() - started) * 1000),
+            )
+        finish_execution(task_id, lock_token)

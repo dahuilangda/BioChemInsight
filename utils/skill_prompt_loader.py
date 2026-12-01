@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Mapping
 import json
+import re
 from copy import deepcopy
 
 
@@ -22,6 +23,9 @@ def _strip_frontmatter(text: str) -> str:
     return text[end_index + len(end_marker):].strip()
 
 
+_TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
+
+
 @lru_cache(maxsize=None)
 def load_skill_body(skill_name: str) -> str:
     skill_path = MODEL_SKILLS_ROOT / skill_name / "SKILL.md"
@@ -36,7 +40,7 @@ def load_skill_reference(skill_name: str, relative_path: str) -> str:
     reference_path = skill_root / relative_path
     if not reference_path.exists():
         raise FileNotFoundError(f"Skill reference not found: {reference_path}")
-    return reference_path.read_text(encoding="utf-8").strip()
+    return _strip_frontmatter(reference_path.read_text(encoding="utf-8")).strip()
 
 
 def render_skill_reference(
@@ -44,28 +48,18 @@ def render_skill_reference(
     relative_path: str,
     variables: Mapping[str, object] | None = None,
 ) -> str:
-    # Ensure the skill exists and follows the SKILL.md convention, even if the
-    # runtime prompt is loaded from a smaller reference file.
     load_skill_body(skill_name)
     content = load_skill_reference(skill_name, relative_path)
+    known = {f"{{{{{key}}}}}" for key in (variables or {})}
+    unknown = [token for token in _TEMPLATE_TOKEN_RE.findall(content) if token not in known]
+    if unknown:
+        raise ValueError(
+            f"Skill reference {skill_name}/{relative_path} has unsubstituted template "
+            f"variables {unknown}; caller must provide values for them"
+        )
     for key, value in (variables or {}).items():
         content = content.replace(f"{{{{{key}}}}}", "" if value is None else str(value))
     return content.strip()
-
-
-def render_skill_prompt_with_examples(
-    skill_name: str,
-    prompt_relative_path: str,
-    examples_relative_path: str | None = None,
-    variables: Mapping[str, object] | None = None,
-) -> str:
-    prompt = render_skill_reference(skill_name, prompt_relative_path, variables)
-    if not examples_relative_path:
-        return prompt
-    examples = render_skill_reference(skill_name, examples_relative_path, variables)
-    if not examples:
-        return prompt
-    return f"{prompt}\n\nFew-shot examples\n{examples}".strip()
 
 
 @lru_cache(maxsize=None)

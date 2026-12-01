@@ -1,14 +1,43 @@
+import { isPublicExampleTask } from './publicExamples';
 import React from 'react';
+import ReviewGridRow from './components/ReviewGridRow';
+import ReviewRowHandle from './components/ReviewRowHandle';
+import { moveBefore, useReviewLayout, reviewPageSizes as REVIEW_PAGE_SIZE_OPTIONS } from './utils/reviewLayout';
+import ErrorNotice from './components/ErrorNotice';
+import ExtractionOptions, { type AssemblyAvailability } from './components/ExtractionOptions';
+import ReviewValueInput from './components/ReviewValueInput';
+import CompoundIdInput from './components/CompoundIdInput';
+import ReviewCompoundCard from './components/ReviewCompoundCard';
+import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
+import { formatCellValue } from './utils/format';
+import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
+import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
+import { useEventCallback } from './utils/useEventCallback';
+import ReviewAddDialog from './components/ReviewAddDialog';
+import ReviewHistory from './components/ReviewHistory';
+import ReviewPopover from './components/ReviewPopover';
+import ReviewEvidenceGaps, { type EvidenceGapReport } from './components/ReviewEvidenceGaps';
+import ReviewToolbar, {type ReviewToolbarHandle} from './components/ReviewToolbar';
+import {applyReviewQuery, groupPath, activeFilter} from './utils/reviewQuery';
+import WorkbenchShortcuts from './components/WorkbenchShortcuts';
+import { measurementValues, measurementEdits } from './utils/measurements';
+import ResizableSplit from './components/ResizableSplit';
+import DocumentLoading, { DocumentTransferStatus } from './components/DocumentLoading';
+import { registerLocalPdf } from './utils/pdfSession';
+import { artifactEvidencePage, evidencePages, readEvidenceRect } from './utils/pdfEvidence';
 import {
+  api,
+  undoStructureEdit,
   cancelTask,
   fetchArtifact,
+  fetchBoxArtifact,
   fetchPdfInfo,
-  fetchPdfPage,
+  extractPdfRegion,
   fetchTask,
   fetchTaskAssays,
+  fetchTaskDownload,
   fetchTaskStructures,
   fetchTasks,
-  getTaskDownloadUrl,
   queueAutoDetectTask,
   queueAssayTask,
   queueFullPipelineTask,
@@ -17,6 +46,7 @@ import {
   renderSmilesBatch,
   updateTaskStructures,
   uploadPdf,
+  fetchPatentPdf,
 } from './api/client';
 import type {
   AssayRecord,
@@ -29,6 +59,13 @@ import type {
   UploadPDFResponse,
 } from './types';
 import StructureEditorModal from './components/StructureEditorModal';
+import type { PdfTarget } from './components/PdfPane';
+// Keep PDF.js outside the empty workbench bundle; load the reader as soon as a PDF is available.
+const PdfPreload = React.lazy(() => import('./components/PdfPreload'));
+const PdfThumbnail = React.lazy(() => import('./components/PdfThumbnail'));
+const PdfPane = React.lazy(() => import('./components/PdfPane'));
+const AnnotationWorkspace = React.lazy(() => import('./components/AnnotationWorkspace'));
+const VerificationWorkspace = React.lazy(() => import('./components/VerificationWorkspace'));
 import StructureEditorInline, { type StructureEditorInlineHandle } from './components/StructureEditorInline';
 
 type StepId = 1 | 2 | 3 | 4;
@@ -41,17 +78,16 @@ type SortDir = 'asc' | 'desc';
 const stepDefinitions: Array<{ id: StepId; label: string; icon: StepKey }> = [
   { id: 1, label: 'Upload PDF', icon: 'upload' },
   { id: 2, label: 'Structures', icon: 'structures' },
-  { id: 3, label: 'Bioactivity', icon: 'bioactivity' },
+  { id: 3, label: 'Activity & ADME', icon: 'bioactivity' },
   { id: 4, label: 'Review', icon: 'review' },
 ];
 
-const preferredColumnOrder = ['COMPOUND_ID', 'SMILES', 'source_pages', 'IMAGE_FILE', 'SEGMENT_FILE'];
+const preferredColumnOrder = ['COMPOUND_ID', peptideSequenceColumn, 'SMILES', 'source_pages', 'IMAGE_FILE', 'SEGMENT_FILE'];
 const markdownImageRegex = /!\[[^\]]*\]\((data:image\/[^)]+)\)/i;
 const isDataImage = (value: string) => value.startsWith('data:image');
-const MAX_ARTIFACT_CACHE_ENTRIES = 80;
+const ARTIFACT_CACHE_TARGET_ENTRIES = 80;
 const JOBS_DEFAULT_RETENTION_DAYS = 30;
 const STRUCTURE_PREVIEW_BATCH_SIZE = 16;
-const REVIEW_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
 
 function getExplicitStructureSourceTaskId(
   structureTask: TaskStatus | null,
@@ -89,6 +125,8 @@ function hashPreviewInput(value: string): string {
 }
 
 const STRUCTURE_IGNORED_COLUMNS = new Set([
+  'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
+  'PEPTIDE_NOTATION',
   'Structure',
   'Segment',
   'structure',
@@ -103,6 +141,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'BOX_COORDS_FILE',
   'PAGE_IMAGE_FILE',
   'MOLBLOCK',
+  'SOURCE_MOLBLOCK',
   'molblock',
   'Molblock',
   'STRUCTURE_TYPE',
@@ -130,15 +169,40 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'INITIAL_ID_EVIDENCE',
   'INITIAL_ID_RAW_RESPONSE',
   'VISUAL_ROLE',
+  'FRAGMENT_SMILES',
+  'MOLNEXTR_EXPECTED_STRUCTURE_TYPE',
+  'MOLNEXTR_EXPERT_WEIGHTS',
+  'MOLNEXTR_ROUTED_EXPERT',
+  'MOLNEXTR_ROUTING_CONFIDENCE',
+  'MOLNEXTR_ROUTING_FORCED_COMPLETE',
+  'MOLNEXTR_ROUTING_FORCED_DEFAULT',
+  'MOLNEXTR_ROUTING_REQUIRED_THRESHOLD',
+  'MOLNEXTR_ROUTING_STRATEGY',
+  'MOLNEXTR_CONFIDENCE',
   'MARKUSH_ASSEMBLY_STATUS',
   'MARKUSH_SCAFFOLD_REF',
   'MARKUSH_FRAGMENT_REFS',
+  'MARKUSH_FRAGMENT_SOURCES',
+  'MARKUSH_FRAGMENT_PAGE',
+  'MARKUSH_SCAFFOLD_PAGE',
+  'MARKUSH_SCAFFOLD_IMAGE_FILE',
+  'MARKUSH_SCAFFOLD_BOX_COORDS_FILE',
+  'MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE',
   'MARKUSH_VARIABLE_POSITIONS',
   'MARKUSH_ASSEMBLY_METHOD',
   'MARKUSH_NORMALIZATION_NOTES',
+  'MARKUSH_SCAFFOLD_CONFIDENCE',
+  'MARKUSH_FRAGMENT_CONFIDENCES',
+  'MARKUSH_ASSEMBLY_VISUAL_REVIEW',
+  'STRUCTURE_CONFIDENCE_REVIEW',
+  'STRUCTURE_POSE_CLEANUP',
+  'STRUCTURE_POSE_SOURCE',
 ]);
 const STRUCTURE_COLUMN_LABELS: Record<string, string> = {
+  [peptideSequenceColumn]: peptideSequenceLabel,
   COMPOUND_ID: 'Compound ID',
+  COMPOUND_NAME: 'Compound name',
+  ANNOTATION_TEXT: 'Source annotation',
 };
 
 const StepGlyph: React.FC<{ type: StepKey; className?: string }> = ({ type, className }) => {
@@ -186,9 +250,16 @@ const StepGlyph: React.FC<{ type: StepKey; className?: string }> = ({ type, clas
 };
 
 const Icon: React.FC<{
-  name: 'first' | 'previous' | 'next' | 'last' | 'open' | 'cancel' | 'download' | 'play' | 'go';
+  name: 'first' | 'previous' | 'next' | 'last' | 'open' | 'cancel' | 'download' | 'play' | 'go' | 'search' | 'table' | 'cards' | 'filter' | 'check';
   className?: string;
 }> = ({ name, className }) => {
+  if (name === 'table' || name === 'cards' || name === 'filter' || name === 'check') {
+    const paths = {table: 'M3 3h18v18H3z M3 9h18 M9 9v12 M3 15h18', cards: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', filter: 'M4 6h16 M7 12h10 M10 18h4', check: 'm5 12 4 4 10-10'};
+    return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+  }
+  if (name === 'search') {
+    return <svg className={className} viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="m15 15 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+  }
   if (name === 'open') {
     return (
       <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
@@ -251,51 +322,6 @@ const Icon: React.FC<{
   );
 };
 
-interface CompoundIdInputProps {
-  initialValue: string;
-  rowIndex: number;
-  disabled?: boolean;
-  onSave: (rowIndex: number, value: string) => void;
-}
-
-const CompoundIdInput: React.FC<CompoundIdInputProps> = ({ initialValue, rowIndex, disabled, onSave }) => {
-  const [value, setValue] = React.useState(initialValue);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-
-  React.useEffect(() => {
-    setValue(initialValue);
-  }, [initialValue]);
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') {
-      onSave(rowIndex, value);
-      // 防止事件冒泡
-      event.stopPropagation();
-    }
-  };
-
-  const handleBlur = () => {
-    onSave(rowIndex, value);
-  };
-
-  const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setValue(event.target.value);
-  };
-
-  return (
-    <input
-      ref={inputRef}
-      type="text"
-      className="page-cell__id-input"
-      value={value}
-      placeholder="Compound ID"
-      onKeyDown={handleKeyDown}
-      onBlur={handleBlur}
-      onChange={handleChange}
-      disabled={disabled}
-    />
-  );
-};
 
 function parsePagesInput(input: string): number[] {
   if (!input.trim()) {
@@ -358,6 +384,68 @@ function isTaskTerminal(task: TaskStatus | null): boolean {
   return Boolean(task && (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled'));
 }
 
+function useTaskPolling(options: {
+  task: TaskStatus | null;
+  trackedRef: React.MutableRefObject<Record<string, string | undefined>>;
+  key: string;
+  refresh: (taskId: string) => Promise<unknown>;
+  clearTask: () => void;
+  onError: (message: string) => void;
+  baseInterval?: number;
+}): void {
+  const { task, trackedRef, key, refresh, clearTask, onError, baseInterval = 1800 } = options;
+  const refreshRef = React.useRef(refresh);
+  refreshRef.current = refresh;
+  const clearRef = React.useRef(clearTask);
+  clearRef.current = clearTask;
+  const errorRef = React.useRef(onError);
+  errorRef.current = onError;
+  const steadyRef = React.useRef(0);
+  const signatureRef = React.useRef('');
+
+  React.useEffect(() => {
+    if (!task || isTaskTerminal(task)) {
+      steadyRef.current = 0;
+      signatureRef.current = '';
+      return undefined;
+    }
+    let cancelled = false;
+    let refreshing = false;
+    let timer: number | undefined;
+    const tick = () => {
+      if (cancelled) return;
+      if (document.hidden || refreshing) {
+        timer = window.setTimeout(tick, 1500);
+        return;
+      }
+      refreshing = true;
+      void refreshRef.current(task.task_id).catch((err: unknown) => {
+        if (trackedRef.current[key] !== task.task_id) return;
+        if (isHttpNotFound(err)) {
+          clearRef.current();
+          return;
+        }
+        errorRef.current(err instanceof Error ? err.message : 'Unable to refresh task');
+      }).finally(() => {
+        refreshing = false;
+      });
+    };
+    // Adaptive cadence: base interval while the task visibly advances, a
+    // stepped backoff when consecutive polls look identical — steady-state
+    // traffic drops ~3x without delaying completion detection much.
+    const signature = `${task.progress}|${task.message}|${task.status}`;
+    const changed = signature !== signatureRef.current;
+    signatureRef.current = signature;
+    steadyRef.current = changed ? 0 : Math.min(steadyRef.current + 1, 3);
+    const delay = baseInterval * (1 + steadyRef.current);
+    timer = window.setTimeout(tick, delay);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [task, key, baseInterval]);
+}
+
 function isCancelableTask(task: TaskStatus | null): boolean {
   return Boolean(task && !task.task_id.startsWith('pending-') && (task.status === 'pending' || task.status === 'running'));
 }
@@ -381,7 +469,7 @@ function formatTaskType(type: string): string {
     auto_detect_plan: 'Detection plan',
     structure_extraction: 'Structure extraction',
     bioactivity_extraction: 'Bioactivity extraction',
-    full_pipeline: 'Full pipeline',
+    full_pipeline: 'Document extraction',
     data_merge: 'Merge',
   };
   return labels[type] ?? type.replace(/_/g, ' ');
@@ -411,6 +499,29 @@ const jobTypeOptions = [
   'full_pipeline',
   'data_merge',
 ];
+
+function readStoredJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function storeJson(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* localStorage can be unavailable; ignore persistence only */
+  }
+}
+
+const REVIEW_VIEW_STORAGE_KEY = 'bci:review:view';
+const REVIEW_COLUMNS_STORAGE_KEY = 'bci:review:columns';
+const PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY = 'bci:review:peptide-sequence-default';
 
 function buildAddonStorageKey(kind: 'structure' | 'assay', pdfId?: string, taskId?: string): string | null {
   if (!isUsableId(pdfId) || !isUsableId(taskId)) return null;
@@ -493,22 +604,24 @@ function parseTaskActivePages(task: TaskStatus | null): number[] {
   return Array.from(pages).sort((a, b) => a - b);
 }
 
-function getRecordMergeKey(record: Record<string, unknown>, sequence: number): string {
+function getRecordMergeKey(record: Record<string, unknown>): string {
+  // Sequence is deliberately excluded: extras from an add-on run re-index
+  // from base.length, so including it made dedup between base and extras
+  // impossible even for identical rows.
   return [
     record.COMPOUND_ID ?? '',
     record.PAGE_NUM ?? record.page_num ?? record.page ?? '',
     record.SMILES ?? '',
     record.SEGMENT_FILE ?? record.Segment ?? '',
-    sequence,
   ].join('|');
 }
 
 function mergeStructureRecordLists(base: StructureRecord[], extras: StructureRecord[]): StructureRecord[] {
   const merged = [...base.map((record) => ({ ...record }))];
-  const seen = new Set(merged.map((record, index) => getRecordMergeKey(record as Record<string, unknown>, index)));
+  const seen = new Set(merged.map((record) => getRecordMergeKey(record as Record<string, unknown>)));
   extras.forEach((record, index) => {
     const cloned = { ...record };
-    const key = getRecordMergeKey(cloned as Record<string, unknown>, base.length + index);
+    const key = getRecordMergeKey(cloned as Record<string, unknown>);
     if (seen.has(key)) return;
     seen.add(key);
     merged.push(cloned);
@@ -587,28 +700,21 @@ function isEditableColumn(key: string, value: unknown): boolean {
   return false;
 }
 
-function formatCellValue(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.join(', ');
-  }
-  if (value === null || value === undefined) {
-    return '';
-  }
-  return String(value);
-}
-
-function hasReviewCellValue(value: unknown): boolean {
-  if (Array.isArray(value)) {
-    return value.some((item) => hasReviewCellValue(item));
-  }
-  return formatCellValue(value).trim().length > 0;
-}
 
 function isAssayMetadataColumn(key: string): boolean {
-  return /__(method|description|confidence|reason)$/i.test(key);
+  const field = key.toLowerCase();
+  return key === 'RECORD_ID' || [
+    'method', 'description', 'confidence', 'reason', 'source_kind', 'source_page', 'structure_id_supported',
+  ].some(suffix => field.endsWith(`__${suffix}`));
 }
 
 function getRecordPrimaryPageNumber(record: Record<string, unknown>): number | null {
+  if (String(record.STRUCTURE_TYPE ?? '').trim() === 'markush_assembled') {
+    const artifactPage = artifactEvidencePage(record.BOX_COORDS_FILE, record.PAGE_IMAGE_FILE);
+    if (artifactPage !== null) return artifactPage;
+    const fragmentPage = Number(record.MARKUSH_FRAGMENT_PAGE);
+    if (Number.isSafeInteger(fragmentPage) && fragmentPage > 0) return fragmentPage;
+  }
   const direct = record.PAGE_NUM ?? record.page_num ?? record.page;
   const directNumber = Number(formatCellValue(direct).trim());
   if (Number.isInteger(directNumber) && directNumber > 0) {
@@ -618,66 +724,18 @@ function getRecordPrimaryPageNumber(record: Record<string, unknown>): number | n
   return sourcePages[0] ?? null;
 }
 
-function cropPageImageFromBox(
-  pageDataUri: string,
-  box: number[],
-  sourceSize?: { width: number; height: number } | null,
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    if (!box || box.length !== 4) {
-      reject(new Error('Invalid crop box'));
-      return;
-    }
-    const image = new Image();
-    image.onload = () => {
-      try {
-        const [rawY1, rawX1, rawY2, rawX2] = box.map((value) => Number(value));
-        if (![rawY1, rawX1, rawY2, rawX2].every((value) => Number.isFinite(value))) {
-          throw new Error('Invalid crop coordinates');
-        }
-        const scaleX = sourceSize?.width ? image.naturalWidth / sourceSize.width : 1;
-        const scaleY = sourceSize?.height ? image.naturalHeight / sourceSize.height : 1;
-        let x1 = rawX1 * scaleX;
-        let y1 = rawY1 * scaleY;
-        let x2 = rawX2 * scaleX;
-        let y2 = rawY2 * scaleY;
-        const padding = Math.max(12, Math.round(Math.max(x2 - x1, y2 - y1) * 0.15));
-        x1 = Math.max(0, Math.floor(x1 - padding));
-        y1 = Math.max(0, Math.floor(y1 - padding));
-        x2 = Math.min(image.naturalWidth, Math.ceil(x2 + padding));
-        y2 = Math.min(image.naturalHeight, Math.ceil(y2 + padding));
-        const width = Math.max(1, x2 - x1);
-        const height = Math.max(1, y2 - y1);
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          throw new Error('Canvas is unavailable');
-        }
-        ctx.drawImage(image, x1, y1, width, height, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/png'));
-      } catch (err) {
-        reject(err);
-      }
-    };
-    image.onerror = () => reject(new Error('Failed to load page image'));
-    image.src = pageDataUri;
-  });
-}
-
 function withBoundedArtifactCache(
-  previous: Record<string, string>,
-  key: string,
-  value: string,
+  previous: Record<string, string>, key: string, value: string,
+  visiblePaths: ReadonlySet<string>,
 ): Record<string, string> {
   if (previous[key]) return previous;
-  const entries = Object.entries(previous);
-  const nextEntries =
-    entries.length >= MAX_ARTIFACT_CACHE_ENTRIES
-      ? entries.slice(entries.length - MAX_ARTIFACT_CACHE_ENTRIES + 1)
-      : entries;
-  return { ...Object.fromEntries(nextEntries), [key]: value };
+  const entries = [...Object.entries(previous), [key, value]];
+  const visible = entries.filter(([path]) => path === key || visiblePaths.has(path));
+  const inactive = entries.filter(([path]) => path !== key && !visiblePaths.has(path));
+  const remaining = Math.max(0, ARTIFACT_CACHE_TARGET_ENTRIES - visible.length);
+  // A large screen can show more images than the usual cache target. Keep
+  // every visible image and evict off-screen ones first, avoiding refetch loops.
+  return Object.fromEntries([...(remaining ? inactive.slice(-remaining) : []), ...visible]);
 }
 
 function isUsableId(value: unknown): value is string {
@@ -704,6 +762,12 @@ function getSelectionModeForStep(step: StepId): SelectionMode {
 
 const App: React.FC = () => {
   const [pdfInfo, setPdfInfo] = React.useState<UploadPDFResponse | null>(null);
+  const [isPdfRestoring, setIsPdfRestoring] = React.useState(() => isUsableId(new URLSearchParams(window.location.search).get('pdf')));
+  const [pendingResultRestores, setPendingResultRestores] = React.useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return new Set(['structureTask', 'assayTask', 'fullPipelineTask'].filter(key => isUsableId(params.get(key)) && !params.get(key)!.startsWith('pending-')));
+  });
+  const finishResultRestore = (kind: string) => setPendingResultRestores(previous => { const next = new Set(previous); next.delete(kind); return next; });
 
   const [structurePagesInput, setStructurePagesInput] = React.useState('');
   const [assayPagesInput, setAssayPagesInput] = React.useState('');
@@ -712,9 +776,6 @@ const App: React.FC = () => {
   const [autoDetectStructurePages, setAutoDetectStructurePages] = React.useState(true);
   const [autoDetectAssayPages, setAutoDetectAssayPages] = React.useState(true);
   const [autoDetectAssayNames, setAutoDetectAssayNames] = React.useState(true);
-
-  const [pageImages, setPageImages] = React.useState<Record<number, string>>({});
-  const [loadingPages, setLoadingPages] = React.useState<Set<number>>(new Set());
 
   const [structureTask, setStructureTask] = React.useState<TaskStatus | null>(null);
   const [assayTask, setAssayTask] = React.useState<TaskStatus | null>(null);
@@ -738,6 +799,25 @@ const App: React.FC = () => {
   const [loadingStructurePreviews, setLoadingStructurePreviews] = React.useState<Set<string>>(new Set());
   const loadingStructurePreviewsRef = React.useRef(loadingStructurePreviews);
 
+  const trackedTasksRef = React.useRef<Record<string, string | undefined>>({});
+  trackedTasksRef.current = {
+    structure: structureTask?.task_id, structureAddon: structureAddonTask?.task_id,
+    assay: assayTask?.task_id, assayAddon: assayAddonTask?.task_id,
+    autoDetect: autoDetectTask?.task_id, fullPipeline: fullPipelineTask?.task_id,
+  };
+  const [loadedStructureTaskId, setLoadedStructureTaskId] = React.useState<string>();
+  const reviewTaskId = [structureTask, fullPipelineTask].some(
+    (task) => task?.status === 'completed' && task.task_id === loadedStructureTaskId,
+  ) ? loadedStructureTaskId : undefined;
+  const readOnlyExample = isPublicExampleTask(loadedStructureTaskId);
+  const editableTaskId = readOnlyExample ? undefined : reviewTaskId;
+  const activeSaveTaskRef = React.useRef(editableTaskId);
+  activeSaveTaskRef.current = editableTaskId;
+  const persistedRowsRef = React.useRef<{ taskId: string; submitted: StructureRecord[]; returned: StructureRecord[] } | null>(null);
+  const saveErrorRef = React.useRef<string | null>(null);
+  const structureSaveQueueRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
+  const [isDownloading, setIsDownloading] = React.useState(false);
+  const [isCanceling, setIsCanceling] = React.useState(false);
   const autoSaveTimerRef = React.useRef<number | null>(null);
   const editedStructuresRef = React.useRef<StructureRecord[]>([]);
 
@@ -746,31 +826,108 @@ const App: React.FC = () => {
   const [assayNameDraft, setAssayNameDraft] = React.useState('');
 
   const [isUploading, setIsUploading] = React.useState(false);
+  const sourceImportRef = React.useRef(false);
   const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
-  const [magnifyCache, setMagnifyCache] = React.useState<Record<number, string>>({});
-  const [isMagnifying, setIsMagnifying] = React.useState(false);
-  const [magnifiedPage, setMagnifiedPage] = React.useState<number | null>(null);
   const [imageCache, setImageCache] = React.useState<Record<string, string>>({});
   const [loadingArtifacts, setLoadingArtifacts] = React.useState<Set<string>>(new Set());
-  const [sourceCropCache, setSourceCropCache] = React.useState<Record<string, string>>({});
-  const [loadingSourceCrops, setLoadingSourceCrops] = React.useState<Set<string>>(new Set());
+  const [artifactErrors, setArtifactErrors] = React.useState<Record<string, string>>({});
+  const activeArtifactPathsRef = React.useRef<Set<string>>(new Set());
+  const artifactEpochRef = React.useRef(0);
+  const previewRequestRef = React.useRef(0);
+  const [pdfTarget, setPdfTarget] = React.useState<PdfTarget | null>(null);
+  const [reviewView, setReviewView] = React.useState<'table' | 'cards'>(() => {
+    const stored = readStoredJson<string>(REVIEW_VIEW_STORAGE_KEY, 'cards');
+    return stored === 'table' || stored === 'pdf' ? 'table' : 'cards';
+  });
+  // result table shows a minimal set of columns by default; the rest stays
+  // available through the "Columns" picker in the review toolbar
+  const [activeMetadataColumns, setActiveMetadataColumns] = React.useState<Set<string>>(() => {
+    const stored = readStoredJson<string[]>(REVIEW_COLUMNS_STORAGE_KEY, []);
+    if (Array.isArray(stored) && !readStoredJson(PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY, false)) {
+      return new Set([...stored, peptideSequenceColumn]);
+    }
+    return new Set(Array.isArray(stored) ? stored : []);
+  });
+  const reviewToolbarRef = React.useRef<ReviewToolbarHandle>(null);
+  const [collapsedGroups,setCollapsedGroups] = React.useState<Set<string>>(new Set());
+  const [columnSearch, setColumnSearch] = React.useState('');
+  const [reviewFocusMode, setReviewFocusMode] = React.useState(false);
+  const [reviewRestoring,setReviewRestoring]=React.useState(false);
+  const reviewRestoreEpoch=React.useRef(0);
+  const setReviewRestoreBusy=(busy:boolean)=>{if(busy)reviewRestoreEpoch.current+=1;setReviewRestoring(busy);};
+  const [reviewHistoryOpen, setReviewHistoryOpen] = React.useState(false);
+  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);},[editableTaskId]);
+  const [reviewAddKind, setReviewAddKind] = React.useState<'compound' | 'measurement' | null>(null);
+  const [sarOpen, setSarOpen] = React.useState(false);
+  const [sarReport, setSarReport] = React.useState<EvidenceGapReport | null>(null);
+  const [assembleMarkush, setAssembleMarkush] = React.useState(false);
+  const [showAssemblyEvidence, setShowAssemblyEvidence] = React.useState(false);
+  const [assemblyAvailability, setAssemblyAvailability] = React.useState<AssemblyAvailability>('checking');
+  const [assemblyCheckAttempt, setAssemblyCheckAttempt] = React.useState(0);
+  const assemblyAvailable = assemblyAvailability === 'available';
+  React.useEffect(() => {
+    let active = true;
+    setAssemblyAvailability('checking');
+    void api.get('/capabilities').then(({ data }) => {
+      if (!active) return;
+      const available = data?.markush_assembly?.available;
+      setAssemblyAvailability(available === true ? 'available' : available === false ? 'unavailable' : 'error');
+    }).catch(() => { if (active) setAssemblyAvailability('error'); });
+    return () => { active = false; };
+  }, [assemblyCheckAttempt]);
+  const [stageOptionsOpen, setStageOptionsOpen] = React.useState(false);
+  const [currentStep, setCurrentStep] = React.useState<StepId>(1);
+  const [documentPage, setDocumentPage] = React.useState<number>(1);
+  const pdfPriorityPages = React.useMemo(() => {
+    const structures = evidencePages(editedStructures);
+    const activity = evidencePages(assayRecords);
+    const activityFirst = Boolean(assayTask);
+    const records = activityFirst ? [...activity, ...structures] : [...structures, ...activity];
+    const planned = [...getTaskSelectedPages(structureTask), ...getTaskSelectedPages(assayTask),
+      ...parsePageListParam(fullPipelineTask?.params?.detected_structure_pages), ...parsePageListParam(fullPipelineTask?.params?.detected_assay_pages)];
+    return [...new Set([...records, ...planned])].filter(page => !pdfInfo || page <= pdfInfo.total_pages);
+  }, [editedStructures, assayRecords, structureTask, assayTask, fullPipelineTask, pdfInfo?.total_pages]);
+  const documentSessionRef = React.useRef(0);
+  const landingRef = React.useRef({ key: '', evidence: false, navigated: false });
+  React.useEffect(() => {
+    if (!pdfInfo) return;
+    const key = `${pdfInfo.pdf_id}|${documentSessionRef.current}`;
+    if (landingRef.current.key !== key) {
+      landingRef.current = { key, evidence: false, navigated: false };
+      setDocumentPage(currentStep === 4 ? pdfPriorityPages[0] ?? 1 : 1);
+    }
+    if (currentStep === 4 && pendingResultRestores.size === 0 && pdfPriorityPages.length && !landingRef.current.evidence && !landingRef.current.navigated) {
+      landingRef.current.evidence = true; setDocumentPage(pdfPriorityPages[0]);
+    }
+  }, [pdfInfo?.pdf_id, loadedStructureTaskId, assayTask?.task_id, fullPipelineTask?.task_id, currentStep, pdfPriorityPages, pendingResultRestores.size]);
+  React.useEffect(() => {
+    if (!stageOptionsOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') { setStageOptionsOpen(false); (document.querySelector('.stage-options-toggle') as HTMLButtonElement | null)?.focus(); } };
+    const outside = (event: PointerEvent) => { if (!(event.target as Element)?.closest('.selector-toolbar,.stage-options-toggle')) setStageOptionsOpen(false); };
+    window.addEventListener('keydown', close); window.addEventListener('pointerdown', outside);
+    return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', outside); };
+  }, [stageOptionsOpen]);
+  const [reviewDensity, setReviewDensity] = React.useState(() => readStoredJson<string>('bci:review:density', 'compact') === 'roomy' ? 'roomy' : 'compact');
+  const [showReviewSmiles, setShowReviewSmiles] = React.useState(false);
+  const [showPageThumbnails, setShowPageThumbnails] = React.useState(false);
+  const sourcePaneVisible = Boolean(pdfInfo?.pdf_id);
+  const pdfLocateSequenceRef = React.useRef(0);
+  const [activeReviewRowIndex, setActiveReviewRowIndex] = React.useState<number | null>(null);
+  const revealReviewRowRef = React.useRef<number | null>(null);
+  const previousReviewViewRef = React.useRef(reviewView);
   const [editorState, setEditorState] = React.useState<{
     open: boolean;
     rowIndex: number | null;
     smiles: string;
     molblock: string;
   }>({ open: false, rowIndex: null, smiles: '', molblock: '' });
-  const [currentStep, setCurrentStep] = React.useState<StepId>(1);
   const autoAdvanceRef = React.useRef(false);
   const suppressAutoStepUntilNextJobRef = React.useRef(false);
   const pdfInitializedRef = React.useRef(false);
   const activeSelectionMode = React.useMemo<SelectionMode>(() => getSelectionModeForStep(currentStep), [currentStep]);
-  const isGalleryLoading = loadingPages.size > 0;
   const pdfReadyForDetection = Boolean(
     pdfInfo &&
-      !isUploading &&
-      !isGalleryLoading &&
-      Object.keys(pageImages).length > 0,
+      !isUploading && pdfInfo.total_pages > 0,
   );
   const activeStructurePages = React.useMemo(
     () =>
@@ -797,9 +954,12 @@ const App: React.FC = () => {
 
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
+  const [documentCollapsed, setDocumentCollapsed] = React.useState(false);
   const [jobsOpen, setJobsOpen] = React.useState(false);
   const [jobsInfo, setJobsInfo] = React.useState<TaskListResponse | null>(null);
   const [jobsLoading, setJobsLoading] = React.useState(false);
+  const [jobsError, setJobsError] = React.useState<string | null>(null);
+  const [verificationMode, setVerificationMode] = React.useState(false);
   const [jobsPage, setJobsPage] = React.useState(1);
   const [jobsPageSize, setJobsPageSize] = React.useState(20);
   const [jobsSearchInput, setJobsSearchInput] = React.useState('');
@@ -815,11 +975,14 @@ const App: React.FC = () => {
   const jobsInfoSignatureRef = React.useRef('');
   const jobsInFlightRef = React.useRef(false);
   const openJobRequestSeqRef = React.useRef(0);
+  const [openingJobId, setOpeningJobId] = React.useState<string | null>(null);
+  const [preparingPdfId, setPreparingPdfId] = React.useState<string | null>(null);
   const [selectedJobId, setSelectedJobId] = React.useState<string | null>(null);
   const [modalArtifact, setModalArtifact] = React.useState<ArtifactPreview | null>(null);
   const [modalBox, setModalBox] = React.useState<number[] | null>(null);
   const [originalImageSize, setOriginalImageSize] = React.useState<{ width: number; height: number } | null>(null);
   const [boxStyle, setBoxStyle] = React.useState<React.CSSProperties>({});
+  const imageDialogRef = React.useRef<HTMLDivElement | null>(null);
   const modalImageRef = React.useRef<HTMLImageElement>(null);
   const [isStructureSubmitting, setIsStructureSubmitting] = React.useState(false);
   const [isAssaySubmitting, setIsAssaySubmitting] = React.useState(false);
@@ -832,18 +995,37 @@ const App: React.FC = () => {
     startTop: number;
     element: HTMLElement | null;
   } | null>(null);
-  const [rowHeight, setRowHeight] = React.useState(160);
+  const [rowHeight, setRowHeight] = React.useState(() => readStoredJson<number>('bci:review:row-height', 104));
   const [modalEditorPosition, setModalEditorPosition] = React.useState<{ x: number; y: number }>({ x: 32, y: 32 });
   const modalEditorPanelRef = React.useRef<HTMLDivElement | null>(null);
   const modalInlineEditorRef = React.useRef<StructureEditorInlineHandle | null>(null);
   const modalEditorDragRef = React.useRef<{ offsetX: number; offsetY: number } | null>(null);
   const tableWrapperRef = React.useRef<HTMLDivElement | null>(null);
+  const columnRenameRef=React.useRef<HTMLFormElement>(null);
+  const reviewCardsRef = React.useRef<HTMLDivElement | null>(null);
   const tableBodyRef = React.useRef<HTMLTableSectionElement | null>(null);
   const [visibleRowIndices, setVisibleRowIndices] = React.useState<Set<number>>(() => new Set());
   const [reviewSearch, setReviewSearch] = React.useState('');
-  const [reviewRequiredColumn, setReviewRequiredColumn] = React.useState('');
+  const gridLayout = useReviewLayout(reviewTaskId || selectedJobId || 'workspace');
+  const reviewRowKey = (row: { index: number; record: StructureRecord }) => String(row.record.RECORD_ID || row.record.BOX_COORDS_FILE || `row:${row.index}`);
+  const reviewQuery = gridLayout.query;
+  const activeQuery = { ...reviewQuery, filters:reviewQuery.filters.filter(activeFilter),sorts:reviewQuery.sorts.filter(rule=>rule.column),groups:reviewQuery.groups.filter(rule=>rule.column) };
+  const queryKey = JSON.stringify(activeQuery);
+  const groupKey=JSON.stringify(activeQuery.groups);
+  React.useEffect(()=>setCollapsedGroups(new Set()),[editableTaskId,groupKey]);
+  const hiddenMeasurements = new Set(gridLayout.hidden);
+  const setHiddenMeasurements = (next: Set<string> | ((previous: Set<string>) => Set<string>)) => gridLayout.update({ hidden: [...(typeof next === 'function' ? next(hiddenMeasurements) : next)] });
+  const [renamingMeasurement, setRenamingMeasurement] = React.useState<string | null>(null);
+  const [measurementNameDraft, setMeasurementNameDraft] = React.useState('');
+  React.useLayoutEffect(()=>{if(columnRenameRef.current)columnRenameRef.current.inert=reviewRestoring;if(tableWrapperRef.current)tableWrapperRef.current.inert=reviewRestoring;if(reviewCardsRef.current)reviewCardsRef.current.inert=reviewRestoring;},[reviewRestoring,reviewView,renamingMeasurement]);
   const [reviewPage, setReviewPage] = React.useState(1);
-  const [reviewPageSize, setReviewPageSize] = React.useState(25);
+  const reviewPageSize=gridLayout.pageSize;
+  const setReviewPageSize=(pageSize:number)=>gridLayout.update({pageSize});
+  // developer mode: activated only via ?debug=1 in the URL, never a visible control
+  const [debugAnnotationMode, setDebugAnnotationMode] = React.useState(
+    () => new URLSearchParams(window.location.search).get('debug') === '1',
+  );
+  const navigateReviewRowRef = React.useRef<(row: { index: number; record: Record<string, unknown> }) => void>(() => undefined);
   const pendingAssayRequestRef = React.useRef<AssayTaskRequest | null>(null);
   const [isAssayWaitingForStructures, setIsAssayWaitingForStructures] = React.useState(false);
   const lastStructurePageRef = React.useRef<number | null>(null);
@@ -852,6 +1034,7 @@ const App: React.FC = () => {
   const appliedAssayDetectedPagesRef = React.useRef('');
   const appliedAssayNamesRef = React.useRef('');
   const automaticExtractionRunRef = React.useRef(0);
+  const fullPipelineSubmissionRef = React.useRef<{ cancelRequested: boolean } | null>(null);
   const structureAddonSubmittedPagesRef = React.useRef<number[]>([]);
   const assayAddonSubmittedPagesRef = React.useRef<number[]>([]);
   const loadedStructureAddonStorageKeyRef = React.useRef<string | null>(null);
@@ -859,31 +1042,36 @@ const App: React.FC = () => {
   const skipNextStructureAddonStoreRef = React.useRef(false);
   const skipNextAssayAddonStoreRef = React.useRef(false);
   const pdfInfoRef = React.useRef<UploadPDFResponse | null>(pdfInfo);
-  const pageImagesRef = React.useRef(pageImages);
-  const loadingPagesRef = React.useRef(loadingPages);
   const loadingArtifactsRef = React.useRef(loadingArtifacts);
-  const sourceCropCacheRef = React.useRef(sourceCropCache);
-  const loadingSourceCropsRef = React.useRef(loadingSourceCrops);
 
   const structureDisplayColumns = React.useMemo(() => {
     const keys = new Set<string>();
     editedStructures.forEach((record) => {
       Object.keys(record).forEach((key) => {
-        if (!STRUCTURE_IGNORED_COLUMNS.has(key)) {
+        if (!STRUCTURE_IGNORED_COLUMNS.has(key) && !/^(USER_|PREVIOUS_|LOCAL_EVIDENCE_|MEASUREMENT_REVIEW_)/.test(key) && !key.includes('__')) {
           keys.add(key);
         }
       });
     });
+    editedStructures.forEach((record) => Object.keys(measurementValues(record)).forEach((column) => keys.delete(column)));
+    assayRecords.forEach((record) => Object.keys(record).filter((key) => key !== 'COMPOUND_ID').forEach((column) => keys.delete(column)));
     keys.delete('SMILES');
+    if (editedStructures.some(peptideSequence)) keys.add(peptideSequenceColumn);
+    else keys.delete(peptideSequenceColumn);
     const baseOrder = ['COMPOUND_ID'];
     const preferred = preferredColumnOrder.filter((col) => keys.has(col));
     const rest = Array.from(keys).filter((col) => !baseOrder.includes(col) && !preferred.includes(col));
     rest.sort();
     return Array.from(new Set([...baseOrder, ...preferred, ...rest]));
-  }, [editedStructures]);
+  }, [editedStructures, assayRecords]);
   const structureColumnsToRender = React.useMemo(
     () => structureDisplayColumns.filter((column) => column !== 'SMILES' && column !== 'COMPOUND_ID'),
     [structureDisplayColumns],
+  );
+  // only the columns enabled in the "Columns" picker are rendered in the table
+  const activeStructureColumns = React.useMemo(
+    () => structureColumnsToRender.filter((column) => activeMetadataColumns.has(column)),
+    [structureColumnsToRender, activeMetadataColumns],
   );
   const extractImageSource = React.useCallback(
     (value: unknown): string | null => {
@@ -900,25 +1088,102 @@ const App: React.FC = () => {
     },
     [imageCache],
   );
-  const getMolblockValue = React.useCallback((record: StructureRecord) => {
+  const performAutoSave = React.useCallback((): Promise<boolean> => {
+    if (!editableTaskId) return Promise.resolve(false);
+    const taskId = editableTaskId;
+    const payload = editedStructuresRef.current;
+    const save = async (): Promise<boolean> => {
+      if (activeSaveTaskRef.current !== taskId) return false;
+      const persisted = persistedRowsRef.current;
+      if (persisted?.taskId === taskId && (payload === persisted.submitted || payload === persisted.returned)) return true;
+      setSaveStatus('saving');
+      try {
+        const response = await updateTaskStructures(taskId, payload);
+        if (activeSaveTaskRef.current !== taskId) return true;
+        const nextRecords = response.records.map((row) => ({ ...row }));
+        persistedRowsRef.current = { taskId, submitted: payload, returned: nextRecords };
+        if (editedStructuresRef.current !== payload) {
+          setSaveStatus('pending');
+          return true;
+        }
+        setStructures(response.records);
+        editedStructuresRef.current = nextRecords;
+        setEditedStructures(nextRecords);
+        setFilteredStructures((response.filtered_records ?? []).map((row) => ({ ...row })));
+        setSaveStatus('saved');
+        const previousSaveError = saveErrorRef.current;
+        if (previousSaveError) setError((current) => current === previousSaveError ? null : current);
+        saveErrorRef.current = null;
+        return true;
+      } catch (err) {
+        if (activeSaveTaskRef.current === taskId) {
+          setSaveStatus('error');
+          const message = err instanceof Error ? err.message : 'Failed to save structures';
+          saveErrorRef.current = message;
+          setError(message);
+        }
+        return false;
+      }
+    };
+    // Serialize PUTs: a slower old request must never finish after a newer edit.
+    const pending = structureSaveQueueRef.current.then(save, save);
+    structureSaveQueueRef.current = pending;
+    return pending;
+  }, [editableTaskId]);
+
+  const flushPendingEdits = React.useCallback(async () => {
+    // Blur can queue a save before saveStatus updates.
+    const scheduled = Boolean(autoSaveTimerRef.current);
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (editableTaskId && (scheduled || saveStatus === 'pending' || saveStatus === 'saving' || saveStatus === 'error')) {
+      return performAutoSave();
+    }
+    return true;
+  }, [editableTaskId, performAutoSave, saveStatus]);
+
+  const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
+    if (preferSource && record.STRUCTURE_RECOVERY_STATUS !== 'source_graph_verified' && typeof record.SOURCE_MOLBLOCK === 'string') {
+      const source = record.SOURCE_MOLBLOCK.trimEnd();
+      if (source) return source;
+    }
     const raw =
       (record.MOLBLOCK as string | null | undefined) ??
       (record.molblock as string | null | undefined) ??
       (record.Molblock as string | null | undefined);
     return typeof raw === 'string' ? raw.trimEnd() : '';
   }, []);
-  const getStructurePreviewKey = React.useCallback((_smilesValue: string, molblockValue: string) => {
+  const requiresSourcePose = (record: StructureRecord) => Boolean(
+    record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
+    (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
+      !record.STRUCTURE_TYPE)
+  );
+  const getStructurePreviewKey = React.useCallback((smilesValue: string, molblockValue: string, type?: unknown, preservePose = false) => {
+    const prefix = preservePose ? 'source:' : type === 'complete_compound' ? 'complete:' : '';
     if (molblockValue) {
-      return `molblock:${molblockValue.length}:${hashPreviewInput(molblockValue)}`;
+      return `${prefix}molblock:${molblockValue.length}:${hashPreviewInput(molblockValue)}`;
     }
-    return '';
+    return smilesValue ? `${prefix}smiles:${smilesValue.length}:${hashPreviewInput(smilesValue)}` : '';
   }, []);
   const structureRows = React.useMemo(
     () =>
-      editedStructures.map((record, index) => {
-        const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
-        const molblockValue = getMolblockValue(record);
-        const previewKey = getStructurePreviewKey(smilesValue, molblockValue);
+      editedStructures
+        .map((record, index) => ({ record, index }))
+        .filter(({ record }) => {
+          // Filter out records that were rejected by visual verification
+          // (FILTERED_OUT=True, SMILES cleared).  These are wrong molecules
+          // that should not appear in the results list.
+          const filteredOut = String(record.FILTERED_OUT ?? '').toLowerCase();
+          return filteredOut !== 'true';
+        })
+        .map(({ record, index }) => {
+          const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
+        const preservePose = requiresSourcePose(record);
+        const molblockValue = getMolblockValue(record, preservePose);
+        const previewKey = structureReviewIssue(record)
+          ? '' : getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
         const rawPreview = previewKey ? structurePreviewCache[previewKey] : undefined;
         const structurePreview = rawPreview && rawPreview.length > 0 ? rawPreview : null;
         const structureImage =
@@ -928,11 +1193,7 @@ const App: React.FC = () => {
           extractImageSource(record.SEGMENT_FILE) ??
           structurePreview;
         const primaryPageNumber = getRecordPrimaryPageNumber(record as Record<string, unknown>);
-        const cardPageImage =
-          primaryPageNumber && pageImages[primaryPageNumber]
-            ? `data:image/png;base64,${pageImages[primaryPageNumber]}`
-            : null;
-        const pagePreviewImage = cardPageImage;
+        const pagePreviewImage = extractImageSource(record.PAGE_IMAGE_FILE) ?? extractImageSource(record.IMAGE_FILE);
         const pagePreviewSource =
           (typeof record.PAGE_IMAGE_FILE === 'string'
             ? record.PAGE_IMAGE_FILE
@@ -940,23 +1201,52 @@ const App: React.FC = () => {
             ? record.IMAGE_FILE
             : '');
         const boxCoordsPath = typeof record.BOX_COORDS_FILE === 'string' ? record.BOX_COORDS_FILE : '';
-        const sourceCropKey =
-          primaryPageNumber && boxCoordsPath && pageImages[primaryPageNumber]
-            ? `${boxCoordsPath}|${primaryPageNumber}|${pageImages[primaryPageNumber].length}`
+        const segmentImage = extractImageSource(record.Segment) || extractImageSource(record.SEGMENT_FILE) || null;
+        const isMarkushAssembled =
+          (record.STRUCTURE_TYPE as string | undefined)?.trim() === 'markush_assembled';
+        const scaffoldBoxCoordsPath =
+          typeof record.MARKUSH_SCAFFOLD_BOX_COORDS_FILE === 'string'
+            ? record.MARKUSH_SCAFFOLD_BOX_COORDS_FILE
             : '';
-        const segmentImage = sourceCropKey ? sourceCropCache[sourceCropKey] || null : null;
-        // 使用COMPOUND_ID作为key来匹配活性数据
-        return {
+        const scaffoldPageRaw = record.MARKUSH_SCAFFOLD_PAGE;
+        const scaffoldPageParsed =
+          typeof scaffoldPageRaw === 'number' ? scaffoldPageRaw : Number(scaffoldPageRaw);
+        const scaffoldPageNumber =
+          artifactEvidencePage(scaffoldBoxCoordsPath, record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE) ??
+          (Number.isSafeInteger(scaffoldPageParsed) && scaffoldPageParsed > 0 ? scaffoldPageParsed : null);
+        const scaffoldImageFilePath =
+          isMarkushAssembled && typeof record.MARKUSH_SCAFFOLD_IMAGE_FILE === 'string'
+            ? record.MARKUSH_SCAFFOLD_IMAGE_FILE
+            : '';
+        const scaffoldImageFromFile = scaffoldImageFilePath && imageCache[scaffoldImageFilePath]
+          ? imageCache[scaffoldImageFilePath]
+          : null;
+        const displayedScaffoldImage = scaffoldImageFromFile;
+        const scaffoldPagePreviewImage = extractImageSource(record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE);
+        const scaffoldPagePreviewSource =
+          isMarkushAssembled && typeof record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE === 'string'
+            ? record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE
+            : '';
+        const fragmentPagePreviewImage = pagePreviewImage;
+          return {
           id: (record.COMPOUND_ID ?? '').toString(),
           record,
           index,
           structureImage,
-          pagePreviewImage,
-          pagePreviewSource,
+          pagePreviewImage: isMarkushAssembled ? scaffoldPagePreviewImage : pagePreviewImage,
+          pagePreviewSource: isMarkushAssembled ? scaffoldPagePreviewSource : pagePreviewSource,
+          fragmentPagePreviewImage: isMarkushAssembled ? fragmentPagePreviewImage : null,
+          fragmentPagePreviewSource: isMarkushAssembled ? pagePreviewSource : '',
           primaryPageNumber,
-          sourceCropKey,
+
           boxCoordsPath,
           segmentImage,
+          isMarkushAssembled,
+
+          scaffoldBoxCoordsPath,
+          scaffoldPageNumber,
+
+          displayedScaffoldImage,
           structurePreviewKey: previewKey,
           structurePreview,
           structureSource:
@@ -971,13 +1261,15 @@ const App: React.FC = () => {
               ? record.SEGMENT_FILE
               : structurePreview ?? ''),
           segmentSource:
-            pagePreviewSource,
+            extractImageSource(record.Segment) && typeof record.Segment === 'string'
+              ? record.Segment : typeof record.SEGMENT_FILE === 'string' ? record.SEGMENT_FILE : pagePreviewSource,
         };
       }),
-    [editedStructures, extractImageSource, getMolblockValue, getStructurePreviewKey, pageImages, sourceCropCache, structurePreviewCache],
+    [editedStructures, extractImageSource, getMolblockValue, getStructurePreviewKey, structurePreviewCache],
   );
   const assayColumnNames = React.useMemo(() => {
     const columns = new Set<string>();
+    editedStructures.forEach((record) => Object.keys(measurementValues(record)).forEach((column) => columns.add(column)));
     assayRecords.forEach((record) => {
       Object.keys(record).forEach((key) => {
         if (
@@ -990,50 +1282,101 @@ const App: React.FC = () => {
         }
       });
     });
-    return Array.from(columns).sort();
-  }, [assayRecords]);
-  const assayDataMap = React.useMemo(() => {
-    const map = new Map<string, Record<string, unknown>>();
-    assayRecords.forEach((record) => {
-      const compoundId = (record.COMPOUND_ID ?? '').toString();
-      if (!map.has(compoundId)) {
-        map.set(compoundId, {});
-      }
-      const entry = map.get(compoundId)!;
-      assayColumnNames.forEach((column) => {
-        if (record[column] !== undefined) {
-          entry[column] = record[column];
-        }
-      });
+    const removed = new Set<string>();
+    editedStructures.forEach((record) => { try { JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')).forEach((column: string) => removed.add(column)); } catch { /* older rows */ } });
+    const coverage = new Map<string, number>();
+    const priority = new Map<string, number>();
+    editedStructures.forEach((record) => {
+      Object.entries(measurementValues(record)).forEach(([column, value]) => { if (value) coverage.set(column, (coverage.get(column) || 0) + 1); });
+      try { for (const item of JSON.parse(String(record.BIOACTIVITY_OBSERVATIONS || '[]'))) { const rank = item.source_kind === 'experimental' ? 0 : item.source_kind === 'predicted' ? 2 : item.source_kind === 'calculated' ? 3 : 1; priority.set(item.column, Math.min(priority.get(item.column) ?? 4, rank)); } } catch {}
     });
-    return map;
-  }, [assayRecords, assayColumnNames]);
-      const processedStructureRows = React.useMemo(() => {
-    const rows = structureRows.map((row) => ({
-      ...row,
-      assayData: assayDataMap.get(row.id) ?? {},
-    }));
-    const usedIds = new Set(rows.map((row) => row.id));
-    assayDataMap.forEach((assayData, id) => {
-      if (id && !usedIds.has(id)) {
-        rows.push({
-          id,
-          record: { COMPOUND_ID: id } as StructureRecord,
-          index: rows.length,
-          structureImage: null,
-          pagePreviewImage: null,
-          pagePreviewSource: '',
-          primaryPageNumber: null,
-          sourceCropKey: '',
-          boxCoordsPath: '',
-          segmentImage: null,
-          structurePreviewKey: '',
-          structurePreview: null,
-          structureSource: '',
-          segmentSource: '',
-          assayData,
-        });
+    return Array.from(columns).filter((column) => !removed.has(column)).sort((a, b) => (priority.get(a) ?? 1) - (priority.get(b) ?? 1) || (coverage.get(b) || 0) - (coverage.get(a) || 0) || a.localeCompare(b));
+  }, [assayRecords, editedStructures]);
+  const visibleMeasurementColumns = React.useMemo(() => {
+    const ranks = new Map(gridLayout.columns.map((key, index) => [key, index]));
+    const fallbackRanks = new Map(assayColumnNames.map((column, index) => [column, gridLayout.columns.length + index]));
+    const rank = (column: string) => ranks.get(`assay:${column}`) ?? fallbackRanks.get(column)!;
+    return assayColumnNames.filter(column => !hiddenMeasurements.has(column)).sort((a, b) => rank(a) - rank(b));
+  }, [assayColumnNames, hiddenMeasurements, gridLayout.columns]);
+
+  const { assayDataMap, unverifiedAssayDataMap } = React.useMemo(() => {
+    const linked = new Map<string, Record<string, unknown>>();
+    const unverified = new Map<string, Record<string, unknown>>();
+    for (const record of assayRecords) {
+      const id = String(record.COMPOUND_ID ?? '');
+      for (const column of assayColumnNames) {
+        if (record[column] === undefined) continue;
+        const target = String(record[`${column}__structure_id_supported`]).toLowerCase() === 'false'
+          ? unverified : linked;
+        const values = target.get(id) ?? {};
+        values[column] = record[column];
+        const sourcePageField = `${column}__source_page`;
+        if (record[sourcePageField] !== undefined) values[sourcePageField] = record[sourcePageField];
+        target.set(id, values);
       }
+    }
+    return { assayDataMap: linked, unverifiedAssayDataMap: unverified };
+  }, [assayRecords, assayColumnNames]);
+
+  const processedStructureRows = React.useMemo(() => {
+    const moleculeRows = showAssemblyEvidence ? structureRows : structureRows.filter(({ record }) =>
+      !['markush', 'fragment', 'text_substituent'].includes(String(record.STRUCTURE_TYPE || '').trim().toLowerCase()),
+    );
+    const graphsById = new Map<string, Set<string>>();
+    moleculeRows.forEach(({ id, record }) => {
+      const canonicalId = String(record.CANONICAL_COMPOUND_ID || id).trim();
+      const graph=String(record.SMILES || '').trim();
+      if (!canonicalId || !graph || graph.includes('*')) return;
+      const graphs=graphsById.get(canonicalId) ?? new Set<string>();graphs.add(graph);graphsById.set(canonicalId,graphs);
+    });
+    const ambiguousIds=new Set([...graphsById].filter(([,graphs]) => graphs.size>1).map(([id]) => id));
+    const legacyLinkedIds=new Set<string>();
+    const rows = moleculeRows.map((row) => {
+      const status=String(row.record.MEASUREMENT_LINK_STATUS || '');
+      const canonicalId = String(row.record.CANONICAL_COMPOUND_ID || row.id).trim();
+      const mayLink=!ambiguousIds.has(canonicalId) && !['identifier_unverified','ambiguous_identity'].includes(status) && !['needs_review','failed'].includes(String(row.record.LOCAL_EVIDENCE_STATUS || '')) && !['markush','fragment','text_substituent'].includes(String(row.record.STRUCTURE_TYPE || ''));
+      if(mayLink) legacyLinkedIds.add(row.id);
+      return {...row,assayData:{...(mayLink ? assayDataMap.get(row.id) ?? {} : {}),...measurementValues(row.record)} as Record<string,unknown>};
+    });
+    const usedIds = new Set(rows.map((row) => row.id));
+    const addAssayOnlyRow = (id: string, assayData: Record<string, unknown>, status: string) => {
+      const pages = evidencePages([assayData]).sort((a, b) => a - b);
+      rows.push({
+        id,
+        record: {
+          COMPOUND_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status,
+          PAGE_NUM: pages[0], source_pages: pages.join(', '),
+        } as StructureRecord,
+        index: editedStructures.length + rows.length,
+        structureImage: null,
+        pagePreviewImage: null,
+        pagePreviewSource: '',
+        fragmentPagePreviewImage: null,
+        fragmentPagePreviewSource: '',
+        primaryPageNumber: pages[0] ?? null,
+
+        boxCoordsPath: '',
+        segmentImage: null,
+        isMarkushAssembled: false,
+
+        scaffoldBoxCoordsPath: '',
+        scaffoldPageNumber: null,
+
+        displayedScaffoldImage: null,
+        structurePreviewKey: '',
+        structurePreview: null,
+        structureSource: '',
+        segmentSource: '',
+        assayData,
+      });
+    };
+    assayDataMap.forEach((assayData, id) => {
+      if (id && (!usedIds.has(id) || !legacyLinkedIds.has(id) && !rows.some((row) => row.id === id && String(row.record.RESULT_ONLY).toLowerCase() === 'true'))) {
+        addAssayOnlyRow(id, assayData, 'ambiguous_identity');
+      }
+    });
+    unverifiedAssayDataMap.forEach((assayData, id) => {
+      if (id) addAssayOnlyRow(id, assayData, 'identifier_unverified');
     });
     const pageDetails = rows.map((row) => {
       const record = row.record;
@@ -1047,7 +1390,6 @@ const App: React.FC = () => {
         : hasSourcePages
         ? `Pages ${rawSourcePages}`
         : 'Page —';
-      // Remove secondary page info (source pages display)
       const secondaryPageInfo = '';
       const artifactLabel = normalizedPrimaryPage
         ? `PDF page ${normalizedPrimaryPage}`
@@ -1069,31 +1411,68 @@ const App: React.FC = () => {
         showPageCell: true,
       };
     });
-  }, [structureRows, assayDataMap]);
+  }, [structureRows, showAssemblyEvidence, editedStructures.length, assayDataMap, unverifiedAssayDataMap]);
+
+  const sequenceGridKey = `meta:${peptideSequenceColumn}`;
+  const showSequenceId = processedStructureRows.some(({ record }) => formatCellValue(record.SEQUENCE_REF));
+  const showSequenceLabel = processedStructureRows.some(({ record }) => sequenceSourceLabel(record));
+  const showChain = processedStructureRows.some(({ record }) => formatCellValue(record.CHAIN_ROLE));
+  const showCompoundId = processedStructureRows.some(({ record }) => isMolecularReviewRow(record));
+  const showSourceStructure = processedStructureRows.some(hasSourceStructure);
+  const showExtractedStructure = processedStructureRows.some(hasExtractedStructure);
+  const hasSmiles = processedStructureRows.some(({ record }) =>
+    isMolecularReviewRow(record) && formatCellValue(record.SMILES).trim(),
+  );
+  const showSampleColumn = processedStructureRows.some(({ record }) => String(record.RESULT_ONLY).toLowerCase() === 'true');
+  const showPeptideSequence = activeStructureColumns.includes(peptideSequenceColumn);
+  const otherStructureColumns = activeStructureColumns.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF');
+  const gridColumnKeys = ['page', 'preview', ...(showCompoundId ? ['id'] : []), ...(showSequenceId ? ['seq-id'] : []),
+    ...(showSequenceLabel ? ['sequence-label'] : []), ...(showSampleColumn ? ['sample'] : []), ...(showChain ? ['chain'] : []),
+    ...(structureColumnsToRender.includes(peptideSequenceColumn) ? [sequenceGridKey] : []),
+    ...(showSourceStructure ? ['source'] : []), ...(showExtractedStructure ? ['structure'] : []),
+    ...(hasSmiles ? ['smiles'] : []),
+    ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF').map((column) => `meta:${column}`),
+    ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
+  const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
+  const arrangedGridColumns = [...gridLayout.columns.filter((key) => displayedGridColumns.includes(key)), ...displayedGridColumns.filter((key) => !gridLayout.columns.includes(key))];
+  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', 'sequence-label': 'Source label', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
+  const moveGridColumn = (from: string, to: string, after = false) => {
+    const sequence = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))];
+    gridLayout.update({ columns: moveBefore(sequence, from, to, after) });
+  };
+  const moveGridRow = (from: string, to: string, after = false) => {
+    if (activeQuery.sorts.length || activeQuery.groups.length) { setToast('Clear sorting and grouping before moving rows.'); return; }
+    const all = processedStructureRows.map(reviewRowKey);
+    const sequence = [...gridLayout.rows.filter((key) => all.includes(key)), ...all.filter((key) => !gridLayout.rows.includes(key))];
+    gridLayout.update({ rows: moveBefore(sequence, from, to, after) });
+  };
 
   const saveStatusMeta = React.useMemo(() => {
-    if (!structures.length) return null;
+    if(reviewRestoring)return {label:'Restoring…',modifier:'table-actions__status--pending'};
     switch (saveStatus) {
       case 'pending':
-        return { label: 'Pending save…', modifier: 'table-actions__status--pending' };
+        return { label: 'Unsaved', modifier: 'table-actions__status--pending' };
       case 'saving':
-        return { label: 'Saving changes…', modifier: 'table-actions__status--saving' };
+        return { label: 'Saving…', modifier: 'table-actions__status--saving' };
       case 'saved':
-        return { label: 'All changes saved', modifier: 'table-actions__status--saved' };
+        return { label: 'Saved', modifier: 'table-actions__status--saved' };
       case 'error':
-        return { label: 'Auto-save failed. Try editing again.', modifier: 'table-actions__status--error' };
+        return { label: 'Not saved', modifier: 'table-actions__status--error' };
       default:
         return null;
     }
-  }, [saveStatus, structures.length]);
+  }, [saveStatus,reviewRestoring]);
   const tableStyle = React.useMemo(() => ({
     '--review-row-height': `${rowHeight}px`,
   }), [rowHeight]);
   const reviewColumnFilterOptions = React.useMemo(() => {
     const options: Array<{ value: string; label: string }> = [
       { value: 'page', label: 'Page' },
-      { value: 'COMPOUND_ID', label: 'Compound ID' },
-      { value: 'SMILES', label: 'SMILES' },
+      ...(showSequenceId ? [{ value: 'structure:SEQUENCE_REF', label: 'Seq ID' }] : []),
+      ...(showChain ? [{ value: 'structure:CHAIN_ROLE', label: 'Chain' }] : []),
+      ...(showCompoundId ? [{ value: 'COMPOUND_ID', label: 'Compound ID' }] : []),
+      ...(hasSmiles ? [{ value: 'SMILES', label: 'SMILES' }] : []),
+      ...(!showCompoundId && showSampleColumn ? [{ value: 'COMPOUND_ID', label: 'Sample' }] : []),
       ...structureColumnsToRender.map((column) => ({
         value: `structure:${column}`,
         label: STRUCTURE_COLUMN_LABELS[column] ?? column,
@@ -1109,49 +1488,43 @@ const App: React.FC = () => {
       seen.add(option.value);
       return true;
     });
-  }, [assayColumnNames, structureColumnsToRender]);
+  }, [assayColumnNames, structureColumnsToRender, showSequenceId, showChain, showCompoundId, hasSmiles, showSampleColumn]);
+  const availableFieldKey=reviewColumnFilterOptions.map(field=>field.value).join('\n');
+  React.useEffect(()=>{
+    if(!editedStructures.length||pendingResultRestores.size)return;
+    const fields=new Set(reviewColumnFilterOptions.map(field=>field.value));
+    const valid=(rule:{column:string})=>!rule.column||fields.has(rule.column);
+    if([...reviewQuery.filters,...reviewQuery.sorts,...reviewQuery.groups].some(rule=>!valid(rule))) gridLayout.update({query:{...reviewQuery,filters:reviewQuery.filters.filter(valid),sorts:reviewQuery.sorts.filter(valid),groups:reviewQuery.groups.filter(valid)}});
+  },[availableFieldKey,queryKey,pendingResultRestores.size,editedStructures.length]);
   const getReviewColumnValue = React.useCallback((row: (typeof processedStructureRows)[number], columnKey: string): unknown => {
     const record = row.record as Record<string, unknown>;
     if (columnKey === 'page') {
-      return row.pageHeading || row.rawSourcePages;
+      return row.primaryPageNumber ?? row.rawSourcePages;
     }
     if (columnKey.startsWith('assay:')) {
       return row.assayData[columnKey.slice('assay:'.length)];
     }
     if (columnKey.startsWith('structure:')) {
-      return record[columnKey.slice('structure:'.length)];
+      const column = columnKey.slice('structure:'.length);
+      return column === peptideSequenceColumn ? peptideSequence(row.record) : record[column];
     }
     return record[columnKey];
   }, []);
   const normalizedReviewSearch = reviewSearch.trim().toLowerCase();
-  const hasReviewFilters = Boolean(normalizedReviewSearch || reviewRequiredColumn);
   const filteredReviewRows = React.useMemo(() => {
-    return processedStructureRows.filter((row) => {
-      const record = row.record as Record<string, unknown>;
-      if (reviewRequiredColumn && !hasReviewCellValue(getReviewColumnValue(row, reviewRequiredColumn))) {
-        return false;
-      }
-      if (!normalizedReviewSearch) {
-        return true;
-      }
-      const values: unknown[] = [
-        row.id,
-        row.pageHeading,
-        row.rawSourcePages,
-        record.COMPOUND_ID,
-        ...structureColumnsToRender.map((column) => record[column]),
-        ...assayColumnNames.map((column) => row.assayData[column]),
-      ];
-      return values.some((value) => formatCellValue(value).toLowerCase().includes(normalizedReviewSearch));
+    const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SEQUENCE_REF,row.record.CHAIN_ROLE,row.record.SMILES,peptideSequence(row.record),...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
+    return applyReviewQuery(matching,activeQuery,getReviewColumnValue,(a,b)=>{
+      const keys=gridLayout.rows;const ai=keys.indexOf(reviewRowKey(a)),bi=keys.indexOf(reviewRowKey(b));
+      return (ai<0?keys.length+a.index:ai)-(bi<0?keys.length+b.index:bi);
     });
-  }, [
-    assayColumnNames,
-    getReviewColumnValue,
-    normalizedReviewSearch,
-    processedStructureRows,
-    reviewRequiredColumn,
-    structureColumnsToRender,
-  ]);
+  }, [processedStructureRows,normalizedReviewSearch,activeStructureColumns,assayColumnNames,queryKey,getReviewColumnValue,gridLayout.rows]);
+  const reviewGroups = React.useMemo(()=>{
+    const counts=new Map<string,number>();
+    for(const row of filteredReviewRows) for(const key of groupPath(row,activeQuery.groups,getReviewColumnValue)) counts.set(key,(counts.get(key)||0)+1);
+    return counts;
+  },[filteredReviewRows,queryKey,getReviewColumnValue]);
+  const rowGroups=(row:(typeof processedStructureRows)[number])=>groupPath(row,activeQuery.groups,getReviewColumnValue);
+  const rowExpanded=(row:(typeof processedStructureRows)[number])=>rowGroups(row).every(key=>!collapsedGroups.has(key));
   const reviewTotalSourceRows = processedStructureRows.length;
   const reviewTotalRows = filteredReviewRows.length;
   const reviewTotalPages = Math.max(1, Math.ceil(reviewTotalRows / reviewPageSize));
@@ -1163,12 +1536,23 @@ const App: React.FC = () => {
     [filteredReviewRows, reviewEndIndex, reviewStartIndex],
   );
 
-  React.useEffect(() => {
-    if (!reviewRequiredColumn) return;
-    if (!reviewColumnFilterOptions.some((option) => option.value === reviewRequiredColumn)) {
-      setReviewRequiredColumn('');
-    }
-  }, [reviewColumnFilterOptions, reviewRequiredColumn]);
+  const pageGroupHeaders = new Map<number, Array<{key:string;level:number;label:string;value:string;count:number}>>();
+  let previousGroupKeys:string[]=[];
+  for(const row of paginatedStructureRows){
+    const keys=rowGroups(row);
+    pageGroupHeaders.set(row.index,keys.flatMap((key,level)=>{
+      if(previousGroupKeys[level]===key || keys.slice(0,level).some(parent=>collapsedGroups.has(parent)))return [];
+      const column=activeQuery.groups[level].column;
+      return [{key,level,label:reviewColumnFilterOptions.find(field=>field.value===column)?.label||column,value:formatCellValue(getReviewColumnValue(row,column))||'Empty',count:reviewGroups.get(key)||0}];
+    }));
+    previousGroupKeys=keys;
+  }
+  const renderGroupHeaders=(row:(typeof processedStructureRows)[number],table:boolean)=>pageGroupHeaders.get(row.index)?.map(group=>{
+    const content=<button type="button" aria-label={`Group ${group.label}: ${group.value}`} aria-expanded={!collapsedGroups.has(group.key)} style={{paddingLeft:12+group.level*18}} onClick={()=>setCollapsedGroups(previous=>{const next=new Set(previous);if(next.has(group.key))next.delete(group.key);else next.add(group.key);return next;})}><span aria-hidden="true">{collapsedGroups.has(group.key)?'›':'⌄'}</span><span className="review-group-label">{group.label}</span><strong>{group.value}</strong><small>{group.count} records</small></button>;
+    return table?<tr key={group.key} className="review-group-row"><td colSpan={arrangedGridColumns.length}>{content}</td></tr>:<div key={group.key} className="review-group-row review-group-card">{content}</div>;
+  });
+
+  const paginatedRowIndexKey = paginatedStructureRows.map((row) => row.index).join(',');
 
   React.useEffect(() => {
     if (reviewPage !== boundedReviewPage) {
@@ -1178,7 +1562,8 @@ const App: React.FC = () => {
 
   React.useEffect(() => {
     setReviewPage(1);
-  }, [reviewPageSize, reviewRequiredColumn, reviewSearch, selectedJobId]);
+    setActiveReviewRowIndex(null);
+  }, [reviewPageSize, queryKey, reviewSearch, selectedJobId]);
 
   React.useEffect(() => {
     if (currentStep !== 4) return;
@@ -1203,40 +1588,133 @@ const App: React.FC = () => {
       }
       return changed ? next : prev;
     });
-  }, [paginatedStructureRows, processedStructureRows.length]);
+  }, [paginatedRowIndexKey, processedStructureRows.length, loadedStructureTaskId]);
 
   React.useEffect(() => {
-    const container = tableWrapperRef.current;
     const body = tableBodyRef.current;
-    if (!container || !body) return undefined;
+    const cards = reviewCardsRef.current;
+    if (!body && !cards) return undefined;
 
+    const intersecting = new Map<Element, number>();
     const observer = new IntersectionObserver(
       (entries) => {
-        setVisibleRowIndices((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          entries.forEach((entry) => {
-            if (!entry.isIntersecting) return;
-            const attr = entry.target.getAttribute('data-row-index');
-            if (!attr) return;
-            const index = Number(attr);
-            if (Number.isNaN(index)) return;
-            if (!next.has(index)) {
-              next.add(index);
-              changed = true;
-            }
-          });
-          return changed ? next : prev;
+        entries.forEach((entry) => {
+          const index = Number(entry.target.getAttribute('data-row-index'));
+          if (!Number.isFinite(index)) return;
+          if (entry.isIntersecting) intersecting.set(entry.target, index);
+          else intersecting.delete(entry.target);
         });
+        const next = new Set(intersecting.values());
+        setVisibleRowIndices((previous) => previous.size === next.size && [...next].every((index) => previous.has(index)) ? previous : next);
       },
-      { root: container, rootMargin: '200px 0px' },
+      { root: null, rootMargin: '200px 0px' },
     );
 
-    const rows = Array.from(body.querySelectorAll<HTMLTableRowElement>('tr[data-row-index]'));
+    const rows = [
+      ...Array.from(body?.querySelectorAll('[data-row-index]') ?? []),
+      ...Array.from(cards?.querySelectorAll('[data-row-index]') ?? []),
+    ];
     rows.forEach((row) => observer.observe(row));
 
     return () => observer.disconnect();
-  }, [paginatedStructureRows]);
+  }, [currentStep, paginatedRowIndexKey, reviewView, loadedStructureTaskId, collapsedGroups]);
+
+  // ---- review workspace preferences (persisted per browser) ----
+  React.useEffect(() => {
+    storeJson(REVIEW_VIEW_STORAGE_KEY, reviewView);
+  }, [reviewView]);
+  React.useEffect(() => {
+    storeJson(REVIEW_COLUMNS_STORAGE_KEY, Array.from(activeMetadataColumns));
+    storeJson(PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY, true);
+  }, [activeMetadataColumns]);
+
+  React.useEffect(() => { storeJson('bci:review:density', reviewDensity); }, [reviewDensity]);
+  React.useEffect(() => { storeJson('bci:review:row-height', rowHeight); }, [rowHeight]);
+
+  // toasts clear themselves so the workspace never keeps stale banners around
+  React.useEffect(() => {
+    if (!toast) return undefined;
+    const timer = window.setTimeout(() => setToast(null), 9000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Jobs is a non-modal tray: close from any stage without stealing focus
+  // from an editor or an image dialog layered above it.
+  React.useEffect(() => {
+    if (!jobsOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const panel = document.querySelector<HTMLElement>('.jobs-panel');
+    panel?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !(event.target as HTMLElement)?.closest('[aria-modal="true"]')) {
+        event.preventDefault(); setJobsOpen(false);
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (!(event.target as HTMLElement)?.closest('.jobs-panel,.jobs-button,[aria-modal="true"]')) setJobsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+      if (panel?.contains(document.activeElement) || document.activeElement === document.body) previous?.focus();
+    };
+  }, [jobsOpen]);
+
+  // Arrow keys select a record and update its source; editing controls keep
+  // their native key behavior. Escape follows the visible UI layer.
+  React.useEffect(() => {
+    if (currentStep !== 4) return;
+    const handler = (event: KeyboardEvent) => {
+      if(event.defaultPrevented || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[aria-modal="true"]')) return;
+      if (event.key === 'Escape') {
+        if (jobsOpen) { setJobsOpen(false); return; }
+        if (reviewFocusMode) { setReviewFocusMode(false); return; }
+      }
+      if (target?.closest('input,textarea,select,button,a,.pdf-pane,[contenteditable="true"]')) return;
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      if (!filteredReviewRows.length) return;
+      event.preventDefault();
+      const last = filteredReviewRows.length - 1;
+      const position = filteredReviewRows.findIndex((row) => row.index === activeReviewRowIndex);
+      const selectionVisible = position >= reviewStartIndex && position < reviewEndIndex;
+      const next = !selectionVisible ? (event.key === 'ArrowDown' ? reviewStartIndex : reviewEndIndex - 1)
+        : Math.min(last, Math.max(0, position + (event.key === 'ArrowDown' ? 1 : -1)));
+      navigateReviewRowRef.current(filteredReviewRows[next]);
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [currentStep, filteredReviewRows, activeReviewRowIndex, jobsOpen, reviewFocusMode, reviewStartIndex, reviewEndIndex]);
+
+  // Pointer selection keeps the list position; keyboard navigation reveals it.
+  React.useEffect(() => {
+    const viewChanged = previousReviewViewRef.current !== reviewView;
+    previousReviewViewRef.current = reviewView;
+    if (activeReviewRowIndex === null) return;
+    const position = filteredReviewRows.findIndex((row) => row.index === activeReviewRowIndex);
+    const row = filteredReviewRows[position];
+    if (!row) {
+      setActiveReviewRowIndex(null);
+      return;
+    }
+    const targetPage = Math.floor(position / reviewPageSize) + 1;
+    if (targetPage !== boundedReviewPage) {
+      if (revealReviewRowRef.current === activeReviewRowIndex) setReviewPage(targetPage);
+      return;
+    }
+    if (!viewChanged && revealReviewRowRef.current !== activeReviewRowIndex) return;
+    revealReviewRowRef.current = null;
+    const container = reviewView === 'cards' ? reviewCardsRef.current : tableWrapperRef.current;
+    const rowEl = container?.querySelector<HTMLElement>(`[data-row-index="${row.index}"]`);
+    if (container && rowEl && rowEl.getClientRects().length) {
+      const rowBox = rowEl.getBoundingClientRect(), paneBox = container.getBoundingClientRect();
+      if (rowBox.top < paneBox.top + 36) container.scrollTop += rowBox.top - paneBox.top - 36;
+      else if (rowBox.bottom > paneBox.bottom) container.scrollTop += rowBox.bottom - paneBox.bottom;
+    }
+  }, [activeReviewRowIndex, filteredReviewRows, reviewPageSize, boundedReviewPage, reviewView]);
 
   React.useEffect(() => {
     if (modalArtifact && modalBox && originalImageSize && modalImageRef.current) {
@@ -1244,7 +1722,8 @@ const App: React.FC = () => {
       const scaleX = renderedImage.clientWidth / originalImageSize.width;
       const scaleY = renderedImage.clientHeight / originalImageSize.height;
 
-      const [y1, x1, y2, x2] = modalBox;
+      // Box json stores XYXY; unpack accordingly.
+      const [x1, y1, x2, y2] = modalBox;
 
       setBoxStyle({
         position: 'absolute',
@@ -1260,7 +1739,7 @@ const App: React.FC = () => {
   }, [modalArtifact, modalBox, originalImageSize]);
   const modalRowIndex = modalArtifact?.rowIndex ?? null;
   const modalRowCanEdit =
-    modalRowIndex !== null && modalRowIndex >= 0 && modalRowIndex < editedStructures.length;
+    !readOnlyExample && modalRowIndex !== null && modalRowIndex >= 0 && modalRowIndex < editedStructures.length;
   const modalCompoundIdValue = modalRowCanEdit
     ? formatCellValue(editedStructures[modalRowIndex].COMPOUND_ID ?? '')
     : '';
@@ -1325,7 +1804,7 @@ const App: React.FC = () => {
     const startY = event.clientY;
     const startLeft = rect.left;
     const startTop = rect.top;
-    
+
     setModalDragState({
       isDragging: true,
       startX,
@@ -1334,7 +1813,7 @@ const App: React.FC = () => {
       startTop,
       element
     });
-    
+
     if (element.setPointerCapture) {
       element.setPointerCapture(event.pointerId);
     }
@@ -1344,15 +1823,14 @@ const App: React.FC = () => {
     if (!modalDragState || !modalDragState.isDragging || !modalDragState.element) return;
 
     event.preventDefault();
-    
+
     const { startX, startY, startLeft, startTop, element } = modalDragState;
     const deltaX = event.clientX - startX;
     const deltaY = event.clientY - startY;
-    
+
     const newLeft = startLeft + deltaX;
     const newTop = startTop + deltaY;
-    
-    // 更新图像位置
+
     element.style.position = 'absolute';
     element.style.left = `${newLeft}px`;
     element.style.top = `${newTop}px`;
@@ -1373,12 +1851,14 @@ const App: React.FC = () => {
     if (currentStep !== 4) return () => undefined;
     const cacheSnapshot = structurePreviewCacheRef.current;
     if (loadingStructurePreviewsRef.current.size > 0) return () => undefined;
-    const pending = new Map<string, { smiles: string; molblock: string; previewKey: string }>();
+    const pending = new Map<string, { smiles: string; molblock: string; previewKey: string; structureType: string; preserveSourcePose: boolean }>();
     editedStructures.forEach((record, index) => {
       if (!visibleRowIndices.has(index)) return;
+      if (structureReviewIssue(record)) return;
       const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
-      const molblockValue = getMolblockValue(record);
-      const previewKey = getStructurePreviewKey(smilesValue, molblockValue);
+      const preservePose = requiresSourcePose(record);
+      const molblockValue = getMolblockValue(record, preservePose);
+      const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
       if (!previewKey) return;
       if (Object.prototype.hasOwnProperty.call(cacheSnapshot, previewKey)) return;
       if (loadingStructurePreviewsRef.current.has(previewKey)) return;
@@ -1387,6 +1867,8 @@ const App: React.FC = () => {
           smiles: smilesValue,
           molblock: molblockValue,
           previewKey,
+          structureType: String(record.STRUCTURE_TYPE || ''),
+          preserveSourcePose: preservePose,
         });
       }
     });
@@ -1406,6 +1888,8 @@ const App: React.FC = () => {
         width: 220,
         height: 170,
         molblock: payload.molblock,
+        structure_type: payload.structureType,
+        preserve_source_pose: payload.preserveSourcePose,
       })),
     )
       .then((results) => {
@@ -1417,8 +1901,9 @@ const App: React.FC = () => {
               next[payload.previewKey] = resultMap.get(payload.previewKey)?.image || '';
             }
           });
-          structurePreviewCacheRef.current = next;
-          return next;
+          const bounded = Object.fromEntries(Object.entries(next).slice(-128));
+          structurePreviewCacheRef.current = bounded;
+          return bounded;
         });
       })
       .catch((error) => {
@@ -1430,8 +1915,9 @@ const App: React.FC = () => {
               next[payload.previewKey] = '';
             }
           });
-          structurePreviewCacheRef.current = next;
-          return next;
+          const bounded = Object.fromEntries(Object.entries(next).slice(-128));
+          structurePreviewCacheRef.current = bounded;
+          return bounded;
         });
       })
       .finally(() => {
@@ -1442,7 +1928,7 @@ const App: React.FC = () => {
       });
 
     return () => undefined;
-  }, [currentStep, editedStructures, extractImageSource, getMolblockValue, getStructurePreviewKey, structurePreviewCache, visibleRowIndices]);
+  }, [currentStep, editedStructures, getMolblockValue, getStructurePreviewKey, loadingStructurePreviews, structurePreviewCache, visibleRowIndices]);
   const canViewResults = React.useMemo(
     () =>
       Boolean(
@@ -1529,6 +2015,7 @@ const App: React.FC = () => {
       if (requestSeq !== jobsRequestSeqRef.current || signature !== jobsQuerySignatureRef.current) {
         return;
       }
+      setJobsError(null);
       setJobsInfo((current) => {
         if (current?.revision === nextJobs.revision && jobsInfoSignatureRef.current === signature) {
           return current;
@@ -1538,6 +2025,9 @@ const App: React.FC = () => {
       });
     } catch (err) {
       console.warn('Failed to load jobs', err);
+      if (requestSeq === jobsRequestSeqRef.current && !options?.silent) {
+        setJobsError(err instanceof Error ? err.message : 'Failed to load jobs');
+      }
     } finally {
       if (requestSeq === jobsRequestSeqRef.current) {
         jobsInFlightRef.current = false;
@@ -1597,7 +2087,7 @@ const App: React.FC = () => {
         setToast('Job canceled.');
         void loadJobs({ force: true });
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to cancel job');
+        setError(err instanceof Error ? err.message : 'Could not cancel job');
       }
     },
     [loadJobs, updateTrackedTaskAfterCancel],
@@ -1627,13 +2117,14 @@ const App: React.FC = () => {
 
   const applyPlannedStructurePages = React.useCallback((value: unknown) => {
     const detectedPages = parsePageListParam(value);
+    if (!detectedPages.length) return;
     const signature = pagesToString(detectedPages);
-    if (appliedStructureDetectedPagesRef.current === signature && structurePagesInput === signature) return;
+    if (appliedStructureDetectedPagesRef.current === signature) return;
     appliedStructureDetectedPagesRef.current = signature;
     setStructureSelection(new Set<number>(detectedPages));
     setStructurePagesInput(signature);
     lastStructurePageRef.current = detectedPages[detectedPages.length - 1] ?? null;
-  }, [structurePagesInput]);
+  }, []);
 
   const applyDetectedAssayPages = React.useCallback((value: unknown) => {
     const detectedPages = parsePageListParam(value);
@@ -1648,13 +2139,31 @@ const App: React.FC = () => {
 
   const applyPlannedAssayPages = React.useCallback((value: unknown) => {
     const detectedPages = parsePageListParam(value);
+    if (!detectedPages.length) return;
     const signature = pagesToString(detectedPages);
-    if (appliedAssayDetectedPagesRef.current === signature && assayPagesInput === signature) return;
+    if (appliedAssayDetectedPagesRef.current === signature) return;
     appliedAssayDetectedPagesRef.current = signature;
     setAssaySelection(new Set<number>(detectedPages));
     setAssayPagesInput(signature);
     lastAssayPageRef.current = detectedPages[detectedPages.length - 1] ?? null;
-  }, [assayPagesInput]);
+  }, []);
+
+  const restoredEvidencePagesRef = React.useRef('');
+  React.useEffect(() => {
+    if (!loadedStructureTaskId || !editedStructures.length || restoredEvidencePagesRef.current === loadedStructureTaskId) return;
+    restoredEvidencePagesRef.current = loadedStructureTaskId;
+    const structurePages = new Set<number>();
+    const resultPages = new Set<number>();
+    for (const record of editedStructures) {
+      if (record.SMILES || record.SEGMENT_FILE || record.MARKUSH_SCAFFOLD_IMAGE_FILE) {
+        const page = getRecordPrimaryPageNumber(record); if (page) structurePages.add(page);
+        const scaffoldPage = Number(record.MARKUSH_SCAFFOLD_PAGE); if (scaffoldPage > 0) structurePages.add(scaffoldPage);
+      }
+      try { for (const observation of JSON.parse(String(record.BIOACTIVITY_OBSERVATIONS || '[]'))) { const page = Number(observation.page); if (page > 0) resultPages.add(page); } } catch { /* original evidence is preserved */ }
+    }
+    if (!structureSelection.size && structurePages.size) applyDetectedStructurePages([...structurePages].sort((a, b) => a - b));
+    if (!assaySelection.size && resultPages.size) applyDetectedAssayPages([...resultPages].sort((a, b) => a - b));
+  }, [loadedStructureTaskId, editedStructures, structureSelection.size, assaySelection.size, applyDetectedStructurePages, applyDetectedAssayPages]);
 
   const applyDetectedAssayNames = React.useCallback((value: unknown) => {
     const detectedNames = parseStringListParam(value);
@@ -1668,7 +2177,6 @@ const App: React.FC = () => {
   const handleStructuresReady = React.useCallback(() => {
     if (autoAdvanceRef.current) return;
     autoAdvanceRef.current = true;
-    setToast((prev) => prev ?? 'Structure extraction completed. Review selected pages or continue with bioactivity extraction.');
   }, []);
 
   const clearWorkspace = React.useCallback(() => {
@@ -1681,15 +2189,11 @@ const App: React.FC = () => {
     setAutoDetectAssayNames(true);
     lastStructurePageRef.current = null;
     lastAssayPageRef.current = null;
+    restoredEvidencePagesRef.current = '';
     appliedStructureDetectedPagesRef.current = '';
     appliedAssayDetectedPagesRef.current = '';
     appliedAssayNamesRef.current = '';
-    setPageImages({});
-    pageImagesRef.current = {};
-    setLoadingPages(new Set<number>());
-    loadingPagesRef.current = new Set();
-    pageFetchQueueRef.current = [];
-    activePageFetchesRef.current = 0;
+
     setStructureTask(null);
     setAssayTask(null);
     setStructureAddonTask(null);
@@ -1708,6 +2212,9 @@ const App: React.FC = () => {
     skipNextStructureAddonStoreRef.current = false;
     skipNextAssayAddonStoreRef.current = false;
     setStructureFilterStrictness('strict');
+    pdfLocateSequenceRef.current += 1;
+    setPdfTarget(null);
+    setActiveReviewRowIndex(null);
     setStructures([]);
     setEditedStructures([]);
     setFilteredStructures([]);
@@ -1716,6 +2223,7 @@ const App: React.FC = () => {
     setLoadingStructurePreviews(new Set());
     loadingStructurePreviewsRef.current = new Set();
     editedStructuresRef.current = [];
+    setLoadedStructureTaskId(undefined);
     setSaveStatus('idle');
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
@@ -1724,15 +2232,13 @@ const App: React.FC = () => {
     setAssayRecords([]);
     setAssayNames([]);
     setAssayNameDraft('');
-    setMagnifyCache({});
-    setMagnifiedPage(null);
     setImageCache({});
+    artifactEpochRef.current += 1;
+    setArtifactErrors({});
+    activeArtifactPathsRef.current = new Set();
     setLoadingArtifacts(new Set());
     loadingArtifactsRef.current = new Set();
-    setSourceCropCache({});
-    sourceCropCacheRef.current = {};
-    setLoadingSourceCrops(new Set());
-    loadingSourceCropsRef.current = new Set();
+
     pendingAssayRequestRef.current = null;
     setIsAssayWaitingForStructures(false);
     autoAdvanceRef.current = false;
@@ -1744,7 +2250,7 @@ const App: React.FC = () => {
     setCurrentStep(1);
   }, []);
 
-  const clearJobResultState = React.useCallback((options?: { clearPageCache?: boolean }) => {
+  const clearJobResultState = React.useCallback(() => {
     setStructurePagesInput('');
     setAssayPagesInput('');
     setStructureSelection(new Set<number>());
@@ -1770,72 +2276,107 @@ const App: React.FC = () => {
     setFullPipelineTask(null);
     setIsFullPipelineSubmitting(false);
 
+    pdfLocateSequenceRef.current += 1;
+    setPdfTarget(null);
+    setActiveReviewRowIndex(null);
     setStructures([]);
     setEditedStructures([]);
     editedStructuresRef.current = [];
+    setLoadedStructureTaskId(undefined);
     setFilteredStructures([]);
     setAssayRecords([]);
     setAssayNames([]);
     setAssayNameDraft('');
     setSaveStatus('idle');
+    setStructurePreviewCache(previous => {
+      const retained = Object.fromEntries(Object.entries(previous).filter(([, image]) => image).slice(-128));
+      structurePreviewCacheRef.current = retained; return retained;
+    });
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
 
-    setStructurePreviewCache({});
-    structurePreviewCacheRef.current = {};
-    setLoadingStructurePreviews(new Set());
-    loadingStructurePreviewsRef.current = new Set();
     setImageCache({});
+    artifactEpochRef.current += 1;
+    setArtifactErrors({});
+    activeArtifactPathsRef.current = new Set();
     setLoadingArtifacts(new Set());
     loadingArtifactsRef.current = new Set();
-    setSourceCropCache({});
-    sourceCropCacheRef.current = {};
-    setLoadingSourceCrops(new Set());
-    loadingSourceCropsRef.current = new Set();
+
     setModalArtifact(null);
     setModalBox(null);
     setOriginalImageSize(null);
     setVisibleRowIndices(new Set());
     autoAdvanceRef.current = false;
     suppressAutoStepUntilNextJobRef.current = false;
+    restoredEvidencePagesRef.current = '';
     appliedStructureDetectedPagesRef.current = '';
     appliedAssayDetectedPagesRef.current = '';
     appliedAssayNamesRef.current = '';
 
-    if (options?.clearPageCache) {
-      setPageImages({});
-      pageImagesRef.current = {};
-      setLoadingPages(new Set<number>());
-      loadingPagesRef.current = new Set();
-      pageFetchQueueRef.current = [];
-      activePageFetchesRef.current = 0;
-      setMagnifyCache({});
-      setMagnifiedPage(null);
-    }
   }, []);
 
-  const handleFileUpload: React.ChangeEventHandler<HTMLInputElement> = async (event) => {
+  const [patentNumber, setPatentNumber] = React.useState('');
+
+  const handlePatentFetch = async (event: React.FormEvent<HTMLFormElement>) => {
     resetNotifications();
-    const file = event.target.files?.[0];
-    if (!file) return;
+    event.preventDefault();
+    const number = patentNumber.trim();
+    if (!number || sourceImportRef.current || openingJobId) return;
+    sourceImportRef.current = true;
     try {
+      if (!(await flushPendingEdits())) return;
+      setIsUploading(true);
+      setUploadProgress(null);
+      const response = await fetchPatentPdf(number);
+      setPdfInfo(response);
+      clearWorkspace();
+      setToast(`Patent ${number} downloaded: ${response.total_pages} pages.`);
+      setCurrentStep(1);
+      pdfInitializedRef.current = true;
+      autoAdvanceRef.current = false;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Patent download failed');
+    } finally {
+      sourceImportRef.current = false;
+      setIsUploading(false);
+    }
+  };
+
+  const uploadSourceFile = async (file: File) => {
+    if (sourceImportRef.current || openingJobId) return;
+    resetNotifications();
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      setError('Choose a PDF document.');
+      return;
+    }
+    sourceImportRef.current = true;
+    try {
+      if (!(await flushPendingEdits())) return;
       setIsUploading(true);
       setUploadProgress(0);
       const response = await uploadPdf(file, (percent) => setUploadProgress(percent));
+      registerLocalPdf(response.pdf_id, file);
       setPdfInfo(response);
       clearWorkspace();
-      setToast(`Upload complete: detected ${response.total_pages} page${response.total_pages === 1 ? '' : 's'}`);
+      setToast(`Upload complete: ${response.total_pages} page${response.total_pages === 1 ? '' : 's'}.`);
       setCurrentStep(1);
       pdfInitializedRef.current = true;
       autoAdvanceRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
+      sourceImportRef.current = false;
       setIsUploading(false);
-      setTimeout(() => setUploadProgress(null), 500);
+      setUploadProgress(null);
     }
+  };
+
+  const handleFileUpload: React.ChangeEventHandler<HTMLInputElement> = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) void uploadSourceFile(file);
   };
 
   const pages = React.useMemo(() => {
@@ -1845,29 +2386,12 @@ const App: React.FC = () => {
 
   React.useEffect(() => {
     pdfInfoRef.current = pdfInfo;
-    pageFetchQueueRef.current = [];
-    activePageFetchesRef.current = 0;
+
   }, [pdfInfo]);
-
-  React.useEffect(() => {
-    pageImagesRef.current = pageImages;
-  }, [pageImages]);
-
-  React.useEffect(() => {
-    loadingPagesRef.current = loadingPages;
-  }, [loadingPages]);
 
   React.useEffect(() => {
     loadingArtifactsRef.current = loadingArtifacts;
   }, [loadingArtifacts]);
-
-  React.useEffect(() => {
-    sourceCropCacheRef.current = sourceCropCache;
-  }, [sourceCropCache]);
-
-  React.useEffect(() => {
-    loadingSourceCropsRef.current = loadingSourceCrops;
-  }, [loadingSourceCrops]);
 
   React.useEffect(() => {
     structurePreviewCacheRef.current = structurePreviewCache;
@@ -1890,267 +2414,58 @@ const App: React.FC = () => {
     [],
   );
 
-  const MAX_PAGE_FETCH_CONCURRENCY = 2;
-  const pageFetchQueueRef = React.useRef<number[]>([]);
-  const activePageFetchesRef = React.useRef(0);
-
-  const galleryContainerRefs = React.useRef<Record<SelectionMode, HTMLDivElement | null>>({
-    structure: null,
-    assay: null,
-  });
-  const setStructureGalleryRef = React.useCallback((node: HTMLDivElement | null) => {
-    galleryContainerRefs.current.structure = node;
-  }, []);
-  const setAssayGalleryRef = React.useCallback((node: HTMLDivElement | null) => {
-    galleryContainerRefs.current.assay = node;
-  }, []);
-
-  const processQueue = React.useCallback(() => {
-    const pdf = pdfInfoRef.current;
-    if (!pdf) return;
-    while (
-      activePageFetchesRef.current < MAX_PAGE_FETCH_CONCURRENCY &&
-      pageFetchQueueRef.current.length > 0
-    ) {
-      const page = pageFetchQueueRef.current.shift();
-      if (page === undefined) continue;
-      if (pageImagesRef.current[page]) {
-        setLoadingPages((prev) => {
-          if (!prev.has(page)) return prev;
-          const next = new Set(prev);
-          next.delete(page);
-          loadingPagesRef.current = next;
-          return next;
-        });
-        continue;
-      }
-      const requestPdfId = pdf.pdf_id;
-      activePageFetchesRef.current += 1;
-      void fetchPdfPage(requestPdfId, page, { zoom: 1.6, maxWidth: 680 })
-        .then((image) => {
-          if (pdfInfoRef.current?.pdf_id !== requestPdfId) {
-            return;
-          }
-          setPageImages((prev) => {
-            const next = { ...prev, [page]: image };
-            pageImagesRef.current = next;
-            return next;
-          });
-        })
-        .catch((err) => {
-          setError((prevError) =>
-            prevError ?? (err instanceof Error ? err.message : `Failed to load preview for page ${page}`),
-          );
-        })
-        .finally(() => {
-          activePageFetchesRef.current -= 1;
-          setLoadingPages((prev) => {
-            if (!prev.has(page)) return prev;
-            const next = new Set(prev);
-            next.delete(page);
-            loadingPagesRef.current = next;
-            return next;
-          });
-          processQueue();
-        });
-    }
-  }, []);
-
-  const enqueuePage = React.useCallback(
-    (page: number, priority = false) => {
-      const pdf = pdfInfoRef.current;
-      if (!pdf) return;
-      if (page <= 0) return;
-      if (pageImagesRef.current[page]) return;
-      if (loadingPagesRef.current.has(page)) return;
-      if (pageFetchQueueRef.current.includes(page)) return;
-      setLoadingPages((prev) => {
-        if (prev.has(page)) return prev;
-        const next = new Set(prev);
-        next.add(page);
-        loadingPagesRef.current = next;
-        return next;
-      });
-      if (priority) {
-        pageFetchQueueRef.current.unshift(page);
-      } else {
-        pageFetchQueueRef.current.push(page);
-      }
-      processQueue();
-    },
-    [processQueue],
-  );
-
-  const loadPageImage = React.useCallback(
-    (page: number, priority = false) => {
-      enqueuePage(page, priority);
-    },
-    [enqueuePage],
-  );
-
   React.useEffect(() => {
-    if (!pdfInfo || !pages.length) return;
-    const initialCount = Math.min(8, pages.length);
-    pages.slice(0, initialCount).forEach((page) => {
-      loadPageImage(page, true);
-    });
-  }, [pdfInfo, pages, loadPageImage]);
-
-  React.useEffect(() => {
-    if (!pages.length) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const dataPage = entry.target.getAttribute('data-page');
-          if (!dataPage) return;
-          const pageNumber = Number(dataPage);
-          if (!Number.isNaN(pageNumber)) {
-            void loadPageImage(pageNumber);
-          }
-          observer.unobserve(entry.target);
-        });
-      },
-      { rootMargin: '160px' },
-    );
-    const activeMode = getSelectionModeForStep(currentStep);
-    const container = galleryContainerRefs.current[activeMode];
-    container?.querySelectorAll('[data-page]').forEach((node) => observer.observe(node));
-    return () => observer.disconnect();
-  }, [pages, currentStep, loadPageImage]);
-
-  React.useEffect(() => {
-    if (!pdfInfo) return;
-    if (currentStep === 4) return;
-    const focusPages = new Set<number>();
-    structureSelection.forEach((page) => focusPages.add(page));
-    assaySelection.forEach((page) => focusPages.add(page));
-    Array.from(focusPages)
-      .slice(0, 16)
-      .forEach((page) => {
-      if (page > 0) {
-        loadPageImage(page, true);
-      }
-    });
-  }, [currentStep, pdfInfo, structureSelection, assaySelection, loadPageImage]);
-
-  React.useEffect(() => {
-    if (currentStep !== 4) return;
-    paginatedStructureRows.forEach((row) => {
-      if (!visibleRowIndices.has(row.index)) return;
-      const pageNumber = row.primaryPageNumber;
-      if (typeof pageNumber === 'number' && pageNumber > 0 && !pageImagesRef.current[pageNumber]) {
-        loadPageImage(pageNumber, true);
-      }
-    });
-  }, [currentStep, loadPageImage, paginatedStructureRows, visibleRowIndices]);
-
-  React.useEffect(() => {
-    if (currentStep !== 4) return;
-    const pendingRows = paginatedStructureRows
-      .filter((row) => {
-        if (!visibleRowIndices.has(row.index)) return false;
-        if (!row.sourceCropKey || !row.boxCoordsPath || !row.primaryPageNumber) return false;
-        if (!pageImages[row.primaryPageNumber]) return false;
-        if (Object.prototype.hasOwnProperty.call(sourceCropCacheRef.current, row.sourceCropKey)) return false;
-        if (loadingSourceCropsRef.current.has(row.sourceCropKey)) return false;
-        return true;
-      })
-      .slice(0, 4);
-    if (!pendingRows.length) return;
-
-    pendingRows.forEach((row) => {
-      const cropKey = row.sourceCropKey;
-      const boxPath = row.boxCoordsPath;
-      const pageNumber = row.primaryPageNumber;
-      if (!cropKey || !boxPath || !pageNumber) return;
-      setLoadingSourceCrops((prev) => {
-        if (prev.has(cropKey)) return prev;
-        const next = new Set(prev);
-        next.add(cropKey);
-        return next;
-      });
-      fetchArtifact(boxPath)
-        .then(async (artifact) => {
-          const coordsData = JSON.parse(atob(artifact.content));
-          const sourceSize =
-            Number.isFinite(Number(coordsData?.page_width)) && Number.isFinite(Number(coordsData?.page_height))
-              ? { width: Number(coordsData.page_width), height: Number(coordsData.page_height) }
-              : null;
-          if (!sourceSize) {
-            throw new Error('Source page size is unavailable for crop');
-          }
-          const crop = await cropPageImageFromBox(
-            `data:image/png;base64,${pageImages[pageNumber]}`,
-            coordsData.box,
-            sourceSize,
-          );
-          setSourceCropCache((prev) => ({ ...prev, [cropKey]: crop }));
-        })
-        .catch(() => {
-          setSourceCropCache((prev) => ({ ...prev, [cropKey]: '' }));
-        })
-        .finally(() => {
-          setLoadingSourceCrops((prev) => {
-            if (!prev.has(cropKey)) return prev;
-            const next = new Set(prev);
-            next.delete(cropKey);
-            return next;
-          });
-        });
-    });
-  }, [currentStep, pageImages, paginatedStructureRows, visibleRowIndices]);
-
-  React.useEffect(() => {
-    if (currentStep !== 4) return;
+    if (currentStep !== 4 || isPdfRestoring || isUploading) return;
     const pending = new Set<string>();
+    const visiblePaths = new Set<string>();
     const addFirstArtifact = (record: StructureRecord, keys: string[]) => {
       for (const key of keys) {
         const value = record[key as keyof StructureRecord];
         if (typeof value !== 'string' || !value) continue;
-        if (isDataImage(value) || markdownImageRegex.test(value) || imageCache[value]) return;
-        if (loadingArtifactsRef.current.has(value)) return;
+        if (isDataImage(value) || markdownImageRegex.test(value)) return;
+        visiblePaths.add(value);
+        if (artifactErrors[value]) continue;
+        if (imageCache[value] || loadingArtifactsRef.current.has(value)) return;
         pending.add(value);
         return;
       }
     };
-    const collectArtifacts = (record: StructureRecord) => {
-      // Load only the images the review row can actually render first. This keeps
-      // the table responsive and avoids fetching every alternate artifact path
-      // for every row.
-      addFirstArtifact(record, ['Structure', 'PAGE_IMAGE_FILE', 'IMAGE_FILE', 'Segment File']);
-      addFirstArtifact(record, ['Segment', 'SEGMENT_FILE']);
-    };
-    if (!pending.size) return;
-    Array.from(pending)
-      .slice(0, 6)
-      .forEach((path) => {
-      setLoadingArtifacts((prev) => {
-        if (prev.has(path)) return prev;
-        const next = new Set(prev);
-        next.add(path);
-        return next;
-      });
+    paginatedStructureRows.forEach((row) => {
+      if (!visibleRowIndices.has(row.index)) return;
+      const record = row.record;
+      if (!pdfInfo?.pdf_id) addFirstArtifact(record, ['Structure', 'PAGE_IMAGE_FILE', 'IMAGE_FILE', 'Segment File']);
+      if (!pdfInfo?.pdf_id || !row.primaryPageNumber) addFirstArtifact(record, ['Segment', 'SEGMENT_FILE']);
+      if ((record.STRUCTURE_TYPE as string | undefined)?.trim() === 'markush_assembled' && (!pdfInfo?.pdf_id || !row.scaffoldPageNumber)) {
+        addFirstArtifact(record, ['MARKUSH_SCAFFOLD_IMAGE_FILE']);
+      }
+    });
+    activeArtifactPathsRef.current = visiblePaths;
+    const available = Math.max(0, 6 - loadingArtifactsRef.current.size);
+    const epoch = artifactEpochRef.current;
+    [...pending].slice(0, available).forEach((path) => {
+      const loading = new Set(loadingArtifactsRef.current);
+      loading.add(path);
+      loadingArtifactsRef.current = loading;
+      setLoadingArtifacts(loading);
       fetchArtifact(path)
         .then((artifact) => {
+          if (artifactEpochRef.current !== epoch) return;
           const dataUri = `data:${artifact.mime_type};base64,${artifact.content}`;
-          setImageCache((prev) => {
-            return withBoundedArtifactCache(prev, path, dataUri);
-          });
+          setImageCache((previous) => withBoundedArtifactCache(previous, path, dataUri, activeArtifactPathsRef.current));
         })
-        .catch(() => {
-          /* ignore individual fetch errors */
+        .catch((error) => {
+          if (artifactEpochRef.current !== epoch) return;
+          setArtifactErrors((previous) => ({ ...previous, [path]: error instanceof Error ? error.message : 'Image unavailable' }));
         })
         .finally(() => {
-          setLoadingArtifacts((prev) => {
-            if (!prev.has(path)) return prev;
-            const next = new Set(prev);
-            next.delete(path);
-            return next;
-          });
+          if (artifactEpochRef.current !== epoch) return;
+          const loading = new Set(loadingArtifactsRef.current);
+          loading.delete(path);
+          loadingArtifactsRef.current = loading;
+          setLoadingArtifacts(loading);
         });
-      });
-  }, [currentStep, editedStructures, imageCache, visibleRowIndices]);
+    });
+  }, [currentStep, paginatedStructureRows, imageCache, visibleRowIndices, artifactErrors, loadingArtifacts, pdfInfo?.pdf_id, isPdfRestoring, isUploading]);
 
   React.useEffect(() => {
     if (currentStep > maxStep) {
@@ -2199,7 +2514,6 @@ const App: React.FC = () => {
       assayAutoAdvancedRef.current = true;
       setCurrentStep(4);
     }
-    // Reset the flag when assay records are cleared
     if (assayRecords.length === 0) {
       assayAutoAdvancedRef.current = false;
     }
@@ -2223,7 +2537,7 @@ const App: React.FC = () => {
         Array.from(new Set([...prev, ...storedPages])).sort((a, b) => a - b),
       );
       setStructureSelectionFeedback(
-        `Restored ${storedPages.length} queued structure page${storedPages.length === 1 ? '' : 's'} from this workspace.`,
+        `Restored ${storedPages.length} selected structure page${storedPages.length === 1 ? '' : 's'}.`,
       );
     }
   }, [pdfInfo?.pdf_id, structureTask?.task_id]);
@@ -2239,7 +2553,7 @@ const App: React.FC = () => {
         Array.from(new Set([...prev, ...storedPages])).sort((a, b) => a - b),
       );
       setAssaySelectionFeedback(
-        `Restored ${storedPages.length} queued bioactivity page${storedPages.length === 1 ? '' : 's'} from this workspace.`,
+        `Restored ${storedPages.length} selected bioactivity page${storedPages.length === 1 ? '' : 's'}.`,
       );
     }
   }, [assayTask?.task_id, pdfInfo?.pdf_id]);
@@ -2288,14 +2602,14 @@ const App: React.FC = () => {
       }
       setStructureSelectionFeedback(
         added.length
-          ? `Selection updated (${delta}). Added page${added.length === 1 ? '' : 's'} will be processed automatically after the current structure task finishes.`
-          : `Selection updated (${delta}). The current task is already running; click “Run structure extraction” after it finishes if you want to exclude pages already submitted.`,
+          ? `Selection updated (${delta}). Added page${added.length === 1 ? '' : 's'} are selected for your next extraction.`
+          : `Selection updated (${delta}). Task running; click Extract after it finishes to process the new page set.`,
       );
       return;
     }
     if (structureTask.status === 'completed') {
       setStructureSelectionFeedback(
-        `Selection updated (${delta}). Click “Run structure extraction” to process the updated page set.`,
+        `Selection updated (${delta}). Click Extract to process the updated page set.`,
       );
     }
   }, [structureTask]);
@@ -2324,14 +2638,14 @@ const App: React.FC = () => {
       }
       setAssaySelectionFeedback(
         added.length
-          ? `Selection updated (${delta}). Added page${added.length === 1 ? '' : 's'} will be processed automatically after the current bioactivity task finishes.`
-          : `Selection updated (${delta}). The current task is already running; click “Run bioactivity extraction” after it finishes if you want to exclude pages already submitted.`,
+          ? `Selection updated (${delta}). Added page${added.length === 1 ? '' : 's'} are selected for your next extraction.`
+          : `Selection updated (${delta}). Task running; click Extract after it finishes to process the new page set.`,
       );
       return;
     }
     if (assayTask.status === 'completed') {
       setAssaySelectionFeedback(
-        `Selection updated (${delta}). Click “Run bioactivity extraction” to process the updated page set.`,
+        `Selection updated (${delta}). Click Extract to process the updated page set.`,
       );
     }
   }, [assayTask]);
@@ -2380,10 +2694,11 @@ const App: React.FC = () => {
     });
   };
 
-  const handleCardClick = (page: number, event: React.MouseEvent<HTMLDivElement>) => {
+  const handleCardClick = (page: number, event: { shiftKey: boolean }) => {
     resetNotifications();
     const shiftPressed = event.shiftKey;
     if (activeSelectionMode === 'assay') {
+      setAutoDetectAssayPages(false);
       if (shiftPressed && lastAssayPageRef.current !== null) {
         const start = Math.min(lastAssayPageRef.current, page);
         const end = Math.max(lastAssayPageRef.current, page);
@@ -2399,6 +2714,7 @@ const App: React.FC = () => {
       }
       lastAssayPageRef.current = page;
     } else {
+      setAutoDetectStructurePages(false);
       if (shiftPressed && lastStructurePageRef.current !== null) {
         const start = Math.min(lastStructurePageRef.current, page);
         const end = Math.max(lastStructurePageRef.current, page);
@@ -2416,14 +2732,18 @@ const App: React.FC = () => {
     }
   };
 
+  const renderPdfPreview = (page: number | null, label: string, boxPath?: string, fallback?: string | null, fallbackPath?: string) => pdfInfo?.pdf_id && page ? (
+    <React.Suspense fallback={<span className="preview-loading" aria-label={`Loading ${label}`} />}>
+      <PdfThumbnail pdfId={pdfInfo.pdf_id} page={page} boxPath={boxPath} label={label} fallback={fallback} fallbackPath={fallbackPath} />
+    </React.Suspense>
+  ) : fallback ? <img src={fallback} alt={label} loading="lazy" decoding="async" /> : null;
+
   const renderPageGallery = (mode: SelectionMode) => (
     <div
       className="gallery-grid"
-      ref={mode === 'structure' ? setStructureGalleryRef : setAssayGalleryRef}
     >
       {pages.map((page) => {
-        const imageLoaded = Boolean(pageImages[page]);
-        const isStructureSelected = structureSelection.has(page);
+                const isStructureSelected = structureSelection.has(page);
         const isAssaySelected = assaySelection.has(page);
         const isActiveSelected = mode === 'assay' ? isAssaySelected : isStructureSelected;
         const isProcessing = mode === 'assay' ? activeAssayPages.has(page) : activeStructurePages.has(page);
@@ -2441,32 +2761,38 @@ const App: React.FC = () => {
             key={page}
             className={classNames}
             onClick={(event) => handleCardClick(page, event)}
+            onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                handleCardClick(page, event);
+              }
+            }}
+            aria-label={`Page ${page}`}
+            aria-pressed={isActiveSelected}
             role="button"
             tabIndex={0}
             data-page={page}
           >
             <div className="page-card__inner">
-              <div className="page-card__magnify">
+              <div className="page-card__body">
+                {renderPdfPreview(page, `Page ${page}`)}
+              </div>
+              <div className="page-card__footer">
+                <div className="page-card__magnify">
                 <button
                   className="magnify-btn"
                   onClick={(event) => {
                     event.stopPropagation();
-                    void handleMagnifyPage(page);
+                    pdfLocateSequenceRef.current += 1;
+                    landingRef.current.navigated = true; setActiveReviewRowIndex(null); setPdfTarget(null); setDocumentPage(page); setDocumentCollapsed(false);
                   }}
                   type="button"
-                  title="Open full-size image"
+                  title="Read this page in the PDF" aria-label={`Enlarge page ${page}`}
                 >
-                  🔍
+                  <Icon name="search" className="button-icon button-icon--small" />
                 </button>
               </div>
-              <div className="page-card__body">
-                {imageLoaded ? (
-                  <img src={`data:image/png;base64,${pageImages[page]}`} alt={`Page ${page}`} />
-                ) : (
-                  <div className="page-card__placeholder">Loading…</div>
-                )}
-              </div>
-              <div className="page-card__footer">
                 <span className="page-card__label">Page {page}</span>
                 <div className="flex-gap">
                   {isProcessing && <span className="badge badge-processing">Processing</span>}
@@ -2480,52 +2806,6 @@ const App: React.FC = () => {
       })}
     </div>
   );
-
-  const handleMagnifyPage = async (page: number) => {
-    resetNotifications();
-    setModalBox(null);
-    setOriginalImageSize(null);
-    if (!pdfInfo) return;
-    setMagnifiedPage(page);
-    const cached = magnifyCache[page];
-    if (cached) {
-      setModalArtifact({
-        path: `PDF Page ${page}`,
-        mime: 'image/png',
-        data: cached,
-        rowIndex: null,
-        kind: 'image',
-      });
-      return;
-    }
-
-    setIsMagnifying(true);
-    setModalArtifact({
-      path: `PDF Page ${page}`,
-      mime: 'loading',
-      data: '',
-      rowIndex: null,
-      kind: 'image',
-    });
-
-    try {
-      const image = await fetchPdfPage(pdfInfo.pdf_id, page, { zoom: 2.0, maxWidth: 1024 });
-      const dataUri = `data:image/png;base64,${image}`;
-      setMagnifyCache((prev) => ({ ...prev, [page]: dataUri }));
-      setModalArtifact({
-        path: `PDF Page ${page}`,
-        mime: 'image/png',
-        data: dataUri,
-        rowIndex: null,
-        kind: 'image',
-      });
-    } catch (err) {
-      setModalArtifact(null);
-      setError(err instanceof Error ? err.message : 'Unable to magnify the selected page');
-    } finally {
-      setIsMagnifying(false);
-    }
-  };
 
   const handleStructureInputChange: React.ChangeEventHandler<HTMLTextAreaElement> = (event) => {
     const value = event.target.value;
@@ -2550,18 +2830,18 @@ const App: React.FC = () => {
     if (!extras.length) return;
     setAssayNames((prev) => mergeAssayNameLists(prev, extras));
     if (isTaskInFlight(assayTask) || isTaskInFlight(assayAddonTask)) {
-      setAssaySelectionFeedback('Assay names were updated. Running bioactivity tasks keep their submitted names; the update will apply to the next queued or manual run.');
+      setAssaySelectionFeedback('Assay names updated. Running tasks keep their submitted names; changes apply to the next run.');
     } else if (assayTask?.status === 'completed') {
-      setAssaySelectionFeedback('Assay names were updated. Click “Run bioactivity extraction” to re-run with the updated names.');
+      setAssaySelectionFeedback('Assay names updated. Click Extract to re-run with the new names.');
     }
   }, [assayAddonTask, assayTask]);
 
   const removeAssayName = (index: number) => {
     setAssayNames((prev) => prev.filter((_, idx) => idx !== index));
     if (isTaskInFlight(assayTask) || isTaskInFlight(assayAddonTask)) {
-      setAssaySelectionFeedback('Assay names were updated. Running bioactivity tasks keep their submitted names; the update will apply to the next queued or manual run.');
+      setAssaySelectionFeedback('Assay names updated. Running tasks keep their submitted names; changes apply to the next run.');
     } else if (assayTask?.status === 'completed') {
-      setAssaySelectionFeedback('Assay names were updated. Click “Run bioactivity extraction” to re-run with the updated names.');
+      setAssaySelectionFeedback('Assay names updated. Click Extract to re-run with the new names.');
     }
   };
 
@@ -2569,9 +2849,9 @@ const App: React.FC = () => {
     setAssayNames([]);
     setAssayNameDraft('');
     if (isTaskInFlight(assayTask) || isTaskInFlight(assayAddonTask)) {
-      setAssaySelectionFeedback('Assay names were cleared. Running bioactivity tasks keep their submitted names; the change applies to the next run.');
+      setAssaySelectionFeedback('Assay names cleared. Running tasks keep their submitted names; changes apply to the next run.');
     } else if (assayTask?.status === 'completed') {
-      setAssaySelectionFeedback('Assay names were cleared. Click “Run bioactivity extraction” to re-run with automatic or updated names.');
+      setAssaySelectionFeedback('Assay names cleared. Click Extract to re-run.');
     }
   };
 
@@ -2628,13 +2908,11 @@ const App: React.FC = () => {
       const structureResults = await fetchTaskStructures(sourceTaskId);
       if (isCurrentRequest && !isCurrentRequest()) return;
       const nextRecords = structureResults.records.map((record) => ({ ...record }));
-      const nextFilteredRecords =
-        sourceTask.type === 'structure_extraction'
-          ? (structureResults.filtered_records ?? []).map((record) => ({ ...record }))
-          : [];
+      const nextFilteredRecords = (structureResults.filtered_records ?? []).map((record) => ({ ...record }));
       setStructures(structureResults.records);
       editedStructuresRef.current = nextRecords;
       setEditedStructures(nextRecords);
+      setLoadedStructureTaskId(sourceTaskId);
       setFilteredStructures(nextFilteredRecords);
       setSaveStatus(structureResults.records.length ? 'saved' : 'idle');
     },
@@ -2650,36 +2928,41 @@ const App: React.FC = () => {
 
   const refreshStructureTask = React.useCallback(async (taskId: string) => {
     const updated = await fetchTask(taskId);
+    if (trackedTasksRef.current.structure !== taskId) return;
     setStructureTask(updated);
     applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
     if (updated.status === 'completed') {
       const results = await fetchTaskStructures(taskId);
+      if (trackedTasksRef.current.structure !== taskId) return;
       const nextRecords = results.records.map((record) => ({ ...record }));
       const nextFilteredRecords = (results.filtered_records ?? []).map((record) => ({ ...record }));
       setStructures(results.records);
       editedStructuresRef.current = nextRecords;
       setEditedStructures(nextRecords);
+      setLoadedStructureTaskId(taskId);
       setFilteredStructures(nextFilteredRecords);
       setSaveStatus(results.records.length ? 'saved' : 'idle');
       setToast(
         `Structure extraction complete: ${results.records.length} record${
           results.records.length === 1 ? '' : 's'
-        }${nextFilteredRecords.length ? `; filtered ${nextFilteredRecords.length} candidate${nextFilteredRecords.length === 1 ? '' : 's'}` : ''}. Continue in Step 3 to extract bioactivity.`,
+        }${nextFilteredRecords.length ? `, ${nextFilteredRecords.length} filtered` : ''}. Continue in Step 3 for bioactivity.`,
       );
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Structure extraction task failed');
+      setError(updated.error || 'Structure extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Structure extraction task canceled.');
+      setToast(updated.message || 'Structure extraction canceled.');
     }
   }, [applyDetectedStructurePages]);
 
   const refreshStructureAddonTask = React.useCallback(async (taskId: string) => {
     const updated = await fetchTask(taskId);
+    if (trackedTasksRef.current.structureAddon !== taskId) return;
     setStructureAddonTask(updated);
     if (updated.status === 'completed') {
       const results = await fetchTaskStructures(taskId);
+      if (trackedTasksRef.current.structureAddon !== taskId) return;
       const addRecords = results.records.map((record) => ({ ...record }));
       const addFilteredRecords = (results.filtered_records ?? []).map((record) => ({ ...record }));
       const mergedRecords = mergeStructureRecordLists(editedStructuresRef.current, addRecords);
@@ -2702,44 +2985,48 @@ const App: React.FC = () => {
         });
       }
       setToast(
-        `Additional structure pages complete: added ${addRecords.length} record${addRecords.length === 1 ? '' : 's'}.`,
+        `Structure add-on complete: added ${addRecords.length} record${addRecords.length === 1 ? '' : 's'}.`,
       );
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Additional structure extraction task failed');
+      setError(updated.error || 'Additional structure extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Additional structure extraction task canceled.');
+      setToast(updated.message || 'Additional structure extraction canceled.');
     }
   }, [filteredStructures, structureTask]);
 
   const refreshAssayTask = React.useCallback(async (taskId: string) => {
     const updated = await fetchTask(taskId);
+    if (trackedTasksRef.current.assay !== taskId) return;
     setAssayTask(updated);
     applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
     applyDetectedAssayNames(updated.params?.detected_assay_names);
     if (updated.status === 'completed') {
       const results = await fetchTaskAssays(taskId);
+      if (trackedTasksRef.current.assay !== taskId) return;
       setAssayRecords(results.records);
       setToast(
         `Bioactivity extraction complete: ${results.records.length} record${
           results.records.length === 1 ? '' : 's'
-        }. Review everything in Step 4.`,
+        }. Review in Step 4.`,
       );
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Bioactivity extraction task failed');
+      setError(updated.error || 'Bioactivity extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Bioactivity extraction task canceled.');
+      setToast(updated.message || 'Bioactivity extraction canceled.');
     }
   }, [applyDetectedAssayNames, applyDetectedAssayPages]);
 
   const refreshAssayAddonTask = React.useCallback(async (taskId: string) => {
     const updated = await fetchTask(taskId);
+    if (trackedTasksRef.current.assayAddon !== taskId) return;
     setAssayAddonTask(updated);
     if (updated.status === 'completed') {
       const results = await fetchTaskAssays(taskId);
+      if (trackedTasksRef.current.assayAddon !== taskId) return;
       setAssayRecords((prev) => mergeAssayRecordLists(prev, results.records));
       const completedPages = getTaskSelectedPages(updated);
       const completedSet = new Set(
@@ -2749,19 +3036,20 @@ const App: React.FC = () => {
       assayAddonSubmittedPagesRef.current = [];
       setAssaySelectionFeedback(null);
       setToast(
-        `Additional bioactivity pages complete: merged ${results.records.length} record${results.records.length === 1 ? '' : 's'}.`,
+        `Bioactivity add-on complete: merged ${results.records.length} record${results.records.length === 1 ? '' : 's'}.`,
       );
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Additional bioactivity extraction task failed');
+      setError(updated.error || 'Additional bioactivity extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Additional bioactivity extraction task canceled.');
+      setToast(updated.message || 'Additional bioactivity extraction canceled.');
     }
   }, []);
 
   const refreshAutoDetectTask = React.useCallback(async (taskId: string) => {
     const updated = await fetchTask(taskId);
+    if (trackedTasksRef.current.autoDetect !== taskId) return;
     setAutoDetectTask(updated);
     if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) {
       applyPlannedStructurePages(updated.params?.detected_structure_pages);
@@ -2781,18 +3069,19 @@ const App: React.FC = () => {
     }
     applyDetectedAssayNames(updated.params?.detected_assay_names);
     if (updated.status === 'completed') {
-      setToast('Automatic detection is ready. Review Step 2 and Step 3 before extraction.');
+      setToast('Detection ready. Review Steps 2-3, then start extraction.');
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Automatic detection task failed');
+      setError(updated.error || 'Automatic detection failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Automatic detection task canceled.');
+      setToast(updated.message || 'Automatic detection canceled.');
     }
   }, [applyDetectedAssayNames, applyPlannedAssayPages, applyPlannedStructurePages]);
 
   const refreshFullPipelineTask = React.useCallback(async (taskId: string) => {
     const updated = await fetchTask(taskId);
+    if (trackedTasksRef.current.fullPipeline !== taskId) return;
     setFullPipelineTask(updated);
     const params = updated.params as Record<string, unknown>;
 
@@ -2822,177 +3111,111 @@ const App: React.FC = () => {
         fetchTaskStructures(taskId),
         fetchTaskAssays(taskId),
       ]);
+      if (trackedTasksRef.current.fullPipeline !== taskId) return;
       const nextRecords = structureResults.records.map((record) => ({ ...record }));
-      if (nextRecords.length) {
-        setStructures(structureResults.records);
-        editedStructuresRef.current = nextRecords;
-        setEditedStructures(nextRecords);
-        setFilteredStructures([]);
-      }
-      if (assayResults.records.length) {
-        setAssayRecords(assayResults.records);
-      }
-      setToast('Full pipeline completed. Review the results in Step 4.');
+      setStructures(structureResults.records);
+      editedStructuresRef.current = nextRecords;
+      setEditedStructures(nextRecords);
+      setLoadedStructureTaskId(taskId);
+      setFilteredStructures(structureResults.filtered_records ?? []);
+      setAssayRecords(assayResults.records);
+      setSaveStatus('saved');
+      const structureCount = structureResults.records.length;
+      const filteredCount = (structureResults.filtered_records ?? []).length;
+      const assayCount = assayResults.records.length;
+      setToast(
+        `Pipeline complete: ${structureCount} structure${structureCount === 1 ? '' : 's'}` +
+        `${filteredCount ? `, ${filteredCount} filtered` : ''}` +
+        `, ${assayCount} assay record${assayCount === 1 ? '' : 's'}. Review results in Step 4.`,
+      );
       setCurrentStep(4);
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Full pipeline task failed');
+      setError(updated.error || 'Full pipeline failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Full pipeline task canceled.');
+      setToast(updated.message || 'Full pipeline canceled.');
     }
   }, [applyPlannedStructurePages, applyPlannedAssayPages, applyDetectedAssayNames]);
 
   const handleOpenJob = React.useCallback(async (job: TaskStatus) => {
+    if (openingJobId === job.task_id || sourceImportRef.current) return;
+    if (!(await flushPendingEdits())) return;
+    if (selectedJobId === job.task_id && canViewResults) { setCurrentStep(4); setJobsOpen(false); return; }
     resetNotifications();
-    suppressAutoStepUntilNextJobRef.current = false;
-    const requestSeq = openJobRequestSeqRef.current + 1;
-    openJobRequestSeqRef.current = requestSeq;
-    const isCurrentOpenRequest = () => requestSeq === openJobRequestSeqRef.current;
-    const listedPdfId = isUsableId(job.pdf_id) ? job.pdf_id : null;
-    const listedPdfChanged = Boolean(listedPdfId && listedPdfId !== pdfInfoRef.current?.pdf_id);
-
-    clearJobResultState({ clearPageCache: listedPdfChanged });
-    setSelectedJobId(job.task_id);
-
+    const requestSeq = ++openJobRequestSeqRef.current;
+    const isCurrent = () => requestSeq === openJobRequestSeqRef.current;
+    setPendingResultRestores(new Set()); setOpeningJobId(job.task_id);
+    let committed = false;
     try {
       const updated = await fetchTask(job.task_id);
-      if (!isCurrentOpenRequest()) return;
-      setSelectedJobId(updated.task_id);
-
-      const updatedPdfId = isUsableId(updated.pdf_id) ? updated.pdf_id : null;
-      const updatedPdfChanged = Boolean(updatedPdfId && updatedPdfId !== pdfInfoRef.current?.pdf_id);
-      if (updatedPdfChanged && !listedPdfChanged) {
-        clearJobResultState({ clearPageCache: true });
-        setSelectedJobId(updated.task_id);
+      if (!isCurrent()) return;
+      if (!['structure_extraction', 'bioactivity_extraction', 'full_pipeline', 'auto_detect_plan'].includes(updated.type)) { setToast('This job type has no dedicated result view yet.'); return; }
+      const pdfId = isUsableId(updated.pdf_id) ? updated.pdf_id : null;
+      setPreparingPdfId(pdfId && pdfId !== pdfInfoRef.current?.pdf_id ? pdfId : null);
+      let pdfError = false;
+      const pdfPromise = pdfId && pdfId !== pdfInfoRef.current?.pdf_id
+        ? fetchPdfInfo(pdfId).catch(() => { pdfError = true; return null; })
+        : Promise.resolve(pdfId ? pdfInfoRef.current : null);
+      const completed = updated.status === 'completed';
+      const structureId = completed && ['structure_extraction', 'full_pipeline'].includes(updated.type) ? updated.task_id
+        : completed && updated.type === 'bioactivity_extraction' && isUsableId(updated.params?.structure_task_id) ? String(updated.params.structure_task_id) : null;
+      const structurePromise = structureId ? fetchTaskStructures(structureId).catch(error => { if (structureId === updated.task_id) throw error; return null; }) : Promise.resolve(null);
+      const assayPromise = completed && ['bioactivity_extraction', 'full_pipeline'].includes(updated.type) ? fetchTaskAssays(updated.task_id) : Promise.resolve(null);
+      const linkedTaskPromise = structureId && structureId !== updated.task_id ? fetchTask(structureId).catch(() => null) : Promise.resolve(null);
+      // Keep the current workspace intact until the new job's data can be
+      // committed together. Independent metadata/results requests run in parallel.
+      const [info, structuresResult, assaysResult, linkedTask] = await Promise.all([pdfPromise, structurePromise, assayPromise, linkedTaskPromise]);
+      if (!isCurrent()) return;
+      documentSessionRef.current++;
+      clearJobResultState();
+      suppressAutoStepUntilNextJobRef.current = false;
+      setSelectedJobId(updated.task_id); setPdfInfo(info);
+      const structureOwner = linkedTask ?? (['structure_extraction', 'full_pipeline'].includes(updated.type) ? updated : structuresResult?.task ?? null);
+      if (structureOwner?.type === 'structure_extraction') {
+        setStructureTask({ ...structureOwner, params: { ...structureOwner.params, ...structuresResult?.task?.params } });
+        setStructureFilterStrictness(coerceStructureFilterStrictness(structureOwner.params?.structure_filter_strictness));
+        setAutoDetectStructurePages(coerceAutoDetectionFlag(structureOwner.params?.auto_detect_pages));
+        applyDetectedStructurePages(structureOwner.params?.detected_pages ?? structureOwner.params?.pages);
       }
-      if (updatedPdfId && updatedPdfChanged) {
-        try {
-          const info = await fetchPdfInfo(updatedPdfId);
-          if (!isCurrentOpenRequest()) return;
-          setPdfInfo(info);
-        } catch (err) {
-          console.warn('Failed to load PDF for job', err);
-        }
+      if (structureOwner?.type === 'full_pipeline' || updated.type === 'full_pipeline') {
+        const owner = structureOwner?.type === 'full_pipeline' ? structureOwner : updated;
+        setFullPipelineTask({ ...owner, params: { ...owner.params, ...structuresResult?.task?.params } });
+        if (Object.prototype.hasOwnProperty.call(owner.params ?? {}, 'detected_structure_pages')) applyPlannedStructurePages(owner.params.detected_structure_pages);
+        if (Object.prototype.hasOwnProperty.call(owner.params ?? {}, 'detected_assay_pages')) applyPlannedAssayPages(owner.params.detected_assay_pages);
+        applyDetectedAssayNames(owner.params?.detected_assay_names);
       }
-      if (updated.type === 'auto_detect_plan') {
-        if (!isCurrentOpenRequest()) return;
-        setAutoDetectTask(updated);
-        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) {
-          applyPlannedStructurePages(updated.params?.detected_structure_pages);
-        }
-        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages')) {
-          applyPlannedAssayPages(updated.params?.detected_assay_pages);
-        }
-        applyDetectedAssayNames(updated.params?.detected_assay_names);
-        setCurrentStep(
-          Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages') ? 3 : 2,
-        );
-        setToast(updated.status === 'completed' ? 'Detection job opened.' : 'Detection job is now tracked in this workspace.');
-        return;
-      }
-
-      if (updated.type === 'structure_extraction') {
-        if (!isCurrentOpenRequest()) return;
-        setStructureTask(updated);
-        setStructureFilterStrictness(coerceStructureFilterStrictness(updated.params?.structure_filter_strictness));
-        setAutoDetectStructurePages(coerceAutoDetectionFlag(updated.params?.auto_detect_pages));
-        applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
-        if (updated.status === 'completed') {
-          const results = await fetchTaskStructures(updated.task_id);
-          if (!isCurrentOpenRequest()) return;
-          const nextRecords = results.records.map((record) => ({ ...record }));
-          const nextFilteredRecords = (results.filtered_records ?? []).map((record) => ({ ...record }));
-          setStructures(results.records);
-          editedStructuresRef.current = nextRecords;
-          setEditedStructures(nextRecords);
-          setFilteredStructures(nextFilteredRecords);
-          setSaveStatus(results.records.length ? 'saved' : 'idle');
-          setCurrentStep(4);
-          setToast('Structure job result opened.');
-        } else {
-          setCurrentStep(2);
-          setToast('Structure job is now tracked in this workspace.');
-        }
-        return;
-      }
-
       if (updated.type === 'bioactivity_extraction') {
-        if (!isCurrentOpenRequest()) return;
         setAssayTask(updated);
         setAutoDetectAssayPages(coerceAutoDetectionFlag(updated.params?.auto_detect_pages));
         setAutoDetectAssayNames(coerceAutoDetectionFlag(updated.params?.auto_detect_assay_names));
         applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
         applyDetectedAssayNames(updated.params?.detected_assay_names);
-        if (updated.status === 'completed') {
-          const linkedStructureTaskId =
-            typeof updated.params?.structure_task_id === 'string' ? updated.params.structure_task_id : '';
-          if (isUsableId(linkedStructureTaskId)) {
-            try {
-              await loadExplicitStructureSource(linkedStructureTaskId, isCurrentOpenRequest);
-            } catch (err) {
-              console.warn('Failed to load linked structure job', err);
-            }
-          }
-          const results = await fetchTaskAssays(updated.task_id);
-          if (!isCurrentOpenRequest()) return;
-          setAssayRecords(results.records);
-          setCurrentStep(4);
-          setToast('Bioactivity job result opened.');
-        } else {
-          setCurrentStep(3);
-          setToast('Bioactivity job is now tracked in this workspace.');
-        }
-        return;
       }
-
-      if (updated.type === 'full_pipeline') {
-        if (!isCurrentOpenRequest()) return;
-        setFullPipelineTask(updated);
-        const params = updated.params as Record<string, unknown>;
-        if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_structure_pages')) {
-          applyPlannedStructurePages(params?.detected_structure_pages);
-        }
-        if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_assay_pages')) {
-          applyPlannedAssayPages(params?.detected_assay_pages);
-        }
-        applyDetectedAssayNames(params?.detected_assay_names);
-        if (updated.status === 'completed') {
-          const [structureResults, assayResults] = await Promise.all([
-            fetchTaskStructures(updated.task_id),
-            fetchTaskAssays(updated.task_id),
-          ]);
-          if (!isCurrentOpenRequest()) return;
-          const nextStructures = structureResults.records.map((record) => ({ ...record }));
-          setStructures(structureResults.records);
-          editedStructuresRef.current = nextStructures;
-          setEditedStructures(nextStructures);
-          setFilteredStructures([]);
-          setAssayRecords(assayResults.records);
-          setCurrentStep(4);
-          setToast('Full pipeline job result opened.');
-        } else {
-          setCurrentStep(updated.progress >= 0.55 ? 3 : 2);
-          setToast('Full pipeline job is now tracked in this workspace.');
-        }
-        return;
+      if (updated.type === 'auto_detect_plan') {
+        setAutoDetectTask(updated);
+        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) applyPlannedStructurePages(updated.params.detected_structure_pages);
+        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages')) applyPlannedAssayPages(updated.params.detected_assay_pages);
+        applyDetectedAssayNames(updated.params?.detected_assay_names);
       }
-
-      setToast('This job type can be monitored here, but has no dedicated result view yet.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not open this job.');
-    }
-  }, [
-    applyDetectedAssayNames,
-    applyDetectedAssayPages,
-    applyDetectedStructurePages,
-    applyPlannedAssayPages,
-    applyPlannedStructurePages,
-    clearJobResultState,
-    coerceAutoDetectionFlag,
-    coerceStructureFilterStrictness,
-    loadExplicitStructureSource,
-  ]);
+      if (structuresResult && structureId) {
+        const records = structuresResult.records.map(record => ({ ...record }));
+        setStructures(structuresResult.records); setEditedStructures(records); editedStructuresRef.current = records;
+        setLoadedStructureTaskId(structureId); setFilteredStructures(structuresResult.filtered_records ?? []);
+        setSaveStatus(records.length ? 'saved' : 'idle');
+      }
+      if (assaysResult) setAssayRecords(assaysResult.records);
+      if (completed && (structuresResult || assaysResult)) setCurrentStep(4);
+      else setCurrentStep(updated.type === 'bioactivity_extraction' || updated.type === 'full_pipeline' && updated.progress >= .55 ? 3 : 2);
+      committed = true; setJobsOpen(false);
+      if (pdfError) { setPreparingPdfId(null); setError('The job is open, but its source PDF could not be loaded.'); }
+      else setToast(completed ? 'Job opened.' : 'Job added to this workspace.');
+    } catch (error) {
+      if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not open this job.');
+    } finally { if (isCurrent()) { setOpeningJobId(null); if (!committed) setPreparingPdfId(null); } }
+  }, [openingJobId, selectedJobId, canViewResults, flushPendingEdits, clearJobResultState,
+    applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages, applyPlannedAssayPages,
+    applyPlannedStructurePages, coerceAutoDetectionFlag, coerceStructureFilterStrictness]);
 
   const submitAssayTask = React.useCallback(
     async (request: AssayTaskRequest) => {
@@ -3002,7 +3225,7 @@ const App: React.FC = () => {
         setAssayTask(taskStatus);
         setAssaySelectionFeedback(null);
         setAssayRecords([]);
-        setToast('Bioactivity extraction task submitted');
+        setToast('Bioactivity extraction submitted.');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to submit bioactivity extraction task');
       } finally {
@@ -3012,194 +3235,98 @@ const App: React.FC = () => {
     [queueAssayTask],
   );
 
-  const submitStructureAddonTask = React.useCallback(
-    async (pagesToRun: number[]) => {
-      if (!pdfInfo || !pagesToRun.length || isTaskInFlight(structureAddonTask)) return;
-      const pagesSnapshot = Array.from(new Set(pagesToRun)).sort((a, b) => a - b);
-      const pageString = pagesToString(pagesSnapshot);
-      try {
-        const taskStatus = await queueStructureTask({
-          pdf_id: pdfInfo.pdf_id,
-          pages: pageString,
-          auto_detect_pages: false,
-          structure_filter_strictness: structureFilterStrictness,
-        });
-        structureAddonSubmittedPagesRef.current = pagesSnapshot;
-        setStructureAddonTask(taskStatus);
-        setStructureSelectionFeedback(`Automatically queued additional structure extraction for pages ${pageString}.`);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to submit additional structure extraction');
-      }
-    },
-    [pdfInfo, structureAddonTask, structureFilterStrictness],
-  );
+  useTaskPolling({
+    task: autoDetectTask,
+    trackedRef: trackedTasksRef,
+    key: 'autoDetect',
+    refresh: refreshAutoDetectTask,
+    clearTask: () => setAutoDetectTask(null),
+    onError: (m) => setError(m),
+    baseInterval: 1800,
+  });
 
-  const submitAssayAddonTask = React.useCallback(
-    async (pagesToRun: number[]) => {
-      if (!pdfInfo || !pagesToRun.length || isTaskInFlight(assayAddonTask)) return;
-      const pagesSnapshot = Array.from(new Set(pagesToRun)).sort((a, b) => a - b);
-      const pageString = pagesToString(pagesSnapshot);
-      const namesList = assayNames.length ? assayNames : parseStringListParam(assayTask?.params?.detected_assay_names);
-      if (!namesList.length) {
-        setAssaySelectionFeedback('Additional bioactivity pages are queued, but assay names are needed before they can run.');
-        return;
-      }
-      try {
-        const taskStatus = await queueAssayTask({
-          pdf_id: pdfInfo.pdf_id,
-          pages: pageString,
-          assay_names: namesList,
-          auto_detect_pages: false,
-          auto_detect_assay_names: false,
-          structure_task_id: getExplicitStructureSourceTaskId(structureTask, fullPipelineTask),
-        });
-        assayAddonSubmittedPagesRef.current = pagesSnapshot;
-        setAssayAddonTask(taskStatus);
-        setAssaySelectionFeedback(`Automatically queued additional bioactivity extraction for pages ${pageString}.`);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to submit additional bioactivity extraction');
-      }
-    },
-    [assayAddonTask, assayNames, assayTask, fullPipelineTask, pdfInfo, structureTask],
-  );
+  useTaskPolling({
+    task: fullPipelineTask,
+    trackedRef: trackedTasksRef,
+    key: 'fullPipeline',
+    refresh: refreshFullPipelineTask,
+    clearTask: () => setFullPipelineTask(null),
+    onError: (m) => setError(m),
+    baseInterval: 2000,
+  });
+
+  useTaskPolling({
+    task: structureTask,
+    trackedRef: trackedTasksRef,
+    key: 'structure',
+    refresh: refreshStructureTask,
+    clearTask: () => setStructureTask(null),
+    onError: (m) => setError(m),
+    baseInterval: 1800,
+  });
+
+  useTaskPolling({
+    task: structureAddonTask,
+    trackedRef: trackedTasksRef,
+    key: 'structureAddon',
+    refresh: refreshStructureAddonTask,
+    clearTask: () => setStructureAddonTask(null),
+    onError: (m) => setError(m),
+    baseInterval: 1800,
+  });
 
   React.useEffect(() => {
-    if (!autoDetectTask || isTaskTerminal(autoDetectTask)) {
+    if (!structureTask) return;
+    if (structureTask.status === 'completed') {
+      if (!pendingAssayRequestRef.current) return;
+      const pendingRequest: AssayTaskRequest = {
+        ...pendingAssayRequestRef.current,
+        structure_task_id: structureTask.task_id,
+      };
+      pendingAssayRequestRef.current = null;
+      setIsAssayWaitingForStructures(false);
+      void submitAssayTask(pendingRequest);
       return;
     }
-    const interval = window.setInterval(() => {
-      void refreshAutoDetectTask(autoDetectTask.task_id).catch((err) => {
-        if (isHttpNotFound(err)) {
-          setAutoDetectTask(null);
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Unable to refresh automatic detection task');
-      });
-    }, 1800);
-    return () => window.clearInterval(interval);
-  }, [autoDetectTask, refreshAutoDetectTask]);
-
-  React.useEffect(() => {
-    if (!fullPipelineTask || isTaskTerminal(fullPipelineTask)) {
-      return;
+    if (structureTask.status === 'failed' || structureTask.status === 'canceled') {
+      if (!pendingAssayRequestRef.current) return;
+      pendingAssayRequestRef.current = null;
+      setIsAssayWaitingForStructures(false);
+      setError('Structure extraction did not complete. Start bioactivity extraction again.');
     }
-    const interval = window.setInterval(() => {
-      void refreshFullPipelineTask(fullPipelineTask.task_id).catch((err) => {
-        if (isHttpNotFound(err)) {
-          setFullPipelineTask(null);
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Unable to refresh full pipeline task');
-      });
-    }, 2000);
-    return () => window.clearInterval(interval);
-  }, [fullPipelineTask, refreshFullPipelineTask]);
-
-  React.useEffect(() => {
-    if (!structureTask || isTaskTerminal(structureTask)) {
-      return;
-    }
-    const interval = window.setInterval(() => {
-      void refreshStructureTask(structureTask.task_id).catch((err) => {
-        if (isHttpNotFound(err)) {
-          setStructureTask(null);
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Unable to refresh structure task');
-      });
-    }, 1800);
-    return () => window.clearInterval(interval);
-  }, [structureTask, refreshStructureTask]);
-
-  React.useEffect(() => {
-    if (!structureAddonTask || isTaskTerminal(structureAddonTask)) {
-      return;
-    }
-    const interval = window.setInterval(() => {
-      void refreshStructureAddonTask(structureAddonTask.task_id).catch((err) => {
-        if (isHttpNotFound(err)) {
-          setStructureAddonTask(null);
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Unable to refresh additional structure task');
-      });
-    }, 1800);
-    return () => window.clearInterval(interval);
-  }, [structureAddonTask, refreshStructureAddonTask]);
-
-  React.useEffect(() => {
-    if (!structureTask || structureTask.status !== 'completed') return;
-    if (!pendingStructureAddonPages.length) return;
-    if (isTaskInFlight(structureAddonTask)) return;
-    void submitStructureAddonTask(pendingStructureAddonPages);
-  }, [pendingStructureAddonPages, structureAddonTask, structureTask, submitStructureAddonTask]);
-
-  React.useEffect(() => {
-    if (!structureTask || structureTask.status !== 'completed') return;
-    if (!pendingAssayRequestRef.current) return;
-    const pendingRequest: AssayTaskRequest = {
-      ...pendingAssayRequestRef.current,
-      structure_task_id: structureTask.task_id,
-    };
-    pendingAssayRequestRef.current = null;
-    setIsAssayWaitingForStructures(false);
-    void submitAssayTask(pendingRequest);
   }, [structureTask, submitAssayTask]);
 
-  React.useEffect(() => {
-    if (
-      !assayTask ||
-      isTaskTerminal(assayTask) ||
-      assayTask.task_id.startsWith('pending-')
-    ) {
-      return;
-    }
-    const interval = window.setInterval(() => {
-      void refreshAssayTask(assayTask.task_id).catch((err) => {
-        if (isHttpNotFound(err)) {
-          setAssayTask(null);
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Unable to refresh bioactivity task');
-      });
-    }, 2000);
-    return () => window.clearInterval(interval);
-  }, [assayTask, refreshAssayTask]);
+  useTaskPolling({
+    task: assayTask && assayTask.task_id.startsWith('pending-') ? null : assayTask,
+    trackedRef: trackedTasksRef,
+    key: 'assay',
+    refresh: refreshAssayTask,
+    clearTask: () => setAssayTask(null),
+    onError: (m) => setError(m),
+    baseInterval: 2000,
+  });
 
-  React.useEffect(() => {
-    if (!assayAddonTask || isTaskTerminal(assayAddonTask)) {
-      return;
-    }
-    const interval = window.setInterval(() => {
-      void refreshAssayAddonTask(assayAddonTask.task_id).catch((err) => {
-        if (isHttpNotFound(err)) {
-          setAssayAddonTask(null);
-          return;
-        }
-        setError(err instanceof Error ? err.message : 'Unable to refresh additional bioactivity task');
-      });
-    }, 2000);
-    return () => window.clearInterval(interval);
-  }, [assayAddonTask, refreshAssayAddonTask]);
-
-  React.useEffect(() => {
-    if (!assayTask || assayTask.status !== 'completed') return;
-    if (!pendingAssayAddonPages.length) return;
-    if (isTaskInFlight(assayAddonTask)) return;
-    void submitAssayAddonTask(pendingAssayAddonPages);
-  }, [assayAddonTask, assayTask, pendingAssayAddonPages, submitAssayAddonTask]);
+  useTaskPolling({
+    task: assayAddonTask,
+    trackedRef: trackedTasksRef,
+    key: 'assayAddon',
+    refresh: refreshAssayAddonTask,
+    clearTask: () => setAssayAddonTask(null),
+    onError: (m) => setError(m),
+    baseInterval: 2000,
+  });
 
   const handleStartStructureExtraction = async () => {
     resetNotifications();
     if (!pdfInfo) {
-      setError('Upload a PDF before starting structure extraction.');
+      setError('Upload a PDF first.');
       return;
     }
     const pagesSelected = Array.from(structureSelection).sort((a, b) => a - b);
     const useSelectedPages = pagesSelected.length > 0;
     const useAutomaticPages = !useSelectedPages && autoDetectStructurePages;
     if (!useSelectedPages && !useAutomaticPages) {
-      setError('Select structure pages or enable automatic page detection in Step 1.');
+      setError('Select structure pages or enable automatic page detection.');
       return;
     }
     const pageString = pagesToString(pagesSelected);
@@ -3216,6 +3343,7 @@ const App: React.FC = () => {
         pages: useSelectedPages ? pageString : undefined,
         auto_detect_pages: useAutomaticPages,
         structure_filter_strictness: structureFilterStrictness,
+        assemble_markush: assembleMarkush && assemblyAvailable,
       });
       suppressAutoStepUntilNextJobRef.current = false;
       setStructureTask(taskStatus);
@@ -3227,8 +3355,9 @@ const App: React.FC = () => {
       setEditedStructures([]);
       setFilteredStructures([]);
       editedStructuresRef.current = [];
+      setLoadedStructureTaskId(undefined);
       setSaveStatus('idle');
-      setToast('Structure extraction task submitted');
+      setToast('Structure extraction submitted.');
       autoAdvanceRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit structure extraction task');
@@ -3240,14 +3369,14 @@ const App: React.FC = () => {
   const handleStartAssayExtraction = async () => {
     resetNotifications();
     if (!pdfInfo) {
-      setError('Upload a PDF before starting bioactivity extraction.');
+      setError('Upload a PDF first.');
       return;
     }
     const pagesSelected = Array.from(assaySelection).sort((a, b) => a - b);
     const useSelectedPages = pagesSelected.length > 0;
     const useAutomaticPages = !useSelectedPages && autoDetectAssayPages;
     if (!useSelectedPages && !useAutomaticPages) {
-      setError('Select bioactivity pages or enable automatic page detection in Step 1.');
+      setError('Select bioactivity pages or enable automatic page detection.');
       return;
     }
     let namesList = assayNames;
@@ -3261,7 +3390,7 @@ const App: React.FC = () => {
     const useProvidedNames = namesList.length > 0;
     const useAutomaticNames = !useProvidedNames && autoDetectAssayNames;
     if (!useProvidedNames && !useAutomaticNames) {
-      setError('Add at least one assay name or enable automatic assay-name detection in Step 1.');
+      setError('Add an assay name or enable automatic assay-name detection.');
       return;
     }
     const pageString = pagesToString(pagesSelected);
@@ -3294,13 +3423,13 @@ const App: React.FC = () => {
         type: 'assay',
         status: 'pending',
         progress: 0,
-        message: 'Waiting for structure extraction to finish…',
+        message: 'Waiting for structure extraction…',
         pdf_id: pdfInfo.pdf_id,
         params: pendingParams,
         created_at: now,
         updated_at: now,
       });
-      setToast('Bioactivity extraction queued. Waiting for structure extraction to finish.');
+      setToast('Bioactivity extraction queued; waiting for structure extraction.');
       return;
     }
 
@@ -3324,16 +3453,16 @@ const App: React.FC = () => {
     const runId = automaticExtractionRunRef.current + 1;
     automaticExtractionRunRef.current = runId;
     if (!pdfInfo) {
-      setError('Upload a PDF before starting extraction.');
+      setError('Upload a PDF first.');
       return;
     }
     if (!pdfReadyForDetection) {
-      setError('Wait for the PDF preview to finish loading before starting detection.');
+      setError('Wait for the PDF to finish loading.');
       return;
     }
 
     if (!autoDetectStructurePages && !autoDetectAssayPages && !autoDetectAssayNames) {
-      setError('Enable at least one automatic detection target.');
+      setError('Enable at least one detection target.');
       return;
     }
 
@@ -3384,7 +3513,7 @@ const App: React.FC = () => {
       autoAdvanceRef.current = false;
       structurePagesAutoAdvancedRef.current = false;
       assayPagesAutoAdvancedRef.current = false;
-      setToast('Automatic detection started. Extraction will wait for your review.');
+      setToast('Automatic detection started. Extraction starts after your review.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit automatic detection task');
     } finally {
@@ -3397,8 +3526,8 @@ const App: React.FC = () => {
 
   const handleStartStructureDetection = async () => {
     resetNotifications();
-    if (!pdfInfo) { setError('Upload a PDF before starting detection.'); return; }
-    if (!pdfReadyForDetection) { setError('Wait for the PDF preview to finish loading.'); return; }
+    if (!pdfInfo) { setError('Upload a PDF first.'); return; }
+    if (!pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
     try {
       setIsStructureSubmitting(true);
       appliedStructureDetectedPagesRef.current = '';
@@ -3426,8 +3555,8 @@ const App: React.FC = () => {
 
   const handleStartAssayDetection = async () => {
     resetNotifications();
-    if (!pdfInfo) { setError('Upload a PDF before starting detection.'); return; }
-    if (!pdfReadyForDetection) { setError('Wait for the PDF preview to finish loading.'); return; }
+    if (!pdfInfo) { setError('Upload a PDF first.'); return; }
+    if (!pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
     let namesList = assayNames;
     if (assayNameDraft.trim()) {
       const pending = parseAssayNames(assayNameDraft);
@@ -3475,25 +3604,54 @@ const App: React.FC = () => {
   );
 
   const handleStartFullPipeline = async () => {
+    if (fullPipelineSubmissionRef.current) return;
     resetNotifications();
-    if (!pdfInfo) { setError('Upload a PDF before starting.'); return; }
-    if (!pdfReadyForDetection) { setError('Wait for the PDF preview to finish loading.'); return; }
+    if (!pdfInfo) { setError('Upload a PDF first.'); return; }
+    if (!pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
+    const submission = { cancelRequested: false };
+    fullPipelineSubmissionRef.current = submission;
+    setIsFullPipelineSubmitting(true);
     try {
-      setIsFullPipelineSubmitting(true);
+      if (!(await flushPendingEdits())) return;
+      if (submission.cancelRequested) {
+        setToast('Submission canceled.');
+        return;
+      }
       structurePagesAutoAdvancedRef.current = false;
       assayPagesAutoAdvancedRef.current = false;
       const request: FullPipelineRequest = {
         pdf_id: pdfInfo.pdf_id,
         structure_filter_strictness: structureFilterStrictness,
+        assemble_markush: assembleMarkush && assemblyAvailable,
       };
       const taskStatus = await queueFullPipelineTask(request);
+      clearJobResultState();
+      setSelectedJobId(taskStatus.task_id);
       suppressAutoStepUntilNextJobRef.current = false;
       setFullPipelineTask(taskStatus);
-      setToast('Full auto pipeline started. This will run detection, structure extraction, and bioactivity extraction.');
+      if (submission.cancelRequested) {
+        if (isCancelableTask(taskStatus)) {
+          try {
+            const updated = await cancelTask(taskStatus.task_id);
+            setFullPipelineTask(updated);
+            if (updated.status === 'canceled') setToast('Cancellation accepted.');
+            else if (isCancelableTask(updated)) setError('Cancellation was not accepted. The job is still being tracked.');
+            else setToast('The job finished before cancellation.');
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not cancel the job. Still tracking its progress.');
+          }
+        } else {
+          setToast('The job finished before cancellation.');
+        }
+      } else {
+        setToast('Extraction started.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit full pipeline task');
     } finally {
+      if (fullPipelineSubmissionRef.current === submission) fullPipelineSubmissionRef.current = null;
       setIsFullPipelineSubmitting(false);
+      setIsCanceling(false);
     }
   };
 
@@ -3516,6 +3674,26 @@ const App: React.FC = () => {
   );
   const automaticActionDisabled = !automaticExtractionActive && !pdfReadyForDetection;
 
+  // Header progress chip: reuse the already-polled task states; no extra traffic.
+  const runningTask = fullPipelineTask?.status === 'running' || fullPipelineTask?.status === 'pending'
+    ? fullPipelineTask
+    : structureTask?.status === 'running' || structureTask?.status === 'pending'
+    ? structureTask
+    : assayTask?.status === 'running' || assayTask?.status === 'pending'
+    ? assayTask
+    : autoDetectTask?.status === 'running' || autoDetectTask?.status === 'pending'
+    ? autoDetectTask
+    : structureAddonTask?.status === 'running' || structureAddonTask?.status === 'pending'
+    ? structureAddonTask
+    : assayAddonTask?.status === 'running' || assayAddonTask?.status === 'pending'
+    ? assayAddonTask
+    : null;
+  const runningTaskLabel = fullPipelineTask === runningTask && runningTask ? 'Pipeline'
+    : structureTask === runningTask && runningTask ? 'Structures'
+    : assayTask === runningTask && runningTask ? 'Bioactivity'
+    : autoDetectTask === runningTask && runningTask ? 'Page detection'
+    : runningTask ? 'Follow-up extraction' : '';
+
   const activeJobCount = jobsInfo
     ? jobsInfo.running_count + jobsInfo.pending_count
     : automaticExtractionActive
@@ -3529,28 +3707,35 @@ const App: React.FC = () => {
       return undefined;
     }
     const timer = window.setInterval(() => {
-      void loadJobs({ silent: true });
+      if (!document.hidden) void loadJobs({ silent: true });
     }, jobsOpen ? 2500 : 5000);
     return () => window.clearInterval(timer);
   }, [activeJobCount, automaticExtractionActive, jobsOpen, loadJobs]);
 
   const handleCancelAutomaticExtraction = React.useCallback(async () => {
-    const activeTasks = [
-      fullPipelineTask,
-      autoDetectTask,
-      structureAddonTask,
-      assayAddonTask,
-      structureTask,
-      assayTask,
-    ].filter(isCancelableTask);
-    await Promise.all(
-      activeTasks.map((task) =>
-        cancelTask(task!.task_id).catch((err) => {
-          console.warn('Failed to cancel job', err);
-          return null;
-        }),
-      ),
-    );
+    if (isCanceling) return;
+    setIsCanceling(true);
+    setError(null);
+    setToast(null);
+    if (fullPipelineSubmissionRef.current) {
+      fullPipelineSubmissionRef.current.cancelRequested = true;
+      return;
+    }
+    const activeTasks = Array.from(new Map([
+      fullPipelineTask, autoDetectTask, structureAddonTask, assayAddonTask, structureTask, assayTask,
+    ].filter(isCancelableTask).map((task) => [task!.task_id, task!])).values());
+    const outcomes = await Promise.all(activeTasks.map(async (task) => {
+      try {
+        const updated = await cancelTask(task.task_id);
+        return { taskId: task.task_id, updated, error: isCancelableTask(updated) ? 'Cancellation was not accepted.' : '' };
+      } catch (err) {
+        return { taskId: task.task_id, updated: null, error: err instanceof Error ? err.message : 'Cancellation failed' };
+      }
+    }));
+    const canceled = new Map(outcomes.filter((outcome) => outcome.updated?.status === 'canceled')
+      .map((outcome) => [outcome.taskId, outcome.updated!]));
+    const updates = new Map(outcomes.filter((outcome) => outcome.updated).map((outcome) => [outcome.taskId, outcome.updated!]));
+    const applyCancellation = (current: TaskStatus | null) => current ? updates.get(current.task_id) ?? current : current;
     automaticExtractionRunRef.current += 1;
     structurePagesAutoAdvancedRef.current = false;
     assayPagesAutoAdvancedRef.current = false;
@@ -3563,57 +3748,25 @@ const App: React.FC = () => {
     setIsAssaySubmitting(false);
     setIsFullPipelineSubmitting(false);
     setIsAssayWaitingForStructures(false);
-    setFullPipelineTask((current) =>
-      current && (current.status === 'running' || current.status === 'pending') ? null : current,
-    );
-    setAutoDetectTask((current) =>
-      current && (current.status === 'running' || current.status === 'pending') ? null : current,
-    );
-    setStructureAddonTask((current) =>
-      current && (current.status === 'running' || current.status === 'pending') ? null : current,
-    );
-    setAssayAddonTask((current) =>
-      current && (current.status === 'running' || current.status === 'pending') ? null : current,
-    );
-    setStructureTask((current) =>
-      current && (current.status === 'running' || current.status === 'pending') ? null : current,
-    );
-    setAssayTask((current) =>
-      current && (current.status === 'running' || current.status === 'pending') ? null : current,
-    );
-    setToast(activeTasks.length ? 'Cancel requested.' : 'Extraction canceled in this workspace.');
+    // Failed cancellation requests remain in state so polling and retry continue.
+    setFullPipelineTask(applyCancellation);
+    setAutoDetectTask(applyCancellation);
+    setStructureAddonTask(applyCancellation);
+    setAssayAddonTask(applyCancellation);
+    setStructureTask(applyCancellation);
+    setAssayTask(applyCancellation);
+    const failures = outcomes.filter((outcome) => outcome.error);
+    if (failures.length) {
+      setError(`Could not cancel ${failures.length} job${failures.length === 1 ? '' : 's'}. Still tracking their progress.\n${failures.map((outcome) => outcome.error).join('\n')}`);
+    } else {
+      setToast(canceled.size ? 'Cancellation accepted.' : 'Jobs finished before cancellation. Checking their results.');
+    }
+    setIsCanceling(false);
     void loadJobs({ force: true });
-  }, [assayAddonTask, assayTask, autoDetectTask, fullPipelineTask, loadJobs, structureAddonTask, structureTask]);
-
-  const performAutoSave = React.useCallback(async () => {
-    if (!structureTask || structureTask.status !== 'completed') {
-      setSaveStatus('idle');
-      return;
-    }
-    const payload = editedStructuresRef.current;
-    if (!payload.length) {
-      setSaveStatus('saved');
-      return;
-    }
-    // Don't set saving status here since it's already set in handleCompoundIdSave
-    try {
-      const response = await updateTaskStructures(structureTask.task_id, payload);
-      const nextRecords = response.records.map((row) => ({ ...row }));
-      const nextFilteredRecords = (response.filtered_records ?? []).map((row) => ({ ...row }));
-      setStructures(response.records);
-      editedStructuresRef.current = nextRecords;
-      setEditedStructures(nextRecords);
-      setFilteredStructures(nextFilteredRecords);
-      setSaveStatus('saved');
-    } catch (err) {
-      console.error('Failed to auto-save structures', err);
-      setSaveStatus('error');
-      setError(err instanceof Error ? err.message : 'Failed to save structures');
-    }
-  }, [structureTask]);
+  }, [assayAddonTask, assayTask, autoDetectTask, fullPipelineTask, isCanceling, loadJobs, structureAddonTask, structureTask]);
 
   const scheduleAutoSave = React.useCallback(() => {
-    if (!structureTask || structureTask.status !== 'completed') return;
+    if (!editableTaskId) return;
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
     }
@@ -3622,46 +3775,123 @@ const App: React.FC = () => {
       autoSaveTimerRef.current = null;
       void performAutoSave();
     }, 800);
-  }, [structureTask, performAutoSave]);
+  }, [editableTaskId, performAutoSave]);
 
   const handleCellChange = (rowIndex: number, column: string, value: string) => {
     setEditedStructures((prev) => {
       const next = prev.map((row, idx) => (idx === rowIndex ? { ...row, [column]: value } : row));
       return next;
     });
-    
-    // For Compound ID changes, we don't auto-save immediately
-    // Instead, we'll save when the user presses Enter or the input loses focus
+
+    // COMPOUND_ID saves explicitly (Enter/blur), not via debounce
     if (column !== 'COMPOUND_ID') {
       scheduleAutoSave();
     }
   };
 
+  React.useEffect(() => {
+    if (!editableTaskId || (saveStatus !== 'saved' && saveStatus !== 'idle')) return;
+    let canceled = false;
+    void api.get(`/tasks/${editableTaskId}/sar`).then((response) => { if (!canceled) setSarReport(response.data?.coverage && Array.isArray(response.data?.gaps) ? response.data : null); }).catch(() => { if (!canceled) setSarReport(null); });
+    return () => { canceled = true; };
+  }, [editableTaskId, saveStatus]);
+
+  const isReservedMeasurementName=(name:string)=>['RECORD_ID','COMPOUND_ID','SMILES','MOLBLOCK','PAGE_NUM'].includes(name)||STRUCTURE_IGNORED_COLUMNS.has(name)||structureDisplayColumns.includes(name)||/^(USER_|PREVIOUS_|MARKUSH_|LOCAL_EVIDENCE_|MEASUREMENT_)/.test(name);
+  const handleAddReviewData = (values: { name: string; unit: string; target: string; sourceKind: string }) => {
+    if (!editableTaskId) return;
+    if (reviewAddKind === 'compound') {
+      const index = editedStructuresRef.current.length;
+      const record: StructureRecord = { RECORD_ID: crypto.randomUUID(), COMPOUND_ID: values.name, SMILES: '', PAGE_NUM: documentPage, SOURCE: 'manual', ID_SOURCE: 'manual', USER_LOCKED_FIELDS: JSON.stringify(['COMPOUND_ID']) };
+      const updated = [...editedStructuresRef.current, record];
+      editedStructuresRef.current = updated; setEditedStructures(updated); setStructures(updated);
+      setReviewPage(Math.max(1, Math.ceil(updated.length / reviewPageSize)));
+      setActiveReviewRowIndex(index); setEditorState({ open: true, rowIndex: index, smiles: '', molblock: '' });
+    } else {
+      let column = values.target ? `${values.target} · ${values.name}` : values.name;
+      if (values.unit) column += ` (${values.unit.replace('uM', 'µM').replace('μ', 'µ')})`;
+      if (values.sourceKind === 'predicted' || values.sourceKind === 'calculated') column += ` · ${values.sourceKind}`;
+      if (assayColumnNames.includes(column)) return 'This measurement already exists. Edit its cells directly.';
+      if (isReservedMeasurementName(column)) return 'This name is reserved for structure or review data. Choose a different measurement name.';
+      const updated = editedStructuresRef.current.map((record) => {
+        let removed: string[] = []; try { removed = JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')); } catch { /* older rows */ }
+        return { ...record, [column]: '', USER_MEASUREMENT_EDITS: JSON.stringify({ ...measurementEdits(record), [column]: '' }), USER_REMOVED_MEASUREMENTS: JSON.stringify(removed.filter((name) => name !== column)) };
+      });
+      editedStructuresRef.current = updated; setEditedStructures(updated);
+    }
+    setReviewAddKind(null); scheduleAutoSave();
+  };
+
+  const removeMeasurement = (column: string) => {
+    const updated = editedStructuresRef.current.map((record) => {
+      const next = { ...record }; delete next[column];
+      const edits = measurementEdits(record); delete edits[column];
+      let removed: string[] = []; try { removed = JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')); } catch { /* older rows */ }
+      return { ...next, USER_MEASUREMENT_EDITS: JSON.stringify(edits), USER_REMOVED_MEASUREMENTS: JSON.stringify([...new Set([...removed, column])]) };
+    });
+    editedStructuresRef.current = updated; setEditedStructures(updated); scheduleAutoSave();
+  };
+
+  const restorePreviousReview = async () => {
+    if (!editableTaskId || reviewRestoring || !(await flushPendingEdits())) return;
+    setReviewRestoreBusy(true);
+    try {
+      const result = await undoStructureEdit(editableTaskId);
+      if(result.task.task_id!==activeSaveTaskRef.current)return;
+      const records = result.records.map((row) => ({ ...row }));
+      editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved');
+      setToast('Previous saved version restored.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Restore failed'); }
+    finally {setReviewRestoreBusy(false);}
+  };
+
+  const startSarRecovery = async () => {
+    if (!editableTaskId || !(await flushPendingEdits())) return;
+    try {
+      const result = await api.post<TaskStatus>(`/tasks/${editableTaskId}/sar/recover`, { max_actions: 8 });
+      setStructureTask(result.data); setToast('Recovery started as a new task. Your current records and edits are preserved.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Recovery failed to start'); }
+  };
+
+  const handleMeasurementSave = (rowIndex: number, record: StructureRecord, column: string, value: string) => {
+    if (!activeSaveTaskRef.current) return;
+    const current = editedStructuresRef.current;
+    const index = rowIndex < current.length ? rowIndex : current.length;
+    const original = current[index] ?? record;
+    const changed: StructureRecord = { ...original, [column]: value,
+      USER_MEASUREMENT_EDITS: JSON.stringify({ ...measurementEdits(original), [column]: value }),
+      MEASUREMENT_REVIEW_SOURCE: 'user', MEASUREMENT_REVIEWED_AT: new Date().toISOString() };
+    const updated = index === current.length ? [...current, changed] : current.map((row, i) => i === index ? changed : row);
+    editedStructuresRef.current = updated;
+    setEditedStructures(updated);
+    scheduleAutoSave();
+  };
+
   const handleCompoundIdSave = (rowIndex: number, value: string) => {
-    // Update the state first and immediately reflect the change in UI
-    const updatedStructures = editedStructures.map((row, idx) => 
-      idx === rowIndex ? { ...row, COMPOUND_ID: value } : row
+    const current = editedStructuresRef.current[rowIndex];
+    if (!current || formatCellValue(current.COMPOUND_ID) === value) return;
+      const updatedStructures = editedStructuresRef.current.map((row, idx) =>
+      idx === rowIndex ? { ...row, COMPOUND_ID: value, ID_SOURCE: 'manual', USER_LOCKED_FIELDS: JSON.stringify(['COMPOUND_ID']) } : row
     );
     setEditedStructures(updatedStructures);
     editedStructuresRef.current = updatedStructures;
-    
-    // Clear any pending auto-save timer
-    if (autoSaveTimerRef.current) {
+
+      if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
-    
-    // Set save status to saving immediately
-    setSaveStatus('saving');
-    
-    // Perform save in background without blocking UI
-    void performAutoSave();
+
+      setSaveStatus('saving');
+
+      void performAutoSave();
   };
 
   const handleDeleteStructureRow = (rowIndex: number) => {
     if (rowIndex < 0 || rowIndex >= editedStructuresRef.current.length) return;
     if (!window.confirm('Delete this structure record?')) return;
 
+    pdfLocateSequenceRef.current += 1;
+    setActiveReviewRowIndex(null);
+    setPdfTarget(null);
     const updatedStructures = editedStructuresRef.current.filter((_, idx) => idx !== rowIndex);
     setEditedStructures(updatedStructures);
     editedStructuresRef.current = updatedStructures;
@@ -3676,10 +3906,87 @@ const App: React.FC = () => {
     void performAutoSave();
   };
 
+  const locateRowInPdf = async (row: { index: number; record: Record<string, unknown>; normalizedPrimaryPage?: string | number }, source?: { page: number; boxPath?: string }, options: { revealRow?: boolean; expandSource?: boolean } = {}) => {
+    revealReviewRowRef.current = options.revealRow ? row.index : null;
+    const page = source?.page ?? getRecordPrimaryPageNumber(row.record as StructureRecord);
+    setActiveReviewRowIndex(row.index);
+    if (!page || !pdfInfo?.pdf_id) return;
+    const sequence = ++pdfLocateSequenceRef.current;
+    landingRef.current.navigated = true;
+    if (options.expandSource !== false) setDocumentCollapsed(false);
+    setDocumentPage(page);
+    setPdfTarget({ page, requestId: sequence });
+    const boxPath = source ? source.boxPath : row.record.BOX_COORDS_FILE;
+    if (typeof boxPath !== 'string' || !boxPath) return;
+    try {
+      const artifact = await fetchBoxArtifact(boxPath);
+      if (sequence !== pdfLocateSequenceRef.current) return;
+      const rect = readEvidenceRect(artifact.content);
+      if (rect) setPdfTarget({ page, requestId: sequence, rect });
+    } catch { /* Page navigation remains usable if a source box is unavailable. */ }
+  };
+
+  const selectReviewRow = (row: Parameters<typeof locateRowInPdf>[0], revealRow = false) => {
+    void locateRowInPdf(row, undefined, { revealRow, expandSource: false });
+  };
+
+  navigateReviewRowRef.current = (row) => {const keys=rowGroups(row as (typeof processedStructureRows)[number]);setCollapsedGroups(previous=>new Set([...previous].filter(key=>!keys.includes(key))));selectReviewRow(row, true);};
+
+  const recognizeManualRegion = async (page: number, rect: NonNullable<PdfTarget['rect']>, purpose: 'structure' | 'table' | 'fragment' = 'structure', replaceSelected = false) => {
+    if (!pdfInfo?.pdf_id) throw new Error('Open a PDF first');
+    const taskId = activeSaveTaskRef.current;
+    const restoreEpoch=reviewRestoreEpoch.current;
+    let selectedIndex = replaceSelected ? activeReviewRowIndex : null;
+    let selectedRecord = selectedIndex === null ? null : editedStructuresRef.current[selectedIndex];
+    if (purpose === 'table') {
+      const response = await extractPdfRegion<{ records: StructureRecord[]; gaps: string[] }>(pdfInfo.pdf_id, 'measurements', { page, ...rect });
+      if (!taskId || taskId !== activeSaveTaskRef.current || restoreEpoch!==reviewRestoreEpoch.current) throw new Error('The result set changed. Select the region again.');
+      let updated = [...editedStructuresRef.current];
+      for (const incoming of response.data.records) {
+        incoming.RECORD_ID ||= crypto.randomUUID();
+        const matches = updated.map((row, index) => ({ row, index })).filter(({ row }) => row.COMPOUND_ID === incoming.COMPOUND_ID);
+        if (matches.length === 1 && matches[0].row.SMILES && matches[0].row.LOCAL_EVIDENCE_STATUS !== 'needs_review' && matches[0].row.MEASUREMENT_LINK_STATUS !== 'identifier_unverified' && !['markush', 'fragment', 'text_substituent'].includes(String(matches[0].row.STRUCTURE_TYPE || ''))) {
+          const { row, index } = matches[0];
+          let existing: unknown[] = []; try { existing = JSON.parse(String(row.BIOACTIVITY_OBSERVATIONS || '[]')); } catch { /* older rows */ }
+          const observations = JSON.parse(String(incoming.BIOACTIVITY_OBSERVATIONS || '[]'));
+          updated[index] = { ...row, BIOACTIVITY_OBSERVATIONS: JSON.stringify([...existing, ...observations]), RESULT_SOURCE_PAGES: incoming.RESULT_SOURCE_PAGES };
+        } else updated.push(incoming);
+      }
+      editedStructuresRef.current = updated; setEditedStructures(updated); setStructures(updated); scheduleAutoSave();
+      setToast(`Added ${response.data.records.length} result records. Check the editable measurement cells.`);
+      return;
+    }
+    const response = await extractPdfRegion<StructureRecord>(pdfInfo.pdf_id, 'recognize', { page, ...rect });
+    if (!taskId || taskId !== activeSaveTaskRef.current || restoreEpoch!==reviewRestoreEpoch.current) throw new Error('The result set changed. Select the region again.');
+    if (selectedRecord) {
+      const latestIndex = selectedRecord.RECORD_ID
+        ? editedStructuresRef.current.findIndex(row => row.RECORD_ID === selectedRecord!.RECORD_ID)
+        : editedStructuresRef.current.indexOf(selectedRecord);
+      if(latestIndex < 0) throw new Error('The selected record was removed while parsing. Draw a new box to continue.');
+      selectedIndex = latestIndex;
+      selectedRecord = editedStructuresRef.current[latestIndex];
+    }
+    const identified: StructureRecord = { ...response.data, RECORD_ID: response.data.RECORD_ID || crypto.randomUUID() };
+    const record: StructureRecord = purpose === 'fragment' ? { ...identified, STRUCTURE_TYPE: 'fragment', ASSEMBLY_STATUS: 'pending' } : identified;
+    const index = selectedRecord && selectedIndex !== null ? selectedIndex : editedStructuresRef.current.length;
+    if (selectedRecord && record.COMPOUND_ID && selectedRecord.COMPOUND_ID && record.COMPOUND_ID !== selectedRecord.COMPOUND_ID) throw new Error('The detected compound ID differs from the selected row. Add it as a new record and check the source.');
+    const replacement = selectedRecord ? { ...selectedRecord, ...record, COMPOUND_ID: selectedRecord.COMPOUND_ID, RECORD_ID: selectedRecord.RECORD_ID, PREVIOUS_STRUCTURE_EVIDENCE: JSON.stringify({ SMILES: selectedRecord.SMILES, SEGMENT_FILE: selectedRecord.SEGMENT_FILE, BOX_COORDS_FILE: selectedRecord.BOX_COORDS_FILE }), BIOACTIVITY_OBSERVATIONS: selectedRecord.BIOACTIVITY_OBSERVATIONS, USER_MEASUREMENT_EDITS: selectedRecord.USER_MEASUREMENT_EDITS } : record;
+    const updated = selectedRecord ? editedStructuresRef.current.map((row, i) => i === index ? replacement : row) : [...editedStructuresRef.current, replacement];
+    editedStructuresRef.current = updated;
+    setEditedStructures(updated);
+    setStructures(updated);
+    setActiveReviewRowIndex(index);
+    setPdfTarget({ page, rect, requestId: ++pdfLocateSequenceRef.current });
+    setEditorState({ open: true, rowIndex: index, smiles: String(record.SMILES || ''), molblock: getMolblockValue(record) });
+    scheduleAutoSave();
+  };
+
   const handleOpenStructureEditor = (rowIndex: number) => {
     const record = editedStructures[rowIndex];
-    const smiles = typeof record.SMILES === 'string' ? record.SMILES : '';
-    const molblock = getMolblockValue(record);
+    if (!record) return;
+    void locateRowInPdf({ index: rowIndex, record });
+    const smiles = String(record.SMILES || record.NAME_STRUCTURE_CANDIDATE || '');
+    const molblock = getMolblockValue(record, requiresSourcePose(record));
     setEditorState({ open: true, rowIndex, smiles, molblock });
   };
 
@@ -3696,7 +4003,7 @@ const App: React.FC = () => {
     molblock?: string;
     image?: string;
   }) => {
-    if (editorState.rowIndex === null) {
+    if (readOnlyExample || editorState.rowIndex === null) {
       setEditorState({ open: false, rowIndex: null, smiles: '', molblock: '' });
       return;
     }
@@ -3704,8 +4011,7 @@ const App: React.FC = () => {
     setEditedStructures((prev) =>
       prev.map((row, idx) => {
         if (idx !== editorState.rowIndex) return row;
-        const updated: StructureRecord = { ...row, SMILES: smiles, MOLBLOCK: molblockValue };
-        // 只更新SMILES字段，不修改原始的Structure和IMAGE_FILE字段
+        const updated: StructureRecord = { ...row, SMILES: smiles, MOLBLOCK: molblockValue, STRUCTURE_REVIEW_SOURCE: 'user', USER_LOCKED_FIELDS: JSON.stringify(['SMILES', 'MOLBLOCK']) };
         return updated;
       }),
     );
@@ -3742,8 +4048,7 @@ const App: React.FC = () => {
     setEditedStructures((prev) =>
       prev.map((row, idx) => {
         if (idx !== modalRowIndex) return row;
-        const updated: StructureRecord = { ...row, SMILES: smiles, MOLBLOCK: molblockValue };
-        // 只更新SMILES字段，不修改原始的Structure和IMAGE_FILE字段
+        const updated: StructureRecord = { ...row, SMILES: smiles, MOLBLOCK: molblockValue, STRUCTURE_REVIEW_SOURCE: 'user', USER_LOCKED_FIELDS: JSON.stringify(['SMILES', 'MOLBLOCK']) };
         return updated;
       }),
     );
@@ -3764,16 +4069,25 @@ const App: React.FC = () => {
   };
 
   const openArtifact = async (source: unknown, label?: string, options?: { rowIndex?: number | null }) => {
+    const request = ++previewRequestRef.current;
+    const epoch = artifactEpochRef.current;
+    const current = () => request === previewRequestRef.current && epoch === artifactEpochRef.current;
     setModalBox(null);
     setOriginalImageSize(null);
     if (typeof source !== 'string' || !source) return;
 
     if (options?.rowIndex !== null && options?.rowIndex !== undefined) {
       const record = editedStructures[options.rowIndex];
-      const boxCoordsFile = record?.BOX_COORDS_FILE as string | undefined;
+      const isMarkushAssembled =
+        (record?.STRUCTURE_TYPE as string | undefined)?.trim() === 'markush_assembled';
+      const isScaffoldClick = isMarkushAssembled && (label || '').startsWith('Scaffold');
+      const boxCoordsFile = isScaffoldClick
+        ? (record?.MARKUSH_SCAFFOLD_BOX_COORDS_FILE as string | undefined)
+        : (record?.BOX_COORDS_FILE as string | undefined);
       if (boxCoordsFile) {
         try {
-          const artifact = await fetchArtifact(boxCoordsFile);
+          const artifact = await fetchBoxArtifact(boxCoordsFile);
+          if (!current()) return;
           const coordsData = JSON.parse(atob(artifact.content));
           if (coordsData && coordsData.box) {
             setModalBox(coordsData.box);
@@ -3785,8 +4099,10 @@ const App: React.FC = () => {
     }
 
     const showDataImage = (dataUri: string, pathLabel?: string) => {
+      if (!current()) return;
       const img = new Image();
       img.onload = () => {
+        if (!current()) return;
         setOriginalImageSize({ width: img.naturalWidth, height: img.naturalHeight });
       };
       img.src = dataUri;
@@ -3826,38 +4142,49 @@ const App: React.FC = () => {
 
     try {
       const artifact = await fetchArtifact(source);
+      if (!current()) return;
       const dataUri = `data:${artifact.mime_type};base64,${artifact.content}`;
       setImageCache((prev) => ({ ...prev, [source]: dataUri }));
       showDataImage(dataUri, source);
     } catch (err) {
+      if (!current()) return;
       setModalArtifact(null);
-      setError(err instanceof Error ? err.message : 'Unable to load image');
+      setError(err instanceof Error ? err.message : 'Could not load image');
     }
   };
 
   const closeModal = () => {
+    previewRequestRef.current += 1;
     setModalArtifact(null);
     setModalBox(null);
     setOriginalImageSize(null);
     setBoxStyle({});
   };
 
-  const downloadStructuresCsv = () => {
-    if (fullPipelineTask?.status === 'completed') {
-      window.open(getTaskDownloadUrl(fullPipelineTask.task_id), '_blank');
-      return;
+  const downloadResults = async (taskId: string | undefined) => {
+    if (!taskId || isDownloading) return;
+    setIsDownloading(true);
+    try {
+      if (editableTaskId === taskId && !(await flushPendingEdits())) return;
+      const blob = await fetchTaskDownload(taskId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'biocheminsight_results.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download failed. Try again.');
+    } finally {
+      setIsDownloading(false);
     }
-    if (!structureTask || structureTask.status !== 'completed') return;
-    window.open(getTaskDownloadUrl(structureTask.task_id), '_blank');
   };
 
+  const downloadStructuresCsv = () => { void downloadResults(reviewTaskId); };
   const downloadAssayCsv = () => {
-    if (fullPipelineTask?.status === 'completed') {
-      window.open(getTaskDownloadUrl(fullPipelineTask.task_id), '_blank');
-      return;
-    }
-    if (!assayTask || assayTask.status !== 'completed') return;
-    window.open(getTaskDownloadUrl(assayTask.task_id), '_blank');
+    void downloadResults(fullPipelineTask?.status === 'completed' ? fullPipelineTask.task_id : assayTask?.task_id);
   };
 
   const clearStructureSelection = () => {
@@ -3878,6 +4205,8 @@ const App: React.FC = () => {
     if (initializedFromUrl.current) return;
     initializedFromUrl.current = true;
     const params = new URLSearchParams(window.location.search);
+    const restoreSequence = openJobRequestSeqRef.current;
+    const isCurrentRestore = () => openJobRequestSeqRef.current === restoreSequence;
     const pdfParam = params.get('pdf');
     let restoredAssayPagesParam = '';
     let restoredAssayNames: string[] = [];
@@ -3924,27 +4253,32 @@ const App: React.FC = () => {
     if (isUsableId(pdfParam)) {
       fetchPdfInfo(pdfParam)
         .then((info: UploadPDFResponse) => {
+          if (!isCurrentRestore()) return;
           setPdfInfo(info);
-          setToast((prev) => prev ?? `Loaded PDF: ${info.filename}`);
+
         })
-        .catch(() => setError('Could not restore the PDF. Please upload it again.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the PDF. Upload it again.'); })
+        .finally(() => setIsPdfRestoring(false));
     }
 
     const structureTaskId = params.get('structureTask');
     if (isUsableId(structureTaskId)) {
       fetchTask(structureTaskId)
         .then((task) => {
+          if (!isCurrentRestore()) return;
           setStructureTask(task);
           setStructureFilterStrictness(coerceStructureFilterStrictness(task.params?.structure_filter_strictness));
           setAutoDetectStructurePages(coerceAutoDetectionFlag(task.params?.auto_detect_pages));
           applyDetectedStructurePages(task.params?.detected_pages ?? task.params?.pages);
           if (task.status === 'completed') {
             return fetchTaskStructures(structureTaskId).then((results) => {
+              if (!isCurrentRestore()) return;
               const nextRecords = results.records.map((record) => ({ ...record }));
               const nextFilteredRecords = (results.filtered_records ?? []).map((record) => ({ ...record }));
               setStructures(results.records);
               editedStructuresRef.current = nextRecords;
               setEditedStructures(nextRecords);
+              setLoadedStructureTaskId(structureTaskId);
               setFilteredStructures(nextFilteredRecords);
               setSaveStatus(results.records.length ? 'saved' : 'idle');
               if (results.records.length > 0 && !suppressAutoStepUntilNextJobRef.current) {
@@ -3955,7 +4289,7 @@ const App: React.FC = () => {
           }
           return undefined;
         })
-        .catch(() => setError('Could not restore the structure task status.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the structure task.'); }).finally(() => finishResultRestore('structureTask'));
     }
 
     const assayTaskId = params.get('assayTask');
@@ -3978,7 +4312,7 @@ const App: React.FC = () => {
           type: 'assay',
           status: 'pending',
           progress: 0,
-          message: 'Waiting for structure extraction to finish…',
+          message: 'Waiting for structure extraction…',
           pdf_id: pdfParam,
           params: { ...pendingRequest },
           created_at: now,
@@ -3988,6 +4322,7 @@ const App: React.FC = () => {
     } else if (isUsableId(assayTaskId)) {
       fetchTask(assayTaskId)
         .then((task) => {
+          if (!isCurrentRestore()) return;
           setAssayTask(task);
           setAutoDetectAssayPages(coerceAutoDetectionFlag(task.params?.auto_detect_pages));
           setAutoDetectAssayNames(coerceAutoDetectionFlag(task.params?.auto_detect_assay_names));
@@ -3997,11 +4332,12 @@ const App: React.FC = () => {
             const linkedStructureTaskId =
               typeof task.params?.structure_task_id === 'string' ? task.params.structure_task_id : '';
             const structurePromise = isUsableId(linkedStructureTaskId)
-              ? loadExplicitStructureSource(linkedStructureTaskId).catch((err) => {
+              ? loadExplicitStructureSource(linkedStructureTaskId, isCurrentRestore).catch((err) => {
                   console.warn('Failed to load linked structure job', err);
                 })
               : Promise.resolve();
-            return structurePromise.then(() => fetchTaskAssays(assayTaskId)).then((results) => {
+            return Promise.all([structurePromise, fetchTaskAssays(assayTaskId)]).then(([, results]) => {
+              if (!isCurrentRestore() || !results) return;
               setAssayRecords(results.records);
               if (results.records.length > 0 && !suppressAutoStepUntilNextJobRef.current) {
                 setCurrentStep((prev) => (prev < 4 ? 4 : prev));
@@ -4010,33 +4346,36 @@ const App: React.FC = () => {
           }
           return undefined;
         })
-        .catch(() => setError('Could not restore the bioactivity task status.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the bioactivity task.'); }).finally(() => finishResultRestore('assayTask'));
     }
 
     const structureAddonTaskId = params.get('structureAddonTask');
     if (isUsableId(structureAddonTaskId)) {
       fetchTask(structureAddonTaskId)
         .then((task) => {
+          if (!isCurrentRestore()) return;
           setStructureAddonTask(task);
           structureAddonSubmittedPagesRef.current = getTaskSelectedPages(task);
         })
-        .catch(() => setError('Could not restore the additional structure task status.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the structure add-on task.'); });
     }
 
     const assayAddonTaskId = params.get('assayAddonTask');
     if (isUsableId(assayAddonTaskId)) {
       fetchTask(assayAddonTaskId)
         .then((task) => {
+          if (!isCurrentRestore()) return;
           setAssayAddonTask(task);
           assayAddonSubmittedPagesRef.current = getTaskSelectedPages(task);
         })
-        .catch(() => setError('Could not restore the additional bioactivity task status.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the bioactivity add-on task.'); });
     }
 
     const autoDetectTaskId = params.get('autoDetectTask');
     if (isUsableId(autoDetectTaskId)) {
       fetchTask(autoDetectTaskId)
         .then((task) => {
+          if (!isCurrentRestore()) return;
           setAutoDetectTask(task);
           setAutoDetectStructurePages(coerceAutoDetectionFlag(task.params?.detect_structure_pages));
           setAutoDetectAssayPages(coerceAutoDetectionFlag(task.params?.detect_assay_pages));
@@ -4049,14 +4388,16 @@ const App: React.FC = () => {
           }
           applyDetectedAssayNames(task.params?.detected_assay_names);
         })
-        .catch(() => setError('Could not restore the automatic detection task status.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the detection task.'); });
     }
 
     const fullPipelineTaskId = params.get('fullPipelineTask');
     if (isUsableId(fullPipelineTaskId)) {
       fetchTask(fullPipelineTaskId)
         .then((task) => {
+          if (!isCurrentRestore()) return;
           setFullPipelineTask(task);
+          if (task.status === 'failed') setError(task.error || 'Full pipeline failed.');
           const taskParams = task.params as Record<string, unknown>;
           if (Object.prototype.hasOwnProperty.call(taskParams ?? {}, 'detected_structure_pages')) {
             applyPlannedStructurePages(taskParams?.detected_structure_pages);
@@ -4070,17 +4411,20 @@ const App: React.FC = () => {
               fetchTaskStructures(fullPipelineTaskId),
               fetchTaskAssays(fullPipelineTaskId),
             ]).then(([structureResults, assayResults]) => {
+          if (!isCurrentRestore()) return;
               const nextStructures = structureResults.records.map((record) => ({ ...record }));
               setStructures(structureResults.records);
               editedStructuresRef.current = nextStructures;
               setEditedStructures(nextStructures);
-              setFilteredStructures([]);
+              setLoadedStructureTaskId(fullPipelineTaskId);
+              setFilteredStructures(structureResults.filtered_records ?? []);
               setAssayRecords(assayResults.records);
+              setSaveStatus('saved');
             });
           }
           return undefined;
         })
-        .catch(() => setError('Could not restore the full pipeline task status.'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the full pipeline task.'); }).finally(() => finishResultRestore('fullPipelineTask'));
     }
   }, [
     applyDetectedAssayNames,
@@ -4151,52 +4495,34 @@ const App: React.FC = () => {
     fullPipelineTask?.task_id,
   ]);
 
+  const imageModalOpen = modalArtifact !== null;
   React.useEffect(() => {
-    if (modalArtifact) {
-      document.body.classList.add('no-scroll');
-    } else {
-      document.body.classList.remove('no-scroll');
-      setIsMagnifying(false);
-      setMagnifiedPage(null);
+    if (!imageModalOpen) {
+      return;
     }
-    return () => {
-      document.body.classList.remove('no-scroll');
-    };
-  }, [modalArtifact]);
-
-  React.useEffect(() => {
-    if (modalArtifact) {
-      document.body.classList.add('no-scroll');
-    } else {
-      document.body.classList.remove('no-scroll');
-      setIsMagnifying(false);
-      setMagnifiedPage(null);
-    }
-    return () => {
-      document.body.classList.remove('no-scroll');
-    };
-  }, [modalArtifact]);
-
-  // 自动调整表格列宽
-  React.useEffect(() => {
-    const handleResize = () => {
-      // 触发表格重新布局
-      const table = document.querySelector('.review-table');
-      if (table && table instanceof HTMLElement) {
-        // 强制浏览器重新计算表格布局
-        table.style.tableLayout = 'auto';
-        // 短暂延迟后恢复自动布局
-        setTimeout(() => {
-          if (table instanceof HTMLElement) {
-            table.style.tableLayout = 'auto';
-          }
-        }, 100);
+    const previousFocus = document.activeElement as HTMLElement | null;
+    document.body.classList.add('no-scroll');
+    imageDialogRef.current?.querySelector<HTMLButtonElement>('.image-dialog__close')?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); closeModal(); }
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(imageDialogRef.current?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
+      ) ?? []).filter((element) => element.getClientRects().length > 0);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !imageDialogRef.current?.contains(document.activeElement))) {
+        event.preventDefault(); last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault(); first?.focus();
       }
     };
-
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.body.classList.remove('no-scroll');
+      window.removeEventListener('keydown', handleKey);
+      previousFocus?.focus();
+    };
+  }, [imageModalOpen]);
 
   React.useEffect(() => {
     const handleScroll = () => {
@@ -4211,17 +4537,20 @@ const App: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const changeReviewPage = (page: number) => {
+    revealReviewRowRef.current = null;
+    setReviewPage(Math.min(reviewTotalPages, Math.max(1, page)));
+  };
+
   const renderReviewPagination = (placement: 'top' | 'bottom') => {
     const firstRow = reviewTotalRows === 0 ? 0 : reviewStartIndex + 1;
     const lastRow = reviewEndIndex;
     const isFirstPage = boundedReviewPage <= 1;
     const isLastPage = boundedReviewPage >= reviewTotalPages;
     return (
-      <label className={`review-toolbar__pager review-pagination review-pagination--${placement}`}>
-        <span className="review-pagination__summary">
-          {firstRow}-{lastRow} of {reviewTotalRows} rows
-          {hasReviewFilters && reviewTotalRows !== reviewTotalSourceRows ? ` filtered from ${reviewTotalSourceRows}` : ''}
-          {' '}· page {boundedReviewPage} of {reviewTotalPages}
+      <div aria-label="Result pages" className={`review-toolbar__pager review-pagination review-pagination--${placement}`}>
+        <span className="review-pagination__summary" title={`${firstRow}–${lastRow} of ${reviewTotalRows} records`} aria-label={`${firstRow}–${lastRow} of ${reviewTotalRows} records`}>
+          {reviewTotalRows ? boundedReviewPage : 0}/{reviewTotalRows ? reviewTotalPages : 0}
         </span>
         <div className="review-toolbar__control review-pagination__buttons">
           <button
@@ -4230,7 +4559,7 @@ const App: React.FC = () => {
             title="First page"
             aria-label="First page"
             disabled={isFirstPage}
-            onClick={() => setReviewPage(1)}
+            onClick={() => changeReviewPage(1)}
           >
             <Icon name="first" className="icon-btn__svg" />
           </button>
@@ -4240,7 +4569,7 @@ const App: React.FC = () => {
             title="Previous page"
             aria-label="Previous page"
             disabled={isFirstPage}
-            onClick={() => setReviewPage((value) => Math.max(1, value - 1))}
+            onClick={() => changeReviewPage(boundedReviewPage - 1)}
           >
             <Icon name="previous" className="icon-btn__svg" />
           </button>
@@ -4250,7 +4579,7 @@ const App: React.FC = () => {
             title="Next page"
             aria-label="Next page"
             disabled={isLastPage}
-            onClick={() => setReviewPage((value) => Math.min(reviewTotalPages, value + 1))}
+            onClick={() => changeReviewPage(boundedReviewPage + 1)}
           >
             <Icon name="next" className="icon-btn__svg" />
           </button>
@@ -4260,24 +4589,68 @@ const App: React.FC = () => {
             title="Last page"
             aria-label="Last page"
             disabled={isLastPage}
-            onClick={() => setReviewPage(reviewTotalPages)}
+            onClick={() => changeReviewPage(reviewTotalPages)}
           >
             <Icon name="last" className="icon-btn__svg" />
           </button>
         </div>
-      </label>
+      </div>
     );
   };
 
+  const cardLocate = useEventCallback(locateRowInPdf);
+  const cardSelect = useEventCallback(selectReviewRow);
+  const cardSaveId = useEventCallback(handleCompoundIdSave);
+  const cardSaveMeasurement = useEventCallback(handleMeasurementSave);
+  const cardEdit = useEventCallback(handleOpenStructureEditor);
+  const cardDelete = useEventCallback(handleDeleteStructureRow);
+  const cardOpenArtifact = useEventCallback(openArtifact);
+  const cardRetryArtifact = React.useCallback((path: string) => {
+    setArtifactErrors(previous => {
+      const next = { ...previous }; delete next[path]; return next;
+    });
+  }, []);
+
+  const renderStageHeading = (mode: SelectionMode) => {
+    const structure = mode === 'structure';
+    const busy = isTaskInFlight(fullPipelineTask) || (structure ? isStructureSubmitting || isTaskInFlight(structureTask) : isAssaySubmitting || isTaskInFlight(assayTask));
+    const count = structure ? structureSelection.size : assaySelection.size;
+    const disabled = busy || !pdfInfo || (structure
+      ? !autoDetectStructurePages && !structureSelection.size
+      : (!autoDetectAssayPages && !assaySelection.size) || (!autoDetectAssayNames && !assayNames.length && !assayNameDraft.trim()) || isAssayWaitingForStructures);
+    return <div className="stage-workspace__heading">
+      <StepGlyph type={structure ? 'structures' : 'bioactivity'} className="stage-heading-icon" />
+      <h2>{structure ? 'Structures' : 'Activity & ADME'}</h2>
+      <span className="stage-workspace__document" title={pdfInfo?.filename}>{pdfInfo?.filename}</span>
+      <span className="stage-workspace__selection" title="Selected pages">{count ? `${count} selected` : 'Auto'}</span>
+      <button type="button" className="stage-options-toggle" aria-label="Page settings" title="Page settings" aria-expanded={stageOptionsOpen} onClick={() => setStageOptionsOpen((open) => !open)}><Icon name="filter" className="button-icon" /></button>
+      <button type="button" className="stage-results-button" aria-label="Review results" title="Review results" disabled={!canViewResults} onClick={() => handleStepNavigation(4)}><StepGlyph type="review" className="button-icon" /></button>
+      <button type="button" className="stage-run-button" disabled={disabled} aria-label={structure ? 'Extract structures' : 'Extract bioactivity'} title={busy ? 'Running' : structure ? 'Extract structures' : 'Extract bioactivity'} onClick={structure ? handleStartStructureExtraction : handleStartAssayExtraction}><Icon name="play" className="button-icon" /><span>{busy ? 'Running' : 'Run'}</span></button>
+    </div>;
+  };
+
+  const renderStageContent = (mode: SelectionMode) => (
+    <div className="stage-data">{renderStageHeading(mode)}<div className="selector-gallery">{renderPageGallery(mode)}</div></div>
+  );
+
   return (
-    <div className="container">
+    <div className={`container container--workspace${currentStep === 1 ? ' container--upload' : ''}${currentStep === 2 || currentStep === 3 ? ' container--workflow' : ''}${currentStep === 4 ? ` container--review${reviewFocusMode ? ' container--review-focus' : ''}` : ''}`}>
       <header className="app-header">
         <div className="app-header__copy">
-          <h1>BioChemInsight Workbench</h1>
+          <h1><a href="/" className="workbench-home-link"><img className="brand-logo" src="/brand-mark.svg" width="26" height="26" alt="" />BioChemInsight</a> <span>Workbench</span></h1>
           <p>
-            SAR curation for innovator patents—ingest the PDF once, resolve chemotypes, and review assay evidence in a single workspace.
+            Structures, activity, and source evidence — side by side.
           </p>
         </div>
+        {runningTask && (
+          <div className="pipeline-chip" role="status" aria-live="polite">
+            <span className="pipeline-chip__dot" aria-hidden="true" />
+            <span className="pipeline-chip__label">{runningTaskLabel}</span>
+            <span className="pipeline-chip__message">{runningTask.message || runningTask.status}</span>
+            <span className="pipeline-chip__pct">{Math.round((runningTask.progress ?? 0) * 100)}%</span>
+          </div>
+        )}
+      </header>
         <button
           className={`jobs-button${activeJobCount > 0 ? ' jobs-button--active' : ''}`}
           type="button"
@@ -4291,19 +4664,32 @@ const App: React.FC = () => {
           Jobs
           {activeJobCount > 0 && <span className="jobs-button__count">{activeJobCount}</span>}
         </button>
-      </header>
 
       {jobsOpen && (
         <section className="jobs-panel" aria-label="Background jobs">
           <div className="jobs-panel__header">
             <div>
-              <h2>Jobs</h2>
+              <div className="jobs-panel__title-row">
+                <h2>Jobs</h2>
+                <button
+                  type="button"
+                  className={`verification-toggle${verificationMode ? ' verification-toggle--active' : ''}`}
+                  aria-pressed={verificationMode}
+                  onClick={() => setVerificationMode((current) => !current)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="m9 12 2 2 4-4" />
+                    <path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Z" />
+                  </svg>
+                  Structure review
+                </button>
+              </div>
               <p>
-                Running {jobsInfo?.running_count ?? 0} / {jobsInfo?.max_concurrent_tasks ?? '-'} slots, pending {jobsInfo?.pending_count ?? 0}.
-                Structure extraction runs {jobsInfo?.structure_task_concurrency ?? 1} at a time.
+                Running {jobsInfo?.running_count ?? 0}/{jobsInfo?.max_concurrent_tasks ?? '-'} slots · {jobsInfo?.pending_count ?? 0} pending · structure extraction concurrency {jobsInfo?.structure_task_concurrency ?? 1}
               </p>
             </div>
           </div>
+          <button type="button" className="jobs-panel__close" aria-label="Close jobs" onClick={() => setJobsOpen(false)}>×</button>
           <div className="jobs-toolbar">
             <label className="jobs-search">
               <span>Search</span>
@@ -4372,7 +4758,7 @@ const App: React.FC = () => {
                   setJobsPage(1);
                   setJobsDateFrom(event.target.value);
                 }}
-                title="Jobs list defaults to the last 30 days. Clear this field to show older jobs."
+                title="Defaults to the last 30 days. Clear to show older jobs."
               />
             </label>
             <label>
@@ -4388,8 +4774,22 @@ const App: React.FC = () => {
             </label>
           </div>
           <div className="jobs-table-wrap">
-            {(jobsInfo?.tasks ?? []).length === 0 ? (
-              <div className="jobs-empty">No jobs yet.</div>
+            {jobsError ? (
+              <div className="jobs-empty">
+                Failed to load jobs: {jobsError}
+                <button
+                  type="button"
+                  className="secondary jobs-retry"
+                  onClick={() => {
+                    setJobsError(null);
+                    void loadJobs({ force: true });
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (jobsInfo?.tasks ?? []).length === 0 ? (
+              <div className="jobs-empty">No jobs yet. Jobs appear here once an extraction starts.</div>
             ) : (
               <table className="jobs-table">
                 <thead>
@@ -4401,7 +4801,7 @@ const App: React.FC = () => {
                     <th>{renderJobsSortLabel('updated_at', 'Updated')}</th>
                     <th>{renderJobsSortLabel('created_at', 'Created')}</th>
                     <th>{renderJobsSortLabel('queue_position', 'Queue')}</th>
-                    <th />
+                    <th className="jobs-table__actions-heading">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -4432,7 +4832,10 @@ const App: React.FC = () => {
                         </td>
                         <td>{formatTaskDateTime(job.updated_at)}</td>
                         <td>{formatTaskDateTime(job.created_at)}</td>
-                        <td>{job.queue_position ? `#${job.queue_position}` : '—'}</td>
+                        <td>
+                          {job.queue_position ? `#${job.queue_position} · ${job.queued_ahead ?? job.queue_position - 1} ahead` : '—'}
+                          {job.estimated_start_seconds != null && <div>{job.estimated_start_seconds === 0 ? 'Ready to start' : `About ${job.estimated_start_seconds}s`}</div>}
+                        </td>
                         <td>
                           <div className="jobs-table__actions">
                             {isCancelableTask(job) && (
@@ -4446,26 +4849,27 @@ const App: React.FC = () => {
                                 <Icon name="cancel" className="icon-btn__svg" />
                               </button>
                             )}
-                            {job.status === 'completed' && job.result_path && (
-                              <a
+                            {job.status === 'completed' && job.result_path && job.type !== 'results_export' && (
+                              <button
+                                type="button"
                                 className="icon-btn job-row__action"
-                                href={getTaskDownloadUrl(job.task_id)}
-                                target="_blank"
-                                rel="noreferrer"
+                                onClick={() => void downloadResults(job.task_id)}
+                                disabled={isDownloading}
                                 title="Download result"
                                 aria-label={`Download result for job ${job.task_id}`}
                               >
                                 <Icon name="download" className="icon-btn__svg" />
-                              </a>
+                              </button>
                             )}
                             <button
-                              className="icon-btn job-row__action"
+                              className="icon-btn job-row__action job-row__action--open"
                               type="button"
                               onClick={() => void handleOpenJob(job)}
                               title="Open job"
+                              disabled={isUploading || openingJobId === job.task_id} aria-busy={openingJobId === job.task_id}
                               aria-label={`Open job ${job.task_id}`}
                             >
-                              <Icon name="open" className="icon-btn__svg" />
+                              <>{openingJobId === job.task_id ? <span className="upload-progress__indicator" aria-hidden="true" /> : <Icon name="open" className="icon-btn__svg" />}<span>Open</span></>
                             </button>
                           </div>
                         </td>
@@ -4540,6 +4944,7 @@ const App: React.FC = () => {
                 className={`step-nav__button${isActive ? ' active' : ''}${isCompleted ? ' completed' : ''}`}
                 onClick={() => handleStepNavigation(step.id)}
                 disabled={!canNavigate}
+                aria-current={isActive ? 'step' : undefined}
               >
                 <span className="step-nav__icon">
                   <StepGlyph type={step.icon} className="step-nav__icon-glyph" />
@@ -4558,19 +4963,68 @@ const App: React.FC = () => {
       </nav>
 
       <div className="content-stack">
+        {preparingPdfId && <React.Suspense fallback={null}><PdfPreload pdfId={preparingPdfId} /></React.Suspense>}
+        {openingJobId && <div className="job-opening-note" role="status"><span className="upload-progress__indicator" aria-hidden="true" /><strong>Opening job</strong><span>{preparingPdfId ? <DocumentTransferStatus pdfId={preparingPdfId} /> : 'Preparing linked results…'}</span></div>}
+        <ResizableSplit busy={Boolean(openingJobId)} className="workbench-split" storageKey="bci:workbench:split">
+          <div className={documentCollapsed ? 'workbench-document workbench-document--collapsed' : 'workbench-document'} aria-label="Document preview">
+            <div className="workbench-document__bar">
+              <span className="workbench-document__page"><StepGlyph type="upload" /><span>Source PDF <small>Page {documentPage}</small></span></span>
+              <button type="button" className="workbench-document__toggle" aria-controls="source-document-body" aria-expanded={!documentCollapsed} onClick={() => setDocumentCollapsed((value) => !value)}>
+                <span>{documentCollapsed ? 'Open PDF' : 'Collapse'}</span><svg className="workbench-document__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </button>
+            </div>
+            <div id="source-document-body" className="workbench-document__body" hidden={documentCollapsed}>
+            {pdfInfo?.pdf_id ? <React.Suspense fallback={<div className="pdf-pane pdf-pane--loading" role="status"><DocumentLoading pdfId={pdfInfo.pdf_id} /></div>}><PdfPane pdfId={pdfInfo.pdf_id} onDocumentMount={(id) => setPreparingPdfId(current => current === id ? null : current)} priorityPages={pdfPriorityPages} deferPage={currentStep === 4 && pendingResultRestores.size > 0}
+              selectedCompoundLabel={activeReviewRowIndex !== null ? String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID || "Selected row") : undefined}
+              onRecognizeRegion={currentStep === 4 && editableTaskId && !reviewRestoring ? recognizeManualRegion : undefined}
+              target={currentStep === 4 && activeReviewRowIndex !== null && pdfTarget ? pdfTarget : { page: documentPage }}
+              onUserNavigate={() => { landingRef.current.navigated = true; pdfLocateSequenceRef.current += 1; setActiveReviewRowIndex(null); setPdfTarget(null); }}
+              onPageChange={(page) => { landingRef.current.navigated = true; setDocumentPage(page); }} /></React.Suspense> : (
+              <div className="upload-document__empty"><span className="upload-document__paper" aria-hidden="true"><StepGlyph type="upload" /><i /><i /><i /></span><h2>PDF preview</h2></div>
+            )}
+            </div>
+          </div>
+          <div className="workbench-content">
       {currentStep === 1 && (
-        <section>
-          <h2>1. Upload PDF</h2>
-          <p style={{ marginTop: 0, color: '#64748b' }}>
-            Upload the source PDF to begin. Page thumbnails are prepared automatically.
-          </p>
-          <input type="file" accept="application/pdf" onChange={handleFileUpload} />
+          <section className="upload-controls">
+          <h2>Source document</h2>
+          <details className={`source-import${pdfInfo ? ' source-import--loaded' : ''}`} open={!pdfInfo} key={pdfInfo?.pdf_id ?? 'empty'}>
+            <summary><StepGlyph type="upload" /><span>Change source</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 8 4 4 4-4" /></svg></summary>
+          <form onSubmit={handlePatentFetch} className="patent-import">
+            <input
+              type="text"
+              value={patentNumber}
+              onChange={(e) => setPatentNumber(e.target.value)}
+              aria-label="Patent number"
+              placeholder="Patent number · WO2024163691A1"
+              style={{ flex: 1, padding: '6px 10px' }}
+            />
+            <button type="submit" disabled={isUploading || !patentNumber.trim()}>
+              {isUploading ? 'Downloading…' : 'Fetch PDF'}
+            </button>
+          </form>
+          <label className={`source-drop${isUploading ? ' source-drop--busy' : ''}${pdfInfo ? ' source-drop--loaded' : ''}`}
+            onDragOver={(event) => { event.preventDefault(); }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const file = event.dataTransfer.files[0];
+              if (file) void uploadSourceFile(file);
+            }}>
+            <input type="file" accept="application/pdf,.pdf" onChange={handleFileUpload} disabled={isUploading} />
+            <span className="source-drop__art" aria-hidden="true"><StepGlyph type="upload" /></span>
+            <strong>{isUploading ? 'Importing…' : pdfInfo ? 'Replace PDF' : 'Drop a PDF here'}</strong>
+            <span>or click to browse</span>
+            <span className="source-drop__flow" aria-hidden="true">
+              <StepGlyph type="structures" /><span>Structures</span><span>→</span>
+              <StepGlyph type="bioactivity" /><span>Activity</span><span>→</span>
+              <StepGlyph type="review" /><span>Review</span>
+            </span>
+          </label>
+          </details>
           {isUploading && (
             <div className="upload-progress" role="status" aria-live="polite">
-              <div className="upload-progress__bar">
-                <span style={{ width: `${uploadProgress ?? 0}%` }} />
-              </div>
-              <span className="upload-progress__label">Uploading… {uploadProgress ?? 0}%</span>
+              <span className="upload-progress__indicator" aria-hidden="true" />
+              <span className="upload-progress__label">{uploadProgress === null ? 'Fetching the patent…' : uploadProgress >= 100 ? 'Upload received · preparing your document…' : `Uploading your PDF · ${uploadProgress}%`}</span>
             </div>
           )}
           {pdfInfo && (
@@ -4578,31 +5032,35 @@ const App: React.FC = () => {
               <div className="launch-card">
                 <div className="launch-card__info">
                   <div className="launch-card__file">
-                    <span className="launch-card__filename">{pdfInfo.filename}</span>
+                    <span className="launch-card__filename" title={pdfInfo.filename}>{pdfInfo.filename}</span>
                     <span className="launch-card__pages">{pdfInfo.total_pages} page{pdfInfo.total_pages === 1 ? '' : 's'}</span>
                   </div>
-                  <p className="launch-card__desc">
-                    Automatic detection, structure extraction and bioactivity parsing.
-                  </p>
+                  <ExtractionOptions
+                    assemblyAvailability={assemblyAvailability}
+                    includeMarkush={assembleMarkush}
+                    disabled={automaticExtractionActive}
+                    onMarkushChange={setAssembleMarkush}
+                    onAvailabilityRetry={() => setAssemblyCheckAttempt((attempt) => attempt + 1)}
+                  />
                 </div>
                 <button
                   className={automaticExtractionActive ? 'button--cancel' : 'button--start'}
                   type="button"
                   onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : handleStartFullPipeline}
-                  disabled={!automaticExtractionActive && !pdfReadyForDetection}
+                  disabled={isCanceling || (!automaticExtractionActive && !pdfReadyForDetection)}
                 >
                   {automaticExtractionActive
                     ? (
                       <>
                         <Icon name="cancel" className="button-icon" />
-                        Cancel
+                        {isCanceling ? 'Canceling…' : 'Cancel'}
                       </>
                     )
                     : pdfReadyForDetection
                     ? (
                       <>
                         <Icon name="play" className="button-icon" />
-                        Start
+                        Start extraction
                       </>
                     )
                     : (
@@ -4658,11 +5116,7 @@ const App: React.FC = () => {
       )}
 
       {pdfInfo && currentStep === 2 && (
-        <section>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ margin: 0 }}>2. Extract Structures</h2>
-            <span className="tip-icon" data-tip="Structure pages are detected automatically. Use thumbnails or page ranges such as 1,3,5-8 only when you want to constrain processing.">?</span>
-          </div>
+        <section className={`stage-workspace stage-workspace--structures${stageOptionsOpen ? ' stage-workspace--options' : ''}`}>
           <div className="selector-layout">
             <div className="selector-toolbar selector-toolbar--structure">
               <div className="selector-field">
@@ -4673,7 +5127,10 @@ const App: React.FC = () => {
                       id="auto-structure-pages"
                       type="checkbox"
                       checked={autoDetectStructurePages}
-                      onChange={(event) => setAutoDetectStructurePages(event.target.checked)}
+                      onChange={(event) => {
+                        setAutoDetectStructurePages(event.target.checked);
+                        if (event.target.checked) setStructureSelectionFeedback('Selected pages are retained. Clear the selection to discover pages again.');
+                      }}
                     />
                     Auto
                   </label>
@@ -4717,26 +5174,7 @@ const App: React.FC = () => {
               </div>
 
               <div className="selector-actions">
-                <div className="selector-actions__group structure">
-                  <button
-                    className="primary structure-action"
-                    type="button"
-                    onClick={handleStartStructureExtraction}
-                    disabled={!pdfInfo || (!autoDetectStructurePages && structureSelection.size === 0) || isStructureSubmitting}
-                  >
-                    <Icon name="play" className="button-icon" />
-                    {isStructureSubmitting ? 'Extracting…' : 'Extract'}
-                  </button>
-                </div>
-                <div className="selector-actions__links flex-gap">
-                  <button className="small-btn" type="button" onClick={() => handleStepNavigation(4)} disabled={!canViewResults}>
-                    <Icon name="open" className="button-icon button-icon--small" />
-                    Results
-                  </button>
-                </div>
-                {isGalleryLoading && (
-                  <small className="selector-actions__hint">Rendering previews in the background.</small>
-                )}
+
                 {structureTask && structureTask.status !== 'completed' && structureTask.status !== 'failed' && (
                   <div className="selector-status">
                     <span>Structure task: {structureTask.message || structureTask.status}</span>
@@ -4753,25 +5191,46 @@ const App: React.FC = () => {
                     </div>
                   </div>
                 )}
+                {currentStep === 2 && structures.length === 0 && filteredStructures.length > 0 && loadedStructureTaskId && (
+                  <div className="selector-status" role="note">
+                    <span>
+                      The last extraction accepted no structures — {filteredStructures.length} candidate
+                      {filteredStructures.length === 1 ? '' : 's'} were detected and filtered:
+                    </span>
+                    <ul style={{ margin: '4px 0 0 16px', padding: 0, fontSize: '0.85em' }}>
+                      {filteredStructures.slice(0, 8).map((candidate, index) => (
+                        <li key={index} style={{ marginBottom: 2 }}>
+                          {`page ${candidate.PAGE_NUM ?? candidate.page_num ?? '?'}: ${(
+                            candidate.STRUCTURE_FILTER_REASON
+                            || candidate.structure_filter_reason
+                            || candidate.STRUCTURE_TYPE
+                            || candidate.structure_type
+                            || 'filtered'
+                          ).toString().slice(0, 160)}`}
+                        </li>
+                      ))}
+                    </ul>
+                    {filteredStructures.length > 8 && (
+                      <span>… and {filteredStructures.length - 8} more (see filtered_structures.csv in the task download).</span>
+                    )}
+                    <span>
+                      Tip: switch the structure filter strictness (e.g. to Balanced or Permissive) and run again to keep more candidates.
+                    </span>
+                  </div>
+                )}
                 {structureSelectionFeedback && (
                   <small className="selector-actions__hint selector-actions__hint--notice">{structureSelectionFeedback}</small>
                 )}
               </div>
             </div>
 
-            <div className="selector-gallery">
-              {renderPageGallery('structure')}
-            </div>
+            {renderStageContent('structure')}
           </div>
         </section>
       )}
 
       {pdfInfo && currentStep === 3 && (
-        <section>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ margin: 0 }}>3. Extract Bioactivity</h2>
-            <span className="tip-icon" data-tip="Bioactivity pages and assay names are detected automatically. Add page ranges or assay names only when you want to constrain extraction.">?</span>
-          </div>
+        <section className={`stage-workspace stage-workspace--assays${stageOptionsOpen ? ' stage-workspace--options' : ''}`}>
           <div className="selector-layout">
             <div className="selector-toolbar selector-toolbar--assay">
               <div className="selector-field">
@@ -4782,7 +5241,10 @@ const App: React.FC = () => {
                       id="auto-assay-pages"
                       type="checkbox"
                       checked={autoDetectAssayPages}
-                      onChange={(event) => setAutoDetectAssayPages(event.target.checked)}
+                      onChange={(event) => {
+                        setAutoDetectAssayPages(event.target.checked);
+                        if (event.target.checked) setAssaySelectionFeedback('Selected pages are retained. Clear the selection to discover pages again.');
+                      }}
                     />
                     Auto
                   </label>
@@ -4824,7 +5286,7 @@ const App: React.FC = () => {
                   <input
                     id="assay-names"
                     type="text"
-                    placeholder="Enter/comma to add"
+                    placeholder="IC50, EC50…"
                     value={assayNameDraft}
                     onChange={(event) => setAssayNameDraft(event.target.value)}
                     onKeyDown={handleAssayNameKeyDown}
@@ -4863,35 +5325,7 @@ const App: React.FC = () => {
               </div>
 
               <div className="selector-actions">
-                <div className="selector-actions__group assay">
-                  <button
-                    className="primary assay-action"
-                    type="button"
-                    onClick={handleStartAssayExtraction}
-                    disabled={
-                      !pdfInfo ||
-                      (!autoDetectAssayPages && assaySelection.size === 0) ||
-                      (!autoDetectAssayNames && assayNames.length === 0 && !assayNameDraft.trim()) ||
-                      isAssaySubmitting ||
-                      isAssayWaitingForStructures
-                    }
-                  >
-                    <Icon name="play" className="button-icon" />
-                    {isAssaySubmitting
-                      ? 'Extracting…'
-                      : isAssayWaitingForStructures
-                      ? 'Waiting for structures…'
-                      : 'Extract'}
-                  </button>
-              </div>
-              <div className="selector-actions__links flex-gap">
-                <button className="small-btn" type="button" onClick={() => handleStepNavigation(4)} disabled={!canViewResults}>
-                  Results
-                </button>
-              </div>
-              {isGalleryLoading && (
-                <small className="selector-actions__hint">Rendering previews in the background.</small>
-              )}
+
               {assayTask && assayTask.status !== 'completed' && assayTask.status !== 'failed' && (
                 <div className="selector-status">
                   <span>Bioactivity task: {assayTask.message || assayTask.status}</span>
@@ -4914,32 +5348,16 @@ const App: React.FC = () => {
               </div>
               </div>
 
-            <div className="selector-gallery">
-              {renderPageGallery('assay')}
-            </div>
+            {renderStageContent('assay')}
           </div>
         </section>
       )}
 
           {currentStep === 4 && (
-        <section>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ margin: 0 }}>4. Review Results</h2>
-            <span className="tip-icon" data-tip="Review the extracted structures and assay records, apply edits, and export tables.">?</span>
-          </div>
-          {(structures.length === 0 && assayRecords.length === 0) && (
-            <p style={{ color: '#94a3b8' }}>Extraction results appear here once the tasks finish.</p>
-          )}
-          {(structures.length > 0 || assayRecords.length > 0) && (
-            <div className="review-layout">
+        <section className="results-workspace" aria-label="Document and results">
+          {(pdfInfo || structures.length > 0 || assayRecords.length > 0 || editableTaskId) && (
+            <div className={`review-layout${reviewView === 'cards' ? ' review-layout--cards' : ''}${sourcePaneVisible ? ' review-layout--with-source' : ''}${reviewDensity === 'compact' ? ' review-layout--compact' : ''}${showReviewSmiles ? ' review-layout--smiles' : ''}${showPageThumbnails ? ' review-layout--page-thumbs' : ''}`}>
               <div className="review-main">
-                {saveStatusMeta && (
-                  <div className="review-main__status">
-                    <span className={`table-actions__status ${saveStatusMeta.modifier}`}>
-                      {saveStatusMeta.label}
-                    </span>
-                  </div>
-                )}
                 {(structureTask && structureTask.status !== 'completed') && (
                   <div className="status-banner" style={{ marginTop: 16 }}>
                     <span>
@@ -4953,7 +5371,7 @@ const App: React.FC = () => {
         </div>
       </div>
     )}
-                {assayTask && (
+                {assayTask && assayTask.status !== 'completed' && (
                   <div className="status-banner" style={{ marginTop: 12 }}>
                     <span>
                       Bioactivity task status: <strong>{assayTask.status}</strong>
@@ -4966,69 +5384,66 @@ const App: React.FC = () => {
                     </div>
                   </div>
                 )}
-                <div className="review-toolbar">
-                  <div className="jobs-toolbar review-toolbar__controls">
-                    <label className="review-toolbar__downloads">
-                      <span>Download</span>
-                      <div className="review-toolbar__control review-toolbar__download-buttons">
-                        {fullPipelineTask?.status === 'completed' ? (
-                          <button className="secondary review-toolbar__button" type="button" onClick={downloadStructuresCsv} title="Download results ZIP">
-                            <Icon name="download" className="button-icon button-icon--small" />
-                            Results
-                          </button>
-                        ) : (
-                          <>
-                            <button className="secondary review-toolbar__button" type="button" onClick={downloadStructuresCsv} title="Download structures ZIP">
-                              <Icon name="download" className="button-icon button-icon--small" />
-                              Structures
-                            </button>
-                            {assayColumnNames.length > 0 && (
-                              <button
-                                className="secondary review-toolbar__button"
-                                type="button"
-                                onClick={downloadAssayCsv}
-                                disabled={assayRecords.length === 0}
-                                title="Download bioactivity ZIP"
-                              >
-                                <Icon name="download" className="button-icon button-icon--small" />
-                                Bioactivity
-                              </button>
-                            )}
-                          </>
+                {verificationMode && (
+                  <React.Suspense fallback={<div className="annot-loading">Loading verification…</div>}>
+                    <VerificationWorkspace />
+                  </React.Suspense>
+                )}
+                {debugAnnotationMode && !readOnlyExample && fullPipelineTask?.status === 'completed' && fullPipelineTask?.task_id && (
+                  <React.Suspense fallback={<div className="annot-loading">Loading…</div>}>
+                    <AnnotationWorkspace
+                      taskId={fullPipelineTask.task_id}
+                      onClose={() => setDebugAnnotationMode(false)}
+                    />
+                  </React.Suspense>
+                )}
+                  <div className="review-split__list">
+                {readOnlyExample && <p className="review-example-note"><strong>Public example</strong><span>Read-only</span></p>}
+                <ReviewToolbar key={reviewTaskId||'workspace'} ref={reviewToolbarRef} query={reviewQuery} onQuery={query=>gridLayout.update({query})} fields={reviewColumnFilterOptions}
+                  search={reviewSearch} onSearch={setReviewSearch} historyOpen={reviewHistoryOpen} canEdit={Boolean(editableTaskId)&&!reviewRestoring}
+                  onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
+                  onAddCompound={()=>setReviewAddKind('compound')} onAddMeasurement={()=>setReviewAddKind('measurement')}
+                  onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
+                  onUndo={()=>void restorePreviousReview()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
+                  onExport={()=>void downloadStructuresCsv()} exporting={isDownloading}
+                  exportOptions={fullPipelineTask?.status!=='completed'&&assayColumnNames.length>0?<><button type="button" onClick={downloadStructuresCsv} disabled={isDownloading}>Structures ZIP</button><button type="button" onClick={downloadAssayCsv} disabled={isDownloading||assayRecords.length===0}>Activity & ADME ZIP</button></>:undefined}
+                  onCollapseGroups={()=>setCollapsedGroups(new Set(reviewGroups.keys()))} onExpandGroups={()=>setCollapsedGroups(new Set())}
+                  pager={renderReviewPagination('top')} columns={<>                        <input type="search" className="review-field-search" aria-label="Find a field" placeholder="Find a field…" value={columnSearch} onChange={(event) => setColumnSearch(event.target.value)} />
+                        <p className="review-field-hint">Drag headers or use Arrange columns to change field order. Drag a header edge to resize.</p>
+                        <details className="review-field-order"><summary>Arrange columns</summary><div>{arrangedGridColumns.filter((key) => gridColumnLabel(key).toLowerCase().includes(columnSearch.trim().toLowerCase())).map((key) => <div key={key}><span title={gridColumnLabel(key)}>{gridColumnLabel(key)}</span><button type="button" disabled={arrangedGridColumns.indexOf(key) === 0} aria-label={`Move ${gridColumnLabel(key)} left`} onClick={() => moveGridColumn(key, arrangedGridColumns[arrangedGridColumns.indexOf(key) - 1])}>‹</button><button type="button" disabled={arrangedGridColumns.indexOf(key) === arrangedGridColumns.length - 1} aria-label={`Move ${gridColumnLabel(key)} right`} onClick={() => moveGridColumn(key, arrangedGridColumns[arrangedGridColumns.indexOf(key) + 1], true)}>›</button></div>)}</div></details>
+                        <div className="review-field-actions"><button type="button" onClick={() => setHiddenMeasurements(new Set())}>Show measurements</button><button type="button" onClick={() => setHiddenMeasurements(new Set(assayColumnNames))}>Hide measurements</button></div>
+                        <div className="columns-picker__hint">Measurement columns</div>
+                        {assayColumnNames.filter((column) => column.toLowerCase().includes(columnSearch.trim().toLowerCase())).map((column) => <label key={column} className="columns-picker__option"><input type="checkbox" checked={!hiddenMeasurements.has(column)} onChange={() => setHiddenMeasurements((previous) => { const next = new Set(previous); if (next.has(column)) next.delete(column); else next.add(column); return next; })} /><span>{column}</span></label>)}
+                        <div className="columns-picker__hint">Additional fields</div>
+                        {structureColumnsToRender.length === 0 && (
+                          <span className="muted">No extra columns available</span>
                         )}
-                      </div>
-                    </label>
-                    <label>
-                      <span>Search</span>
-                      <input
-                        type="search"
-                        value={reviewSearch}
-                        placeholder="Compound, page, structure, bioactivity"
-                        onChange={(event) => setReviewSearch(event.target.value)}
-                      />
-                    </label>
-                    <label>
-                      <span>Not empty</span>
-                      <select
-                        value={reviewRequiredColumn}
-                        onChange={(event) => setReviewRequiredColumn(event.target.value)}
-                      >
-                        <option value="">Any column</option>
-                        {reviewColumnFilterOptions.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
+                        {structureColumnsToRender.filter((column) => (STRUCTURE_COLUMN_LABELS[column] || column).toLowerCase().includes(columnSearch.trim().toLowerCase())).map((column) => (
+                          <label key={column} className="columns-picker__option">
+                            <input
+                              type="checkbox"
+                              checked={activeMetadataColumns.has(column)}
+                              onChange={(event) => {
+                                const checked = event.target.checked;
+                                setActiveMetadataColumns((prev) => {
+                                  const next = new Set(prev);
+                                  if (checked) next.add(column);
+                                  else next.delete(column);
+                                  return next;
+                                });
+                              }}
+                            />
+                            <span>{STRUCTURE_COLUMN_LABELS[column] ?? column}</span>
+                          </label>
                         ))}
-                      </select>
-                    </label>
-                    <label className="review-row-height">
+</>} display={<>                    <label className="review-row-height">
                       <span>Row height</span>
                       <div className="review-toolbar__control review-row-height__control">
                         <input
                           type="range"
-                          min={120}
-                          max={280}
-                          step={10}
+                          min={72}
+                          max={240}
+                          step={8}
                           value={rowHeight}
                           onChange={(event) => setRowHeight(Number(event.target.value))}
                         />
@@ -5037,7 +5452,7 @@ const App: React.FC = () => {
                     </label>
                     <label>
                       <span>Rows</span>
-                      <select
+                      <select aria-label="Rows per page"
                         value={reviewPageSize}
                         onChange={(event) => setReviewPageSize(Number(event.target.value))}
                       >
@@ -5048,41 +5463,92 @@ const App: React.FC = () => {
                         ))}
                       </select>
                     </label>
-                    {renderReviewPagination('top')}
+                    <label><span>Density</span><select aria-label="Result density" value={reviewDensity} onChange={(event) => setReviewDensity(event.target.value)}><option value="compact">Compact</option><option value="roomy">Comfortable</option></select></label>
+                    <label className="review-page-thumbs-option"><input type="checkbox" checked={showPageThumbnails} onChange={(event) => setShowPageThumbnails(event.target.checked)} /> Page thumbnails</label>
+                    {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
+                    <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
+</>} view={<>                    <div className="review-toolbar__views" role="group" aria-label="Result view">
+                    <button type="button"
+                            className={reviewView === 'table' ? 'is-active' : ''}
+                            aria-pressed={reviewView === 'table'} aria-label="Table" title="Table view" onClick={() => setReviewView('table')}><Icon name="table" className="button-icon" /></button>
+                    <button type="button"
+                            className={reviewView === 'cards' ? 'is-active' : ''}
+                            aria-pressed={reviewView === 'cards'} aria-label="Cards" title="Card view" onClick={() => setReviewView('cards')}><Icon name="cards" className="button-icon" /></button>
                   </div>
-                </div>
+</>} focus={<>                    <button type="button" className="review-focus-button" aria-label={reviewFocusMode ? 'Exit focus mode' : 'Focus review'} title={reviewFocusMode ? 'Exit focus mode (Esc)' : 'Focus review'} onClick={() => setReviewFocusMode((value) => !value)}>
+                      <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4" /></svg>
+                    </button>
+</>} status={<>                    {saveStatusMeta && (
+                      <div className={`review-main__status review-save--${reviewRestoring ? 'saving' : saveStatus}`} role="status" title={saveStatusMeta.label} aria-label={saveStatusMeta.label} aria-busy={reviewRestoring || saveStatus === 'saving'}>
+                        {saveStatus === 'error'
+                          ? <button type="button" className="small-btn" aria-label="Retry save" title="Retry save" onClick={() => { void performAutoSave(); }}><Icon name="go" className="button-icon" /></button>
+                          : reviewRestoring || saveStatus === 'saving'
+                          ? <span className="review-save-spinner" aria-hidden="true" />
+                          : saveStatus === 'pending'
+                          ? <span className="review-save-pending" aria-hidden="true" />
+                          : <Icon name="check" className="button-icon" />}
+                      </div>
+                    )}
+</>}
+                  shortcuts={<WorkbenchShortcuts onDraw={()=>{setDocumentCollapsed(false);window.dispatchEvent(new CustomEvent('bci:draw-region'));}}
+                    onSearch={()=>reviewToolbarRef.current?.open('search')} onFilter={()=>reviewToolbarRef.current?.open('filter')} onSort={()=>reviewToolbarRef.current?.open('sort')}
+                    onHistory={()=>reviewToolbarRef.current?.anchor('history')?.click()}
+                    onSave={async()=>{if(await flushPendingEdits())setToast('All changes saved.');}}
+                    onEdit={()=>{if(activeReviewRowIndex!==null)document.querySelector<HTMLInputElement>(`[data-row-index="${activeReviewRowIndex}"] input:not(:disabled)`)?.focus();}}/>}/>
+
+                {renamingMeasurement && <form ref={columnRenameRef} className="review-column-rename" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setRenamingMeasurement(null);}}} onSubmit={(event) => { event.preventDefault(); const name = measurementNameDraft.trim(); if (!name || name === renamingMeasurement) { setRenamingMeasurement(null); return; } if (assayColumnNames.includes(name)) { setError('A column with this name already exists.'); return; } if(isReservedMeasurementName(name)){setError('This name is reserved for structure or review data.');return;} const old = renamingMeasurement; const columnOrder = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))]; const widths = { ...gridLayout.widths }; if (widths[`assay:${old}`]) { widths[`assay:${name}`] = widths[`assay:${old}`]; delete widths[`assay:${old}`]; } gridLayout.update({ columns: columnOrder.map((key) => key === `assay:${old}` ? `assay:${name}` : key), widths }); gridLayout.update({hidden:[...hiddenMeasurements].map(key=>key===old?name:key),query:{...reviewQuery,filters:reviewQuery.filters.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),sorts:reviewQuery.sorts.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),groups:reviewQuery.groups.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule)}}); const updated = editedStructuresRef.current.map((record) => { const value = measurementValues(record)[old] ?? record[old] ?? processedStructureRows.find((row) => row.record === record)?.assayData[old] ?? ''; let removed: string[] = []; try { removed = JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')); } catch {} const edits = measurementEdits(record); delete edits[old]; return { ...record, USER_MEASUREMENT_EDITS: JSON.stringify({ ...edits, [name]: String(value) }), USER_REMOVED_MEASUREMENTS: JSON.stringify([...new Set([...removed, old])].filter((column) => column !== name)) }; }); editedStructuresRef.current = updated; setEditedStructures(updated); setRenamingMeasurement(null); scheduleAutoSave(); }}><label>Column name<input autoFocus aria-label="Column name" value={measurementNameDraft} onChange={(event) => setMeasurementNameDraft(event.target.value)} /></label><button type="submit" className="primary">Save name</button><button type="button" className="secondary" onClick={() => setRenamingMeasurement(null)}>Cancel</button></form>}
+                {reviewView !== 'cards' && (
                 <div className="table-wrapper" style={tableStyle as React.CSSProperties} ref={tableWrapperRef}>
                   <table className="review-table">
                     <thead>
-                      <tr>
-                        <th>Page</th>
-                        <th>PDF preview</th>
-                        <th>Compound ID</th>
-                        <th>Source structure</th>
-                        <th>Extracted structure</th>
-                        {structureColumnsToRender.map((column) => (
+                      <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} onMoveColumn={moveGridColumn} onResizeColumn={(column, width) => gridLayout.update({ widths: { ...gridLayout.widths, [column]: width } })}>
+                        <th data-column="page">Page</th>
+                        <th data-column="preview" className="review-column--page-preview">PDF preview</th>
+                        {showCompoundId && <th data-column="id">Compound ID</th>}
+                        {showSequenceId && <th data-column="seq-id">Seq ID</th>}
+                        {showSequenceLabel && <th data-column="sequence-label">Source label</th>}
+                        {showSampleColumn && <th data-column="sample">Sample</th>}
+                        {showChain && <th data-column="chain">Chain</th>}
+                        {showPeptideSequence && <th data-column={sequenceGridKey}>{gridColumnLabel(sequenceGridKey)}</th>}
+                        {showSourceStructure && <th data-column="source">Source structure</th>}
+                        {showExtractedStructure && <th data-column="structure">Extracted structure</th>}
+                        {hasSmiles && <th data-column="smiles" className="review-column--smiles">SMILES</th>}
+                        {otherStructureColumns.map((column) => (
                           <th
-                            key={column}
+                            key={column} data-column={`meta:${column}`}
                             className="column-header column-header--structure"
                           >
-                            <span className="column-header__icon" aria-hidden="true">🧬</span>
-                            <span>{STRUCTURE_COLUMN_LABELS[column] ?? column}</span>
+                            <span className="column-header__inner">
+                              <span className="column-header__icon" aria-hidden="true">🧬</span>
+                              <span>{STRUCTURE_COLUMN_LABELS[column] ?? column}</span>
+                            </span>
                           </th>
                         ))}
-                        {assayColumnNames.map((column) => (
-                          <th key={`assay-${column}`}>🧪 {column}</th>
+                        {visibleMeasurementColumns.map((column) => (
+                          <th data-column={`assay:${column}`} key={`assay-${column}`}>
+                            {readOnlyExample ? column : <>
+                              <button type="button" className="review-column-name" title="Rename column" onClick={() => { setRenamingMeasurement(column); setMeasurementNameDraft(column); }}>{column}</button>
+                              <button type="button" className="review-remove-measurement" aria-label={`Remove measurement ${column}`} disabled={!editableTaskId} onClick={() => removeMeasurement(column)}>×</button>
+                            </>}
+                          </th>
                         ))}
-                        <th className="column-header">Actions</th>
-                      </tr>
+                        <th data-column="actions" className="column-header">
+                          <span className="column-header__inner">Actions</span>
+                        </th>
+                      </ReviewGridRow>
                     </thead>
                     <tbody ref={tableBodyRef}>
                       {paginatedStructureRows.length === 0 && (
                         <tr>
                           <td
                             className="review-table__cell review-table__cell--empty"
-                            colSpan={6 + structureColumnsToRender.length + assayColumnNames.length}
+                            colSpan={7 + activeStructureColumns.length + assayColumnNames.length}
                           >
-                            No rows match the current filters.
+                            {structures.length === 0
+                              ? (loadedStructureTaskId
+                                ? (filteredStructures.length ? `${filteredStructures.length} candidates were extracted and filtered out; see the notice in Step 2 (adjust strictness and re-run).` : 'No records in this result.')
+                                : 'Run a structure extraction to populate this table.')
+                              : 'No rows match the current filters.'}
                           </td>
                         </tr>
                       )}
@@ -5091,11 +5557,13 @@ const App: React.FC = () => {
                           record,
                           pagePreviewImage,
                           pagePreviewSource,
+                          fragmentPagePreviewImage,
+                          fragmentPagePreviewSource,
                           segmentImage,
                           segmentSource,
                           structurePreviewKey,
                           structurePreview,
-                          sourceCropKey,
+
                           primaryPageNumber,
                           assayData,
                           index,
@@ -5105,46 +5573,87 @@ const App: React.FC = () => {
                           normalizedPrimaryPage,
                           rowSpan,
                           showPageCell,
+                          isMarkushAssembled,
+
+                          displayedScaffoldImage,
+                          scaffoldPageNumber,
                         } = row;
                         const smilesValue = typeof record.SMILES === 'string' ? record.SMILES : '';
                         const compoundIdRaw = record.COMPOUND_ID;
                         const compoundIdValue =
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
-                        const canEditStructure = index < editedStructures.length;
+                        const canEditStructure = !readOnlyExample && index < editedStructures.length;
+                        const molecularRow = isMolecularReviewRow(record);
+                        const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
-                        const isPreviewLoading = Boolean(primaryPageNumber && loadingPages.has(primaryPageNumber));
-                        const isSourceCropLoading = Boolean(sourceCropKey && loadingSourceCrops.has(sourceCropKey));
+const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
+const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
+const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArtifacts.has(fragmentPagePreviewSource));
+                        const isSourceCropLoading = Boolean(segmentSource && loadingArtifacts.has(segmentSource));
+                        const previewFailed = (structureReviewIssue(record))
+                          || Boolean(structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, structurePreviewKey) && !structurePreview);
                         const isStructurePreviewLoading = Boolean(structurePreviewKey && loadingStructurePreviews.has(structurePreviewKey));
-                        const sourceCropUnavailable = Boolean(sourceCropKey && Object.prototype.hasOwnProperty.call(sourceCropCache, sourceCropKey) && !segmentImage);
+                        const sourceCropUnavailable = Boolean(segmentSource && artifactErrors[segmentSource]);
                         const pageCell = (
-                          <td
+                          <td data-column="page"
                             className="review-table__cell review-table__cell--page-number"
                             rowSpan={rowSpan}
                           >
-                            <div className="page-number">
-                              <span className="page-number__label">{pageHeading}</span>
-                              {secondaryPageInfo && <span className="page-number__range">{secondaryPageInfo}</span>}
+                            <div className="page-number"><ReviewRowHandle rowKey={reviewRowKey(row)} label={compoundIdValue || String(index + 1)} disabled={Boolean(activeQuery.sorts.length||activeQuery.groups.length)} onMove={moveGridRow} onStep={(direction) => { const position = filteredReviewRows.findIndex((item) => item.index === index); const adjacent = filteredReviewRows[position + direction]; if (adjacent) { if (direction < 0) moveGridRow(reviewRowKey(row), reviewRowKey(adjacent)); else moveGridRow(reviewRowKey(adjacent), reviewRowKey(row)); } }} />
+                              <button type="button" className="review-page-link" aria-label={`Go to PDF page ${primaryPageNumber}`} onClick={() => void locateRowInPdf(row)}>{primaryPageNumber ?? "—"}</button>
+
                             </div>
                           </td>
                         );
                         return (
-                          <tr key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} data-row-index={index}>
+                          <React.Fragment key={index}>{renderGroupHeaders(row,true)}{rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} data-row-index={index}
+                              onClick={(event) => { if (!(event.target as HTMLElement).closest('button,a,summary') && (!(event.target as HTMLElement).closest('input,textarea,select,[contenteditable="true"]') || activeReviewRowIndex !== index)) selectReviewRow(row); }}
+                              onFocusCapture={(event) => { if (activeReviewRowIndex !== index && (event.target as HTMLElement).matches('input,textarea,select,[contenteditable="true"]')) selectReviewRow(row); }}
+                              aria-selected={activeReviewRowIndex === index}
+                              className={`review-row${activeReviewRowIndex === index ? ' review-row--active' : ''}`}>
                             {(!normalizedPrimaryPage || showPageCell) && pageCell}
-                            <td className="review-table__cell review-table__cell--preview">
+                            <td data-column="preview" className="review-table__cell review-table__cell--preview">
                               <div className="page-cell">
-                                <div className="page-cell__media">
-                                  {pagePreviewImage ? (
+                                <div className="page-cell__media" style={isMarkushAssembled ? { display: 'flex', gap: 6, alignItems: 'flex-start' } : undefined}>
+                                  {isMarkushAssembled ? (
+                                    <>
+                                      {(pagePreviewImage || (pdfInfo?.pdf_id && scaffoldPageNumber)) ? (
+                                        <button
+                                          type="button"
+                                          className="page-cell__image"
+                                          disabled={!pdfInfo?.pdf_id && !pagePreviewSource && !pagePreviewImage}
+                                          onClick={() => { void locateRowInPdf(row, row.scaffoldPageNumber ? { page: row.scaffoldPageNumber, boxPath: row.scaffoldBoxCoordsPath || undefined } : undefined); }}
+                                        >
+                                          {renderPdfPreview(scaffoldPageNumber, "Scaffold page", undefined, pagePreviewImage)}
+                                        </button>
+                                      ) : (
+                                        <div className="page-cell__placeholder page-cell__placeholder--compact" style={{ maxWidth: 120 }}>
+                                          {isPreviewLoading ? 'Loading…' : 'No scaffold page'}
+                                        </div>
+                                      )}
+                                      {(fragmentPagePreviewImage || (pdfInfo?.pdf_id && primaryPageNumber)) ? (
+                                        <button
+                                          type="button"
+                                          className="page-cell__image"
+                                          disabled={!pdfInfo?.pdf_id && !fragmentPagePreviewSource && !fragmentPagePreviewImage}
+                                          onClick={() => { void locateRowInPdf(row); }}
+                                        >
+                                          {renderPdfPreview(primaryPageNumber, "Fragment page", undefined, fragmentPagePreviewImage)}
+                                        </button>
+                                      ) : (
+                                        <div className="page-cell__placeholder page-cell__placeholder--compact" style={{ maxWidth: 120 }}>
+                                          {isFragmentPreviewLoading ? 'Loading…' : 'No fragment page'}
+                                        </div>
+                                      )}
+                                    </>
+                                  ) : (pagePreviewImage || (pdfInfo?.pdf_id && primaryPageNumber)) ? (
                                     <button
                                       type="button"
                                       className="page-cell__image"
-                                      disabled={!pagePreviewSource && !pagePreviewImage}
-                                      onClick={() =>
-                                        openArtifact(pagePreviewSource || pagePreviewImage, artifactLabel, {
-                                          rowIndex: canEditStructure ? index : null,
-                                        })
-                                      }
+                                      disabled={!pdfInfo?.pdf_id && !pagePreviewSource && !pagePreviewImage}
+                                      onClick={() => { void locateRowInPdf(row); }}
                                     >
-                                      <img src={pagePreviewImage} alt="PDF page" loading="lazy" />
+                                      {renderPdfPreview(primaryPageNumber, "PDF page", undefined, pagePreviewImage)}
                                     </button>
                                   ) : (
                                     <div className="page-cell__placeholder">
@@ -5154,75 +5663,103 @@ const App: React.FC = () => {
                                 </div>
                               </div>
                             </td>
-                            <td className="review-table__cell review-table__cell--id">
-                              <CompoundIdInput
+                            {showCompoundId && <td data-column="id" className="review-table__cell review-table__cell--id">
+                              {molecularRow && <CompoundIdInput
                                 initialValue={compoundIdValue}
                                 rowIndex={index}
                                 disabled={!canEditStructure}
                                 onSave={handleCompoundIdSave}
-                              />
-                            </td>
-                            <td className="review-table__cell review-table__cell--structure">
-                              {segmentImage ? (
+                              />}
+                              {identityIssue && <div className="muted">{identityIssue}</div>}
+                            </td>}
+                            {showSequenceId && <td data-column="seq-id">{formatCellValue(record.SEQUENCE_REF)}</td>}
+                            {showSequenceLabel && <td data-column="sequence-label">{sequenceSourceLabel(record)}</td>}
+                            {showSampleColumn && <td data-column="sample">{String(record.RESULT_ONLY).toLowerCase() === 'true' && compoundIdValue}</td>}
+                            {showChain && <td data-column="chain">{formatCellValue(record.CHAIN_ROLE)}</td>}
+                            {showPeptideSequence && (
+                              <td data-column={sequenceGridKey} className="review-table__cell review-table__cell--sequence">
+                                {peptideSequence(record) || <span className="muted">—</span>}
+                              </td>
+                            )}
+                            {showSourceStructure && <td data-column="source" className="review-table__cell review-table__cell--structure">
+                              {hasSourceStructure(row) && (isMarkushAssembled ? (
+                                <div className="structure-cell-content structure-cell-content--assembly" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                  {(displayedScaffoldImage || (pdfInfo?.pdf_id && row.scaffoldPageNumber)) ? (
+                                    <button
+                                      type="button"
+                                      className="structure-image-btn"
+                                      style={{ flex: '0 0 auto' }}
+                                      onClick={() => { void locateRowInPdf(row, row.scaffoldPageNumber ? { page: row.scaffoldPageNumber, boxPath: row.scaffoldBoxCoordsPath || undefined } : undefined); }}
+                                    >
+                                      {renderPdfPreview(row.scaffoldPageNumber, "Scaffold", row.scaffoldBoxCoordsPath || undefined, displayedScaffoldImage, String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || ""))}
+                                    </button>
+                                  ) : (
+                                    <div className="page-cell__placeholder page-cell__placeholder--compact" style={{ maxWidth: 90 }}>
+                                      {loadingArtifacts.has(String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || '')) ? 'Loading…' : 'No scaffold source'}
+                                    </div>
+                                  )}
+                                  {markushFragmentSources(record.MARKUSH_FRAGMENT_SOURCES).map(source => (
+                                    <button key={source.ref} type="button" className="structure-image-btn"
+                                      aria-label={`Locate ${source.position} fragment`}
+                                      onClick={() => {
+                                        if (source.page && pdfInfo?.pdf_id) void locateRowInPdf(row, { page: source.page, boxPath: source.box_path });
+                                        else if (source.image_path) void openArtifact(source.image_path, `${source.position} fragment`);
+                                      }}>
+                                      <MarkushFragmentPreview source={source} pdfId={pdfInfo?.pdf_id} />
+                                      <span>{source.position}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : (segmentImage || (pdfInfo?.pdf_id && row.primaryPageNumber)) ? (
                                 <button
                                   type="button"
                                   className="structure-image-btn"
-                                  disabled={!segmentSource && !pagePreviewSource && !segmentImage}
-                                  onClick={() =>
-                                    openArtifact(segmentSource || pagePreviewSource || segmentImage, `Source structure - ${record.COMPOUND_ID ?? ''}`, {
-                                      rowIndex: canEditStructure ? index : null,
-                                    })
-                                  }
+                                  disabled={!pdfInfo?.pdf_id && !segmentSource && !pagePreviewSource && !segmentImage}
+                                  onClick={() => { void locateRowInPdf(row); }}
                                 >
-                                  <img src={segmentImage} alt="Source structure" loading="lazy" />
+                                  {isMarkushAssembled && (displayedScaffoldImage || row.scaffoldPageNumber) && renderPdfPreview(row.scaffoldPageNumber, "Assembly scaffold source", row.scaffoldBoxCoordsPath || undefined, displayedScaffoldImage, String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || ""))}
+                                  {renderPdfPreview(row.primaryPageNumber, "Source structure", row.boxCoordsPath || undefined, segmentImage, segmentSource)}
                                 </button>
+                              ) : primaryPageNumber ? (
+                                <button type="button" className="review-source-link" onClick={() => void locateRowInPdf(row)} title="Open the source page; this result has no dedicated structure crop">View source · {primaryPageNumber}</button>
                               ) : (
-                                <div className="page-cell__placeholder page-cell__placeholder--compact">
-                                  {isSourceCropLoading ? 'Loading…' : sourceCropUnavailable ? 'Crop unavailable' : isRowVisible ? 'No crop' : 'Scroll to load crop'}
-                                </div>
-                              )}
-                            </td>
-                            <td className="review-table__cell review-table__cell--structure">
-                              <div className="structure-cell-content">
+                                <span className="muted">Source not linked</span>
+                              ))}
+                            </td>}
+                            {showExtractedStructure && <td data-column="structure" className="review-table__cell review-table__cell--structure">
+                              {hasExtractedStructure(row) && <div className="structure-cell-content">
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
-                                  onClick={() => {
-                                    // 如果有SMILES预览，显示Quick edit面板
-                                    if (structurePreview) {
-                                      setModalBox(null);
-                                      setOriginalImageSize(null);
-                                      setModalArtifact({
-                                        path: `Extracted structure - ${record.COMPOUND_ID ?? ''}`,
-                                        mime: 'image/png',
-                                        data: structurePreview,
-                                        rowIndex: canEditStructure ? index : null,
-                                        kind: 'extracted-structure',
-                                      });
-                                    } else {
-                                      // 否则打开结构编辑器
-                                      handleOpenStructureEditor(index);
-                                    }
-                                  }}
-                                  disabled={!canEditStructure}
+                                  title="Open in JSME"
+                                  disabled={index >= editedStructures.length}
+                                  onClick={() => handleOpenStructureEditor(index)}
                                 >
                                   {structurePreview ? (
-                                    <img src={structurePreview} alt="Extracted structure" loading="lazy" />
+                                    <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" />
                                   ) : isStructurePreviewLoading ? (
                                     'Rendering…'
+                                  ) : previewFailed ? (
+                                    'Review structure'
                                   ) : smilesValue ? (
                                     <span className="smiles-text">{smilesValue}</span>
                                   ) : (
-                                    'Add SMILES'
+                                    record.NAME_STRUCTURE_CANDIDATE ? 'Review proposal' : 'Add SMILES'
                                   )}
                                 </button>
-                              </div>
-                            </td>
-                            {structureColumnsToRender.map((column) => {
-                              const value = record[column as keyof StructureRecord];
+                              </div>}
+                            </td>}
+                            {hasSmiles && <td data-column="smiles"
+                              className="review-table__cell review-table__cell--smiles"
+                              title={smilesValue || undefined}
+                            >
+                              {smilesValue || <span className="muted">—</span>}
+                            </td>}
+                            {otherStructureColumns.map((column) => {
+                              const value = record[column];
                               const editable = isEditableColumn(column, value) && canEditStructure;
                               return (
-                                <td key={column} className="review-table__cell review-table__cell--structure">
+                                <td data-column={`meta:${column}`} key={column} className="review-table__cell review-table__cell--structure">
                                   {editable ? (
                                     <input
                                       type="text"
@@ -5235,16 +5772,19 @@ const App: React.FC = () => {
                                 </td>
                               );
                             })}
-                            {assayColumnNames.map((column) => (
-                              <td
+                            {visibleMeasurementColumns.map((column) => (
+                              <td data-column={`assay:${column}`}
                                 key={column}
                                 className="review-table__cell review-table__cell--assay"
                               >
-                                {formatCellValue(assayData[column])}
+                                <ReviewValueInput value={assayData[column]} label={`${column} for compound ${compoundIdValue || index + 1}`} disabled={!editableTaskId}
+                                  onSave={(value) => handleMeasurementSave(index, record, column, value)} />
                               </td>
                             ))}
-                            <td className="review-table__cell review-table__cell--actions">
+                            <td data-column="actions" className="review-table__cell review-table__cell--actions">
                               {canEditStructure ? (
+                                <div className="review-row-actions">
+                                {molecularRow && <button type="button" className="small-btn" aria-label="Edit structure" title="Edit structure" onClick={() => handleOpenStructureEditor(index)}>Edit structure</button>}
                                 <button
                                   type="button"
                                   className="small-btn danger"
@@ -5252,34 +5792,60 @@ const App: React.FC = () => {
                                 >
                                   Delete
                                 </button>
+                                </div>
                               ) : (
                                 <span className="muted">—</span>
                               )}
                             </td>
-                          </tr>
+                          </ReviewGridRow>}</React.Fragment>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
+                )}
+
+                {editedStructures.some((record) => record.MEASUREMENT_NOTES) && <details className="review-source-note"><summary>How to read these results</summary>{Array.from(new Set(editedStructures.map((record) => String(record.MEASUREMENT_NOTES || '')).filter(Boolean))).map((note) => <p key={note}>{note}</p>)}</details>}
+                <div ref={reviewCardsRef} className={`review-cards${reviewView === 'cards' ? ' review-cards--active' : ''}`}>
+                  {paginatedStructureRows.map(row => (
+                    <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id}
+                      active={activeReviewRowIndex === row.index} canEdit={!readOnlyExample && row.index < editedStructures.length}
+                      canOpenStructure={row.index < editedStructures.length}
+                      canEditValues={Boolean(editableTaskId)} measurementColumns={visibleMeasurementColumns}
+                      artifactErrors={artifactErrors}
+                      previewUnavailable={Boolean(structureReviewIssue(row.record))
+                        || Boolean(row.structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, row.structurePreviewKey) && !row.structurePreview)}
+                      onLocate={cardLocate} onSelect={cardSelect} onSaveId={cardSaveId} onSaveMeasurement={cardSaveMeasurement}
+                      onEdit={cardEdit} onDelete={cardDelete} onOpenArtifact={cardOpenArtifact} onRetryArtifact={cardRetryArtifact} />}</React.Fragment>
+                  ))}
+                  {paginatedStructureRows.length === 0 && (
+                    <div className="review-card">
+                      <span>
+                        {structures.length === 0
+                          ? (loadedStructureTaskId
+                            ? (filteredStructures.length ? `${filteredStructures.length} candidates require review in Step 2.` : 'No records in this result.')
+                            : 'Run a structure extraction to populate this table.')
+                          : 'No rows match the current filters.'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                  </div>
               </div>
             </div>
           )}
         </section>
       )}
 
+          </div>
+        </ResizableSplit>
       </div>
 
       {error && (
-        <div className="status-banner" style={{ background: '#fee2e2', borderColor: '#fecaca', color: '#b91c1c' }}>
-          <span>{error}</span>
-          <button className="secondary" onClick={() => setError(null)} type="button">
-            Close
-          </button>
-        </div>
+        <ErrorNotice message={error} onClose={() => setError(null)} />
       )}
       {toast && !error && (
-        <div className="status-banner" style={{ background: '#ecfdf5', borderColor: '#bbf7d0', color: '#065f46' }}>
+        <div role="status" className="status-banner" style={{ background: '#ecfdf5', borderColor: '#bbf7d0', color: '#065f46' }}>
           <span>{toast}</span>
           <button className="secondary" onClick={() => setToast(null)} type="button">
             Got it
@@ -5287,9 +5853,28 @@ const App: React.FC = () => {
         </div>
       )}
 
+      {sarOpen && (
+        <ReviewPopover anchor={reviewToolbarRef.current?.anchor('more') || null} title="Needs review" width={420}
+          onClose={() => setSarOpen(false)} actions={
+            <button type="button" className="review-text-button" disabled={!editableTaskId || reviewRestoring}
+              onClick={() => void startSarRecovery()}>Find missing data</button>
+          }>
+          <ReviewEvidenceGaps report={sarReport} locate={(gap) => {
+            const row = processedStructureRows.find(item => item.index === gap.row_index);
+            if (row) void locateRowInPdf(row);
+            else if (gap.page) setDocumentPage(Number(gap.page));
+          }} />
+        </ReviewPopover>
+      )}
+      {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); setToast('Restored. Your previous changes remain in history.'); }} />}
+      {reviewAddKind && <ReviewAddDialog kind={reviewAddKind} returnFocus={reviewToolbarRef.current?.anchor('add') ?? null} onClose={() => setReviewAddKind(null)} onAdd={handleAddReviewData} />}
       {modalArtifact && (
-        <div className="modal" onClick={closeModal} role="button" tabIndex={-1}>
-          <div 
+        <div ref={imageDialogRef} className="modal" onClick={closeModal} role="dialog" aria-modal="true" aria-label="Image preview">
+          <button type="button" className="image-dialog__close" aria-label="Close image"
+            onClick={(event) => { event.stopPropagation(); closeModal(); }}>
+            <Icon name="cancel" className="button-icon" />
+          </button>
+          <div
             className="modal-content modal-content--image-only"
             onClick={(event) => event.stopPropagation()}
             onPointerDown={(e) => handleModalImagePointerDown(e, e.currentTarget)}
@@ -5393,9 +5978,13 @@ const App: React.FC = () => {
 
       <StructureEditorModal
         open={editorState.open}
+        readOnly={readOnlyExample}
         initialSmiles={editorState.smiles}
         initialMolblock={editorState.molblock}
         onCancel={handleStructureEditorCancel}
+        proposalName={editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
+        sourceImage={editorState.rowIndex !== null ? structureRows.find((row) => row.index === editorState.rowIndex)?.segmentImage ?? undefined : undefined}
+        compoundLabel={editorState.rowIndex !== null ? String(editedStructures[editorState.rowIndex]?.COMPOUND_ID || '') : ''}
         onSave={handleStructureEditorSave}
       />
     </div>

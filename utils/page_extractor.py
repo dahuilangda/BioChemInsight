@@ -1,0 +1,380 @@
+"""Page-level molecular and sequence evidence."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import os
+import tempfile
+from pathlib import Path
+
+from utils.model_harness import (
+    ModelContractError,
+    ModelEvidenceError,
+    require_json_object,
+)
+
+logger = logging.getLogger(__name__)
+
+def _object_schema(properties):
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+_STRING = {"type": "string"}
+_BOOLEAN = {"type": "boolean"}
+_NUMBER_OR_NULL = {"type": ["number", "null"]}
+_RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
+_STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
+PAGE_INVENTORY_VERSION = 5
+
+_EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
+_NON_GRAPH_KINDS = {"template_member", "result_row"}
+_COMPOUND_SCHEMA = _object_schema({
+    "label_in_page": _STRING,
+    "name": _STRING,
+    "structure_type": {"type": "string", "enum": list(_STRUCTURE_TYPES)},
+    "evidence_kind": {"type": "string", "enum": list(_EVIDENCE_KINDS)},
+    "evidence": _STRING,
+    "result_value_evidence": _STRING,
+    "sequence_one_letter": _STRING,
+})
+_SEQUENCE_SCHEMA = _object_schema({
+    "seq_id": _STRING,
+    "sequence_one_letter": _STRING,
+    "sequence_text": _STRING,
+    "source_label": _STRING,
+    "chain_role": _STRING,
+    "first_residue": _RESIDUE_INDEX,
+    "last_residue": _RESIDUE_INDEX,
+    "declared_length": _RESIDUE_INDEX,
+    "in_sequence_listing": _BOOLEAN,
+    "cyclic": _BOOLEAN,
+})
+_SEQUENCE_ANNOTATION_SCHEMA = _object_schema({
+    "seq_id": _STRING,
+    "source_label": _STRING,
+    "chain_role": _STRING,
+    "evidence": _STRING,
+})
+_VARIABLE_SCHEMA = _object_schema({
+    "variable": _STRING,
+    "substituents": {"type": "array", "items": _STRING},
+})
+_PAGE_SCHEMA = _object_schema({
+    "compounds": {"type": "array", "items": _COMPOUND_SCHEMA},
+    "sequences": {"type": "array", "items": _SEQUENCE_SCHEMA},
+    "sequence_annotations": {"type": "array", "items": _SEQUENCE_ANNOTATION_SCHEMA},
+    "has_sequence_table": _BOOLEAN,
+    "sequence_listing_total": _RESIDUE_INDEX,
+    "rgroup_definitions": {"type": "array", "items": _VARIABLE_SCHEMA},
+    "page_summary": _STRING,
+})
+_TABLE_ROW_SCHEMA = _object_schema({
+    "seq_id": _STRING,
+    "sequence_text": _STRING,
+    "procedure": _STRING,
+    "molecular_formula": _STRING,
+    "observed_ion": _STRING,
+    "molecular_weight": _NUMBER_OR_NULL,
+    "exact_mass": _NUMBER_OR_NULL,
+    "purity_percent": _NUMBER_OR_NULL,
+    "measured_mass": _NUMBER_OR_NULL,
+})
+_SEQUENCE_TABLE_SCHEMA = _object_schema({
+    "sequence_entries": {"type": "array", "items": _TABLE_ROW_SCHEMA},
+})
+
+
+_LEDGER_HEADER = """ENTITIES ALREADY KNOWN IN THIS DOCUMENT (resolve references against these):
+{ledger}
+"""
+
+
+def _render_page(pdf_file: str, page_num: int, dpi: int = 150) -> str:
+    import fitz
+
+    with fitz.open(pdf_file) as document:
+        if type(page_num) is not int or not 1 <= page_num <= document.page_count:
+            raise ModelEvidenceError(f"Invalid source page: {page_num!r}")
+        pixmap = document[page_num - 1].get_pixmap(dpi=dpi)
+    descriptor, path = tempfile.mkstemp(prefix="document_page_", suffix=".png")
+    os.close(descriptor)
+    try:
+        pixmap.save(path)
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _require_keys(item, keys, context):
+    if not isinstance(item, dict) or set(item) != set(keys):
+        raise ModelContractError(f"{context} requires exactly {', '.join(keys)}")
+
+
+def _require_strings(item, keys, context):
+    for key in keys:
+        if not isinstance(item[key], str):
+            raise ModelContractError(f"{context}.{key} must be a string")
+
+
+def validate_one_letter_sequence(sequence: str, context: str) -> None:
+    if not isinstance(sequence, str) or any(
+        not "A" <= letter <= "Z" for letter in sequence
+    ):
+        raise ModelContractError(
+            f"{context} must contain uppercase ASCII residue codes without whitespace or modification notation"
+        )
+
+
+def parse_page_entities(response_text: str) -> dict:
+    payload = require_json_object(
+        response_text, "extract_page_entities", allow_wrapped=False
+    )
+    optional = {"sequence_listing_total", "sequence_annotations"}
+    required = tuple(key for key in _PAGE_SCHEMA["required"] if key not in optional or key in payload)
+    _require_keys(payload, required, "page")
+    listing_total = payload.get("sequence_listing_total")
+    if listing_total is not None and (type(listing_total) is not int or listing_total < 1):
+        raise ModelContractError("page.sequence_listing_total must be a positive integer or null")
+    for key in ("compounds", "sequences", "rgroup_definitions"):
+        if not isinstance(payload[key], list):
+            raise ModelContractError(f"page.{key} must be a list")
+    if type(payload["has_sequence_table"]) is not bool:
+        raise ModelContractError("page.has_sequence_table must be a boolean")
+    _require_strings(payload, ("page_summary",), "page")
+    for index, compound in enumerate(payload["compounds"]):
+        context = f"page.compounds[{index}]"
+        compound_keys = tuple(
+            key for key in _COMPOUND_SCHEMA["required"]
+            if key != "result_value_evidence" or (isinstance(compound, dict) and key in compound)
+        )
+        _require_keys(compound, compound_keys, context)
+        _require_strings(compound, compound_keys, context)
+        validate_one_letter_sequence(
+            compound["sequence_one_letter"], f"{context}.sequence_one_letter"
+        )
+        if (compound["structure_type"] in _NON_GRAPH_KINDS
+                and compound["evidence_kind"] in _NON_GRAPH_KINDS):
+            compound["structure_type"] = "unknown"
+        if compound["structure_type"] not in _STRUCTURE_TYPES:
+            raise ModelContractError(f"{context}.structure_type is invalid")
+        if compound["evidence_kind"] not in _EVIDENCE_KINDS:
+            raise ModelContractError(f"{context}.evidence_kind is invalid")
+        if not compound["evidence"].strip():
+            raise ModelContractError(f"{context}.evidence must not be empty")
+    sequence_keys = ("seq_id", "sequence_one_letter", "sequence_text", "cyclic")
+    string_metadata = ("source_label", "chain_role")
+    index_metadata = ("first_residue", "last_residue", "declared_length")
+    for index, sequence in enumerate(payload["sequences"]):
+        context = f"page.sequences[{index}]"
+        if not isinstance(sequence, dict):
+            raise ModelContractError(f"{context} must be an object")
+        allowed_metadata = tuple(
+            field for field in (*string_metadata, *index_metadata, "in_sequence_listing") if field in sequence
+        )
+        _require_keys(sequence, (*sequence_keys, *allowed_metadata), context)
+        _require_strings(sequence, (*sequence_keys[:-1], *(field for field in string_metadata if field in sequence)), context)
+        for field in index_metadata:
+            value = sequence.get(field)
+            if value is not None and (type(value) is not int or value < 1):
+                raise ModelContractError(f"{context}.{field} must be a positive integer or null")
+        validate_one_letter_sequence(
+            sequence["sequence_one_letter"], f"{context}.sequence_one_letter"
+        )
+        for field in ("cyclic", "in_sequence_listing"):
+            if field in sequence and type(sequence[field]) is not bool:
+                raise ModelContractError(f"{context}.{field} must be a boolean")
+        first = sequence.get("first_residue")
+        last = sequence.get("last_residue")
+        codes = sequence["sequence_one_letter"]
+        if first is not None and last is not None:
+            if last < first or (codes and len(codes) != last - first + 1):
+                raise ModelContractError(
+                    f"{context} residue count must match the printed span {first}–{last}; received {len(codes)} one-letter codes"
+                )
+        if (
+            not sequence["sequence_one_letter"].strip()
+            and not sequence["sequence_text"].strip()
+            and not (sequence["seq_id"].strip() and first is None and last is None
+                     and {"first_residue", "last_residue"} <= sequence.keys())
+        ):
+            raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
+    annotations = payload.get("sequence_annotations", [])
+    if not isinstance(annotations, list):
+        raise ModelContractError("page.sequence_annotations must be a list")
+    keys = _SEQUENCE_ANNOTATION_SCHEMA["required"]
+    for index, annotation in enumerate(annotations):
+        context = f"page.sequence_annotations[{index}]"
+        _require_keys(annotation, keys, context)
+        _require_strings(annotation, keys, context)
+        if not annotation["seq_id"].strip() or not annotation["evidence"].strip():
+            raise ModelContractError(f"{context} requires a sequence ID and source evidence")
+        if not (annotation["source_label"].strip() or annotation["chain_role"].strip()):
+            raise ModelContractError(f"{context} requires a subject label or chain role")
+    for index, definition in enumerate(payload["rgroup_definitions"]):
+        context = f"page.rgroup_definitions[{index}]"
+        _require_keys(definition, ("variable", "substituents"), context)
+        if (
+            not isinstance(definition["variable"], str)
+            or not definition["variable"].strip()
+        ):
+            raise ModelContractError(f"{context}.variable must be a non-empty string")
+        if not isinstance(definition["substituents"], list) or any(
+            not isinstance(value, str) for value in definition["substituents"]
+        ):
+            raise ModelContractError(f"{context}.substituents must be a string list")
+    return payload
+
+
+def parse_sequence_entries(response_text: str) -> dict:
+    payload = require_json_object(
+        response_text, "extract_sequence_table", allow_wrapped=False
+    )
+    _require_keys(payload, ("sequence_entries",), "sequence_table")
+    if not isinstance(payload["sequence_entries"], list):
+        raise ModelContractError("sequence_table.sequence_entries must be a list")
+    string_keys = (
+        "seq_id",
+        "sequence_text",
+        "procedure",
+        "molecular_formula",
+        "observed_ion",
+    )
+    number_keys = ("molecular_weight", "exact_mass", "purity_percent", "measured_mass")
+    for index, entry in enumerate(payload["sequence_entries"]):
+        context = f"sequence_table.sequence_entries[{index}]"
+        _require_keys(entry, (*string_keys, *number_keys), context)
+        _require_strings(entry, string_keys, context)
+        if not entry["sequence_text"].strip():
+            raise ModelContractError(f"{context}.sequence_text must not be empty")
+        for key in number_keys:
+            value = entry[key]
+            if value is not None and (
+                type(value) not in (int, float)
+                or (type(value) is float and not math.isfinite(value))
+            ):
+                raise ModelContractError(
+                    f"{context}.{key} must be a finite number or null"
+                )
+    return payload
+
+
+class PageEntityExtractor:
+    def __init__(self, audit_path: str | Path | None = None, *, check_cancel=None):
+        self.audit_path = audit_path
+        self.check_cancel = check_cancel
+
+    def extract_page(
+        self, pdf_file: str, page_num: int, ledger_digest: str = ""
+    ) -> dict:
+        from utils.llm_utils import run_vision_json_task
+        from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
+
+        image = _render_page(pdf_file, page_num)
+        try:
+            prompt = load_skill_reference("biocheminsight-vision-models", "references/extract_page_entities_prompt.md")
+            skill_digest = hashlib.sha256(prompt.encode()).hexdigest()
+            if ledger_digest:
+                prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
+            if Path(pdf_file).is_file():
+                import fitz
+
+                with fitz.open(pdf_file) as document:
+                    page_text = document[page_num - 1].get_text(sort=True)
+                if page_text.strip():
+                    prompt += "\n\n" + render_skill_reference(
+                        "biocheminsight-vision-models", "references/sequence_page_text_context.md",
+                        {"PAGE_TEXT": page_text},
+                    )
+            payload = run_vision_json_task(
+                task_name="extract_page_entities",
+                image_file=image,
+                prompt=prompt,
+                parser=parse_page_entities,
+                response_schema=_PAGE_SCHEMA,
+                max_response_tokens=8192,
+                context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest(),
+                         "skill_sha256": skill_digest},
+                preserve_response=True,
+                audit_path=self.audit_path,
+                metadata={
+                    "page": page_num,
+                    "pdf_file": os.fspath(pdf_file),
+                    "scope": "document_page_entities",
+                },
+            )
+            entries = []
+            if payload["has_sequence_table"]:
+                if self.check_cancel:
+                    self.check_cancel()
+                table = run_vision_json_task(
+                    task_name="extract_sequence_table",
+                    image_file=image,
+                    prompt=load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md"),
+                    parser=parse_sequence_entries,
+                    response_schema=_SEQUENCE_TABLE_SCHEMA,
+                    preserve_response=True,
+                    audit_path=self.audit_path,
+                    metadata={
+                        "page": page_num,
+                        "pdf_file": os.fspath(pdf_file),
+                        "scope": "document_sequence_table",
+                    },
+                )
+                entries = table["sequence_entries"]
+                if not entries:
+                    raise ModelEvidenceError(
+                        f"Sequence table on page {page_num} produced no rows"
+                    )
+            return {
+                "page_num": page_num,
+                "compounds": payload["compounds"],
+                "sequences": payload["sequences"],
+                "sequence_entries": entries,
+                "sequence_annotations": payload.get("sequence_annotations", []),
+                "sequence_listing_total": payload.get("sequence_listing_total"),
+                "rgroup_definitions": payload["rgroup_definitions"],
+                "page_summary": payload["page_summary"],
+                "ok": True,
+                "inventory_version": PAGE_INVENTORY_VERSION,
+            }
+        finally:
+            try:
+                Path(image).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Cannot remove page image %s: %s", image, exc)
+
+    def extract_pages(self, pdf_file: str, pages: list[int]) -> list[dict]:
+        records = []
+        entities: list[str] = []
+        for page_num in sorted(set(pages)):
+            if self.check_cancel:
+                self.check_cancel()
+            digest = "\n".join(entities[-40:])
+            record = self.extract_page(pdf_file, page_num, digest)
+            records.append(record)
+            for compound in record["compounds"]:
+                if compound["evidence_kind"] == "claim_subject":
+                    continue
+                label = compound["label_in_page"].strip()
+                name = compound["name"].strip()
+                if label or name:
+                    entities.append(f"page {page_num}: [{label}] {name}")
+            for sequence in record["sequences"]:
+                if sequence["seq_id"].strip():
+                    entities.append(
+                        f"page {page_num}: sequence {sequence['seq_id']}, "
+                        f"last position {sequence.get('last_residue')}, "
+                        f"declared length {sequence.get('declared_length')}, "
+                        f"subject {sequence.get('source_label', '')}, role {sequence.get('chain_role', '')}"
+                    )
+        if self.check_cancel:
+            self.check_cancel()
+        return records

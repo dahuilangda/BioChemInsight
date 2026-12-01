@@ -1,0 +1,32 @@
+Inspect the whole page for compound-level results. Include biological/biochemical activity,
+ADME, pharmacokinetics, toxicity, physicochemical properties, measured product quality attributes
+and computational predictions. Include quantitative attributes measured for a subject or sample,
+including their relative composition and modification levels. Distinguish sample measurements
+from acceptance criteria, procedural settings and reference definitions.
+Exclude spectral or elemental records used solely to confirm molecular identity.
+A result may be in a table, a structure caption, a panel or a prose record. Protocols alone
+and unassigned general statements are not result records. Do not require a particular
+endpoint vocabulary or a familiar table layout. Use row/subject ownership, headers, units,
+captions and footnotes. Distinguish experimental from predicted/calculated provenance;
+computational provenance is a classification, never a reason to discard a result.
+
+Return a JSON object with these fields.
+
+- `has_result_records` — boolean.
+- `confidence` — one of `high`, `medium`, or `low`.
+- `endpoints` — array of objects. Each object has string fields `endpoint`, `target`, `unit`, and `source_kind`. Use an empty string for a missing target or unit. Set `source_kind` to `experimental`, `predicted`, `calculated`, or `unknown`.
+- `evidence` — brief description of the visible result evidence.
+- `gap` — brief description of missing or illegible evidence, or an empty string.
+
+Use false and an empty endpoints array when there are no compound-level results. If result records are visibly present but their headers cannot be recovered, use true, an empty endpoints array and a specific gap. For endpoint, preserve a visible scientific endpoint symbol/abbreviation when the result header supplies one; do not replace it with a broad activity description. Names
+must be understandable scientific endpoint names, not arbitrary assay labels or table numbers.
+Do not invent units or targets. Keep distinct result columns distinct.
+
+Identify the measured quantity from the column heading, caption or axis. Subject names,
+legend series, treatment groups, specimens, time points and replicates belong to the
+observations. They must not create endpoint names or populate the biological target field.
+A target is the biological entity acted on or measured by the assay. Return a single
+endpoint for subjects sharing the same measured quantity, target, unit and provenance.
+Keep measurements separate where the source establishes distinct targets, methods or
+directions. Mark continuations with missing headers as a gap and use the preceding
+source for their column definitions.

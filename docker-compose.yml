@@ -1,5 +1,13 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
 services:
   redis:
+    logging: *default-logging
+    restart: unless-stopped
     image: redis:7-alpine
     container_name: biocheminsight-redis
     command: redis-server --appendonly yes
@@ -15,26 +23,36 @@ services:
       retries: 20
 
   web:
+    logging: *default-logging
+    restart: unless-stopped
     build:
       context: .
-      args:
-        ZENODO_HOST: ${ZENODO_HOST:-188.185.48.75}
     image: biocheminsight
     container_name: biocheminsight
     depends_on:
       redis:
         condition: service_healthy
-    ports:
-      - "3000:3000"
-      - "8000:8000"
+    expose:
+      - "3000"
+      - "8000"
     environment: &app_env
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
       PYTHONPATH: /app
-      MAX_CONCURRENT_TASKS: "3"
-      STRUCTURE_TASK_CONCURRENCY: "2"
-      DISPATCHER_MAX_CONCURRENT_TASKS: "3"
+      PEPTIDE_LAYOUT_DEVICE: "${PEPTIDE_LAYOUT_DEVICE:-cpu}"
+      PATENT_DOWNLOAD_PROXY: ${PATENT_DOWNLOAD_PROXY:-}
+      MAX_CONCURRENT_TASKS: "${MAX_CONCURRENT_TASKS:-4}"
+      STRUCTURE_TASK_CONCURRENCY: "${STRUCTURE_TASK_CONCURRENCY:-2}"
+      DISPATCHER_MAX_CONCURRENT_TASKS: "${DISPATCHER_MAX_CONCURRENT_TASKS:-4}"
+      VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
+      PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-deployment}"
+      PERCEPTION_WAIT_SECONDS: "${PERCEPTION_WAIT_SECONDS:-60}"
+      PERCEPTION_REQUEST_DIR: /app/output/${PERCEPTION_DIR:-.perception}
+      STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE:-18}"
+      STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
+      VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
+      DOCUMENT_AUTO_DETECT_CACHE_DIR: "${DOCUMENT_AUTO_DETECT_CACHE_DIR:-/app/output/.page-detection}"
       OMP_NUM_THREADS: "4"
       MKL_NUM_THREADS: "4"
       OPENBLAS_NUM_THREADS: "4"
@@ -48,21 +66,39 @@ services:
       TASK_CHILD_TERMINATE_GRACE_SECONDS: ${TASK_CHILD_TERMINATE_GRACE_SECONDS:-20}
       TASK_CHILD_TIMEOUT_SECONDS: ${TASK_CHILD_TIMEOUT_SECONDS:-0}
       QUEUE_DISPATCHER_STALE_RUNNING_SECONDS: ${QUEUE_DISPATCHER_STALE_RUNNING_SECONDS:-300}
-      QUEUE_TASK_EXECUTION_LOCK_SECONDS: ${QUEUE_TASK_EXECUTION_LOCK_SECONDS:-86400}
-      CELERY_WORKER_CONCURRENCY: "3"
+      QUEUE_TASK_EXECUTION_LOCK_SECONDS: ${QUEUE_TASK_EXECUTION_LOCK_SECONDS:-60}
+      CELERY_WORKER_CONCURRENCY: "${CELERY_WORKER_CONCURRENCY:-3}"
       NVIDIA_VISIBLE_DEVICES: ${BIOCHEMINSIGHT_GPU:-1}
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       http_proxy: ${http_proxy:-}
       https_proxy: ${https_proxy:-}
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,172.16.34.31,redis,biocheminsight-redis}
-      no_proxy: ${no_proxy:-localhost,127.0.0.1,172.16.34.31,redis,biocheminsight-redis}
+      STRUCTURE_RECOGNITION_CHECKPOINT: ${STRUCTURE_RECOGNITION_CHECKPOINT:-/app/data/models/molnextr_e2e.pth}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,redis,biocheminsight-redis}
+      no_proxy: ${no_proxy:-localhost,127.0.0.1,redis,biocheminsight-redis}
     volumes:
       - ./data:/app/data
       - ./output:/app/output
       - ./constants.py:/app/constants.py
+      - ./pipeline.py:/app/pipeline.py
+      - ./structure_parser.py:/app/structure_parser.py
+      - ./activity_parser.py:/app/activity_parser.py
+      - ./model_skills:/app/model_skills
+      - ./frontend/backend:/app/frontend/backend
+      - ./frontend/ui/dist:/app/frontend/ui/dist
+      - ./utils:/app/utils
+      - ./services:/app/services:ro
+      - ./skills:/app/skills:ro
+      - ./packages:/app/packages:ro
+      - ./experiments:/app/experiments:ro
       - ./frontend/backend/data:/app/frontend/backend/data
+      # Serve scripts live in docker/ and must not go stale inside the image:
+      # the web entrypoint runs /app/static-server.py and /app/start-web.sh.
+      - ./docker/static-server.py:/app/static-server.py:ro
+      - ./docker/start-web.sh:/app/start-web.sh:ro
+      # Structure detector weights (path referenced in utils/page_detector.py)
+      - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
     networks:
       biocheminsight_net:
         ipv4_address: 172.200.0.20
@@ -75,6 +111,8 @@ services:
               capabilities: [gpu]
 
   worker:
+    logging: *default-logging
+    restart: unless-stopped
     image: biocheminsight
     container_name: biocheminsight-worker
     depends_on:
@@ -96,7 +134,19 @@ services:
       - ./data:/app/data
       - ./output:/app/output
       - ./constants.py:/app/constants.py
+      - ./pipeline.py:/app/pipeline.py
+      - ./structure_parser.py:/app/structure_parser.py
+      - ./activity_parser.py:/app/activity_parser.py
+      - ./model_skills:/app/model_skills
+      - ./frontend/backend:/app/frontend/backend
+      - ./utils:/app/utils
+      - ./services:/app/services:ro
+      - ./skills:/app/skills:ro
+      - ./packages:/app/packages:ro
+      - ./experiments:/app/experiments:ro
       - ./frontend/backend/data:/app/frontend/backend/data
+      # Structure detector weights (path referenced in utils/page_detector.py)
+      - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
     networks:
       biocheminsight_net:
         ipv4_address: 172.200.0.30
@@ -109,6 +159,8 @@ services:
               capabilities: [gpu]
 
   dispatcher:
+    logging: *default-logging
+    restart: unless-stopped
     image: biocheminsight
     container_name: biocheminsight-dispatcher
     depends_on:
@@ -120,10 +172,75 @@ services:
       - ./data:/app/data
       - ./output:/app/output
       - ./constants.py:/app/constants.py
+      - ./frontend/backend:/app/frontend/backend:ro
       - ./frontend/backend/data:/app/frontend/backend/data
     networks:
       biocheminsight_net:
         ipv4_address: 172.200.0.40
+
+  harness-api:
+    logging: *default-logging
+    restart: unless-stopped
+    build:
+      context: .
+      dockerfile: Dockerfile.harness
+    image: biocheminsight-harness
+    container_name: biocheminsight-harness-api
+    expose:
+      - "8011"
+    environment:
+      PYTHONPATH: /app:/app/packages/peptidecore/src:/app/packages/cyclopeptide2d/src
+      PEPTIDE_LAYOUT_DEVICE: "${PEPTIDE_LAYOUT_DEVICE:-cpu}"
+      MOLSIGHT_CHECKPOINT: /models/molsight/model.pth
+      MOLSIGHT_ARTIFACT: /models/molsight
+      MOLSIGHT_WORKER: /app/utils/molsight_hybrid_worker.py
+      MOLSIGHT_POLICY: peptide_visible
+      MOLSIGHT_GRAPH_SIZES: "768 1024 512"
+      MOLSIGHT_RECOVER_CARBON_HYDROGEN: "${MOLSIGHT_RECOVER_CARBON_HYDROGEN:-0}"
+      HF_HOME: /data/LLM_Models/huggingface_cache
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      # device_ids below exposes one physical GPU -> it is index 0 in-container
+      MOLSIGHT_GPU: "0"
+      VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
+      PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-deployment}"
+      PERCEPTION_WAIT_SECONDS: "${PERCEPTION_WAIT_SECONDS:-60}"
+      PERCEPTION_REQUEST_DIR: /app/output/${PERCEPTION_DIR:-.perception}
+      STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE:-18}"
+      STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE: "${STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE:-27}"
+      VISION_MODEL_CONCURRENCY: "${VISION_MODEL_CONCURRENCY:-}"
+      OCR_SERVICE_URL: http://172.200.0.1:8010
+      STRUCTURE_RECOGNITION_URL: http://web:8000/internal/structures/recognize
+      NO_PROXY: localhost,127.0.0.1,web
+      no_proxy: localhost,127.0.0.1,web
+    volumes:
+      - ./output/.vision-slots:/app/output/.vision-slots
+      - ./output/${PERCEPTION_DIR:-.perception}:/app/output/${PERCEPTION_DIR:-.perception}
+      - ${MOLSIGHT_MODEL_DIR:-./models/molsight}:/models/molsight:ro
+      - ./training:/app/training:ro
+      # HF cache for offline encoder/transformer loads
+      - /data/LLM_Models/huggingface_cache:/data/LLM_Models/huggingface_cache:ro
+      # Structure detector weights (path referenced in utils/page_detector.py)
+      - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
+      # Shared repo data dir (residue lexicon persistence + datasets)
+      - ./data:/data/BioChemInsight/data
+      - ./data:/app/data
+    networks:
+      biocheminsight_net:
+        ipv4_address: 172.200.0.50
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${HARNESS_GPU:-1}"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8011/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
 volumes:
   redis_data:
