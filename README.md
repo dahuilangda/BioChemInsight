@@ -52,8 +52,9 @@ See the [Caddy example](deploy/Caddyfile). For a single-GPU host set
 
 ### Structure recognition weights
 
-The primary recognizer is an end-to-end fine-tuned MolNexTR checkpoint.
-It predicts atom identities, image positions and bonds from structure crops.
+BioChemInsight uses a fine-tuned MolNexTR checkpoint for optical chemical
+structure recognition. The pipeline detects and crops drawings on PDF pages.
+MolNexTR predicts atom identities, positions and bonds from those crops.
 The [Hugging Face release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
 contains the inference weights and provenance. The default container path is
 `/app/data/models/molnextr_e2e.pth`. To use a different checkpoint, set
