@@ -160,3 +160,23 @@ def test_jobs_with_pending_perception_support_conditional_requests(monkeypatch):
     checked = client.get("/api/tasks", params={"sort_by": "status", "sort_dir": "asc"},
                          headers={"If-None-Match": response.headers["ETag"]})
     assert checked.status_code == 304
+
+
+def test_jobs_show_status_without_granting_task_access(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from frontend.backend import main
+    from frontend.backend.task_manager import Task, _task_summary_payload
+
+    task = Task("agent-job", "full_pipeline", pdf_id="document", status="running",
+                progress=0.4, message="Source detail", metadata={"connection": "owner"})
+    monkeypatch.setattr(main.task_manager, "list_summaries", lambda: [_task_summary_payload(task)])
+    monkeypatch.setattr(main.task_manager, "get", lambda task_id: task if task_id == task.id else None)
+    monkeypatch.setattr(main, "get_queue_positions", lambda: {})
+
+    client = TestClient(main.app)
+    job, = client.get("/api/tasks").json()["tasks"]
+    assert (job["task_id"], job["progress"]) == (task.id, 0.4)
+    assert not job["can_view_details"] and not job["can_manage"]
+    assert job["pdf_id"] is None and not job["message"]
+    assert client.get(f"/api/tasks/{task.id}").status_code == 404

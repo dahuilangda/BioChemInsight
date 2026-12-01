@@ -79,6 +79,8 @@ class TaskStatusResponse(BaseModel):
     execution: TaskExecutionStatus | None = None
     work_progress: TaskWorkProgress | None = None
     private: bool = False
+    can_view_details: bool = True
+    can_manage: bool = True
 
     @field_validator("created_at", "updated_at", "last_progress_at")
     @classmethod

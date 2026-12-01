@@ -60,6 +60,31 @@ export const api = axios.create({
   timeout: 600000,
 });
 
+const taskSubmissionPaths = new Set([
+  '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
+  '/tasks/merge', '/patents/fetch',
+]);
+
+let taskSession: Promise<void> | undefined;
+
+api.interceptors.request.use(async (request) => {
+  const path = request.url ?? '';
+  const taskAction = path.startsWith('/tasks/') &&
+    ['/retry', '/exports', '/sar/recover'].some(action => path.endsWith(action));
+  const pdfRegion = path.startsWith('/pdfs/') && path.includes('/regions/');
+  if (request.method === 'post' && (taskSubmissionPaths.has(path) || taskAction || pdfRegion)) {
+    taskSession ??= Promise.resolve(navigator.locks.request('biocheminsight-task-session', async () => {
+      await api.post('/task-sessions');
+    })).catch((error: unknown) => {
+      taskSession = undefined;
+      throw error;
+    });
+    await taskSession;
+    request.headers.set('X-Task-Session', 'workbench');
+  }
+  return request;
+});
+
 // Keep the server's actionable error (FastAPI detail / capability error) rather
 // than Axios's generic "Request failed with status code …" throughout the UI.
 api.interceptors.response.use((response) => response, (error: unknown) => {
