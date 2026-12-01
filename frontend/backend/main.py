@@ -117,8 +117,9 @@ from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, ge
 from .task_manager import Task, create_task_manager
 from .task_execution import execution_status
 from .task_connection import (
-    REVIEW_SESSION_SECONDS, can_access_task, http_request,
-    issue_connection, issue_review_link, redeem_review_link, require_connection, review_cookie_name,
+    REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, http_request,
+    issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
+    review_cookie_name, workbench_owner,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1143,6 +1144,7 @@ def _task_status_response(task: Task, *, compact_params: bool = False, include_e
     if include_execution:
         item["execution"] = execution_status(task, TASK_OUTPUT_ROOT / task.id)
     item["private"] = bool(task.metadata.get("connection"))
+    item["can_manage"] = not item["private"] and task.id not in PROTECTED_EXAMPLE_TASKS
     return TaskStatusResponse(**item)
 
 
@@ -1187,11 +1189,21 @@ def _require_editable_task(task_id: str) -> None:
         raise HTTPException(status_code=403, detail="Published examples are read-only")
 
 
+def _create_task(task_type: str, *, metadata: dict | None = None, **fields) -> Task:
+    metadata = dict(metadata or {})
+    if not (metadata.get("connection") or metadata.get("browser_owner")):
+        if owner := workbench_owner(task_manager):
+            metadata["browser_owner"] = owner
+        elif (request := http_request.get()) and request.headers.get("x-task-session") == "workbench":
+            raise HTTPException(status_code=401, detail="The Workbench task session has expired")
+    return task_manager.create(task_type, metadata=metadata, **fields)
+
+
 def _get_task_or_404(task_id: str) -> Task:
     task_id = _ensure_usable_identifier(task_id, "Task ID")
     task = task_manager.get(task_id)
     if task is None or not can_access_task(
-        task_manager, task.id, task.metadata.get("connection"), task.metadata.get("review_task_id"),
+        task_manager, task.id, task.metadata.get("connection"), task.metadata.get("review_task_id"), task.metadata.get("browser_owner"),
     ):
         raise HTTPException(status_code=404, detail="Task not found")
     return task
@@ -2286,7 +2298,7 @@ def _normalize_patent_number(raw: str) -> str:
 @app.post("/api/patents/fetch", response_model=TaskStatusResponse, status_code=202)
 def queue_patent_import(payload: dict) -> TaskStatusResponse:
     number = _normalize_patent_number(payload.get("number", ""))
-    task = task_manager.create("patent_import", params={"number": number})
+    task = _create_task("patent_import", params={"number": number})
     _enqueue_work_item(task, task.type, args=[], kwargs={"number": number})
     return _task_status_response(_get_task_or_404(task.id))
 
@@ -2650,7 +2662,7 @@ def queue_region_extraction(pdf_id: str, operation: str, payload: ManualRegionRe
     ):
         raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
     params = {"operation": operation, "region": payload.model_dump()}
-    task = task_manager.create("region_extraction", pdf_id=pdf_id, params=params)
+    task = _create_task("region_extraction", pdf_id=pdf_id, params=params)
     _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
     return _task_status_response(_get_task_or_404(task.id))
 
@@ -2696,7 +2708,7 @@ def queue_auto_detect_task(payload: AutoDetectTaskRequest) -> TaskStatusResponse
     provider = payload.perception_provider or "deployment"
     connection = require_connection(task_manager) if provider == "agent" else None
     metadata = {"connection": connection} if connection else {}
-    task = task_manager.create(
+    task = _create_task(
         "auto_detect_plan",
         pdf_id=pdf_id,
         params={
@@ -2733,7 +2745,7 @@ def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
     provider = payload.perception_provider or "deployment"
     connection = require_connection(task_manager) if provider == "agent" else None
     metadata = {"connection": connection} if connection else {}
-    task = task_manager.create(
+    task = _create_task(
         "structure_extraction",
         pdf_id=pdf_id,
         params={
@@ -2777,7 +2789,7 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
                 raise HTTPException(status_code=409, detail="This task requires agent perception")
             metadata["connection"] = owner
         metadata["structure_task_id"] = source.id
-    task = task_manager.create(
+    task = _create_task(
         "bioactivity_extraction",
         pdf_id=pdf_id,
         params={
@@ -2806,14 +2818,16 @@ def queue_merge_task(payload: MergeTaskRequest) -> TaskStatusResponse:
     assay_tasks = [_get_task_or_404(task_id) for task_id in payload.assay_task_ids]
     owner = next((task.metadata["connection"] for task in [structure_task, *assay_tasks]
                   if task.metadata.get("connection")), None)
-    task = task_manager.create(
+    browser_owner = structure_task.metadata.get("browser_owner") or next(
+        (task.metadata["browser_owner"] for task in assay_tasks if task.metadata.get("browser_owner")), None)
+    task = _create_task(
         "data_merge",
         pdf_id=structure_task.pdf_id,
         params={
             "structure_task_id": payload.structure_task_id,
             "assay_task_ids": payload.assay_task_ids,
         },
-        metadata={"connection": owner} if owner else None,
+        metadata={"connection": owner} if owner else {"browser_owner": browser_owner},
     )
     _enqueue_work_item(
         task,
@@ -3429,8 +3443,8 @@ def submit_perception_answers(task_id: str, payload: PerceptionAnswerBatch):
 _FULL_PIPELINE_SETTINGS = ("structure_filter_strictness", "assemble_markush", "lang", "assay_names")
 
 
-def _queue_full_pipeline(pdf_id: str, params: dict) -> Task:
-    task = task_manager.create("full_pipeline", pdf_id=pdf_id, params=params)
+def _queue_full_pipeline(pdf_id: str, params: dict, *, metadata: dict | None = None) -> Task:
+    task = _create_task("full_pipeline", pdf_id=pdf_id, params=params, metadata=metadata)
     _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
     return _get_task_or_404(task.id)
 
@@ -3499,7 +3513,7 @@ def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previ
 
                 settings = {**params, "previous_task_id": previous_task_id} if previous_task_id else params
                 transaction.multi()
-                task = task_manager.create("full_pipeline", pdf_id=pdf_id, params=settings,
+                task = _create_task("full_pipeline", pdf_id=pdf_id, params=settings,
                                            metadata={"queue_partition": partition, "connection": connection,
                                                      "extraction_identity": identity_key}, transaction=transaction)
                 enqueue_task(task.id, task.type, partition, kwargs=TASK_KWARGS_BUILDERS[task.type](settings, pdf_id),
@@ -3510,6 +3524,17 @@ def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previ
             except WatchError:
                 continue
     raise HTTPException(status_code=503, detail="Could not confirm the extraction. Check task status before submitting again.")
+
+
+@app.post("/api/task-sessions", status_code=204)
+def create_workbench_task_session():
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    if workbench_owner(task_manager) is None:
+        response.set_cookie(
+            WORKBENCH_COOKIE, issue_workbench_session(task_manager),
+            max_age=WORKBENCH_SESSION_SECONDS, httponly=True, secure=True, samesite="strict", path="/api",
+        )
+    return response
 
 
 @app.post("/api/task-connections", status_code=201)
@@ -3593,7 +3618,7 @@ def retry_measurement_review(task_id: str) -> TaskStatusResponse:
         if not connection:
             raise HTTPException(status_code=409, detail="This task predates private task connections")
         return resume_agent_task(source.id)
-    task = _queue_full_pipeline(source.pdf_id, params)
+    task = _queue_full_pipeline(source.pdf_id, params, metadata={"browser_owner": source.metadata.get("browser_owner")})
     return _task_status_response(task)
 
 
@@ -3616,12 +3641,20 @@ def list_tasks(
         page = 1
         page_size = max(1, min(int(limit or 20), 500))
 
-    tasks = [
-        task for task in task_manager.list_summaries()
-        if task.get("status") != "deleted" and can_access_task(
-            task_manager, task["task_id"], task.get("connection"), task.get("review_task_id"),
+    tasks = []
+    for summary in task_manager.list_summaries():
+        if summary.get("status") == "deleted":
+            continue
+        item = dict(summary)
+        task_id = item["task_id"]
+        item["private"] = bool(item.get("connection"))
+        item["can_view_details"] = can_access_task(
+            task_manager, task_id, item.get("connection"), item.get("review_task_id"), item.get("browser_owner"),
         )
-    ]
+        item["can_manage"] = item["can_view_details"] and not item["private"] and task_id not in PROTECTED_EXAMPLE_TASKS
+        if not item["can_view_details"]:
+            item.update(pdf_id=None, result_path=None, error=None, filename=None, message="")
+        tasks.append(item)
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")
     pending_count = sum(1 for task in tasks if task.get("status") == "pending")
@@ -3720,7 +3753,6 @@ def list_tasks(
     for task in page_tasks:
         item = dict(task)
         item["params"] = {}
-        item["private"] = bool(item.get("connection"))
         item["queue_position"] = queue_positions.get(str(item.get("task_id") or ""))
         if position := item["queue_position"]:
             item["queued_ahead"] = position - 1
@@ -3729,7 +3761,12 @@ def list_tasks(
                 item["estimated_start_seconds"] = _estimate_next_task_start(str(item["task_id"]))
         item["filename"] = _resolve_task_filename(item)
         if item["task_id"] in perception_counts:
-            _set_perception_status(item, perception_counts[item["task_id"]])
+            if item["can_view_details"]:
+                _set_perception_status(item, perception_counts[item["task_id"]])
+            else:
+                item["perception_pending"] = perception_counts[item["task_id"]]
+                if item.get("work_progress"):
+                    item["work_progress"] = {**item["work_progress"], "estimated_remaining_seconds": None}
         payload.append(TaskStatusResponse(**item))
     revision_source = json.dumps([
         total_count, running_count, pending_count, awaiting_perception_count, page, page_size,
@@ -4083,13 +4120,13 @@ def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
     connection = require_connection(task_manager) if provider == "agent" else source.metadata.get("connection")
     if source.metadata.get("connection") and provider != "agent":
         raise HTTPException(status_code=409, detail="This task requires agent perception")
-    task = task_manager.create("structure_extraction", pdf_id=source.pdf_id, params={
+    task = _create_task("structure_extraction", pdf_id=source.pdf_id, params={
         "source_task_id": task_id,
         "goal": "SAR evidence recovery",
         "max_actions": payload.max_actions,
         "assemble_markush": bool(source_params.get("assemble_markush", True)),
         "perception_provider": provider,
-    }, metadata={"connection": connection} if connection else None)
+    }, metadata={"connection": connection} if connection else {"browser_owner": source.metadata.get("browser_owner")})
     output = TASK_OUTPUT_ROOT / task.id
     output.mkdir(parents=True, exist_ok=True)
     (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))
@@ -4734,8 +4771,10 @@ def queue_results_export(task_id: str) -> TaskStatusResponse:
         raise HTTPException(status_code=409, detail="Task has not completed")
     if source.type == "results_export" or not source.result_path:
         raise HTTPException(status_code=404, detail="No result set to export")
-    metadata = {"connection": source.metadata["connection"], "review_task_id": source.id} if source.metadata.get("connection") else None
-    export = task_manager.create("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id}, metadata=metadata)
+    metadata = {key: source.metadata[key] for key in ("connection", "browser_owner") if source.metadata.get(key)}
+    if "connection" in metadata:
+        metadata["review_task_id"] = source.id
+    export = _create_task("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id}, metadata=metadata)
     _enqueue_work_item(export, export.type, args=[task_id])
     return _task_status_response(_get_task_or_404(export.id))
 

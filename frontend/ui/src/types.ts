@@ -39,6 +39,8 @@ export interface TaskStatus {
   perception_pending?: number | null;
   retry_pages?: number[] | null;
   private?: boolean;
+  can_view_details?: boolean;
+  can_manage?: boolean;
   elapsed_seconds?: number | null;
   work_progress?: {
     completed: number;

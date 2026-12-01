@@ -426,7 +426,7 @@ function useTaskPolling(options: {
 }
 
 function isCancelableTask(task: TaskStatus | null): boolean {
-  return Boolean(task && !task.private && !task.task_id.startsWith('pending-') && isTaskInFlight(task));
+  return Boolean(task && task.can_manage !== false && !task.private && !task.task_id.startsWith('pending-') && isTaskInFlight(task));
 }
 
 function getTaskDisplayProgress(task: TaskStatus | null): number {
@@ -4809,7 +4809,7 @@ const App: React.FC = () => {
                     const jobTitle = job.filename || job.pdf_id || job.task_id;
                     const jobMessage = job.status === 'awaiting_perception'
                       ? (job.perception_pending ? `${job.perception_pending} requests` : 'Resuming')
-                      : job.message || job.task_id;
+                      : job.message;
                     const updateAge = jobsRefreshedAt == null ? 0 :
                       (Date.parse(jobsRefreshedAt) - Date.parse(job.updated_at)) / 1000;
                     return (
@@ -4827,7 +4827,7 @@ const App: React.FC = () => {
                           <div className="jobs-table__message" title={job.message || job.task_id}>
                             {jobMessage}
                           </div>
-                          {job.type === 'full_pipeline' && <React.Suspense fallback={null}><JobExecution job={job} /></React.Suspense>}
+                          {job.can_view_details !== false && job.type === 'full_pipeline' && <React.Suspense fallback={null}><JobExecution job={job} /></React.Suspense>}
                         </td>
                         <td>
                           <div className="jobs-progress">
@@ -4879,7 +4879,7 @@ const App: React.FC = () => {
                                 <Icon name="download" className="icon-btn__svg" />
                               </button>
                             )}
-                            {(hasJobResultView(job.type) || job.type === 'results_export') && <button
+                            {job.can_view_details !== false && (hasJobResultView(job.type) || job.type === 'results_export') && <button
                               className="icon-btn job-row__action job-row__action--open"
                               type="button"
                               onClick={() => void handleOpenJob(job)}

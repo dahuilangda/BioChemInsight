@@ -153,6 +153,7 @@ def _task_summary_payload(task: Task) -> Dict[str, Any]:
         "last_progress_at": task.last_progress_at,
         "work_progress": task.work_progress,
         "connection": task.metadata.get("connection"),
+        "browser_owner": task.metadata.get("browser_owner"),
         "review_task_id": task.metadata.get("review_task_id"),
     }
 
@@ -284,6 +285,7 @@ def _task_summary_from_storage(raw: str | bytes | Dict[str, Any]) -> Dict[str, A
         "last_progress_at": payload.get("last_progress_at"),
         "work_progress": payload.get("work_progress"),
         "connection": (payload.get("metadata") or {}).get("connection"),
+        "browser_owner": (payload.get("metadata") or {}).get("browser_owner"),
         "review_task_id": (payload.get("metadata") or {}).get("review_task_id"),
     }
 
