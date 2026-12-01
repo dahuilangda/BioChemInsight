@@ -377,7 +377,7 @@ function parseStringListParam(value: unknown): string[] {
 }
 
 function isTaskInFlight(task: TaskStatus | null): boolean {
-  return Boolean(task && (task.status === 'running' || task.status === 'pending'));
+  return Boolean(task && (task.status === 'running' || task.status === 'pending' || task.status === 'awaiting_perception'));
 }
 
 function isTaskTerminal(task: TaskStatus | null): boolean {
@@ -413,11 +413,8 @@ function useTaskPolling(options: {
     let refreshing = false;
     let timer: number | undefined;
     const tick = () => {
-      if (cancelled) return;
-      if (document.hidden || refreshing) {
-        timer = window.setTimeout(tick, 1500);
-        return;
-      }
+      if (cancelled || refreshing) return;
+      if (document.hidden) return;
       refreshing = true;
       void refreshRef.current(task.task_id).catch((err: unknown) => {
         if (trackedRef.current[key] !== task.task_id) return;
@@ -428,6 +425,7 @@ function useTaskPolling(options: {
         errorRef.current(err instanceof Error ? err.message : 'Unable to refresh task');
       }).finally(() => {
         refreshing = false;
+        if (!cancelled && !document.hidden) timer = window.setTimeout(tick, delay);
       });
     };
     // Adaptive cadence: base interval while the task visibly advances, a
@@ -438,16 +436,22 @@ function useTaskPolling(options: {
     signatureRef.current = signature;
     steadyRef.current = changed ? 0 : Math.min(steadyRef.current + 1, 3);
     const delay = baseInterval * (1 + steadyRef.current);
-    timer = window.setTimeout(tick, delay);
+    const handleVisibility = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (!document.hidden) tick();
+    };
+    if (!document.hidden) timer = window.setTimeout(tick, delay);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [task, key, baseInterval]);
 }
 
 function isCancelableTask(task: TaskStatus | null): boolean {
-  return Boolean(task && !task.task_id.startsWith('pending-') && (task.status === 'pending' || task.status === 'running'));
+  return Boolean(task && !task.task_id.startsWith('pending-') && isTaskInFlight(task));
 }
 
 function getTaskDisplayProgress(task: TaskStatus | null): number {
@@ -3680,52 +3684,33 @@ const App: React.FC = () => {
       isAssaySubmitting ||
       isAssayWaitingForStructures ||
       isFullPipelineSubmitting ||
-      (autoDetectTask && (autoDetectTask.status === 'running' || autoDetectTask.status === 'pending')) ||
-      (structureTask && (structureTask.status === 'running' || structureTask.status === 'pending')) ||
-      (assayTask && (assayTask.status === 'running' || assayTask.status === 'pending')) ||
-      (structureAddonTask && (structureAddonTask.status === 'running' || structureAddonTask.status === 'pending')) ||
-      (assayAddonTask && (assayAddonTask.status === 'running' || assayAddonTask.status === 'pending')) ||
-      (fullPipelineTask && (fullPipelineTask.status === 'running' || fullPipelineTask.status === 'pending')),
+      [autoDetectTask, structureTask, assayTask, structureAddonTask, assayAddonTask, fullPipelineTask].some(isTaskInFlight),
   );
   const automaticActionDisabled = !automaticExtractionActive && !pdfReadyForDetection;
 
-  // Header progress chip: reuse the already-polled task states; no extra traffic.
-  const runningTask = fullPipelineTask?.status === 'running' || fullPipelineTask?.status === 'pending'
-    ? fullPipelineTask
-    : structureTask?.status === 'running' || structureTask?.status === 'pending'
-    ? structureTask
-    : assayTask?.status === 'running' || assayTask?.status === 'pending'
-    ? assayTask
-    : autoDetectTask?.status === 'running' || autoDetectTask?.status === 'pending'
-    ? autoDetectTask
-    : structureAddonTask?.status === 'running' || structureAddonTask?.status === 'pending'
-    ? structureAddonTask
-    : assayAddonTask?.status === 'running' || assayAddonTask?.status === 'pending'
-    ? assayAddonTask
-    : null;
+  const runningTask = [fullPipelineTask, structureTask, assayTask, autoDetectTask, structureAddonTask, assayAddonTask]
+    .find(isTaskInFlight);
+  const waitingForPerception = runningTask?.status === 'awaiting_perception';
   const runningTaskLabel = fullPipelineTask === runningTask && runningTask ? 'Pipeline'
     : structureTask === runningTask && runningTask ? 'Structures'
     : assayTask === runningTask && runningTask ? 'Bioactivity'
     : autoDetectTask === runningTask && runningTask ? 'Page detection'
     : runningTask ? 'Follow-up extraction' : '';
 
-  const activeJobCount = jobsInfo
+  const activeJobCount = jobsOpen && jobsInfo
     ? jobsInfo.running_count + jobsInfo.pending_count
     : automaticExtractionActive
     ? 1
     : 0;
 
   React.useEffect(() => {
-    if (!jobsOpen && !automaticExtractionActive) return undefined;
-    void loadJobs({ silent: !jobsOpen });
-    if (!automaticExtractionActive && activeJobCount === 0) {
-      return undefined;
-    }
+    if (!jobsOpen) return undefined;
+    void loadJobs({ silent: true });
     const timer = window.setInterval(() => {
       if (!document.hidden) void loadJobs({ silent: true });
-    }, jobsOpen ? 2500 : 5000);
+    }, activeJobCount > 0 ? 2500 : 8000);
     return () => window.clearInterval(timer);
-  }, [activeJobCount, automaticExtractionActive, jobsOpen, loadJobs]);
+  }, [activeJobCount, jobsOpen, loadJobs]);
 
   const handleCancelAutomaticExtraction = React.useCallback(async () => {
     if (isCanceling) return;
@@ -4660,11 +4645,11 @@ const App: React.FC = () => {
           </p>
         </div>
         {runningTask && (
-          <div className="pipeline-chip" role="status" aria-live="polite">
+          <div className={`pipeline-chip${waitingForPerception ? ' pipeline-chip--waiting' : ''}`} role="status" aria-live="polite">
             <span className="pipeline-chip__dot" aria-hidden="true" />
             <span className="pipeline-chip__label">{runningTaskLabel}</span>
             <span className="pipeline-chip__message">{runningTask.message || runningTask.status}</span>
-            <span className="pipeline-chip__pct">{Math.round((runningTask.progress ?? 0) * 100)}%</span>
+            {!waitingForPerception && <span className="pipeline-chip__pct">{Math.round((runningTask.progress ?? 0) * 100)}%</span>}
           </div>
         )}
       </header>
@@ -4729,6 +4714,7 @@ const App: React.FC = () => {
                 <option value="all">All</option>
                 <option value="pending">Pending</option>
                 <option value="running">Running</option>
+                <option value="awaiting_perception">Waiting for agent</option>
                 <option value="completed">Completed</option>
                 <option value="failed">Failed</option>
                 <option value="canceled">Canceled</option>
@@ -4828,7 +4814,9 @@ const App: React.FC = () => {
                     return (
                       <tr className={selectedJobId === job.task_id ? 'jobs-table__row--selected' : ''} key={job.task_id}>
                         <td>
-                          <span className={`job-status job-status--${job.status}`}>{job.status}</span>
+                          <span className={`job-status job-status--${job.status}`}>
+                            {job.status === 'awaiting_perception' ? 'Waiting' : job.status}
+                          </span>
                         </td>
                         <td>{formatTaskType(job.type)}</td>
                         <td className="jobs-table__job">
@@ -4840,12 +4828,12 @@ const App: React.FC = () => {
                           </div>
                         </td>
                         <td>
-                          <div className="jobs-progress">
+                          {job.status === 'awaiting_perception' ? '—' : <div className="jobs-progress">
                             <span>{displayProgressPercent}%</span>
                             <div className="jobs-progress__bar" aria-hidden="true">
                               <span style={{ width: `${displayProgressPercent}%` }} />
                             </div>
-                          </div>
+                          </div>}
                         </td>
                         <td>{formatTaskDateTime(job.updated_at)}</td>
                         <td>{formatTaskDateTime(job.created_at)}</td>
@@ -5103,16 +5091,16 @@ const App: React.FC = () => {
                         ? assayTask.message || 'Extracting bioactivity…'
                         : 'Processing…'}
                     </span>
-                    <span className="pipeline-progress__pct">
+                    {fullPipelineTask?.status !== 'awaiting_perception' && <span className="pipeline-progress__pct">
                       {Math.round(
                         ((fullPipelineTask?.progress ?? 0) ||
                          (autoDetectTask?.progress ?? 0) ||
                          (structureTask?.progress ?? 0) ||
                          (assayTask?.progress ?? 0)) * 100,
                       )}%
-                    </span>
+                    </span>}
                   </div>
-                  <div className="pipeline-progress__bar">
+                  {fullPipelineTask?.status !== 'awaiting_perception' && <div className="pipeline-progress__bar">
                     <span
                       className="pipeline-progress__fill"
                       style={{
@@ -5124,7 +5112,7 @@ const App: React.FC = () => {
                         )}%`,
                       }}
                     />
-                  </div>
+                  </div>}
                 </div>
               )}
             </div>

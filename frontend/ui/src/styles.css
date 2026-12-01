@@ -3199,6 +3199,10 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   flex: none;
 }
 
+.pipeline-chip--waiting .pipeline-chip__dot {
+  animation: none;
+}
+
 .pipeline-chip__label {
   font-weight: 650;
   color: #47688c;

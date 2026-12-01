@@ -72,3 +72,23 @@ def test_task_api_declares_utc_for_legacy_timestamps():
     assert response.created_at == "2026-12-01T03:17:34+00:00"
     assert response.updated_at == "2026-12-01T03:43:54+00:00"
     assert response.last_progress_at == "2026-12-01T03:42:01+00:00"
+
+
+def test_task_status_reports_live_perception_count(monkeypatch):
+    from frontend.backend import main
+    from frontend.backend.task_manager import Task
+
+    task = Task("job", "full_pipeline", status="awaiting_perception",
+                progress=0.02, message="115 perception requests pending")
+    pending = [{}, {}]
+    monkeypatch.setattr(main, "_task_pending_requests", lambda task_id: pending)
+
+    status = main._task_status_response(task)
+    assert status.perception_pending == 2
+    assert status.progress == 0.02
+    assert status.message == "Waiting for agent perception (2 pending)"
+
+    pending.clear()
+    status = main._task_status_response(task)
+    assert status.perception_pending == 0
+    assert status.message == "Perception answers received. Waiting to resume."
