@@ -55,7 +55,7 @@ from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
-from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, WatchError
+from sqlite3 import OperationalError
 
 try:
     from rdkit import Chem
@@ -114,7 +114,7 @@ from .schemas import (
 )
 from .render_utils import get_atom_render_label
 from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
-from .task_manager import Task, create_task_manager
+from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
@@ -236,8 +236,7 @@ async def _lifespan(_: FastAPI):
 app = FastAPI(title="BioChemInsight API", version="0.1.0", lifespan=_lifespan)
 
 
-@app.exception_handler(RedisConnectionError)
-@app.exception_handler(RedisTimeoutError)
+@app.exception_handler(OperationalError)
 async def task_store_unavailable(_: Request, exc: Exception) -> JSONResponse:
     logging.getLogger(__name__).warning("Task store unavailable: %s", exc)
     return JSONResponse(status_code=503, content={"detail": "Task storage is temporarily unavailable"})
@@ -1423,9 +1422,10 @@ def _work_partition(task: Task) -> str:
 
 def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
     partition = _work_partition(task)
-    metadata = {**(task.metadata or {}), "queue_partition": partition}
-    task_manager.update(task.id, metadata=metadata)
-    enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs or {})
+    task.metadata["queue_partition"] = partition
+    with task_manager.database.transaction() as db:
+        task_manager.save(task, db, create=True)
+        enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs, transaction=db)
 
 
 VERIFICATION_ROOT = Path(os.getenv("VERIFICATION_ROOT", str(PROJECT_ROOT / "data" / "verification")))
@@ -3464,78 +3464,38 @@ def _queue_full_pipeline(pdf_id: str, params: dict, *, metadata: dict | None = N
 _ACTIVE_EXTRACTION = {"pending", "running", "awaiting_perception"}
 
 
-def _latest_agent_extraction(document, connection: str) -> str | None:
-    """Adopt a task created before the document identity was registered."""
-    latest = None
-    for summary in task_manager.list_summaries():
-        if summary["type"] != "full_pipeline" or not summary["pdf_id"] or summary.get("connection") != connection:
-            continue
-        if summary["status"] not in _ACTIVE_EXTRACTION and summary["pdf_id"] != document.id:
-            continue
-        existing = task_manager.get(summary["task_id"])
-        if existing is None or (existing.params or {}).get("perception_provider") != "agent":
-            continue
-        if existing.pdf_id != document.id:
-            source = pdf_manager.get(existing.pdf_id)
-            if source is None or source.content_sha256 != document.content_sha256:
-                continue
-        if existing.status in _ACTIVE_EXTRACTION:
-            return existing.id
-        if latest is None:
-            latest = existing.id
-    return latest
-
-
 def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previous_task_id: str | None = None) -> Task:
     document = _ensure_pdf_or_404(pdf_id)
     partition = f"pdf:{document.content_sha256}"
-    identity_key = f"{task_manager.key_prefix}:agent_extraction:{connection}:{document.content_sha256}"
+    identity = f"{connection}:{document.content_sha256}"
+    with task_manager.database.transaction() as db:
+        row = db.execute("SELECT task_id FROM extraction_identities WHERE identity = ?", (identity,)).fetchone()
+        if row:
+            current = task_manager.get(row["task_id"], transaction=db)
+            same_settings = all(current.params.get(key) == params.get(key) for key in _FULL_PIPELINE_SETTINGS)
+            same_submission = previous_task_id is None or current.params.get("previous_task_id") == previous_task_id
+            if same_settings and same_submission:
+                return current
+            if current.status in _ACTIVE_EXTRACTION or previous_task_id != current.id:
+                raise HTTPException(status_code=409, detail={
+                    "message": "This PDF already has an agent extraction",
+                    "task_id": current.id,
+                })
+        elif previous_task_id:
+            raise HTTPException(status_code=409, detail="The previous extraction could not be confirmed")
 
-    for _ in range(8):
-        with task_manager.redis.pipeline() as transaction:
-            try:
-                transaction.watch(identity_key)
-                stored = transaction.get(identity_key)
-                current_id = stored.decode() if stored else _latest_agent_extraction(document, connection)
-                current = None
-                if current_id:
-                    transaction.watch(task_manager.task_key(current_id))
-                    current = task_manager.get(current_id)
-
-                if current is not None:
-                    same_settings = all(current.params.get(key) == params.get(key) for key in _FULL_PIPELINE_SETTINGS)
-                    same_submission = previous_task_id is None or current.params.get("previous_task_id") == previous_task_id
-                    if same_settings and same_submission:
-                        if not stored:
-                            transaction.multi()
-                            transaction.set(identity_key, current.id)
-                            if current.status == "pending":
-                                enqueue_task(current.id, current.type, partition,
-                                             kwargs=TASK_KWARGS_BUILDERS[current.type](current.params, current.pdf_id),
-                                             transaction=transaction)
-                            transaction.execute()
-                        return current
-                    if current.status in _ACTIVE_EXTRACTION or previous_task_id != current.id:
-                        raise HTTPException(status_code=409, detail={
-                            "message": "This PDF already has an agent extraction",
-                            "task_id": current.id,
-                        })
-                elif previous_task_id:
-                    raise HTTPException(status_code=409, detail="The previous extraction could not be confirmed")
-
-                settings = {**params, "previous_task_id": previous_task_id} if previous_task_id else params
-                transaction.multi()
-                task = _create_task("full_pipeline", pdf_id=pdf_id, params=settings,
-                                           metadata={"queue_partition": partition, "connection": connection,
-                                                     "extraction_identity": identity_key}, transaction=transaction)
-                enqueue_task(task.id, task.type, partition, kwargs=TASK_KWARGS_BUILDERS[task.type](settings, pdf_id),
-                             transaction=transaction)
-                transaction.set(identity_key, task.id)
-                transaction.execute()
-                return task
-            except WatchError:
-                continue
-    raise HTTPException(status_code=503, detail="Could not confirm the extraction. Check task status before submitting again.")
+        settings = {**params, "previous_task_id": previous_task_id} if previous_task_id else params
+        task = _create_task("full_pipeline", pdf_id=pdf_id, params=settings,
+                            metadata={"queue_partition": partition, "connection": connection,
+                                      "extraction_identity": identity})
+        task_manager.save(task, db, create=True)
+        enqueue_task(task.id, task.type, partition,
+                     kwargs=TASK_KWARGS_BUILDERS[task.type](settings, pdf_id), transaction=db)
+        db.execute("""
+            INSERT INTO extraction_identities VALUES (?, ?)
+            ON CONFLICT(identity) DO UPDATE SET task_id = excluded.task_id
+        """, (identity, task.id))
+        return task
 
 
 @app.post("/api/task-sessions", status_code=204)
@@ -3824,13 +3784,16 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
     if task.metadata.get("connection"):
         raise HTTPException(status_code=409, detail="Private agent tasks cannot be canceled through the task API")
 
-    if task.status == "pending":
-        cancel_queued_task(task_id)
-        updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Canceled", error=None)
-        return _task_reference(updated or task)
-
-    updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Cancel requested" if task.status == "running" else "Canceled", error=None)
-    return _task_reference(updated or task)
+    with task_manager.database.transaction() as db:
+        task = task_manager.get(task_id, transaction=db)
+        if task.status in TERMINAL_STATUSES:
+            return _task_reference(task)
+        cancel_queued_task(task_id, transaction=db)
+        updated = task_manager.update(
+            task_id, transaction=db, status="canceled", progress=1.0,
+            message="Cancel requested" if task.status == "running" else "Canceled", error=None,
+        )
+    return _task_reference(updated)
 
 
 @app.get("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
