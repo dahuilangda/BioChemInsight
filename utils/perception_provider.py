@@ -43,6 +43,7 @@ class _Deferred(_ControlFlow):
 _DECLARED_PROVIDER = ""
 _CURRENT_TASK_ID = ""
 _CURRENT_CONNECTION = ""
+_PAGE_REVIEW_LAYOUT = 1
 _PROVIDER_LOCK = threading.Lock()
 
 
@@ -57,11 +58,12 @@ def set_provider(mode: str) -> None:
         _DECLARED_PROVIDER = mode
 
 
-def set_task_id(task_id: str, *, connection: str = "") -> None:
-    global _CURRENT_TASK_ID, _CURRENT_CONNECTION
+def set_task_id(task_id: str, *, connection: str = "", page_review_layout: int = 1) -> None:
+    global _CURRENT_TASK_ID, _CURRENT_CONNECTION, _PAGE_REVIEW_LAYOUT
     with _PROVIDER_LOCK:
         _CURRENT_TASK_ID = str(task_id or "")
         _CURRENT_CONNECTION = connection
+        _PAGE_REVIEW_LAYOUT = page_review_layout
     with _SERVED_LOCK:
         _SERVED.clear()
     _WAIT_ABORTED.clear()
@@ -126,6 +128,10 @@ def sheet_layout(model_batch, model_columns):
     except ValueError:
         pages = 6
     return pages, min(2, model_columns)
+
+
+def bounded_page_review() -> bool:
+    return provider() == "agent" and _PAGE_REVIEW_LAYOUT == 2
 
 
 def request_dir() -> str:
@@ -715,7 +721,7 @@ REASK_LIMIT = 3
 
 
 def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
-                    response_schema=None, task_name, context=None):
+                    response_schema=None, task_name, context=None, max_rejections=None):
     """Wrap a response parser so a rejected agent answer gets another
     turn. The retry loop would only replay the same cached answer, so
     instead the rejected answer is deleted, the rejection reason is
@@ -727,36 +733,42 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
         try:
             return parse(response_text)
         except Exception as exc:
-            from utils.model_harness import ModelEvidenceError
+            from utils.model_harness import ModelEvidenceError, PerceptionAnswerLimit
             if isinstance(exc, ModelEvidenceError):
                 raise
             if provider() != 'agent':
+                raise
+            if max_rejections is not None and not isinstance(exc, ValueError):
                 raise
             request_id = _digest(prompt, image_path, context, extra_image_paths,
                                  response_schema, task_name)
             answers_dir = os.path.join(request_dir(), "answers")
             answer_path = os.path.join(answers_dir, f"{request_id}.json")
-            if os.path.isfile(answer_path):
-                os.remove(answer_path)
-                with _SERVED_LOCK:
-                    _SERVED.discard(request_id)
-            record_path = os.path.join(request_dir(), "requests",
-                                       f"{request_id}.json")
+            record_path = os.path.join(request_dir(), "requests", f"{request_id}.json")
             if os.path.isfile(record_path):
-                try:
-                    with open(record_path, "r", encoding="utf-8") as handle:
+                with open(record_path, encoding="utf-8") as handle:
+                    record = json.load(handle)
+                with _answer_lock(Path(answers_dir), record):
+                    with open(record_path, encoding="utf-8") as handle:
                         record = json.load(handle)
+                    if record.get("answer_limit_reached"):
+                        raise PerceptionAnswerLimit(record["rejected_answers"][-1]["error"]) from exc
                     rejected = record.get("rejected_answers") or []
-                    rejected.append({"error": str(exc)[:300],
-                                     "answer_preview": str(response_text)[:300]})
+                    rejected.append({"error": str(exc)[:300], "answer_preview": str(response_text)[:300]})
                     record["rejected_answers"] = rejected[-5:]
-                    tmp = record_path + ".tmp"
-                    with open(tmp, "w", encoding="utf-8") as handle:
-                        json.dump(record, handle, ensure_ascii=False, indent=1)
-                    os.replace(tmp, record_path)
-                    _records_changed()
-                except (OSError, ValueError):
-                    pass
+                    if max_rejections is not None:
+                        count = record.get("invalid_answer_count", 0) + 1
+                        record["invalid_answer_count"] = count
+                        if count >= max_rejections:
+                            record["answer_limit_reached"] = True
+                            _write_record(record_path, record)
+                            raise PerceptionAnswerLimit(str(exc)) from exc
+                    _write_record(record_path, record)
+                    Path(answer_path).unlink(missing_ok=True)
+            else:
+                Path(answer_path).unlink(missing_ok=True)
+            with _SERVED_LOCK:
+                _SERVED.discard(request_id)
             raise PerceptionPromptNeeded(request_id, request_dir()) from exc
     return wrapped
 
