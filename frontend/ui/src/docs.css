@@ -69,10 +69,6 @@
 .docs-entry span { color: #476056; font-size: .9rem; }
 
 .docs-harness-intro {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
-  align-items: center;
-  gap: 1.3rem;
   margin-bottom: 1rem;
   border-radius: .65rem;
   padding: clamp(.9rem, 2.4vw, 1.4rem);
@@ -104,7 +100,7 @@
 }
 
 @media (max-width: 34rem) {
-  .docs-entry, .docs-harness-intro, .docs-status div { grid-template-columns: minmax(0, 1fr); }
+  .docs-entry, .docs-status div { grid-template-columns: minmax(0, 1fr); }
 }
 
 .landing--docs .public-editor { margin-top: 1.25rem; }
