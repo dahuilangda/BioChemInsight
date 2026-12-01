@@ -1077,6 +1077,15 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
     if compact_params:
         item["params"] = _compact_task_params_for_detail(item.get("params") or {})
     item["filename"] = _resolve_task_filename(item)
+    item["params"].pop("perception_pending", None)
+    if task.status == "pending" and (task.params or {}).get("perception_provider") == "agent":
+        item["perception_pending"] = 0
+    elif task.status == "awaiting_perception" or (
+        task.status == "running" and (task.params or {}).get("perception_provider") == "agent"
+    ):
+        _set_perception_status(item, len(_task_pending_requests(task.id)))
+        if task.status == "awaiting_perception":
+            item["params"]["perception_pending"] = item["perception_pending"]
     if task.status == "pending":
         positions = get_queue_positions(task_id=task.id)
         position = positions.get(task.id)
@@ -1086,8 +1095,18 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
             if position == 1:
                 item["estimated_start_seconds"] = _estimate_next_task_start(task.id)
     elapsed, remaining = _task_timing(task)
-    item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=remaining)
+    item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=None if item.get("perception_pending") else remaining)
     return TaskStatusResponse(**item)
+
+
+def _set_perception_status(item: dict, pending: int) -> None:
+    item["perception_pending"] = pending
+    if item["status"] != "awaiting_perception":
+        return
+    item["message"] = (
+        f"Waiting for agent perception ({pending} pending)" if pending
+        else "Perception answers received. Waiting to resume."
+    )
 
 
 def _resolve_task_filename(task: Dict[str, Any]) -> Optional[str]:
@@ -3153,17 +3172,15 @@ def enqueue_resume(task: Task) -> bool:
 
 
 def _mark_awaiting_perception(task_id: str, exc) -> None:
-    pending = _task_pending_requests(task_id)
     task = task_manager.get(task_id)
     if task is None:
         return
     task_manager.update(
         task_id,
         status="awaiting_perception",
-        message=f"{len(pending)} perception request(s) pending",
+        message="Waiting for agent perception",
         params={
             **(task.params or {}),
-            "perception_pending": len(pending),
             "perception_request_dir": str(getattr(exc, "request_dir", "")),
         },
     )
@@ -3373,6 +3390,18 @@ def list_tasks(
     start = (page - 1) * page_size
     page_tasks = tasks[start : start + page_size]
 
+    perception_counts = {
+        task["task_id"]: 0 for task in page_tasks if task["status"] == "awaiting_perception"
+    }
+    if perception_counts:
+        from utils.perception_provider import pending_requests
+
+        for request in pending_requests():
+            waiters = set(request.get("waiting_task_ids") or ())
+            waiters.add(request.get("task_id"))
+            for task_id in waiters & perception_counts.keys():
+                perception_counts[task_id] += 1
+
     payload = []
     for task in page_tasks:
         item = dict(task)
@@ -3384,6 +3413,8 @@ def list_tasks(
             if position == 1:
                 item["estimated_start_seconds"] = _estimate_next_task_start(str(item["task_id"]))
         item["filename"] = _resolve_task_filename(item)
+        if item["task_id"] in perception_counts:
+            _set_perception_status(item, perception_counts[item["task_id"]])
         payload.append(TaskStatusResponse(**item))
     revision_source = "|".join(
         [

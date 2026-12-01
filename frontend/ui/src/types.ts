@@ -7,7 +7,7 @@ export interface UploadPDFResponse {
 export interface TaskStatus {
   task_id: string;
   type: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'canceled' | 'deleted';
+  status: 'pending' | 'running' | 'awaiting_perception' | 'completed' | 'failed' | 'canceled' | 'deleted';
   progress: number;
   message: string;
   pdf_id?: string;
