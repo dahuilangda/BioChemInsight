@@ -38,10 +38,13 @@ mkdir -p data/models output frontend/backend/data
 hf download dahuilangda/BioChemInsight-MolNexTR structure-recognition.pth --local-dir data/models
 npm --prefix frontend/ui ci
 npm --prefix frontend/ui run build
+docker volume create biocheminsight_redis_data
 docker compose up --build -d web worker dispatcher redis
 ```
 
 界面和 API 分别监听容器内的 3000 和 8000 端口。反向代理需将 `/api/*` 转发到 `web:8000`，其余路径转发到 `web:3000`，可参考 [Caddy 配置](deploy/Caddyfile)。单 GPU 主机设置 `BIOCHEMINSIGHT_GPU=0`。如需启动 Harness 化学 API，参见[模型部署](docs/model-deployment.md)。
+
+Jobs、任务归属和执行状态保存在外部 Redis 卷中。升级前检查 Redis 当前挂载，若卷名与默认值不同，通过 `BIOCHEMINSIGHT_REDIS_VOLUME` 指向原卷。Compose 停止并移除服务时会保留该卷。在同一维护窗口备份 Redis、`frontend/backend/data`、`data` 和 `output` 到异地，并用隔离实例验证恢复。
 
 ### 结构识别权重
 

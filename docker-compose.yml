@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     image: redis:7-alpine
     container_name: biocheminsight-redis
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly yes --appendfsync always --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
     networks:
@@ -244,6 +244,8 @@ services:
 
 volumes:
   redis_data:
+    external: true
+    name: ${BIOCHEMINSIGHT_REDIS_VOLUME:-biocheminsight_redis_data}
 
 networks:
   biocheminsight_net:
