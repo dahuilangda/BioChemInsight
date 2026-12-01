@@ -296,6 +296,7 @@ def queue_perception_resume(
                     return False
                 from_status = task.status
                 task.status = "pending"
+                task.archived_at = None
                 task.message = "Resuming after perception answers" if from_status == "awaiting_perception" else "Resume queued"
                 task.error = None
                 if from_status != "awaiting_perception":
