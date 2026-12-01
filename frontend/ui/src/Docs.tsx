@@ -118,7 +118,7 @@ export default function Docs() {
             <p><a className="landing-button landing-primary" href={example}>Open the PARP result</a></p>
             <ol>
               <li>In <strong>Cards</strong>, find <strong>OUL35</strong>. Click the source image to highlight its location on page 1.</li>
-              <li>Select the extracted structure to open it in JSME. The editor loads the saved coordinates where available. Switch to <strong>Table</strong> to review records together and use <strong>Columns</strong> to choose the assay fields you need.</li>
+              <li>Select the extracted structure to inspect it in JSME. The sample is read-only. Switch to <strong>Table</strong> to review records together and use <strong>Columns</strong> to choose the assay fields you need.</li>
             </ol>
             <Screenshot src={review} title="Cards and PDF evidence" alt="The OUL35 card shows the original diagram and extracted structure, with the diagram highlighted on patent page 1." />
             <Screenshot src={table} title="Table view" alt="The patent PDF appears beside a table of compound IDs, source diagrams and extracted structures." />

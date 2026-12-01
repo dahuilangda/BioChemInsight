@@ -3983,7 +3983,7 @@ const App: React.FC = () => {
 
   const handleOpenStructureEditor = (rowIndex: number) => {
     const record = editedStructures[rowIndex];
-    if (!record || readOnlyExample) return;
+    if (!record) return;
     void locateRowInPdf({ index: rowIndex, record });
     const smiles = String(record.SMILES || record.NAME_STRUCTURE_CANDIDATE || '');
     const molblock = getMolblockValue(record, requiresSourcePose(record));
@@ -4003,7 +4003,7 @@ const App: React.FC = () => {
     molblock?: string;
     image?: string;
   }) => {
-    if (editorState.rowIndex === null) {
+    if (readOnlyExample || editorState.rowIndex === null) {
       setEditorState({ open: false, rowIndex: null, smiles: '', molblock: '' });
       return;
     }
@@ -5398,7 +5398,7 @@ const App: React.FC = () => {
                   </React.Suspense>
                 )}
                   <div className="review-split__list">
-                {readOnlyExample && <p className="review-example-note">Public example · Read-only</p>}
+                {readOnlyExample && <p className="review-example-note"><strong>Public example</strong><span>Read-only</span></p>}
                 <ReviewToolbar key={reviewTaskId||'workspace'} ref={reviewToolbarRef} query={reviewQuery} onQuery={query=>gridLayout.update({query})} fields={reviewColumnFilterOptions}
                   search={reviewSearch} onSearch={setReviewSearch} historyOpen={reviewHistoryOpen} canEdit={Boolean(editableTaskId)&&!reviewRestoring}
                   onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
@@ -5731,8 +5731,8 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
-                                  title="Open in structure editor"
-                                  disabled={!canEditStructure}
+                                  title="Open in JSME"
+                                  disabled={index >= editedStructures.length}
                                   onClick={() => handleOpenStructureEditor(index)}
                                 >
                                   {structurePreview ? (
@@ -5810,6 +5810,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                   {paginatedStructureRows.map(row => (
                     <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id}
                       active={activeReviewRowIndex === row.index} canEdit={!readOnlyExample && row.index < editedStructures.length}
+                      canOpenStructure={row.index < editedStructures.length}
                       canEditValues={Boolean(editableTaskId)} measurementColumns={visibleMeasurementColumns}
                       artifactErrors={artifactErrors}
                       previewUnavailable={Boolean(structureReviewIssue(row.record))
@@ -5977,6 +5978,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
 
       <StructureEditorModal
         open={editorState.open}
+        readOnly={readOnlyExample}
         initialSmiles={editorState.smiles}
         initialMolblock={editorState.molblock}
         onCancel={handleStructureEditorCancel}

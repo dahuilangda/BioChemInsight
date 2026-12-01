@@ -35,6 +35,7 @@ interface Props {
   pdfId?: string;
   active: boolean;
   canEdit: boolean;
+  canOpenStructure: boolean;
   canEditValues: boolean;
   previewUnavailable: boolean;
   measurementColumns: readonly string[];
@@ -81,7 +82,7 @@ function reviewNotice(record: StructureRecord): string | null {
 }
 
 const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
-  row, pdfId, active, canEdit, canEditValues, previewUnavailable,
+  row, pdfId, active, canEdit, canOpenStructure, canEditValues, previewUnavailable,
   measurementColumns, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement,
   onEdit, onDelete, onOpenArtifact, onRetryArtifact,
 }: Props) {
@@ -202,8 +203,8 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
         {showExtracted && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
-            title="Open in structure editor"
-            aria-label={`Open extracted structure for compound ${label}`} disabled={!canEdit}
+            title="Open in JSME"
+            aria-label={`Open extracted structure for compound ${label}`} disabled={!canOpenStructure}
             onClick={() => onEdit(index)}>
             {structurePreview ? <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" /> : (
               <span className="review-card__empty-structure"><span aria-hidden="true">＋</span>
