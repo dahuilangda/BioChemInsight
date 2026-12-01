@@ -320,11 +320,13 @@ class RedisTaskManager:
                         return None
                     task = _task_from_storage(raw)
                     requested_status = fields.get("status")
-                    if task.status == "canceled" and requested_status != "canceled":
+                    if task.status == "deleted":
                         return task
-                    if requested_status == "canceled" and task.status in {"completed", "failed"}:
+                    if requested_status == "deleted" and task.status in {"running", "pending"}:
                         return task
-                    if task.status in {"completed", "failed"} and requested_status not in (None, "completed", "failed"):
+                    if task.status == "canceled" and requested_status not in {"canceled", "deleted"}:
+                        return task
+                    if task.status in {"completed", "failed"} and requested_status not in (None, "completed", "failed", "deleted"):
                         return task
                     previous_progress = task.progress
                     for key, value in fields.items():
