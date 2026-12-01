@@ -92,3 +92,32 @@ def test_task_status_reports_live_perception_count(monkeypatch):
     status = main._task_status_response(task)
     assert status.perception_pending == 0
     assert status.message == "Perception answers received. Waiting to resume."
+
+
+def test_execution_status_reports_steps_results_and_measured_usage(tmp_path, monkeypatch):
+    import json
+
+    from frontend.backend.task_execution import execution_status
+    from frontend.backend.task_manager import Task
+    from utils import metering
+
+    monkeypatch.setattr(metering, "METER_DIR", str(tmp_path / "usage"))
+    task = Task("task", "full_pipeline", status="running", params={"structure_records_count": 4})
+    log = tmp_path / "task_steps.jsonl"
+    log.write_text("\n".join(json.dumps(row) for row in [
+        {"step": "Review measurements", "status": "running", "started_at_ms": 1000},
+        {"step": "Review measurements", "status": "awaiting_perception", "started_at_ms": 1000, "elapsed_ms": 1000},
+        {"step": "Review measurements", "status": "completed", "started_at_ms": 3000, "elapsed_ms": 700},
+    ]))
+    for _ in range(2):
+        metering.record_model("review", "perception", True, 1, 100, provider="agent", task_id=task.id, request_id="same")
+    metering.record_model("review", "vision", True, 1, 100, usage={"total_tokens": 28}, task_id=task.id)
+    snapshot = execution_status(task, tmp_path)
+    assert snapshot["plan"]
+    assert snapshot["steps"] == [
+        {"name": "Review measurements", "status": "completed", "elapsed_ms": 1700, "attempts": 2},
+    ]
+    assert snapshot["result_counts"] == {"structures": 4}
+    assert snapshot["usage"]["answered_requests"] == 1
+    assert snapshot["usage"]["agent_tokens"] is None
+    assert snapshot["usage"]["deployment_tokens"] == 28

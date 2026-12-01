@@ -4,6 +4,19 @@ export interface UploadPDFResponse {
   total_pages: number;
 }
 
+export interface TaskExecutionStatus {
+  plan: string[];
+  steps: { name: string; status: string; elapsed_ms: number | null; attempts: number }[];
+  result_counts: Record<string, number>;
+  usage: {
+    answered_requests: number | null;
+    agent_tokens: number | null;
+    deployment_calls: number;
+    deployment_tokens: number | null;
+    deployment_token_calls: number;
+  };
+}
+
 export interface TaskStatus {
   task_id: string;
   type: string;
@@ -17,6 +30,7 @@ export interface TaskStatus {
   params: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+  last_progress_at?: string | null;
   queue_position?: number | null;
   queued_ahead?: number | null;
   queue_size?: number | null;
@@ -24,6 +38,15 @@ export interface TaskStatus {
   estimated_remaining_seconds?: number | null;
   perception_pending?: number | null;
   retry_pages?: number[] | null;
+  private?: boolean;
+  elapsed_seconds?: number | null;
+  work_progress?: {
+    completed: number;
+    total: number;
+    unit: string;
+    estimated_remaining_seconds?: number | null;
+  } | null;
+  execution?: TaskExecutionStatus | null;
 }
 
 export interface TaskListResponse {
@@ -31,6 +54,7 @@ export interface TaskListResponse {
   revision: string;
   running_count: number;
   pending_count: number;
+  awaiting_perception_count?: number;
   max_concurrent_tasks: number;
   structure_task_concurrency: number;
   total_count: number;

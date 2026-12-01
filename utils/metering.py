@@ -37,7 +37,7 @@ def record_api(endpoint: str, method: str, status_code: int,
 
 def record_model(task_name: str, channel: str, ok: bool, attempts: int,
                  elapsed_ms: int, usage: dict | None = None,
-                 provider: str = "", task_id: str = "") -> None:
+                 provider: str = "", task_id: str = "", request_id: str = "") -> None:
     usage = usage or {}
     record = {
         "ts": time.time(),
@@ -51,11 +51,18 @@ def record_model(task_name: str, channel: str, ok: bool, attempts: int,
         "total_tokens": usage.get("total_tokens"),
         "provider": provider,
         "task_id": task_id,
+        "request_id": request_id,
     }
     with _METER_LOCK:
         os.makedirs(METER_DIR, exist_ok=True)
+        line = json.dumps(record, ensure_ascii=False) + "\n"
         with open(_ledger_path(_MODEL_LEDGER), "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.write(line)
+        if task_id.isalnum():
+            path = _ledger_path(os.path.join("tasks", f"{task_id}.jsonl"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line)
 
 
 def _read_ledger(name: str) -> list[dict]:
@@ -71,6 +78,28 @@ def _read_ledger(name: str) -> list[dict]:
                 continue
     return out
 
+
+
+def task_usage(task_id: str) -> dict:
+    answered = set()
+    deployment_tokens = []
+    deployment_calls = 0
+    records = _read_ledger(os.path.join("tasks", f"{task_id}.jsonl")) if task_id.isalnum() else []
+    for row in records:
+        if row.get("provider") == "agent":
+            if row.get("ok") and row.get("request_id"):
+                answered.add(row["request_id"])
+            continue
+        deployment_calls += 1
+        if type(row.get("total_tokens")) is int:
+            deployment_tokens.append(row["total_tokens"])
+    return {
+        "answered_requests": len(answered) if records else None,
+        "agent_tokens": None,
+        "deployment_calls": deployment_calls,
+        "deployment_tokens": sum(deployment_tokens) if deployment_tokens else None,
+        "deployment_token_calls": len(deployment_tokens),
+    }
 
 def summary(since_ts: float | None = None) -> dict[str, Any]:
     api_rows = _read_ledger(_API_LEDGER)

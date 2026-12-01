@@ -1,3 +1,4 @@
+import JobExecution, { formatDuration } from './components/JobExecution';
 import { isPublicExampleTask } from './publicExamples';
 import React from 'react';
 import ReviewGridRow from './components/ReviewGridRow';
@@ -462,12 +463,12 @@ function useTaskPolling(options: {
 }
 
 function isCancelableTask(task: TaskStatus | null): boolean {
-  return Boolean(task && !task.task_id.startsWith('pending-') && isTaskInFlight(task));
+  return Boolean(task && !task.private && !task.task_id.startsWith('pending-') && isTaskInFlight(task));
 }
 
 function getTaskDisplayProgress(task: TaskStatus | null): number {
   if (!task) return 0;
-  if (task.status === 'completed' || task.status === 'canceled') return 1;
+  if (task.status === 'completed') return 1;
   const progress = Number(task.progress ?? 0);
   if (!Number.isFinite(progress)) return 0;
   return Math.max(0, Math.min(1, progress));
@@ -979,6 +980,7 @@ const App: React.FC = () => {
   const [jobsInfo, setJobsInfo] = React.useState<TaskListResponse | null>(null);
   const [jobsLoading, setJobsLoading] = React.useState(false);
   const [jobsError, setJobsError] = React.useState<string | null>(null);
+  const [jobsRefreshedAt, setJobsRefreshedAt] = React.useState<string | null>(null);
   const [verificationMode, setVerificationMode] = React.useState(false);
   const [jobsPage, setJobsPage] = React.useState(1);
   const [jobsPageSize, setJobsPageSize] = React.useState(20);
@@ -2036,6 +2038,7 @@ const App: React.FC = () => {
         return;
       }
       setJobsError(null);
+      setJobsRefreshedAt(new Date().toISOString());
       setJobsInfo((current) => {
         if (current?.revision === nextJobs.revision && jobsInfoSignatureRef.current === signature) {
           return current;
@@ -3711,19 +3714,24 @@ const App: React.FC = () => {
     : runningTask ? 'Follow-up extraction' : '';
 
   const activeJobCount = jobsOpen && jobsInfo
-    ? jobsInfo.running_count + jobsInfo.pending_count
+    ? jobsInfo.running_count + jobsInfo.pending_count + (jobsInfo.awaiting_perception_count ?? 0)
     : automaticExtractionActive
     ? 1
     : 0;
 
   React.useEffect(() => {
     if (!jobsOpen) return undefined;
-    void loadJobs({ silent: true });
-    const timer = window.setInterval(() => {
+    const refresh = () => {
       if (!document.hidden) void loadJobs({ silent: true });
-    }, activeJobCount > 0 ? 2500 : 8000);
-    return () => window.clearInterval(timer);
-  }, [activeJobCount, jobsOpen, loadJobs]);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2500);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [jobsOpen, loadJobs]);
 
   const handleCancelAutomaticExtraction = React.useCallback(async () => {
     if (isCanceling) return;
@@ -4724,8 +4732,10 @@ const App: React.FC = () => {
                 </button>
               </div>
               <p>
-                Running {jobsInfo?.running_count ?? 0}/{jobsInfo?.max_concurrent_tasks ?? '-'} slots · {jobsInfo?.pending_count ?? 0} pending · structure extraction concurrency {jobsInfo?.structure_task_concurrency ?? 1}
+                Running {jobsInfo?.running_count ?? 0}/{jobsInfo?.max_concurrent_tasks ?? '-'} slots · {jobsInfo?.pending_count ?? 0} queued
+                {(jobsInfo?.awaiting_perception_count ?? 0) > 0 && ` · ${jobsInfo?.awaiting_perception_count} waiting for agent`}
               </p>
+              {jobsRefreshedAt && <p className="jobs-panel__refresh">Last checked {formatTaskTime(jobsRefreshedAt)}</p>}
             </div>
           </div>
           <button type="button" className="jobs-panel__close" aria-label="Close jobs" onClick={() => setJobsOpen(false)}>×</button>
@@ -4848,11 +4858,13 @@ const App: React.FC = () => {
                   {(jobsInfo?.tasks ?? []).map((job) => {
                     const displayProgressPercent = Math.round(getTaskDisplayProgress(job) * 100);
                     const jobTitle = job.filename || job.pdf_id || job.task_id;
+                    const updateAge = jobsRefreshedAt == null ? 0 :
+                      (Date.parse(jobsRefreshedAt) - Date.parse(job.updated_at)) / 1000;
                     return (
                       <tr className={selectedJobId === job.task_id ? 'jobs-table__row--selected' : ''} key={job.task_id}>
                         <td>
                           <span className={`job-status job-status--${job.status}`}>
-                            {job.status === 'awaiting_perception' ? 'Waiting' : job.status}
+                            {job.status === 'awaiting_perception' ? 'Waiting for agent' : job.status}
                           </span>
                         </td>
                         <td>{formatTaskType(job.type)}</td>
@@ -4863,16 +4875,28 @@ const App: React.FC = () => {
                           <div className="jobs-table__message" title={job.message || job.task_id}>
                             {job.message || job.task_id}
                           </div>
+                          {job.type === 'full_pipeline' && <JobExecution job={job} />}
                         </td>
                         <td>
-                          {job.status === 'awaiting_perception' ? '—' : <div className="jobs-progress">
+                          <div className="jobs-progress">
                             <span>{displayProgressPercent}%</span>
                             <div className="jobs-progress__bar" aria-hidden="true">
                               <span style={{ width: `${displayProgressPercent}%` }} />
                             </div>
+                          </div>
+                          {job.work_progress && <div className="jobs-progress__detail">
+                            {job.work_progress.completed}/{job.work_progress.total} {job.work_progress.unit}
+                            {job.status === 'running' && job.work_progress.estimated_remaining_seconds != null &&
+                              ` · Step ETA ${formatDuration(job.work_progress.estimated_remaining_seconds)}`}
                           </div>}
                         </td>
-                        <td>{formatTaskDateTime(job.updated_at)}</td>
+                        <td>
+                          {formatTaskDateTime(job.updated_at)}
+                          {job.status === 'running' && updateAge > 20 &&
+                            <div className="jobs-progress__detail">Last update {formatDuration(updateAge)} ago</div>}
+                          {job.status === 'awaiting_perception' && updateAge > 0 &&
+                            <div className="jobs-progress__detail">Waiting {formatDuration(updateAge)}</div>}
+                        </td>
                         <td>{formatTaskDateTime(job.created_at)}</td>
                         <td>
                           {job.queue_position ? `#${job.queue_position} · ${job.queued_ahead ?? job.queue_position - 1} ahead` : '—'}
@@ -5885,7 +5909,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
 
       {error && (
         <ErrorNotice message={error} onClose={() => setError(null)}>
-          {fullPipelineTask?.retry_pages?.length && fullPipelineTask.pdf_id === pdfInfo?.pdf_id ? (
+          {!fullPipelineTask?.private && fullPipelineTask?.retry_pages?.length && fullPipelineTask.pdf_id === pdfInfo?.pdf_id ? (
             <button
               className="secondary"
               type="button"

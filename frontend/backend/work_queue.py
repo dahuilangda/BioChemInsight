@@ -256,8 +256,11 @@ def enqueue_task(
     partition_id: str,
     args: Optional[List[Any]] = None,
     kwargs: Optional[Dict[str, Any]] = None,
+    *,
+    transaction=None,
 ) -> None:
-    _enqueue(get_redis(), task_id, task_name, partition_id or "unknown", args, kwargs)
+    connection = transaction if transaction is not None else get_redis()
+    _enqueue(connection, task_id, task_name, partition_id or "unknown", args, kwargs)
 
 
 def queue_perception_resume(
@@ -268,6 +271,8 @@ def queue_perception_resume(
     *,
     args: List[Any],
     kwargs: Optional[Dict[str, Any]] = None,
+    resumable_statuses: frozenset[str] = frozenset({"awaiting_perception"}),
+    identity_key: str | None = None,
 ) -> bool:
     from .task_manager import _task_from_storage, _task_summary_payload, _task_to_storage
 
@@ -279,14 +284,25 @@ def queue_perception_resume(
         with manager.redis.pipeline() as pipe:
             try:
                 pipe.watch(task_key, job, lock)
+                if identity_key:
+                    pipe.watch(identity_key)
+                    if pipe.get(identity_key) != task_id.encode():
+                        return False
                 raw = pipe.get(task_key)
                 if raw is None or pipe.exists(job, lock):
                     return False
                 task = _task_from_storage(raw)
-                if task.status != "awaiting_perception":
+                if task.status not in resumable_statuses:
                     return False
+                from_status = task.status
                 task.status = "pending"
-                task.message = "Resuming after perception answers"
+                task.message = "Resuming after perception answers" if from_status == "awaiting_perception" else "Resume queued"
+                task.error = None
+                if from_status != "awaiting_perception":
+                    task.params.pop("measurement_review_failures", None)
+                    task.work_progress = None
+                    if task.progress >= 1.0:
+                        task.progress = 0.0
                 task.updated_at = datetime.utcnow()
                 task.metadata["queue_partition"] = partition_id
                 pipe.multi()

@@ -25,6 +25,35 @@ class UploadPDFResponse(BaseModel):
     total_pages: int
 
 
+class TaskStepStatus(BaseModel):
+    name: str
+    status: str
+    elapsed_ms: int | None
+    attempts: int
+
+
+class TaskUsage(BaseModel):
+    answered_requests: int | None
+    agent_tokens: int | None
+    deployment_calls: int
+    deployment_tokens: int | None
+    deployment_token_calls: int
+
+
+class TaskExecutionStatus(BaseModel):
+    plan: list[str]
+    steps: list[TaskStepStatus]
+    result_counts: dict[str, int]
+    usage: TaskUsage
+
+
+class TaskWorkProgress(BaseModel):
+    completed: int
+    total: int
+    unit: str
+    estimated_remaining_seconds: int | None = None
+
+
 class TaskStatusResponse(BaseModel):
     task_id: str
     type: str
@@ -47,6 +76,9 @@ class TaskStatusResponse(BaseModel):
     estimated_start_seconds: Optional[int] = None
     perception_pending: Optional[int] = None
     retry_pages: Optional[List[int]] = None
+    execution: TaskExecutionStatus | None = None
+    work_progress: TaskWorkProgress | None = None
+    private: bool = False
 
     @field_validator("created_at", "updated_at", "last_progress_at")
     @classmethod
@@ -64,6 +96,7 @@ class TaskListResponse(BaseModel):
     revision: str = ""
     running_count: int
     pending_count: int
+    awaiting_perception_count: int = 0
     max_concurrent_tasks: int
     structure_task_concurrency: int
     total_count: int = 0
@@ -203,6 +236,9 @@ class MergeResultResponse(BaseModel):
 class FullPipelineRequest(BaseModel):
     perception_provider: Optional[PerceptionProvider] = Field(
         None, description="Who answers perception requests: the deployment or the calling agent")
+    previous_task_id: str | None = Field(
+        None, description="Terminal agent task to supersede when explicitly starting a new extraction",
+    )
     pdf_id: str
     assemble_markush: bool = False
     assay_names: Optional[List[str]] = Field(default=None, description="Assay names to extract (overrides auto-detection)")
