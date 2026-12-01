@@ -344,13 +344,16 @@ class RedisTaskManager:
                     task = _task_from_storage(raw)
                     requested_status = fields.get("status")
                     archiving = fields.get("archived_at") is not None
-                    if archiving and (task.archived_at is not None or task.status not in TERMINAL_STATUSES):
+                    if archiving and (
+                        fields.keys() != {"archived_at"} or task.archived_at is not None
+                        or task.status not in TERMINAL_STATUSES
+                    ):
                         return task
                     if task.status == "deleted":
                         return task
                     if requested_status == "deleted" and task.status in {"running", "pending", "awaiting_perception"}:
                         return task
-                    if task.status == "canceled" and requested_status not in {"canceled", "deleted"}:
+                    if task.status == "canceled" and not archiving and requested_status not in {"canceled", "deleted"}:
                         return task
                     if task.status in {"completed", "failed"} and requested_status not in (None, "completed", "failed", "deleted"):
                         return task
