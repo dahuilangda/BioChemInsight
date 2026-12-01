@@ -149,6 +149,12 @@ export async function queueFullPipelineTask(payload: FullPipelineRequest): Promi
   return response.data;
 }
 
+export async function retryMeasurementReview(taskId: string): Promise<TaskStatus> {
+  assertUsableId(taskId, 'Task ID');
+  const response = await api.post<TaskStatus>(`/tasks/${taskId}/retry`);
+  return response.data;
+}
+
 export async function fetchTask(taskId: string): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
   const response = await api.get<TaskStatus>(`/tasks/${taskId}`);

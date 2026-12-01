@@ -87,6 +87,7 @@ from pipeline import (
 )
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure
 from utils.perception_provider import PerceptionPromptNeeded
+from utils.measurement_evidence import MeasurementDiscoveryIncomplete
 from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
@@ -1072,6 +1073,25 @@ def _estimate_next_task_start(task_id: str) -> int | None:
     return max(delays)
 
 
+def _measurement_retry_pages(task: Task) -> list[int]:
+    if task.type != "full_pipeline" or task.status != "failed":
+        return []
+    failures = (task.params or {}).get("measurement_review_failures")
+    if failures:
+        return sorted(map(int, failures))
+    prefix = "Measurement page review incomplete on pages "
+    suffix = "; retry discovery"
+    error = task.error or ""
+    if error.startswith(prefix) and error.endswith(suffix):
+        try:
+            pages = json.loads(error.removeprefix(prefix).removesuffix(suffix))
+        except ValueError:
+            return []
+        if isinstance(pages, list) and all(type(page) is int and page > 0 for page in pages):
+            return sorted(pages)
+    return []
+
+
 def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskStatusResponse:
     item = task.to_dict()
     if compact_params:
@@ -1096,6 +1116,7 @@ def _task_status_response(task: Task, *, compact_params: bool = False) -> TaskSt
                 item["estimated_start_seconds"] = _estimate_next_task_start(task.id)
     elapsed, remaining = _task_timing(task)
     item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=None if item.get("perception_pending") else remaining)
+    item["retry_pages"] = _measurement_retry_pages(task) or None
     return TaskStatusResponse(**item)
 
 
@@ -3015,12 +3036,17 @@ async def launch_full_pipeline_task(
                 gap["field"] in {"coverage", "smiles", "identity_conflict"}
                 for gap in sar_report["gaps"]
             )
+            measurement_review_gaps = [
+                {"page": item["page"], "reason": item["llm_page_detection"]["gap"]}
+                for item in assay_diagnostics if (item.get("llm_page_detection") or {}).get("gap")
+            ]
             result_evidence_gaps = sum(gap["field"] == "result_records" for gap in sar_report["gaps"])
             sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
             structure_count = len(structure_records) - sequence_count
             incomplete = (
                 failed_structure_pages or failed_assay_pages or missing_assays
-                or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps or result_evidence_gaps
+                or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps
+                or result_evidence_gaps or measurement_review_gaps
             )
             outcome = "Pipeline finished with incomplete coverage" if incomplete else "Pipeline complete"
             message = f"{outcome}: {structure_count} structures, {sequence_count} sequence records, {len(assay_records)} assay records"
@@ -3028,6 +3054,8 @@ async def launch_full_pipeline_task(
                 message += f". {structure_evidence_gaps} structure evidence gaps require review"
             if result_evidence_gaps:
                 message += f". {result_evidence_gaps} result evidence gaps require review"
+            if measurement_review_gaps:
+                message += f". Measurement review has evidence gaps on {len(measurement_review_gaps)} pages"
             if failed_structure_pages:
                 message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
             if failed_assay_pages:
@@ -3057,6 +3085,7 @@ async def launch_full_pipeline_task(
                     "sequence_listing": sequence_listing,
                     "structure_evidence_gaps": structure_evidence_gaps,
                     "result_evidence_gaps": result_evidence_gaps,
+                    "measurement_review_gaps": measurement_review_gaps,
                     "assay_records_count": len(assay_records),
                     "missing_assay_names": missing_assays,
                     "failed_structure_pages": failed_structure_pages,
@@ -3076,6 +3105,16 @@ async def launch_full_pipeline_task(
         except PerceptionPromptNeeded as exc:
             _mark_awaiting_perception(task_id, exc)
             return
+
+        except MeasurementDiscoveryIncomplete as exc:
+            task = _get_task_or_404(task_id)
+            task_manager.update(
+                task_id,
+                status="failed",
+                message="Measurement discovery needs another review",
+                error=str(exc),
+                params={**task.params, "measurement_review_failures": exc.failures},
+            )
 
         except Exception as exc:
             task_manager.update(
@@ -3288,6 +3327,19 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
         args=[],
         kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
     )
+    return _task_status_response(_get_task_or_404(task.id))
+
+
+@app.post("/api/tasks/{task_id}/retry", response_model=TaskStatusResponse, status_code=202)
+def retry_measurement_review(task_id: str) -> TaskStatusResponse:
+    source = _get_task_or_404(task_id)
+    if not _measurement_retry_pages(source):
+        raise HTTPException(status_code=409, detail="Task has no incomplete measurement review to retry")
+    _ensure_pdf_or_404(source.pdf_id)
+    params = {**source.params, "retry_of": source.id}
+    params.pop("measurement_review_failures", None)
+    task = task_manager.create(source.type, pdf_id=source.pdf_id, params=params)
+    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, task.pdf_id))
     return _task_status_response(_get_task_or_404(task.id))
 
 

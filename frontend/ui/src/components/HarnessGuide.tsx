@@ -9,9 +9,10 @@ const executable = '"$HOME/.local/share/biocheminsight-harness/bin/biocheminsigh
 const deployment = 'https://www.biocheminsight.top';
 const endpoint = `BIOCHEMINSIGHT_URL=${deployment}`;
 const install = [
-  'python3 -m venv "$HOME/.local/share/biocheminsight-harness"',
+  'python3 -m venv "$HOME/.local/share/biocheminsight-harness" &&',
   '"$HOME/.local/share/biocheminsight-harness/bin/python" -m pip install \\',
-  '  "git+https://github.com/dahuilangda/biocheminsight-harness.git"',
+  '  "git+https://github.com/dahuilangda/biocheminsight-harness.git" &&',
+  '  "$HOME/.local/share/biocheminsight-harness/bin/biocheminsight-install-shortcuts" --force',
 ].join('\n');
 const clients = {
   Codex: `codex mcp add biocheminsight-harness --env ${endpoint} -- \\\n  ${executable}\ncodex mcp list`,
@@ -20,11 +21,11 @@ const clients = {
 type Client = keyof typeof clients;
 
 const setupPrompt = [
-  `Install ${harness} and register it as an MCP server in this agent.`,
+  `Install ${harness} and register it as an MCP server in this agent. Run the installed biocheminsight-install-shortcuts --force command to install the bci shortcut.`,
   `Connect it to the existing BioChemInsight deployment at ${deployment} and use deployment_status to verify that the pipeline is connected.`,
 ].join('\n\n');
 const setupPromptZh = [
-  `帮我安装 ${harness}，并把它注册为当前 Agent 的 MCP 服务。`,
+  `帮我安装 ${harness}，并把它注册为当前 Agent 的 MCP 服务。运行已安装的 biocheminsight-install-shortcuts --force，安装 bci 快捷命令。`,
   `连接已部署的 BioChemInsight 服务 ${deployment}，然后调用 deployment_status 确认 pipeline 已连接。`,
 ].join('\n\n');
 
@@ -32,12 +33,12 @@ const checkPrompt = 'Call the BioChemInsight Harness deployment_status tool. Tel
 const runPrompt = [
   'Use BioChemInsight Harness to analyze ./sample.pdf.',
   'Extract the molecular structures and reported measurements across the PDF. Keep source pages and flag any unresolved evidence.',
-  'Monitor the job and answer pending page-reading requests as they arrive. When it completes, download the results ZIP to this folder and give me the workbench review link.',
+  'Start with perception_provider="agent". Read pending images and answer text requests yourself. When it completes, download the results ZIP to this folder and give me the workbench review link.',
 ].join('\n\n');
 const runPromptZh = [
   '用 BioChemInsight Harness 解析当前目录下的 ./sample.pdf。',
   '提取全文的分子结构和实验测量，保留原文页码，并标出无法确认的记录。',
-  '持续查询任务进度，有页面判读请求就处理。完成后把结果 ZIP 下载到当前目录，并给我工作台的复核链接。',
+  '使用 perception_provider="agent" 启动，亲自判读图像并回答文本请求。完成后把结果 ZIP 下载到当前目录，并给我工作台的复核链接。',
 ].join('\n\n');
 
 function CopyBlock({ text, label }: { text: string; label: string }) {

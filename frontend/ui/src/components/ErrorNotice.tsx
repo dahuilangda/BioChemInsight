@@ -8,7 +8,9 @@ function summary(message: string): string {
   return firstLine.length <= 160 ? firstLine : 'The request could not be completed.';
 }
 
-export default function ErrorNotice({ message, onClose }: { message: string; onClose: () => void }) {
+export default function ErrorNotice({
+  message, onClose, children,
+}: { message: string; onClose: () => void; children?: React.ReactNode }) {
   const title = summary(message);
   return (
     <div role="alert" className="error-notice">
@@ -18,6 +20,7 @@ export default function ErrorNotice({ message, onClose }: { message: string; onC
           <details><summary>Details</summary><pre>{message}</pre></details>
         )}
       </div>
+      {children}
       <button type="button" className="secondary" onClick={onClose} aria-label="Dismiss error">Close</button>
     </div>
   );
