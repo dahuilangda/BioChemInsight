@@ -158,9 +158,10 @@
 .floating-panel--structure .floating-panel__close { border: 1px solid #e0e7ef; background: #fff; box-shadow: none; border-radius: 6px; width: 30px; height: 30px; color: #72869c; }
 .floating-panel--structure .floating-panel__body--structure { gap: 0; padding: 0; }
 .structure-editor__workspace { display: flex; flex: 1; min-height: 0; }
-.structure-editor__source { flex: 0 0 220px; width: 220px; display: flex; flex-direction: column; gap: 16px; padding: 20px; border-right: 1px solid #e5ebf2; background: #fafbfd; }
-.structure-editor__source > span { font-size: 11px; color: #637d97; font-weight: 600; }
-.structure-editor__source img { width: 100%; max-height: 220px; object-fit: contain; border-radius: 0; box-shadow: none; background: white; }
+.structure-editor__source { flex: 0 0 220px; width: 220px; display: flex; flex-direction: column; gap: 16px; padding: 16px; overflow: auto; border-right: 1px solid #e5ebf2; background: #fafbfd; }
+.structure-editor__source figure { display: grid; gap: 6px; margin: 0; min-width: 0; }
+.structure-editor__source figcaption { font-size: 11px; color: #637d97; font-weight: 600; }
+.structure-editor__source :is(img, canvas) { width: 100%; max-height: 220px; object-fit: contain; border-radius: 0; box-shadow: none; background: white; }
 .structure-editor__source p { font-size: 11px; line-height: 1.6; color: #8090a1; margin: 0; }
 .floating-panel--structure .structure-editor { padding: 12px; gap: 10px; }
 .floating-panel--structure .structure-editor__editor-wrapper { border: 1px solid #e4eaf1; border-radius: 6px; background: white; }
@@ -169,7 +170,14 @@
 .floating-panel--structure .floating-panel__footer button { border-radius: 6px; padding: 8px 14px; min-height: 34px; font-size: 12px; box-shadow: none; }
 .floating-panel--structure .floating-panel__footer .primary { background: #426a94; border: 1px solid #426a94; color: white; }
 .floating-panel--structure .floating-panel__footer .secondary { background: white; border: 1px solid #d9e3ed; color: #536d87; }
-@media (max-width: 700px) { .structure-editor__source { display: none; } .structure-editor__hint { display: none; } .floating-panel--structure .floating-panel__handle { padding: 12px; } }
+@media (max-width: 700px) {
+  .structure-editor__workspace { flex-direction: column; }
+  .structure-editor__source { flex: 0 0 auto; width: auto; flex-direction: row; gap: 8px; padding: 8px; border-right: 0; border-bottom: 1px solid #e5ebf2; }
+  .structure-editor__source figure { flex: 1; align-content: start; }
+  .structure-editor__source :is(img, canvas) { height: min(88px, 16dvh); }
+  .structure-editor__hint { display: none; }
+  .floating-panel--structure .floating-panel__handle { padding: 12px; }
+}
 
 /* JSME draws its tools as SVG. Style the tool-cell geometry, leaving the
    molecular drawing's atom colours, bonds and hit areas untouched. */
