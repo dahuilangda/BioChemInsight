@@ -9,12 +9,9 @@ source page.
 
 ## Highlights
 
-- Structure recognition: MolDetv2 boxes the candidates, a fine-tuned MolNexTR
-  (with Markush/fragment mixture-of-experts sidecars) decodes them to SMILES.
-  Segments whose decode comes back empty or ring-broken are re-read by a
-  second decoder and replaced only when a visual judge agrees. Markush
-  scaffolds are assembled from their fragments and visually verified against
-  the source crop.
+- Structure recognition: MolDetv2 boxes the candidates, a single end-to-end
+  MolNexTR model decodes each crop to SMILES. Markush scaffolds are assembled
+  from their fragments and visually verified against the source crop.
 - Bioactivity extraction keeps measured values only — docking scores and
   in-silico predictions are excluded.
 - Peptide notations from dense scanned tables: block reading, evidence ladder,
@@ -154,10 +151,13 @@ Separate structure/assay tasks and cancellation: `POST /api/tasks/structures`,
 quality or assembly gate are not lost — reasons live in
 `filtered_structures.csv` and `markush_relationships.json`.
 
-## Fine-tuning MolNexTR (Markush MoE)
+## Fine-tuning MolNexTR
 
-The shipped weights under `experiments/moe/production/` are ready to use. To
-retrain:
+The served checkpoint is trained on patent-page images: synthetic pages
+covering Markush variable notations, floating substituents, polymer repeat
+units and structures composed into real page text, each verified by a machine
+checker against the recorded drawing, combined with real data under per-domain
+quotas. To retrain:
 
 ```bash
 docker build -f training/molnextr_markush/Dockerfile -t molnextr-markush-train:dev .
