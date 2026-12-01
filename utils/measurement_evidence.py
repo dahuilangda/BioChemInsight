@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import hashlib
 import math
+import os
 import re
 import time
 import unicodedata
@@ -340,7 +341,7 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
 _DISCOVERY_ROUNDS = 4
 
 
-def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_callback=None, check_cancel=None):
+def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_callback=None, check_cancel=None, checkpoint_dir=None):
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -348,8 +349,23 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
     from utils.model_harness import ModelCapacityError, is_retryable_exception
     decisions = {}
     retry_pages = []
+    completed = 0
+    if checkpoint_dir is not None:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+    def record(page_number, reading):
+        nonlocal completed
+        decisions[page_number], markdowns[page_number] = reading
+        completed += 1
+        if progress_callback:
+            progress_callback({'stage': 'llm', 'current': completed, 'total': len(pages),
+                'message': f'Reviewed measurement evidence on {completed}/{len(pages)} pages'})
 
     def read(page_number):
+        checkpoint = checkpoint_dir / f'{page_number}.json' if checkpoint_dir is not None else None
+        if checkpoint is not None and checkpoint.is_file():
+            saved = json.loads(checkpoint.read_text(encoding='utf-8'))
+            return saved['decision'], saved['text']
         with tempfile.TemporaryDirectory(prefix='bci-measurement-page-') as temporary, fitz.open(pdf_file) as document:
             page = document[page_number - 1]
             image = Path(temporary) / 'page.png'
@@ -358,7 +374,7 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
             result = read_evidence(image, 'discover_measurement_page', audit_path=audit_path,
                 metadata={'page': page_number, 'scope': 'measurement_page_discovery'})
         endpoints = result['endpoints']
-        return {
+        decision = {
             'has_assay_data': result['has_result_records'],
             'confidence': result['confidence'],
             'assay_names': [item['column'] for item in endpoints],
@@ -366,7 +382,13 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
             'endpoint_descriptors': endpoints,
             'gap': result.get('gap', ''),
             'status': 'reviewed',
-        }, text
+        }
+        if checkpoint is not None:
+            with tempfile.TemporaryDirectory(dir=checkpoint_dir) as temporary:
+                staged = Path(temporary) / checkpoint.name
+                staged.write_text(json.dumps({'decision': decision, 'text': text}, ensure_ascii=False), encoding='utf-8')
+                os.replace(staged, checkpoint)
+        return decision, text
 
     markdowns = {}
     if perception_provider.resampling_enabled():
@@ -375,7 +397,6 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
         try:
             remaining = iter(pages)
             futures = {}
-            completed = 0
             while True:
                 if check_cancel:
                     check_cancel()
@@ -390,7 +411,7 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                 for future in ready:
                     number = futures.pop(future)
                     try:
-                        decisions[number], markdowns[number] = future.result()
+                        reading = future.result()
                     except ModelCapacityError:
                         raise
                     except Exception as exc:
@@ -398,10 +419,8 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                             retry_pages.append(number)
                         decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
                             'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
-                    completed += 1
-                    if progress_callback:
-                        progress_callback({'stage': 'llm', 'current': completed, 'total': len(pages),
-                            'message': f'Reviewed measurement evidence on {completed}/{len(pages)} pages'})
+                    else:
+                        record(number, reading)
         finally:
             executor.shutdown(cancel_futures=True)
     else:
@@ -411,7 +430,7 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                     if number in decisions:
                         continue
                     try:
-                        decisions[number], markdowns[number] = read(number)
+                        reading = read(number)
                     except perception_provider._Deferred:
                         continue
                     except Exception as exc:
@@ -419,9 +438,8 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                             retry_pages.append(number)
                         decisions[number] = {'has_assay_data': None, 'confidence': 'low', 'assay_names': [],
                             'reason': f'{type(exc).__name__}: {str(exc)[:180]}', 'status': 'failed'}
-                    if progress_callback:
-                        progress_callback({'stage': 'llm', 'current': len(decisions), 'total': len(pages),
-                            'message': f'Reviewed measurement evidence on {len(decisions)}/{len(pages)} pages'})
+                    else:
+                        record(number, reading)
                 if not batch.flush():
                     break
     if retry_pages:
@@ -435,16 +453,17 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                 check_cancel()
             if progress_callback:
                 progress_callback({
-                    'stage': 'llm', 'current': len(pages), 'total': len(pages),
+                    'stage': 'llm', 'current': completed, 'total': len(pages),
                     'message': f'Retrying measurement evidence on page {number}',
                 })
             try:
-                decisions[number], markdowns[number] = read(number)
+                reading = read(number)
             except ModelCapacityError:
                 raise
             except Exception:
                 continue
-    failed = [page for page, result in decisions.items() if result['status'] == 'failed']
+            record(number, reading)
+    failed = [page for page in pages if decisions.get(page, {}).get('status') != 'reviewed']
     if failed:
         raise RuntimeError(f'Measurement page review incomplete on pages {sorted(failed)}; retry discovery')
     selected = sorted(page for page, decision in decisions.items() if decision['has_assay_data'])

@@ -61,6 +61,7 @@ class Task:
     metadata: Dict[str, Any] = field(default_factory=dict)
     created_at: datetime = field(default_factory=datetime.utcnow)
     updated_at: datetime = field(default_factory=datetime.utcnow)
+    last_progress_at: Optional[str] = None
 
     def to_dict(self, include_data: bool = False) -> Dict[str, Any]:
         payload = asdict(self)
@@ -143,6 +144,7 @@ def _task_summary_payload(task: Task) -> Dict[str, Any]:
         "params": {},
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
+        "last_progress_at": task.last_progress_at,
     }
 
 
@@ -157,6 +159,7 @@ _TASK_SUMMARY_FIELDS = {
     "error",
     "created_at",
     "updated_at",
+    "last_progress_at",
 }
 
 
@@ -267,6 +270,7 @@ def _task_summary_from_storage(raw: str | bytes | Dict[str, Any]) -> Dict[str, A
         "params": {},
         "created_at": str(payload.get("created_at") or ""),
         "updated_at": str(payload.get("updated_at") or ""),
+        "last_progress_at": payload.get("last_progress_at"),
     }
 
 
@@ -322,12 +326,15 @@ class RedisTaskManager:
                         return task
                     if task.status in {"completed", "failed"} and requested_status not in (None, "completed", "failed"):
                         return task
+                    previous_progress = task.progress
                     for key, value in fields.items():
                         if hasattr(task, key):
                             setattr(task, key, _json_safe(value))
                     if task.status in {"completed", "canceled", "failed"}:
                         task.progress = 1.0
                     task.updated_at = datetime.utcnow()
+                    if task.status == "running" and task.progress > previous_progress:
+                        task.last_progress_at = task.updated_at.isoformat()
                     pipe.multi()
                     pipe.set(task_key, _task_to_storage(task))
                     pipe.set(summary_key, json.dumps(_task_summary_payload(task), ensure_ascii=False))

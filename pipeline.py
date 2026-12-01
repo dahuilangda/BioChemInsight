@@ -13,6 +13,7 @@ import hashlib
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 import pandas as pd
 import PyPDF2
 import re
@@ -27,7 +28,7 @@ from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
-from utils.model_harness import parse_validated_json_object, require_decision_contract, run_json_task
+from utils.model_harness import ModelOutputLimitError, parse_validated_json_object, require_decision_contract, run_json_task
 
 try:  # noqa: SIM105
     from PIL import Image, ImageDraw, ImageFont
@@ -595,6 +596,14 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 decisions_by_page.update(batch_decisions)
             except PerceptionPromptNeeded:
                 raise
+            except ModelOutputLimitError as exc:
+                if len(batch_pages) == 1:
+                    raise RuntimeError(
+                        f"Strict vision structure-page review exceeded the output limit on page {batch_pages[0]}"
+                    ) from exc
+                midpoint = len(batch_pages) // 2
+                review_batch((f"{batch_index}-1", batch_pages[:midpoint]))
+                review_batch((f"{batch_index}-2", batch_pages[midpoint:]))
             except Exception as exc:
                 raise RuntimeError(
                     f"Strict vision structure-page review failed for pages {batch_pages}: {exc}"
@@ -949,7 +958,7 @@ def _parse_assay_page_detection_response(response_text, page_numbers):
     return sorted(detected), assay_names, decisions_by_page
 
 
-def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, assay_names=None, page_markdowns=None, progress_callback=None, audit_path=None, *, check_cancel=None):
+def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, assay_names=None, page_markdowns=None, progress_callback=None, audit_path=None, *, check_cancel=None, checkpoint_dir=None):
     """Discover result evidence visually, including raster tables and ADMET.
 
     The legacy function name is retained for callers. OCR is no longer the
@@ -957,7 +966,8 @@ def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, assay_names=None, pa
     """
     from utils.measurement_evidence import discover_pdf_measurements
     return discover_pdf_measurements(pdf_file, sorted({int(page) for page in page_numbers}),
-        audit_path=audit_path, progress_callback=progress_callback, check_cancel=check_cancel)
+        audit_path=audit_path, progress_callback=progress_callback, check_cancel=check_cancel,
+        checkpoint_dir=checkpoint_dir)
 
 
 def _discover_pages_cached(pdf_file, stage, assay_names, discover, *, check_cancel=None):
@@ -1014,17 +1024,22 @@ def auto_detect_structure_pages_cached(pdf_file, audit_path=None, *, check_cance
 
 
 def auto_detect_assay_pages_cached(pdf_file, assay_names=None, progress_callback=None, audit_path=None, *, check_cancel=None):
+    from utils.perception_provider import provider
+
+    checkpoint_dir = None
+    if DOCUMENT_AUTO_DETECT_CACHE_ENABLED and provider() == 'deployment':
+        checkpoint_dir = Path(_get_document_auto_detect_cache_path(pdf_file, assay_names, stage='assay')).with_suffix('.pages')
     return _discover_pages_cached(
         pdf_file, 'assay', assay_names,
         lambda: auto_detect_assay_pages(
             pdf_file, assay_names=assay_names, progress_callback=progress_callback, audit_path=audit_path,
-            check_cancel=check_cancel,
+            check_cancel=check_cancel, checkpoint_dir=checkpoint_dir,
         ),
         check_cancel=check_cancel,
     )
 
 
-def auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=None, progress_callback=None, audit_path=None, *, check_cancel=None):
+def auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=None, progress_callback=None, audit_path=None, *, check_cancel=None, checkpoint_dir=None):
     assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
     if page_texts:
         page_numbers = [int(page_num) for page_num, _ in _coerce_page_texts(page_texts)]
@@ -1038,6 +1053,7 @@ def auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=None, progres
         progress_callback=progress_callback,
         audit_path=audit_path,
         check_cancel=check_cancel,
+        checkpoint_dir=checkpoint_dir,
     )
     detected_set = set(detected_pages)
     diagnostics = []
@@ -4522,7 +4538,7 @@ def plan_markush_relationships_for_group(
 
     if progress_callback:
         progress_callback(progress_pages_completed, progress_total_pages,
-                          f'Reading Markush context (pages {min(group_pages)}-{max(group_pages)})')
+                          f'Reading Markush context for {len(group_pages)} selected structure pages')
     page_markdowns = page_markdown_cache if page_markdown_cache is not None else {}
     context_pages = list(dict.fromkeys([
         *[

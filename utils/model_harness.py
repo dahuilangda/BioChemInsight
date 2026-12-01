@@ -241,6 +241,8 @@ def is_retryable_exception(exc: BaseException | None) -> bool:
         return False
     if isinstance(exc, ModelContractError):
         return True
+    if classify_exception(exc) == "timeout":
+        return False
     status = getattr(exc, "status_code", None)
     if (
         isinstance(status, int)
