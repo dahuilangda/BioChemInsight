@@ -608,7 +608,7 @@ def render_smiles_to_image(
 
     if structure_type == "complete_compound" and normalized_smiles:
         graph = Chem.MolFromSmiles(normalized_smiles)
-        if graph is None or any(atom.GetAtomicNum() == 0 or atom.GetNumRadicalElectrons() for atom in graph.GetAtoms()):
+        if graph is None or any(atom.GetNumRadicalElectrons() for atom in graph.GetAtoms()):
             raise HTTPException(status_code=422, detail="incomplete_molecular_graph")
 
     has_source_pose = bool(normalized_molblock)
@@ -643,13 +643,15 @@ def render_smiles_to_image(
             pass
 
     if structure_type == "complete_compound" and not normalized_smiles and any(
-        atom.GetAtomicNum() == 0 or atom.GetNumRadicalElectrons() for atom in mol.GetAtoms()
+        atom.GetNumRadicalElectrons() for atom in mol.GetAtoms()
     ):
         raise HTTPException(status_code=422, detail="incomplete_molecular_graph")
-    image = _render_cyclic_peptide(
-        mol, normalized_width, normalized_height, image_format or "svg",
-        has_source_pose=has_source_pose, preserve_source_pose=preserve_source_pose,
-    )
+    image = None
+    if not any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms()):
+        image = _render_cyclic_peptide(
+            mol, normalized_width, normalized_height, image_format or "svg",
+            has_source_pose=has_source_pose, preserve_source_pose=preserve_source_pose,
+        )
     if image is None:
         from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
 

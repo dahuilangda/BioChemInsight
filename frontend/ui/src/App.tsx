@@ -4648,6 +4648,8 @@ const App: React.FC = () => {
     <div className="stage-data">{renderStageHeading(mode)}<div className="selector-gallery">{renderPageGallery(mode)}</div></div>
   );
 
+  const editorRow = editorState.open ? structureRows.find(row => row.index === editorState.rowIndex) : undefined;
+
   return (
     <div className={`container container--workspace${currentStep === 1 ? ' container--upload' : ''}${currentStep === 2 || currentStep === 3 ? ' container--workflow' : ''}${currentStep === 4 ? ` container--review${reviewFocusMode ? ' container--review-focus' : ''}` : ''}`}>
       <header className="app-header">
@@ -5998,7 +6000,12 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         initialMolblock={editorState.molblock}
         onCancel={handleStructureEditorCancel}
         proposalName={editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
-        sourceImage={editorState.rowIndex !== null ? structureRows.find((row) => row.index === editorState.rowIndex)?.segmentImage ?? undefined : undefined}
+        sourceImage={editorRow?.segmentImage ?? undefined}
+        sourceReference={editorRow?.boxCoordsPath && !editorRow.segmentImage
+          ? renderPdfPreview(editorRow.primaryPageNumber, 'Original structure reference', editorRow.boxCoordsPath, null, editorRow.segmentSource)
+          : undefined}
+        extractedImage={editorRow?.structurePreview ?? undefined}
+        showExtractedReference
         compoundLabel={editorState.rowIndex !== null ? String(editedStructures[editorState.rowIndex]?.COMPOUND_ID || '') : ''}
         onSave={handleStructureEditorSave}
       />

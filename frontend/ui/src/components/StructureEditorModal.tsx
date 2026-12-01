@@ -14,6 +14,9 @@ interface StructureEditorModalProps {
   initialSmiles: string;
   initialMolblock?: string;
   sourceImage?: string;
+  sourceReference?: React.ReactNode;
+  extractedImage?: string;
+  showExtractedReference?: boolean;
   proposalName?: string;
   compoundLabel?: string;
   demo?: boolean;
@@ -47,6 +50,9 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   initialSmiles,
   initialMolblock,
   sourceImage,
+  sourceReference,
+  extractedImage,
+  showExtractedReference = false,
   proposalName,
   compoundLabel,
   demo = false,
@@ -61,6 +67,9 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [renderedReference, setRenderedReference] = React.useState<{
+    smiles: string; molblock?: string; image: string;
+  } | null>(null);
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const dragRef = React.useRef<{ offsetX: number; offsetY: number } | null>(null);
   const resizeRef = React.useRef<{
@@ -82,6 +91,17 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     setPanelPosition(layout.position);
     setPanelSize(layout.size);
   }, [open]);
+
+  React.useEffect(() => {
+    if (!open || !showExtractedReference || extractedImage || (!initialSmiles && !initialMolblock)) return;
+    let active = true;
+    void renderSmiles(initialSmiles, { width: 360, height: 260, molblock: initialMolblock })
+      .then(image => {
+        if (active) setRenderedReference({ smiles: initialSmiles, molblock: initialMolblock, image });
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [open, showExtractedReference, extractedImage, initialSmiles, initialMolblock]);
 
   const applyEditorSize = React.useCallback(() => {
     const host = editorHostRef.current;
@@ -135,7 +155,10 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
 
         editorMountRef.current.innerHTML = '';
         editorMountRef.current.id = editorIdRef.current;
-        const initialMolblockForEditor = demo ? initialMolblock : await prepareJSMEMolblock(initialMolblock ?? '');
+        const smilesForMolblock = !initialMolblock && initialSmiles.includes('*') ? initialSmiles : '';
+        const initialMolblockForEditor = demo
+          ? initialMolblock
+          : await prepareJSMEMolblock(initialMolblock ?? '', smilesForMolblock);
         if (cancelled || !editorMountRef.current) return;
         const editor = new JSApplet.JSME(
           editorIdRef.current,
@@ -363,6 +386,10 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   }, [open]);
 
   if (!open) return null;
+  const referenceImage = extractedImage || (
+    renderedReference?.smiles === initialSmiles && renderedReference.molblock === initialMolblock
+      ? renderedReference.image : undefined
+  );
 
   return (
     <div className="floating-layer floating-layer--structure" role="presentation">
@@ -400,7 +427,24 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         </div>
         <div className="floating-panel__body floating-panel__body--structure">
           <div className="structure-editor__workspace">
-          {(sourceImage || proposalName) && <aside className="structure-editor__source"><span>{proposalName ? 'Source chemical name' : 'Original structure'}</span>{sourceImage && <img src={sourceImage} alt="Original structure reference" />}{proposalName ? <><p>{proposalName}</p><p>Proposed from the printed name. Verify connectivity and stereochemistry before saving.</p></> : <p>Use the source to check atoms, bonds and stereochemistry.</p>}</aside>}
+          {(sourceImage || sourceReference || proposalName || referenceImage) && (
+            <aside className="structure-editor__source" aria-label="Structure references">
+              {(sourceImage || sourceReference || proposalName) && (
+                <figure>
+                  <figcaption>{proposalName ? 'Source chemical name' : 'Original structure'}</figcaption>
+                  {sourceImage ? <img src={sourceImage} alt="Original structure reference" /> : sourceReference}
+                  {proposalName && <p>{proposalName}</p>}
+                </figure>
+              )}
+              {referenceImage && (
+                <figure>
+                  <figcaption>Extracted 2D structure</figcaption>
+                  <img src={referenceImage} alt="Extracted 2D structure reference" />
+                  {initialSmiles.includes('*') && <p>Attachment points may be unresolved.</p>}
+                </figure>
+              )}
+            </aside>
+          )}
           <div className="structure-editor">
             <div className="structure-editor__editor-wrapper">
               <div ref={editorHostRef} className="structure-editor__editor-host">
