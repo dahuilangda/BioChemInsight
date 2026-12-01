@@ -299,10 +299,9 @@ const ReviewToolbar = React.forwardRef<ReviewToolbarHandle, Props>(
             <span>History</span>
           </button>
           {command('add')}
-          {props.canEdit &&
-            (props.exportOptions ? (
-              command('export')
-            ) : (
+          {props.exportOptions
+            ? command('export')
+            : props.canEdit && (
               <button
                 className="review-command"
                 type="button"
@@ -314,7 +313,7 @@ const ReviewToolbar = React.forwardRef<ReviewToolbarHandle, Props>(
                 <Glyph kind="export" />
                 <span>Export</span>
               </button>
-            ))}
+            )}
           {command('display', 0, true)}
           {command('more', 0, true)}
           {props.focus}
