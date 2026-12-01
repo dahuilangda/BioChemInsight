@@ -99,10 +99,7 @@ def redeem_review_link(manager, task_id: str, code: str) -> str:
     return session
 
 
-def can_access_task(
-    manager, task_id: str, owner: str | None, review_task_id: str | None = None,
-    browser_owner: str | None = None,
-) -> bool:
+def can_manage_task(manager, owner: str | None, browser_owner: str | None) -> bool:
     request = http_request.get()
     if request is None:
         return True
@@ -112,15 +109,19 @@ def can_access_task(
     if owner is None:
         return True
     digest = bearer_digest(request)
-    if digest and compare_digest(digest, owner):
-        if not hasattr(request.state, "connection_valid"):
-            request.state.connection_valid = bool(manager.redis.exists(f"{manager.key_prefix}:task_connection:{digest}"))
-        return request.state.connection_valid
-    path = request.url.path.split("/")
-    if "perception" in path:
+    if not digest or not compare_digest(digest, owner):
         return False
-    if request.method not in {"GET", "HEAD"} and not (request.method == "POST" and path[-1] == "exports"):
-        return False
-    scope = review_task_id or task_id
-    session = credential_digest(request.cookies.get(review_cookie_name(scope), ""))
-    return bool(session and manager.redis.exists(f"{manager.key_prefix}:review_session:{scope}:{session}"))
+    if not hasattr(request.state, "connection_valid"):
+        request.state.connection_valid = bool(manager.redis.exists(f"{manager.key_prefix}:task_connection:{digest}"))
+    return request.state.connection_valid
+
+
+def can_access_task(manager, owner: str | None, browser_owner: str | None) -> bool:
+    request = http_request.get()
+    if request is not None and "perception" not in request.url.path.split("/"):
+        if request.method in {"GET", "HEAD"}:
+            return True
+        route = getattr(request.scope.get("route"), "path", None)
+        if request.method == "POST" and route == "/api/tasks/{task_id}/exports":
+            return True
+    return can_manage_task(manager, owner, browser_owner)

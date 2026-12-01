@@ -117,7 +117,7 @@ from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, ge
 from .task_manager import Task, create_task_manager
 from .task_execution import execution_status
 from .task_connection import (
-    REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, http_request,
+    REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
     review_cookie_name, workbench_owner,
 )
@@ -1143,8 +1143,7 @@ def _task_status_response(task: Task, *, compact_params: bool = False, include_e
     item["retry_pages"] = _measurement_retry_pages(task) or None
     if include_execution:
         item["execution"] = execution_status(task, TASK_OUTPUT_ROOT / task.id)
-    item["private"] = bool(task.metadata.get("connection"))
-    item["can_manage"] = not item["private"] and task.id not in PROTECTED_EXAMPLE_TASKS
+    item.update(_task_access_fields(task))
     return TaskStatusResponse(**item)
 
 
@@ -1199,11 +1198,24 @@ def _create_task(task_type: str, *, metadata: dict | None = None, **fields) -> T
     return task_manager.create(task_type, metadata=metadata, **fields)
 
 
+def _task_access_fields(task: Task) -> dict:
+    owner = task.metadata.get("connection")
+    browser_owner = task.metadata.get("browser_owner")
+    return {
+        "private": bool(owner),
+        "can_manage": task.id not in PROTECTED_EXAMPLE_TASKS and can_manage_task(task_manager, owner, browser_owner),
+    }
+
+
+def _task_reference(task: Task) -> TaskStatusResponse:
+    return TaskStatusResponse(**task.to_dict(), **_task_access_fields(task))
+
+
 def _get_task_or_404(task_id: str) -> Task:
     task_id = _ensure_usable_identifier(task_id, "Task ID")
     task = task_manager.get(task_id)
     if task is None or not can_access_task(
-        task_manager, task.id, task.metadata.get("connection"), task.metadata.get("review_task_id"), task.metadata.get("browser_owner"),
+        task_manager, task.metadata.get("connection"), task.metadata.get("browser_owner"),
     ):
         raise HTTPException(status_code=404, detail="Task not found")
     return task
@@ -3646,14 +3658,11 @@ def list_tasks(
         if summary.get("status") == "deleted":
             continue
         item = dict(summary)
-        task_id = item["task_id"]
-        item["private"] = bool(item.get("connection"))
-        item["can_view_details"] = can_access_task(
-            task_manager, task_id, item.get("connection"), item.get("review_task_id"), item.get("browser_owner"),
+        owner = item.get("connection")
+        item["private"] = bool(owner)
+        item["can_manage"] = item["task_id"] not in PROTECTED_EXAMPLE_TASKS and can_manage_task(
+            task_manager, owner, item.get("browser_owner"),
         )
-        item["can_manage"] = item["can_view_details"] and not item["private"] and task_id not in PROTECTED_EXAMPLE_TASKS
-        if not item["can_view_details"]:
-            item.update(pdf_id=None, result_path=None, error=None, filename=None, message="")
         tasks.append(item)
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")
@@ -3761,12 +3770,7 @@ def list_tasks(
                 item["estimated_start_seconds"] = _estimate_next_task_start(str(item["task_id"]))
         item["filename"] = _resolve_task_filename(item)
         if item["task_id"] in perception_counts:
-            if item["can_view_details"]:
-                _set_perception_status(item, perception_counts[item["task_id"]])
-            else:
-                item["perception_pending"] = perception_counts[item["task_id"]]
-                if item.get("work_progress"):
-                    item["work_progress"] = {**item["work_progress"], "estimated_remaining_seconds": None}
+            _set_perception_status(item, perception_counts[item["task_id"]])
         payload.append(TaskStatusResponse(**item))
     revision_source = json.dumps([
         total_count, running_count, pending_count, awaiting_perception_count, page, page_size,
@@ -3813,7 +3817,7 @@ async def get_task_status(task_id: str, include_execution: bool = True) -> TaskS
 def cancel_task(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
     if task.status in {"completed", "failed", "canceled"}:
-        return TaskStatusResponse(**task.to_dict())
+        return _task_reference(task)
 
     if task.metadata.get("connection"):
         raise HTTPException(status_code=409, detail="Private agent tasks cannot be canceled through the task API")
@@ -3821,10 +3825,10 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
     if task.status == "pending":
         cancel_queued_task(task_id)
         updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Canceled", error=None)
-        return TaskStatusResponse(**(updated or task).to_dict())
+        return _task_reference(updated or task)
 
     updated = task_manager.update(task_id, status="canceled", progress=1.0, message="Cancel requested" if task.status == "running" else "Canceled", error=None)
-    return TaskStatusResponse(**(updated or task).to_dict())
+    return _task_reference(updated or task)
 
 
 @app.get("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
@@ -3891,7 +3895,7 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
     from utils.measurement_evidence import structure_result_fields
 
     return MergeResultResponse(
-        task=TaskStatusResponse(**task.to_dict()),
+        task=_task_reference(task),
         records=[structure_result_fields(row) for row in records],
     )
 
@@ -3941,7 +3945,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     record_changes = changes(previous_records, records)
     if not record_changes:
         return StructuresResultResponse(
-            task=TaskStatusResponse(**task.to_dict()),
+            task=_task_reference(task),
             records=previous_records,
             filtered_records=_load_csv_records(filtered_csv_path, csv_path.parent),
             markush_relationships=_load_markush_relationships(_get_markush_relationships_path(task)),
@@ -3995,7 +3999,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         print(f"SAR report refresh failed after save: {type(exc).__name__}")
     filtered_records = _load_csv_records(filtered_csv_path, csv_path.parent)
     return StructuresResultResponse(
-        task=TaskStatusResponse(**updated.to_dict()),
+        task=_task_reference(updated),
         records=records,
         filtered_records=filtered_records,
         markush_relationships=_load_markush_relationships(_get_markush_relationships_path(updated)),
@@ -4474,7 +4478,7 @@ def delete_task(task_id: str) -> TaskStatusResponse:
         shutil.rmtree(TASK_OUTPUT_ROOT / task.id)
     except FileNotFoundError:
         pass
-    return TaskStatusResponse(**updated.to_dict())
+    return _task_reference(updated)
 
 
 @app.get("/api/tasks/{task_id}/annotations/export")

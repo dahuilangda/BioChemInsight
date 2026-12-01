@@ -162,7 +162,7 @@ def test_jobs_with_pending_perception_support_conditional_requests(monkeypatch):
     assert checked.status_code == 304
 
 
-def test_jobs_show_status_without_granting_task_access(monkeypatch):
+def test_jobs_allow_read_only_access_without_task_ownership(monkeypatch):
     from fastapi.testclient import TestClient
 
     from frontend.backend import main
@@ -177,6 +177,8 @@ def test_jobs_show_status_without_granting_task_access(monkeypatch):
     client = TestClient(main.app)
     job, = client.get("/api/tasks").json()["tasks"]
     assert (job["task_id"], job["progress"]) == (task.id, 0.4)
-    assert not job["can_view_details"] and not job["can_manage"]
-    assert job["pdf_id"] is None and not job["message"]
-    assert client.get(f"/api/tasks/{task.id}").status_code == 404
+    assert job["can_view_details"] and not job["can_manage"]
+    assert job["pdf_id"] == "document"
+    assert client.get(f"/api/tasks/{task.id}").status_code == 200
+    assert client.get(f"/api/tasks/{task.id}/perception/requests").status_code == 404
+    assert client.post(f"/api/tasks/{task.id}/cancel").status_code == 404
