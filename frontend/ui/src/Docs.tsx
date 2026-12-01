@@ -64,10 +64,15 @@ export default function Docs() {
             <h2>Track a job</h2>
             <div className="docs-feature">
               <div>
-                <p>Open <strong>Jobs → Execution details</strong> to see the extraction plan, elapsed time, result counts and individual step timings. Estimates and reported token usage appear when available.</p>
-                <p>An agent job marked <strong>Waiting</strong> needs answers to its outstanding review requests. Continue with the same task ID to keep its progress.</p>
+                <p>Open <strong>Jobs → Execution details</strong> on a document extraction.</p>
+                <ul>
+                  <li><strong>Plan</strong> shows what the job will do.</li>
+                  <li><strong>Elapsed time and counts</strong> show the work completed so far. Estimates and reported token usage appear when available.</li>
+                  <li><strong>Step timings</strong> show how long each stage took.</li>
+                </ul>
+                <p>If an agent job is <strong>Waiting</strong>, use its task ID to continue answering outstanding review requests.</p>
               </div>
-              <Screenshot src={jobExecution} width={460} height={1014} title="Execution details for a completed job" alt="The expanded job shows the extraction plan, elapsed time, structure and measurement counts, and duration for each step." />
+              <Screenshot src={jobExecution} width={460} height={744} title="Plan, results and step timings" alt="An excerpt from Execution details shows the plan, elapsed time, record counts and three step timings." />
             </div>
           </section>
 
