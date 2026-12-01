@@ -4,7 +4,7 @@
 
 The document worker reads the fine-tuned MolNexTR checkpoint from
 `STRUCTURE_RECOGNITION_CHECKPOINT`. The Compose default is
-`/app/data/models/molnextr_e2e.pth`, mapped from `data/models` in the checkout.
+`/app/data/models/structure-recognition.pth`, mapped from `data/models` in the checkout.
 The [inference release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
 includes download instructions and SHA-256 checksums. The checkpoint takes a
 structure crop as input. Page detection, cropping and linking results to source
