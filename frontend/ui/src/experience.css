@@ -1,6 +1,5 @@
-@keyframes surface-arrive { from { opacity: .6; } to { opacity: 1; } }
 @keyframes paper-breathe { 50% { opacity: .45; } }
-.workbench-content > *, .jobs-panel, .stage-options-toggle + .selector-toolbar { animation: surface-arrive 220ms ease-out both; }
+:root { scrollbar-gutter: stable; }
 button, a, input, select { transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease; }
 .page-card::before, .page-card::after { display: none !important; }
 .page-card, .page-card.structure-selected, .page-card.assay-selected { background-image: none !important; }

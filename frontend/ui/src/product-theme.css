@@ -306,7 +306,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 .jobs-panel__header, .jobs-panel .jobs-toolbar, .jobs-panel .jobs-pagination { flex-shrink: 0; }
 .jobs-panel .jobs-table-wrap { flex: 1; min-height: 80px; overflow: auto; overscroll-behavior: contain; border: 1px solid #e2e8f0; border-radius: 7px; }
-.jobs-panel .jobs-table { min-width: 740px; border-collapse: separate; border-spacing: 0; border: 0; overflow: visible; }
+.jobs-panel .jobs-table { min-width: 900px; table-layout: fixed; border-collapse: separate; border-spacing: 0; border: 0; overflow: visible; }
+.jobs-panel .jobs-table th:nth-child(1) { width: 94px; }
+.jobs-panel .jobs-table th:nth-child(2) { width: 124px; }
+.jobs-panel .jobs-table th:nth-child(4) { width: 134px; }
+.jobs-panel .jobs-table th:nth-child(5) { width: 128px; }
+.jobs-panel .jobs-table th:nth-child(7) { width: 100px; }
+.jobs-panel .jobs-progress { min-width: 0; grid-template-columns: 38px minmax(0, 1fr); }
+.jobs-panel__refresh { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.jobs-panel__refresh button { padding: 2px 6px; font-size: inherit; }
+
 .jobs-panel .jobs-table th, .jobs-panel .jobs-table td { padding: 9px 10px; font-size: 12px; }
 .jobs-panel .jobs-table th { position: sticky; top: 0; z-index: 2; }
 .jobs-panel .jobs-table th:last-child, .jobs-panel .jobs-table td:last-child {

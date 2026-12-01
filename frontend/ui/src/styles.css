@@ -438,6 +438,7 @@ input, textarea, select, button {
   align-items: center;
   justify-content: center;
   min-width: 76px;
+  border: 1px solid rgba(71, 104, 140, 0.18);
   padding: 3px 8px;
   border-radius: 999px;
   font-size: 12px;
@@ -453,6 +454,12 @@ input, textarea, select, button {
 .job-status--running {
   color: #304e6e;
   background: rgba(71, 104, 140, 0.12);
+}
+
+.job-status--awaiting_perception {
+  color: #593c74;
+  background: #f2eafa;
+  border-color: #d9c8ea;
 }
 
 .job-status--completed {
@@ -3329,7 +3336,7 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   font-variant-numeric: tabular-nums;
 }
 
-.jobs-progress__detail { margin-top: 4px; }
+.jobs-progress__detail { margin-top: 4px; min-height: 1.3em; }
 
 .job-execution {
   white-space: normal;

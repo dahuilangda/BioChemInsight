@@ -151,7 +151,6 @@ const ContinuousPage = React.memo(function ContinuousPage({ document, pdfId, num
 export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion, selectedCompoundLabel, priorityPages = [], deferPage = false, onDocumentMount, onUserNavigate }: PdfPaneProps) {
   const [loadedDocument, setLoadedDocument] = React.useState<{ pdfId: string; proxy: pdfjsLib.PDFDocumentProxy } | null>(null);
   const document = loadedDocument?.pdfId === pdfId ? loadedDocument.proxy : null;
-  const setDocument = (proxy: pdfjsLib.PDFDocumentProxy | null) => setLoadedDocument(proxy ? { pdfId, proxy } : null);
   const [error, setError] = React.useState('');
   const [retry, setRetry] = React.useState(0);
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -205,22 +204,37 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const onDraft = React.useCallback((page: number, rect: Region | null) => setDraft({ page, rect }), []);
 
   React.useLayoutEffect(() => { retainDocument(pdfId); onDocumentMount?.(pdfId); return () => releaseDocument(pdfId); }, [pdfId]);
+  const targetRef = React.useRef(target);
+  targetRef.current = target;
+  React.useLayoutEffect(() => {
+    setSearchOpen(false);
+    setSearch({ matches: [], active: -1 });
+    setLoadedDocument(null);
+    setSizes({});
+    setError('');
+    setZoom('fit');
+    setDraft(null);
+    setDrawing(false);
+    navigationRef.current = '';
+    currentPageRef.current = targetRef.current?.page ?? 1;
+    setPageNumber(currentPageRef.current);
+  }, [pdfId]);
   React.useEffect(() => {
+    if (document || deferPage) return;
     let canceled = false;
+    setError('');
     prioritizeReader(250);
-    setSearchOpen(false); setSearch({ matches: [], active: -1 });
-    setDocument(null); setSizes({}); setError(''); setZoom('fit'); setDraft(null); setDrawing(false);
-    navigationRef.current = ''; currentPageRef.current = target?.page ?? 1; setPageNumber(currentPageRef.current);
-    void loadDocument(pdfId).then(async (value) => {
-      if (canceled || deferPage) return;
-      const page = await value.getPage(Math.min(value.numPages, Math.max(1, target?.page ?? 1)));
+    void loadDocument(pdfId).then(async (proxy) => {
+      if (canceled) return;
+      const pageNumber = Math.min(proxy.numPages, Math.max(1, targetRef.current?.page ?? currentPageRef.current));
+      const page = await proxy.getPage(pageNumber);
       if (canceled) return;
       const size = page.getViewport({ scale: 1 });
       setSizes({ 0: { width: size.width, height: size.height }, [page.pageNumber]: { width: size.width, height: size.height } });
-      setDocument(value);
+      setLoadedDocument({ pdfId, proxy });
     }).catch(() => { if (!canceled) setError('PDF unavailable'); });
     return () => { canceled = true; };
-  }, [pdfId, retry, deferPage]);
+  }, [pdfId, retry, deferPage, document]);
   const canRecognize = Boolean(onRecognizeRegion);
   React.useEffect(() => {
     if (canRecognize) return;
