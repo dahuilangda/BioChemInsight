@@ -104,9 +104,7 @@ interface Props {
   onUndo: () => void;
   onReview: () => void;
   onRecover: () => void;
-  onExport: () => void;
   exportOptions?: React.ReactNode;
-  exporting: boolean;
   onCollapseGroups: () => void;
   onExpandGroups: () => void;
 }
@@ -299,21 +297,7 @@ const ReviewToolbar = React.forwardRef<ReviewToolbarHandle, Props>(
             <span>History</span>
           </button>
           {command('add')}
-          {props.exportOptions
-            ? command('export')
-            : props.canEdit && (
-              <button
-                className="review-command"
-                type="button"
-                aria-label="Export"
-                title="Export results"
-                disabled={!props.canEdit || props.exporting}
-                onClick={props.onExport}
-              >
-                <Glyph kind="export" />
-                <span>Export</span>
-              </button>
-            )}
+          {props.exportOptions && command('export')}
           {command('display', 0, true)}
           {command('more', 0, true)}
           {props.focus}

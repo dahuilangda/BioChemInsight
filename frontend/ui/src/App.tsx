@@ -5480,7 +5480,6 @@ const App: React.FC = () => {
                   onAddCompound={()=>setReviewAddKind('compound')} onAddMeasurement={()=>setReviewAddKind('measurement')}
                   onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
                   onUndo={()=>void restorePreviousReview()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
-                  onExport={()=>void downloadStructuresCsv()} exporting={isDownloading}
                   exportOptions={workspaceExportTaskId && pendingResultRestores.size === 0 ? <>
                     <button type="button" onClick={() => void downloadWorkspace(false)} disabled={isDownloading}>Workspace (.bci)</button>
                     <button type="button" onClick={() => void downloadWorkspace(true)} disabled={isDownloading}>Workspace with PDF</button>
