@@ -955,7 +955,7 @@ const App: React.FC = () => {
   const [jobsTypeFilter, setJobsTypeFilter] = React.useState('all');
   const [jobsDateFrom, setJobsDateFrom] = React.useState(() => getDefaultJobsDateFrom());
   const [jobsDateTo, setJobsDateTo] = React.useState('');
-  const [jobsSortBy, setJobsSortBy] = React.useState<JobSortBy>('updated_at');
+  const [jobsSortBy, setJobsSortBy] = React.useState<JobSortBy>('created_at');
   const [jobsSortDir, setJobsSortDir] = React.useState<SortDir>('desc');
   const jobsRequestRef = React.useRef<{ signature: string; controller: AbortController } | null>(null);
   const jobsRevisionRef = React.useRef<{ signature: string; revision: string } | null>(null);
@@ -3041,7 +3041,7 @@ const App: React.FC = () => {
     if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) {
       applyPlannedStructurePages(updated.params?.detected_structure_pages);
       const pages = parsePageListParam(updated.params?.detected_structure_pages);
-      if (pages.length > 0 && !structurePagesAutoAdvancedRef.current) {
+      if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && !structurePagesAutoAdvancedRef.current) {
         structurePagesAutoAdvancedRef.current = true;
         setCurrentStep((prev) => (prev < 2 ? 2 : prev));
       }
@@ -3049,7 +3049,7 @@ const App: React.FC = () => {
     if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages')) {
       applyPlannedAssayPages(updated.params?.detected_assay_pages);
       const pages = parsePageListParam(updated.params?.detected_assay_pages);
-      if (pages.length > 0 && !assayPagesAutoAdvancedRef.current) {
+      if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && !assayPagesAutoAdvancedRef.current) {
         assayPagesAutoAdvancedRef.current = true;
         setCurrentStep((prev) => (prev < 3 ? 3 : prev));
       }
@@ -3070,14 +3070,14 @@ const App: React.FC = () => {
     const updated = await fetchTask(taskId, signal, false);
     if (signal?.aborted) return;
     if (trackedTasksRef.current.fullPipeline !== taskId) return;
-    setFullPipelineTask(updated);
+    if (updated.status !== 'completed') setFullPipelineTask(updated);
     const params = updated.params as Record<string, unknown>;
 
     // Mirror auto-detect: apply detected pages on every poll so step 2/3 stay in sync
     if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_structure_pages')) {
       applyPlannedStructurePages(params?.detected_structure_pages);
       const pages = parsePageListParam(params?.detected_structure_pages);
-      if (pages.length > 0 && !structurePagesAutoAdvancedRef.current) {
+      if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && !structurePagesAutoAdvancedRef.current) {
         structurePagesAutoAdvancedRef.current = true;
         setCurrentStep((prev) => (prev < 2 ? 2 : prev));
       }
@@ -3085,7 +3085,7 @@ const App: React.FC = () => {
     if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_assay_pages')) {
       applyPlannedAssayPages(params?.detected_assay_pages);
       const pages = parsePageListParam(params?.detected_assay_pages);
-      if (pages.length > 0 && updated.progress >= 0.55 && !assayPagesAutoAdvancedRef.current) {
+      if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && updated.progress >= 0.55 && !assayPagesAutoAdvancedRef.current) {
         assayPagesAutoAdvancedRef.current = true;
         setCurrentStep((prev) => (prev < 3 ? 3 : prev));
       }
@@ -3100,6 +3100,7 @@ const App: React.FC = () => {
         fetchTaskAssays(taskId),
       ]);
       if (trackedTasksRef.current.fullPipeline !== taskId) return;
+      setFullPipelineTask(updated);
       const nextRecords = structureResults.records.map((record) => ({ ...record }));
       setStructures(structureResults.records);
       editedStructuresRef.current = nextRecords;
@@ -3116,7 +3117,7 @@ const App: React.FC = () => {
         `${filteredCount ? `, ${filteredCount} filtered` : ''}` +
         `, ${assayCount} assay record${assayCount === 1 ? '' : 's'}. Review results in Step 4.`,
       );
-      setCurrentStep(4);
+      if (!suppressAutoStepUntilNextJobRef.current) setCurrentStep(4);
     }
     if (updated.status === 'failed') {
       setError(updated.error || 'Full pipeline failed');
@@ -4686,7 +4687,14 @@ const App: React.FC = () => {
                 Running {jobsInfo?.running_count ?? 0}/{jobsInfo?.max_concurrent_tasks ?? '-'} slots · {jobsInfo?.pending_count ?? 0} queued
                 {(jobsInfo?.awaiting_perception_count ?? 0) > 0 && ` · ${jobsInfo?.awaiting_perception_count} waiting`}
               </p>
-              {jobsRefreshedAt && <p className="jobs-panel__refresh">Last checked {formatTaskTime(jobsRefreshedAt)}</p>}
+              <div className="jobs-panel__refresh" role="status">
+                {jobsError ? (
+                  <>
+                    <span>{jobsInfo ? 'Could not update jobs. Showing the last loaded list.' : `Failed to load jobs: ${jobsError}`}</span>
+                    <button type="button" className="secondary" onClick={() => void loadJobs({ force: true })}>Retry</button>
+                  </>
+                ) : jobsRefreshedAt && <span>Last checked {formatTaskTime(jobsRefreshedAt)}</span>}
+              </div>
             </div>
           </div>
           <button type="button" className="jobs-panel__close" aria-label="Close jobs" onClick={() => setJobsOpen(false)}>×</button>
@@ -4775,22 +4783,8 @@ const App: React.FC = () => {
             </label>
           </div>
           <div className="jobs-table-wrap">
-            {jobsError ? (
-              <div className="jobs-empty">
-                Failed to load jobs: {jobsError}
-                <button
-                  type="button"
-                  className="secondary jobs-retry"
-                  onClick={() => {
-                    setJobsError(null);
-                    void loadJobs({ force: true });
-                  }}
-                >
-                  Retry
-                </button>
-              </div>
-            ) : (jobsInfo?.tasks ?? []).length === 0 ? (
-              <div className="jobs-empty">{jobsLoading ? 'Loading jobs…' : 'No jobs to display.'}</div>
+            {(jobsInfo?.tasks ?? []).length === 0 ? (
+              <div className="jobs-empty">{jobsInfo ? 'No jobs to display.' : jobsError ? null : 'Loading jobs…'}</div>
             ) : (
               <table className="jobs-table">
                 <thead>
@@ -4838,18 +4832,18 @@ const App: React.FC = () => {
                               <span style={{ width: `${displayProgressPercent}%` }} />
                             </div>
                           </div>
-                          {job.work_progress && <div className="jobs-progress__detail">
-                            {job.work_progress.completed}/{job.work_progress.total} {job.work_progress.unit}
-                            {job.status === 'running' && job.work_progress.estimated_remaining_seconds != null &&
+                          <div className="jobs-progress__detail">
+                            {job.work_progress && `${job.work_progress.completed}/${job.work_progress.total} ${job.work_progress.unit}`}
+                            {job.status === 'running' && job.work_progress?.estimated_remaining_seconds != null &&
                               ` · Step ETA ${formatDuration(job.work_progress.estimated_remaining_seconds)}`}
-                          </div>}
+                          </div>
                         </td>
                         <td>
                           {formatTaskDateTime(job.updated_at)}
-                          {job.status === 'running' && updateAge > 20 &&
-                            <div className="jobs-progress__detail">Last update {formatDuration(updateAge)} ago</div>}
-                          {job.status === 'awaiting_perception' && updateAge > 0 &&
-                            <div className="jobs-progress__detail">Waiting {formatDuration(updateAge)}</div>}
+                          <div className="jobs-progress__detail">
+                            {job.status === 'running' && updateAge > 20 && `Last update ${formatDuration(updateAge)} ago`}
+                            {job.status === 'awaiting_perception' && updateAge > 0 && `Waiting ${formatDuration(updateAge)}`}
+                          </div>
                         </td>
                         <td>{formatTaskDateTime(job.created_at)}</td>
                         <td>
