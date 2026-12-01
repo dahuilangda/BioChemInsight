@@ -10,6 +10,13 @@ interface Layout {
   hidden: string[];
   widths: Record<string, number>;
 }
+export type ReviewLayout = Omit<Layout, 'scope'>;
+
+export function storeReviewLayout(scope: string, layout: ReviewLayout) {
+  const key = `bci:grid-layout:${scope}`;
+  if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(layout));
+}
+
 function read(scope: string): Layout {
   try {
     const value = JSON.parse(localStorage.getItem(`bci:grid-layout:${scope}`) || '{}');

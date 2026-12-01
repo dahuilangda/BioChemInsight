@@ -107,6 +107,11 @@ class PDFManager:
             self._pdfs[pdf_id] = pdf_doc
         return pdf_doc
 
+    def remove(self, pdf_id: str) -> None:
+        with self._lock:
+            shutil.rmtree(self.storage_root / pdf_id)
+            self._pdfs.pop(pdf_id, None)
+
     def get(self, pdf_id: str) -> Optional[PDFDocument]:
         with self._lock:
             pdf = self._pdfs.get(pdf_id)

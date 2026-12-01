@@ -4,7 +4,7 @@ import { isPublicExampleTask } from './publicExamples';
 import React from 'react';
 import ReviewGridRow from './components/ReviewGridRow';
 import ReviewRowHandle from './components/ReviewRowHandle';
-import { moveBefore, useReviewLayout, reviewPageSizes as REVIEW_PAGE_SIZE_OPTIONS } from './utils/reviewLayout';
+import { moveBefore, storeReviewLayout, useReviewLayout, reviewPageSizes as REVIEW_PAGE_SIZE_OPTIONS } from './utils/reviewLayout';
 import ErrorNotice from './components/ErrorNotice';
 import ExtractionOptions, { type AssemblyAvailability } from './components/ExtractionOptions';
 import ReviewValueInput from './components/ReviewValueInput';
@@ -36,6 +36,9 @@ import {
   fetchTask,
   fetchTaskAssays,
   fetchTaskDownload,
+  exportWorkspace,
+  importWorkspace,
+  type WorkspaceView,
   fetchTaskStructures,
   fetchTasks,
   queueAutoDetectTask,
@@ -893,7 +896,7 @@ const App: React.FC = () => {
     window.addEventListener('keydown', close); window.addEventListener('pointerdown', outside);
     return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', outside); };
   }, [stageOptionsOpen]);
-  const [reviewDensity, setReviewDensity] = React.useState(() => readStoredJson<string>('bci:review:density', 'compact') === 'roomy' ? 'roomy' : 'compact');
+  const [reviewDensity, setReviewDensity] = React.useState<'compact' | 'roomy'>(() => readStoredJson<string>('bci:review:density', 'compact') === 'roomy' ? 'roomy' : 'compact');
   const [showReviewSmiles, setShowReviewSmiles] = React.useState(false);
   const [showPageThumbnails, setShowPageThumbnails] = React.useState(false);
   const sourcePaneVisible = Boolean(pdfInfo?.pdf_id);
@@ -992,18 +995,24 @@ const App: React.FC = () => {
   const tableBodyRef = React.useRef<HTMLTableSectionElement | null>(null);
   const [visibleRowIndices, setVisibleRowIndices] = React.useState<Set<number>>(() => new Set());
   const [reviewSearch, setReviewSearch] = React.useState('');
-  const gridLayout = useReviewLayout(reviewTaskId || selectedJobId || 'workspace');
+  const reviewLayoutScope = reviewTaskId || selectedJobId || (assayTask?.status === 'completed' ? assayTask.task_id : 'workspace');
+  const gridLayout = useReviewLayout(reviewLayoutScope);
   const reviewRowKey = (row: { index: number; record: StructureRecord }) => String(row.record.RECORD_ID || row.record.BOX_COORDS_FILE || `row:${row.index}`);
   const reviewQuery = gridLayout.query;
   const activeQuery = { ...reviewQuery, filters:reviewQuery.filters.filter(activeFilter),sorts:reviewQuery.sorts.filter(rule=>rule.column),groups:reviewQuery.groups.filter(rule=>rule.column) };
   const queryKey = JSON.stringify(activeQuery);
   const groupKey=JSON.stringify(activeQuery.groups);
-  React.useEffect(()=>setCollapsedGroups(new Set()),[editableTaskId,groupKey]);
+  const importedGroupsRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!importedGroupsRef.current) setCollapsedGroups(new Set());
+    importedGroupsRef.current = false;
+  }, [editableTaskId, groupKey, reviewLayoutScope]);
   const hiddenMeasurements = new Set(gridLayout.hidden);
   const setHiddenMeasurements = (next: Set<string> | ((previous: Set<string>) => Set<string>)) => gridLayout.update({ hidden: [...(typeof next === 'function' ? next(hiddenMeasurements) : next)] });
   const [renamingMeasurement, setRenamingMeasurement] = React.useState<string | null>(null);
   const [measurementNameDraft, setMeasurementNameDraft] = React.useState('');
   React.useLayoutEffect(()=>{if(columnRenameRef.current)columnRenameRef.current.inert=reviewRestoring;if(tableWrapperRef.current)tableWrapperRef.current.inert=reviewRestoring;if(reviewCardsRef.current)reviewCardsRef.current.inert=reviewRestoring;},[reviewRestoring,reviewView,renamingMeasurement]);
+  const importedPageRef = React.useRef<number | null>(null);
   const [reviewPage, setReviewPage] = React.useState(1);
   const reviewPageSize=gridLayout.pageSize;
   const setReviewPageSize=(pageSize:number)=>gridLayout.update({pageSize});
@@ -1547,9 +1556,10 @@ const App: React.FC = () => {
   }, [boundedReviewPage, reviewPage]);
 
   React.useEffect(() => {
-    setReviewPage(1);
+    setReviewPage(importedPageRef.current ?? 1);
+    importedPageRef.current = null;
     setActiveReviewRowIndex(null);
-  }, [reviewPageSize, queryKey, reviewSearch, selectedJobId]);
+  }, [reviewPageSize, queryKey, reviewSearch, reviewLayoutScope]);
 
   React.useEffect(() => {
     if (currentStep !== 4) return;
@@ -2329,8 +2339,9 @@ const App: React.FC = () => {
   const uploadSourceFile = async (file: File) => {
     if (sourceImportRef.current || openingJobId) return;
     resetNotifications();
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      setError('Choose a PDF document.');
+    const workspaceFile = file.name.toLowerCase().endsWith('.bci');
+    if (!workspaceFile && !file.name.toLowerCase().endsWith('.pdf')) {
+      setError('Choose a PDF or .bci workspace.');
       return;
     }
     sourceImportRef.current = true;
@@ -2338,6 +2349,11 @@ const App: React.FC = () => {
       if (!(await flushPendingEdits())) return;
       setIsUploading(true);
       setUploadProgress(0);
+      if (workspaceFile) {
+        const result = await importWorkspace(file, pdfInfoRef.current?.pdf_id, setUploadProgress);
+        await handleOpenJob(result.task, true);
+        return;
+      }
       const response = await uploadPdf(file, (percent) => setUploadProgress(percent));
       registerLocalPdf(response.pdf_id, file);
       setPdfInfo(response);
@@ -3127,8 +3143,29 @@ const App: React.FC = () => {
     }
   }, [applyPlannedStructurePages, applyPlannedAssayPages, applyDetectedAssayNames]);
 
-  const handleOpenJob = React.useCallback(async (job: TaskStatus) => {
-    if (openingJobId === job.task_id || sourceImportRef.current) return;
+  const restoreWorkspaceView = React.useCallback((task: TaskStatus, scope: string) => {
+    const importedView = task.params.workspace_view as Partial<WorkspaceView> | undefined;
+    if (!importedView) return;
+    const { layout, search, view, metadataColumns, collapsedGroups, density,
+      smiles, thumbnails, assemblyEvidence, rowHeight, page } = importedView;
+    if (layout && typeof layout === 'object') storeReviewLayout(scope, layout);
+    if (typeof search === 'string') setReviewSearch(search);
+    if (view === 'table' || view === 'cards') setReviewView(view);
+    if (Array.isArray(metadataColumns)) setActiveMetadataColumns(new Set(metadataColumns.filter(value => typeof value === 'string')));
+    if (Array.isArray(collapsedGroups)) {
+      importedGroupsRef.current = true;
+      setCollapsedGroups(new Set(collapsedGroups.filter(value => typeof value === 'string')));
+    }
+    if (density === 'compact' || density === 'roomy') setReviewDensity(density);
+    if (typeof smiles === 'boolean') setShowReviewSmiles(smiles);
+    if (typeof thumbnails === 'boolean') setShowPageThumbnails(thumbnails);
+    if (typeof assemblyEvidence === 'boolean') setShowAssemblyEvidence(assemblyEvidence);
+    if (typeof rowHeight === 'number' && rowHeight >= 72 && rowHeight <= 240) setRowHeight(rowHeight);
+    if (typeof page === 'number' && Number.isSafeInteger(page) && page > 0) importedPageRef.current = page;
+  }, []);
+
+  const handleOpenJob = React.useCallback(async (job: TaskStatus, imported = false) => {
+    if (openingJobId === job.task_id || (sourceImportRef.current && !imported)) return;
     if (!(await flushPendingEdits())) return;
     if (selectedJobId === job.task_id && canViewResults) { setCurrentStep(4); setJobsOpen(false); return; }
     resetNotifications();
@@ -3204,16 +3241,17 @@ const App: React.FC = () => {
         setSaveStatus(records.length ? 'saved' : 'idle');
       }
       if (assaysResult) setAssayRecords(assaysResult.records);
+      restoreWorkspaceView(updated, structureId ?? updated.task_id);
       if (completed && (structuresResult || assaysResult)) setCurrentStep(4);
       else setCurrentStep(updated.type === 'bioactivity_extraction' || updated.type === 'full_pipeline' && updated.progress >= .55 ? 3 : 2);
       committed = true; setJobsOpen(false);
       if (pdfError) { setPreparingPdfId(null); setError('The job is open, but its source PDF could not be loaded.'); }
       else if (updated.status === 'failed') setError(updated.error || updated.message);
-      else setToast(completed ? 'Job opened.' : 'Job added to this workspace.');
+      else setToast(imported ? 'Workspace imported.' : completed ? 'Job opened.' : 'Job added to this workspace.');
     } catch (error) {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not open this job.');
     } finally { if (isCurrent()) { setOpeningJobId(null); if (!committed) setPreparingPdfId(null); } }
-  }, [openingJobId, selectedJobId, canViewResults, flushPendingEdits, clearJobResultState,
+  }, [openingJobId, selectedJobId, canViewResults, flushPendingEdits, clearJobResultState, restoreWorkspaceView,
     applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages, applyPlannedAssayPages,
     applyPlannedStructurePages, coerceAutoDetectionFlag, coerceStructureFilterStrictness]);
 
@@ -4137,25 +4175,43 @@ const App: React.FC = () => {
     setBoxStyle({});
   };
 
-  const downloadResults = async (taskId: string | undefined) => {
+  const downloadFile = async (taskId: string | undefined, filename: string, getFile: (id: string) => Promise<Blob>) => {
     if (!taskId || isDownloading) return;
     setIsDownloading(true);
     try {
       if (editableTaskId === taskId && !(await flushPendingEdits())) return;
-      const blob = await fetchTaskDownload(taskId);
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(await getFile(taskId));
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'biocheminsight_results.zip';
+      link.download = filename;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Download failed. Try again.');
+      setError(err instanceof Error ? err.message : 'Download failed');
     } finally {
       setIsDownloading(false);
     }
+  };
+
+  const downloadResults = (taskId: string | undefined) =>
+    downloadFile(taskId, 'biocheminsight_results.zip', fetchTaskDownload);
+
+  const downloadWorkspace = (includeSource: boolean) => {
+    const { pageSize, query, hidden, columns, rows, widths } = gridLayout;
+    const view: WorkspaceView = {
+      layout: { pageSize, query, hidden, columns, rows, widths },
+      search: reviewSearch, view: reviewView, metadataColumns: [...activeMetadataColumns],
+      collapsedGroups: [...collapsedGroups], density: reviewDensity, smiles: showReviewSmiles,
+      thumbnails: showPageThumbnails, assemblyEvidence: showAssemblyEvidence, rowHeight, page: boundedReviewPage,
+    };
+    const activity = assayTask?.status === 'completed' ? assayTask.task_id : undefined;
+    const taskId = reviewTaskId ?? activity;
+    const linkedAssay = reviewTask?.type === 'structure_extraction' ? activity : undefined;
+    const sourceName = pdfInfo?.filename ?? 'workspace';
+    const filename = (sourceName.toLowerCase().endsWith('.pdf') ? sourceName.slice(0, -4) : sourceName) + '.bci';
+    return downloadFile(taskId, filename, id => exportWorkspace(id, view, includeSource, linkedAssay));
   };
 
   const downloadStructuresCsv = () => { void downloadResults(reviewTaskId); };
@@ -4257,6 +4313,7 @@ const App: React.FC = () => {
               setLoadedStructureTaskId(structureTaskId);
               setFilteredStructures(nextFilteredRecords);
               setSaveStatus(results.records.length ? 'saved' : 'idle');
+              restoreWorkspaceView(task, structureTaskId);
               if (results.records.length > 0 && !suppressAutoStepUntilNextJobRef.current) {
                 autoAdvanceRef.current = true;
                 setCurrentStep((prev) => (prev < 4 ? 4 : prev));
@@ -4315,6 +4372,7 @@ const App: React.FC = () => {
             return Promise.all([structurePromise, fetchTaskAssays(assayTaskId)]).then(([, results]) => {
               if (!isCurrentRestore() || !results) return;
               setAssayRecords(results.records);
+              restoreWorkspaceView(task, assayTaskId);
               if (results.records.length > 0 && !suppressAutoStepUntilNextJobRef.current) {
                 setCurrentStep((prev) => (prev < 4 ? 4 : prev));
               }
@@ -4396,6 +4454,7 @@ const App: React.FC = () => {
               setFilteredStructures(structureResults.filtered_records ?? []);
               setAssayRecords(assayResults.records);
               setSaveStatus('saved');
+              restoreWorkspaceView(task, fullPipelineTaskId);
             });
           }
           return undefined;
@@ -4410,6 +4469,7 @@ const App: React.FC = () => {
     applyPlannedStructurePages,
     coerceAutoDetectionFlag,
     coerceStructureFilterStrictness,
+    restoreWorkspaceView,
     loadExplicitStructureSource,
   ]);
 
@@ -5024,9 +5084,9 @@ const App: React.FC = () => {
               const file = event.dataTransfer.files[0];
               if (file) void uploadSourceFile(file);
             }}>
-            <input type="file" accept="application/pdf,.pdf" onChange={handleFileUpload} disabled={isUploading} />
+            <input type="file" accept="application/pdf,.pdf,.bci" onChange={handleFileUpload} disabled={isUploading} />
             <span className="source-drop__art" aria-hidden="true"><StepGlyph type="upload" /></span>
-            <strong>{isUploading ? 'Importing…' : pdfInfo ? 'Replace PDF' : 'Drop a PDF here'}</strong>
+            <strong>{isUploading ? 'Importing…' : pdfInfo ? 'Open a PDF or workspace' : 'Drop a PDF or .bci here'}</strong>
             <span>or click to browse</span>
             <span className="source-drop__flow" aria-hidden="true">
               <StepGlyph type="structures" /><span>Structures</span><span>→</span>
@@ -5420,7 +5480,13 @@ const App: React.FC = () => {
                   onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
                   onUndo={()=>void restorePreviousReview()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
                   onExport={()=>void downloadStructuresCsv()} exporting={isDownloading}
-                  exportOptions={fullPipelineTask?.status!=='completed'&&assayColumnNames.length>0?<><button type="button" onClick={downloadStructuresCsv} disabled={isDownloading}>Structures ZIP</button><button type="button" onClick={downloadAssayCsv} disabled={isDownloading||assayRecords.length===0}>Activity & ADME ZIP</button></>:undefined}
+                  exportOptions={<>
+                    <button type="button" onClick={() => void downloadWorkspace(false)} disabled={isDownloading}>Workspace (.bci)</button>
+                    <button type="button" onClick={() => void downloadWorkspace(true)} disabled={isDownloading}>Workspace with PDF</button>
+                    {reviewTaskId && <button type="button" onClick={downloadStructuresCsv} disabled={isDownloading}>Results ZIP</button>}
+                    {fullPipelineTask?.status !== 'completed' && assayRecords.length > 0 &&
+                      <button type="button" onClick={downloadAssayCsv} disabled={isDownloading}>Activity &amp; ADME ZIP</button>}
+                  </>}
                   onCollapseGroups={()=>setCollapsedGroups(new Set(reviewGroups.keys()))} onExpandGroups={()=>setCollapsedGroups(new Set())}
                   pager={renderReviewPagination('top')} columns={<>                        <input type="search" className="review-field-search" aria-label="Find a field" placeholder="Find a field…" value={columnSearch} onChange={(event) => setColumnSearch(event.target.value)} />
                         <p className="review-field-hint">Drag headers or use Arrange columns to change field order. Drag a header edge to resize.</p>
@@ -5477,7 +5543,7 @@ const App: React.FC = () => {
                         ))}
                       </select>
                     </label>
-                    <label><span>Density</span><select aria-label="Result density" value={reviewDensity} onChange={(event) => setReviewDensity(event.target.value)}><option value="compact">Compact</option><option value="roomy">Comfortable</option></select></label>
+                    <label><span>Density</span><select aria-label="Result density" value={reviewDensity} onChange={(event) => setReviewDensity(event.target.value === 'roomy' ? 'roomy' : 'compact')}><option value="compact">Compact</option><option value="roomy">Comfortable</option></select></label>
                     <label className="review-page-thumbs-option"><input type="checkbox" checked={showPageThumbnails} onChange={(event) => setShowPageThumbnails(event.target.checked)} /> Page thumbnails</label>
                     {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
