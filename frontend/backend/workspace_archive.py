@@ -99,22 +99,33 @@ def _path_field(key: str) -> bool:
     return name in {"image", "segment", "path", "file"} or name.endswith(("_file", "_path", "_files", "_paths"))
 
 
-def map_paths(value, transform, is_path=False):
+def map_paths(value, transform, is_path=False, *, omit_previews=False):
     if isinstance(value, dict):
         result = {}
+        fields = {key.casefold(): item for key, item in value.items()}
         for key, item in value.items():
-            if key == "MARKUSH_FRAGMENT_SOURCES" and isinstance(item, str) and item:
-                result[key] = json.dumps(map_paths(json.loads(item), transform), ensure_ascii=False, separators=(",", ":"))
+            name = key.casefold()
+            box = fields.get("box_coords_file") if name == "image_file" else (
+                fields.get("box_path") if name == "image_path" and fields.get("page") else None
+            )
+            if omit_previews and (
+                name in {"page_image_file", "markush_scaffold_page_image_file", "page_image_path"}
+                or (isinstance(box, str) and box and transform(box))
+            ):
+                result[key] = ""
+            elif key == "MARKUSH_FRAGMENT_SOURCES" and isinstance(item, str) and item:
+                result[key] = json.dumps(map_paths(json.loads(item), transform, omit_previews=omit_previews), ensure_ascii=False, separators=(",", ":"))
             else:
-                result[key] = map_paths(item, transform, _path_field(key))
+                result[key] = map_paths(item, transform, _path_field(key), omit_previews=omit_previews)
         return result
     if isinstance(value, list):
-        return [map_paths(item, transform, is_path) for item in value]
+        return [map_paths(item, transform, is_path, omit_previews=omit_previews) for item in value]
     return transform(value) if is_path and isinstance(value, str) and value else value
 
 
 class ArchiveWriter:
-    def __init__(self):
+    def __init__(self, evidence_roots=()):
+        self.evidence_roots = frozenset(root.resolve() for root in evidence_roots)
         self.rows: list[dict] = []
         self._row_ids: dict[str, int] = {}
         self.assets: dict[str, Path] = {}
@@ -140,8 +151,9 @@ class ArchiveWriter:
                 return self._paths[path]
             suffix = path.suffix.lower()
             # Page previews are rendered from the source PDF on demand.
-            if (not path.is_relative_to(root) or suffix not in ASSET_TYPES or not path.is_file()
-                    or (path.stem.startswith("page_") and not path.stem.startswith("page_crop_"))):
+            if suffix not in ASSET_TYPES or not path.is_file():
+                return ""
+            if not (path.is_relative_to(root) or any(path.is_relative_to(source) for source in self.evidence_roots)):
                 return ""
             if path.stat().st_size > MAX_ASSET:
                 raise ArchiveError("An evidence attachment exceeds the workspace size limit")
@@ -151,7 +163,7 @@ class ArchiveWriter:
             self._paths[path] = reference
             return reference
 
-        return map_paths(value, add)
+        return map_paths(value, add, omit_previews=True)
 
     def write(self, path: Path, workspace: Workspace, pdf: Path | None):
         metadata = workspace.model_dump_json().encode("utf-8")

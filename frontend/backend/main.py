@@ -4806,7 +4806,11 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
         if (task.type != "structure_extraction" or assays.type != "bioactivity_extraction"
                 or assays.status != "completed" or assays.pdf_id != task.pdf_id):
             raise HTTPException(status_code=409, detail="The activity results must belong to the same PDF")
-    writer = archive.ArchiveWriter()
+    artifacts = [
+        TASK_OUTPUT_ROOT / summary["task_id"] for summary in task_manager.list_summaries()
+        if summary["pdf_id"] == pdf.id and summary["status"] == "completed" and summary["type"] in types
+    ]
+    writer = archive.ArchiveWriter(artifacts)
     directory = tempfile.TemporaryDirectory()
     try:
         fields = dict(structures=[], filtered=[], assays=[], relationships=[], annotations={}, revisions=[],
