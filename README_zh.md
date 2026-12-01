@@ -2,15 +2,21 @@
 
 [工作台](https://www.biocheminsight.top/workbench) · [操作文档](https://www.biocheminsight.top/docs) · [Harness](https://github.com/dahuilangda/biocheminsight-harness) · [English](README.md)
 
-BioChemInsight 从专利和论文 PDF 中提取分子结构、多肽与抗体序列及实验测量。工作台将结果与原文结构图、序列清单或表格并排展示，方便逐条核对。
+**从论文和专利 PDF 提取可复核的数据。** BioChemInsight 将结构图、序列清单和实验表格转换为可查看的记录。在工作台逐条核对原文，再导出结构、序列和测量值。
 
-## 案例
+## 示例结果
 
-| Markush 组装 | 环肽复核 |
+| Markush 组装 | 完整小分子 |
 | --- | --- |
-| ![化合物 17 的骨架、取代基与组装结构](frontend/ui/src/assets/markush-review.webp) | ![AR372 的原文结构、序列和测量值](frontend/ui/src/assets/peptide-review.webp) |
+| ![化合物 17 的骨架、两个取代基和组装结果](images/workbench/markush.webp) | ![化合物 1 的原文结构、提取结构和测量值](images/workbench/small-molecule.webp) |
+| [化合物 17](https://www.biocheminsight.top/workbench?pdf=3962467f66c24329976c664e11ca6a50&step=4&structureTask=81394e109cee4b43a1ca5b336f212afb) · 从组装结果追溯到共享骨架和原文中的 R5、R6。 | [Tortozanthoxylamide](https://www.biocheminsight.top/workbench?pdf=aaa2b5a982a14a2c91c85f74d7e8068d&step=4&structureTask=af863392907f4a2e9e92c78e2e06f700) · 对照原文结构图，核对活性和细胞周期测量。 |
 
-[首页案例](https://www.biocheminsight.top/#landing-cases-title)还展示了完整小分子、抗体和 JSME 编辑演示。公开结果中的提取结构可在 JSME 中只读查看。
+| 抗体序列 | 环肽结构和序列 |
+| --- | --- |
+| ![曲妥珠单抗重链和轻链序列](images/workbench/antibody.webp) | ![AR372 的原文结构、提取结构和 Seq ID](images/workbench/cyclic-peptide.webp) |
+| [曲妥珠单抗](https://www.biocheminsight.top/workbench?pdf=8e60ac81df2c4b74aa58e2a1a4db8223&step=4&structureTask=50ac40a17c1540e39c239d53287b3d5e) · 按 Seq ID 查看重链和轻链，再核对样品测量。 | [AR372](https://www.biocheminsight.top/workbench?pdf=c2cae46e92c04f92a76aab711f594d9c&step=4&structureTask=32e1d6764eea43e0b2a569c1a5b07308) · 从 Figure 22 的结构图追到 Seq ID 15 和渗透性测量。 |
+
+点击公开结果里的提取结构可在 JSME 中只读查看。要试着修改原子或化学键，可以打开[首页编辑示例](https://www.biocheminsight.top/#example-structure-editor)。
 
 ## 使用线上服务
 
