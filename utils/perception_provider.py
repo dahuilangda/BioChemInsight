@@ -199,7 +199,7 @@ def _file_sha256(path: str) -> str:
 
 
 def visual_call(image_path: str | None, prompt: str, task_name: str,
-                deployment_call, context: dict | None = None,
+                deployment_call=None, context: dict | None = None,
                 image_paths: list | None = None,
                 response_schema=None, about: dict | None = None):
     """Route one model call. agent mode answers from files or records the
@@ -212,6 +212,8 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
     primary sheet); schema-bound calls carry ``response_schema`` in the
     request file."""
     if provider() != "agent":
+        if deployment_call is None:
+            raise RuntimeError("This perception request requires the coding agent")
         return deployment_call()
     base = request_dir()
     requests_dir = os.path.join(base, "requests")
@@ -631,7 +633,7 @@ def _write_record(path, record) -> None:
 def text_call(prompt: str, task_name: str, context: dict | None = None,
                response_schema=None, about: dict | None = None) -> str:
     """One text question for the answering agent."""
-    return visual_call(None, prompt, task_name, lambda: "", context=context,
+    return visual_call(None, prompt, task_name, context=context,
                        response_schema=response_schema, about=about)
 
 

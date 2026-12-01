@@ -1463,7 +1463,7 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
                    agree with the decode (Tanimoto)
       ink geometry — does the crop drawing show a hollow-centre giant ring
                      that the decode must preserve (deterministic CV)
-      arbiter    — does the VLM see the same macrocycle in crop and render
+      visual review — does the agent see agreement between source and candidate
     The verdict is verified only when every available signal agrees."""
     from rdkit import Chem, RDLogger
     from rdkit.Chem import DataStructs, rdMolDescriptors
@@ -1534,25 +1534,12 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
         signals["visual_review"] = visual_review
         if visual_review == "differs":
             contradictions.append("source drawing and candidate graph differ")
-    elif crop_path and os.path.exists(crop_path) and smiles:
-        try:
-            from utils.model_arbiter import model_arbiter
-
-            verdict = model_arbiter().macrocycle_check(crop_path, smiles)
-            broke = verdict.get("candidate_broke_ring")
-            signals["arbiter"] = verdict
-            if broke is True:
-                contradictions.append("arbiter: decode broke the macrocycle")
-        except Exception as exc:
-            signals["arbiter"] = {"verdict": "unavailable", "error": str(exc)[:150]}
 
     answered = (
         (signals.get("formula", {}).get("match") is not None)
         + (signals.get("mw", {}).get("match") is not None)
         + (signals.get("sequence_agreement", {}).get("agree") is not None)
-        + (signals.get("arbiter", {}).get("candidate_broke_ring") is not None)
         + (visual_review == "matches")
-        + (visual_review is None and signals.get("ink_geometry", {}).get("macrocycle_like") is not None)
     )
     if contradictions:
         return {"verdict": "contradiction", "signals": signals,
@@ -1571,13 +1558,13 @@ def verify_structure(
     formula: str | None = Form(default=None),
     mw: float | None = Form(default=None),
     sequence_text: str | None = Form(default=None),
-    visual_review: Literal["matches", "differs", "uncertain"] | None = Form(default=None),
+    visual_review: Literal["matches", "differs", "uncertain"] = Form(...),
 ):
     """Multi-signal verification: does this decode deserve trust?
 
     SMILES validity, formula and mass agreement, sequence-text
     rebuild agreement, and visual review provide independent evidence.
-    A supplied visual review is used directly."""
+    The calling agent supplies the visual review."""
     contents = file.file.read()
     crop_path = None
     try:
