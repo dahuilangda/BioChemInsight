@@ -1,6 +1,7 @@
 :root {
   color-scheme: light;
   background: #102825;
+  scrollbar-gutter: stable;
 }
 
 body { margin: 0; }
