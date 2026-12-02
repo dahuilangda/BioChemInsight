@@ -8,8 +8,9 @@ import antibody from './assets/antibody-review.webp';
 import antibodyDetail from './assets/antibody-review-detail.webp';
 import smallMolecule from './assets/small-molecule-review.webp';
 import smallMoleculeDetail from './assets/small-molecule-review-detail.webp';
+import { publicExamples } from './publicExamples';
 import PublicLayout, {
-  antibodyExample, antibodyPatent, harness, markushExample, patent, peptideExample, peptidePatent,
+  antibodyExample, antibodyPatent, markushExample, patent, peptideExample, peptidePatent,
   smallMoleculeExample, smallMoleculePaper, workbench,
 } from './PublicLayout';
 
@@ -149,14 +150,16 @@ export default function Landing() {
 
         <section id="harness" className="landing-harness landing-width" aria-labelledby="landing-harness-title">
           <div className="landing-harness-copy">
-            <h2 id="landing-harness-title">Extract a PDF from your coding agent</h2>
-            <p>Give Codex, Claude Code or WorkBuddy a PDF. Ask for the records you need, then check them against the original figures and tables in Workbench.</p>
+            <h2 id="landing-harness-title">Use BioChemInsight from your coding agent</h2>
+            <p>Give your agent a PDF and ask for the records you need. Open the results in Workbench to check them against the original figures and tables.</p>
             <div className="landing-actions">
               <a className="landing-button landing-primary" href="/docs#harness">Set up the Harness</a>
-              <a className="landing-button landing-secondary" href={harness}>Harness on GitHub</a>
+              <a className="landing-button landing-secondary" href={smallMoleculeExample}>Open sample result</a>
             </div>
+            <p className="landing-harness-support">Works with Codex, Claude Code and WorkBuddy.</p>
           </div>
-          <HarnessSession exampleUrl={smallMoleculeExample} preview={smallMoleculeDetail} />
+          <HarnessSession exampleUrl={smallMoleculeExample} preview={smallMoleculeDetail}
+            pdfUrl={`/api/pdfs/${publicExamples.smallMolecule.pdfId}/file`} />
         </section>
       </main>
     </PublicLayout>
