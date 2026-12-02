@@ -10,18 +10,23 @@ const states = [
 
 const turns = [
   {
-    prompt: 'Extract compound 1 and its reported activity from sample.pdf. Keep the source pages.',
-    tool: 'start_full_pipeline',
-    status: '3 requests waiting',
-    output: { task_id: taskId, status: 'awaiting_perception', pending: 3, next_action: 'perception_batch' },
-    reply: 'The PDF is uploaded. Three source crops are waiting for review. You can resume this task in a new session.',
+    prompt: 'Use BioChemInsight Harness to extract structures and measurements from ./sample.pdf. Keep the source pages, flag anything you can’t verify, and send me the results ZIP and Workbench link.',
+    tool: 'task_status',
+    status: '3 page requests pending',
+    output: {
+      task_id: taskId,
+      status: 'awaiting_perception',
+      awaiting_perception: { pending: 3 },
+      next_action: 'perception_batch',
+    },
+    reply: `Three page requests are waiting. If you close this session, use task ${taskId} to continue in a new one.`,
   },
   {
-    prompt: `Resume task ${taskId}.`,
-    tool: 'perception_answers → download_task_result',
-    status: 'Results ready',
-    output: { task_id: taskId, status: 'completed', file: 'sample-results.zip' },
-    reply: 'Compound 1 and its measurements are ready to review alongside the original figure.',
+    prompt: `Check task ${taskId} with BioChemInsight Harness. Follow next_action using the same task ID.`,
+    tool: 'download_task_result',
+    status: 'ZIP saved',
+    output: `./${taskId}.zip`,
+    reply: `I answered the remaining requests and saved ${taskId}.zip. Open compound 1 in Workbench to check the structure and measurements against the source.`,
   },
 ] as const;
 
