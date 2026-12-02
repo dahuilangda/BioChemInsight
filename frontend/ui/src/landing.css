@@ -136,21 +136,13 @@ body { margin: 0; }
 
 .landing-harness {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(0, .85fr) minmax(0, 1.25fr);
   align-items: center;
   gap: clamp(1.5rem, 5vw, 4.8rem);
   padding-block: clamp(2.75rem, 5vw, 4.5rem);
 }
 
 .landing .landing-harness-copy p { margin-top: 1rem; max-width: 40rem; }
-.landing-harness-art {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: .8rem;
-  border: 1px solid #a2bfa74d;
-}
-
 .landing-back-top {
   position: fixed;
   z-index: 5;
