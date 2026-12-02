@@ -110,12 +110,11 @@ export default function Landing() {
           <div className="landing-intro">
             <h1 id="landing-title">Extract chemical data from papers and patents</h1>
             <p className="landing-lead">
-              Turn PDF figures, sequence listings and tables into reviewable records.
-              Compare structures, sequences and measurements with their source pages before exporting.
+              Extract structures, sequences and measurements from PDFs. Check each record against its source before exporting.
             </p>
             <div className="landing-actions">
               <a className="landing-button landing-primary" href={workbench}>Open workbench</a>
-              <a className="landing-button landing-secondary" href="/docs#harness">Use with a coding agent</a>
+              <a className="landing-button landing-secondary" href="#harness">Try the agent demo</a>
             </div>
           </div>
         </section>
@@ -150,15 +149,14 @@ export default function Landing() {
 
         <section id="harness" className="landing-harness landing-width" aria-labelledby="landing-harness-title">
           <div className="landing-harness-copy">
-            <h2 id="landing-harness-title">Run PDF extraction from your coding agent</h2>
-            <p>Connect the Harness to Codex, Claude Code or WorkBuddy. Give your agent a PDF and tell it which structures, sequences or measurements to extract.</p>
-            <p>Download the results with page references or open the job in the workbench to review individual records against the PDF.</p>
+            <h2 id="landing-harness-title">Extract a PDF from your coding agent</h2>
+            <p>Give Codex, Claude Code or WorkBuddy a PDF. Ask for the records you need, then check them against the original figures and tables in Workbench.</p>
             <div className="landing-actions">
               <a className="landing-button landing-primary" href="/docs#harness">Set up the Harness</a>
               <a className="landing-button landing-secondary" href={harness}>Harness on GitHub</a>
             </div>
           </div>
-          <HarnessSession exampleUrl={smallMoleculeExample} />
+          <HarnessSession exampleUrl={smallMoleculeExample} preview={smallMoleculeDetail} />
         </section>
       </main>
     </PublicLayout>
