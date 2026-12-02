@@ -609,7 +609,7 @@ def _replace_functional_group(smiles):
     isotope = 50
     for token in tokens:
         if token[0] == '[':
-            parsed_atom = Chem.AtomFromSmiles(token)
+            parsed_atom = None if token[1:-1] in ABBREVIATIONS else Chem.AtomFromSmiles(token)
             if parsed_atom is None:
                 while f'[{isotope}*]' in smiles or f'[{isotope}*]' in new_tokens:
                     isotope += 1
@@ -1015,9 +1015,9 @@ def _atom_from_predicted_symbol(symbol):
     if parsed_atom is not None:
         parsed_atom.SetChiralTag(Chem.rdchem.ChiralType.CHI_UNSPECIFIED)
         return parsed_atom
-    if normalized in RGROUP_SYMBOLS:
+    if normalized in RGROUP_SYMBOLS or normalized in ABBREVIATIONS:
         atom = Chem.Atom("*")
-        if normalized[0] == 'R' and normalized[1:].isdigit():
+        if normalized in RGROUP_SYMBOLS and normalized[0] == 'R' and normalized[1:].isdigit():
             atom.SetIsotope(int(normalized[1:]))
         atom.SetProp('atomLabel', normalized)
         return atom
@@ -1497,6 +1497,9 @@ def _postprocess_smiles(smiles, coords=None, symbols=None, edges=None, molblock=
         if molblock:
             pred_molblock = Chem.MolToMolBlock(mol)
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, mappings)
+        with rdkit.rdBase.BlockLogs():
+            if not pred_smiles or Chem.MolFromSmiles(pred_smiles) is None:
+                raise ValueError("invalid_expanded_smiles")
         success = True
     except Exception as e:
         quality_issue = str(e) or e.__class__.__name__
