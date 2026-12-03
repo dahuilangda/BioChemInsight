@@ -1,7 +1,9 @@
 """ model components"""
+import importlib.util
 import math
 import numpy as np
 import re
+from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -11,6 +13,17 @@ import timm
 
 from .utils import FORMAT_INFO, to_device
 from .abbrs import ABBREVIATIONS, ELEMENTS
+
+
+def _label_classifier():
+    path = Path(__file__).resolve().parents[1] / 'markush_labels.py'
+    spec = importlib.util.spec_from_file_location('_markush_labels', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_markush_label
+
+
+is_markush_label = _label_classifier()
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
 from .attachment_extension import (
@@ -923,6 +936,8 @@ def invalid_decode_symbol(symbol):
     if re.fullmatch(r"[A-Z]'+", label):
         return ""
     if re.fullmatch(r"[A-Z]", label):
+        return ""
+    if is_markush_label(label):
         return ""
     return text
 

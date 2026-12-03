@@ -319,15 +319,11 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
         Chem.SanitizeMol(mol_tmp)
         #print(f"n: {n}", f"mol_tmp: {mol_tmp}")
 
-        # chiral_centers = Chem.FindMolChiralCenters(
-        #     mol_tmp, includeUnassigned=True, includeCIP=False, useLegacyImplementation=False)
-        # chiral_center_ids = [idx for idx, _ in chiral_centers]
-        # print(f"chiral_center_ids: {chiral_center_ids}")  # List[Tuple[int, any]] -> List[int]
-
-        # if not chiral_center_ids:
-        # # symbols 是一个原子符号列表（如 ['[F3C]', '[C@]', ...]）
         chiral_tags = ['[C@]', '[C@@]', '[C@H]', '[C@@H]']
-        chiral_center_ids = [i for i, sym in enumerate(symbols) if any(tag in sym for tag in chiral_tags)]
+        declared = {i for i, sym in enumerate(symbols) if any(tag in sym for tag in chiral_tags)}
+        potential = {idx for idx, _ in Chem.FindMolChiralCenters(
+            mol_tmp, includeUnassigned=True, includeCIP=False, useLegacyImplementation=False)}
+        chiral_center_ids = sorted(declared | potential)
         if debug:
             print(f"chiral_center_ids (from symbols): {chiral_center_ids}")
         
