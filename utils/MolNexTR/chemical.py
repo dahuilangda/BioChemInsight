@@ -1,5 +1,7 @@
 """ chemical rules"""
 import copy
+import importlib.util
+from pathlib import Path
 import functools
 import itertools
 import string
@@ -21,6 +23,17 @@ class FunctionalGroupExpansionError(ValueError):
 
 
 NUMBERED_DUMMY_ALIAS_RE = re.compile(r"^\[(\d+)\*\]$")
+
+
+def _load_label_classifier():
+    path = Path(__file__).resolve().parents[1] / 'markush_labels.py'
+    spec = importlib.util.spec_from_file_location('_markush_labels', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_markush_label
+
+
+_is_variable_label = _load_label_classifier()
 
 # Group-18 atomic numbers (He, Ne, Ar, Kr, Xe, Rn). Noble-gas atoms form no
 # covalent bonds, so a BONDED decoded symbol whose only chemical reading is a
@@ -694,12 +707,10 @@ def _expand_functional_group(mol, mappings, debug=True):
             if symbol == '*':
                 continue
 
-            # R-group markers are graph attachment atoms, not abbreviations.
-            # MolNexTR emits both textual R1/R2 labels and RDKit isotope-dummy
-            # spellings such as [1*]. The latter already parsed correctly in
-            # _atom_from_predicted_symbol; expanding its MolBlock alias as a
-            # condensed formula would discard an otherwise valid graph.
             if symbol in RGROUP_SYMBOLS or NUMBERED_DUMMY_ALIAS_RE.fullmatch(symbol):
+                continue
+            if _is_variable_label(symbol):
+                atom.SetProp('atomLabel', symbol)
                 continue
 
             bonds = atom.GetBonds()
