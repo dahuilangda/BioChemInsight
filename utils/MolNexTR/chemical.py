@@ -1504,12 +1504,21 @@ def _molblock_with_verified_stereo(block: str, molecule: Chem.Mol, smiles: str) 
         return verified
 
 
+def _repaired_edges(coords, symbols, edges):
+    """The bond matrix a molecule is built from, and the atoms that read as
+    Markush letters here: over-valent atoms are relieved first, then orphaned
+    attachment points are re-attached."""
+    letters = _variable_letter_atoms(symbols, edges)
+    edges = repair_hypervalent_edges([s if i not in letters else "*" for i, s in enumerate(symbols)], edges)
+    return re_bond_orphan_dummies(symbols, edges, coords), letters
+
+
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                              return_notes=False):
+    edges, letters = _repaired_edges(coords, symbols, edges)
     mol = Chem.RWMol()
     n = len(symbols)
     ids = []
-    letters = _variable_letter_atoms(symbols, edges)
     for i in range(n):
         symbol = symbols[i]
         atom = _labelled_atom(symbol) if i in letters else _atom_from_predicted_symbol(symbol)
@@ -1520,12 +1529,6 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         idx = mol.AddAtom(atom)
         assert idx == i
         ids.append(idx)
-
-    # Repair over-valent graphs before building the molecule.
-    edges = repair_hypervalent_edges([s if i not in letters else "*" for i, s in enumerate(symbols)], edges)
-
-    # Re-attach orphaned dummies (degree 0 after repair) to nearest atom with valence room.
-    edges = re_bond_orphan_dummies(symbols, edges, coords)
 
     for i in range(n):
         for j in range(i + 1, n):
@@ -1631,8 +1634,8 @@ def _postprocess_smiles(smiles, coords=None, symbols=None, edges=None, molblock=
                         debug=False, return_notes=False):
     if type(smiles) is not str or smiles == '':
         if return_notes:
-            return '', False, []
-        return '', False
+            return '', '', False, '', []
+        return '', '', False, ''
     mol = None
     pred_molblock = ''
     quality_issue = ''
@@ -1649,7 +1652,7 @@ def _postprocess_smiles(smiles, coords=None, symbols=None, edges=None, molblock=
         # pred_smiles = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         if molblock:
             pred_molblock = Chem.MolToMolBlock(mol)
-        pred_smiles, mol, expand_notes = _expand_functional_group(mol, mappings)
+        pred_smiles, mol, expand_notes = _expand_functional_group(mol, mappings, debug=debug)
         with rdkit.rdBase.BlockLogs():
             if not pred_smiles or Chem.MolFromSmiles(pred_smiles) is None:
                 raise ValueError("invalid_expanded_smiles")
