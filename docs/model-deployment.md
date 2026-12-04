@@ -10,6 +10,13 @@ includes download instructions and SHA-256 checksums. The checkpoint takes a
 structure crop as input. Page detection, cropping and linking results to source
 evidence are handled by the document pipeline.
 
+A candidate checkpoint is validated before it replaces the served file; the
+procedure, the label validation set and the reference scores are documented in
+`experiments/markush_v2/DEPLOYMENT.md` in the checkout. The served weights read
+printed Markush variables and abbreviations as wildcards. A recognizer built
+without a model path falls back to `models/molnextr_best.pth`, the public
+release, not to the served checkpoint.
+
 ## Retired artifact
 
 The inference services read the model release from `/models/retired`. The directory contains `model.pth`, `artifact.json` and `vocabulary.json`. Configure its host location with `RETIRED_MODEL_DIR` in `.env`.
