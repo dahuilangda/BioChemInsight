@@ -113,6 +113,144 @@ def _is_noble_gas_fragment(mol) -> bool:
     )
 
 
+# Element symbols that double as Markush letters. Which reading holds is a
+# property of the atom's context, so _variable_letter_atoms decides per atom.
+MARKUSH_LETTERS = frozenset({"B", "K", "U", "V", "W", "Y"})
+R_LETTER_RE = re.compile(r"R[a-z]")
+R_GROUP_IN_LABEL_RE = re.compile(r"R\d")
+FORMULA_ELEMENTS = frozenset({
+    "H", "B", "C", "N", "O", "F", "Na", "Mg", "Al", "Si", "P", "S", "Cl", "K", "Ca", "Ti", "Fe", "Ni", "Cu",
+    "Zn", "As", "Se", "Br", "Ag", "Sn", "I", "Hg", "Pt",
+})
+FORMULA_ATOM_CAP = 24
+
+
+def _bare_label(symbol) -> str:
+    text = str(symbol or "").strip()
+    return text[1:-1].strip() if text.startswith("[") and text.endswith("]") else text
+
+
+def _has_attachment_point(mol) -> bool:
+    """Whether an expanded fragment carries a free valence to attach with."""
+    return any(a.GetAtomicNum() == 0 or a.GetNumRadicalElectrons() > 0 for a in mol.GetAtoms())
+
+
+def _variable_letter_text(symbol) -> bool:
+    """Bare letters the classifier's table-based rules do not cover: a bare
+    Markush letter, a bare R-letter. Bare noble gases are handled by the
+    noble-gas rescue below, so they are excluded here."""
+    if str(symbol).startswith("["):
+        return False
+    text = _bare_label(symbol)
+    if _is_noble_gas_label(text):
+        return False
+    return text in MARKUSH_LETTERS or bool(R_LETTER_RE.fullmatch(text))
+
+
+def _labelled_atom(symbol) -> Chem.Atom:
+    atom = Chem.Atom("*")
+    atom.SetProp("atomLabel", _bare_label(symbol))
+    return atom
+
+
+def _closes_ring(edges, atom: int, first: int, second: int) -> bool:
+    """Whether a path from first to second avoids atom, i.e. atom sits on a ring."""
+    seen = {first}
+    frontier = [first]
+    while frontier:
+        current = frontier.pop()
+        for other in range(len(edges)):
+            if other in seen or other == atom or not edges[current][other]:
+                continue
+            if other == second:
+                return True
+            seen.add(other)
+            frontier.append(other)
+    return False
+
+
+def _variable_letter_atoms(symbols, edges) -> set:
+    """Indices of bracket element tokens that read as Markush letters here: a
+    bonded noble gas, or an uncharged atom of degree one or two on single
+    bonds to carbon whose symbol doubles as a variable letter and which does
+    not close a ring. Boron must be terminal."""
+    table = Chem.GetPeriodicTable()
+    chosen = set()
+    for i, symbol in enumerate(symbols):
+        symbol = str(symbol)
+        if not (symbol.startswith("[") and symbol.endswith("]")):
+            continue
+        text = _bare_label(symbol)
+        try:
+            number = table.GetAtomicNumber(text)
+        except Exception:
+            continue
+        bonds = [j for j in range(len(symbols)) if j != i and edges[i][j]]
+        if number in NOBLE_GAS_ATOMIC_NUMBERS and bonds:
+            chosen.add(i)
+            continue
+        if not 0 < len(bonds) <= 2:
+            continue
+        if text not in MARKUSH_LETTERS and not R_LETTER_RE.fullmatch(text):
+            continue
+        # A substituent variable only hangs off the carbon skeleton; an atom
+        # bonded to oxygen, a halogen, nitrogen, phosphorus or sulfur is the
+        # element (tungstates, vanadyls, boronic acids, catalysts).
+        if text == "B" and len(bonds) != 1:
+            continue
+        if len(bonds) == 2 and _closes_ring(edges, i, *bonds):
+            continue
+        if all(edges[i][j] in (1, 5, 6)
+               and _atom_from_predicted_symbol(symbols[j]).GetSymbol() == "C"
+               for j in bonds):
+            chosen.add(i)
+    return chosen
+
+
+def _abbreviation_atoms(symbol) -> int:
+    mol = Chem.MolFromSmiles(ABBREVIATIONS[symbol].smiles)
+    return mol.GetNumAtoms() if mol is not None else 12
+
+
+def _formula_tokens(symbol) -> list[str] | None:
+    """Tokens of a condensed formula the parser may read: counts of at most
+    three digits, balanced parentheses, listed abbreviations, R-group markers
+    and element symbols that occur in formula text. The tokens must spell the
+    whole symbol, so no character of an unlisted abbreviation is dropped or
+    split, and the group may not exceed FORMULA_ATOM_CAP atoms."""
+    if len(symbol) > 20:
+        return None
+    tokens = FORMULA_REGEX.findall(symbol)
+    if "".join(tokens) != symbol:
+        return None
+    atoms = 0
+    last = 0
+    depth = 0
+    for token in tokens:
+        if token.isdigit():
+            if len(token) > 3:
+                return None
+            atoms += last * (int(token) - 1)
+            last *= int(token)
+        elif token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        else:
+            if token in ABBREVIATIONS:
+                last = _abbreviation_atoms(token)
+            elif token in FORMULA_ELEMENTS or R_LETTER_RE.fullmatch(token):
+                last = 1
+            else:
+                return None
+            atoms += last
+        if atoms > FORMULA_ATOM_CAP:
+            return None
+    return tokens if depth == 0 else None
+
+
 def get_smiles_stereo_list(smiles):
     pat = re.compile(r'\[C@[\w\d]*\]|\[C@@[\w\d]*\]')
     lst = []
@@ -591,7 +729,7 @@ def get_smiles_from_symbol(symbol, mol, atom, bonds):
     """
     if symbol in ABBREVIATIONS:
         return ABBREVIATIONS[symbol].smiles
-    if len(symbol) > 20:
+    if _formula_tokens(symbol) is None:
         return None
 
     total_bonds = int(sum([bond.GetBondTypeAsDouble() for bond in bonds]))
@@ -695,6 +833,10 @@ def _expand_functional_group(mol, mappings, debug=True):
 
             if not (isinstance(symbol, str) and len(symbol) > 0):
                 continue
+            # A label the decoder read as a bracket token ([PPh3], [CO2R1])
+            # is printed text; a bare symbol comes from the SMILES path.
+            alias = Chem.GetAtomAlias(atom)
+            decoded = str(alias).startswith("[") and str(alias).endswith("]")
 
             # 裸 '*' 是 SMILES 通配符附件点（attachment point，atomic num 0，无缩写别名），
             # 必须原样保留，不能当成可展开的官能团缩写——否则 get_smiles_from_symbol('*')
@@ -703,9 +845,9 @@ def _expand_functional_group(mol, mappings, debug=True):
             if symbol == '*':
                 continue
 
-            if symbol in RGROUP_SYMBOLS or NUMBERED_DUMMY_ALIAS_RE.fullmatch(symbol):
+            if symbol in RGROUP_SYMBOLS or NUMBERED_DUMMY_ALIAS_RE.fullmatch(symbol) or symbol == 'R#':
                 continue
-            if _is_variable_label(symbol):
+            if _is_variable_label(symbol) or _variable_letter_text(symbol):
                 atom.SetProp('atomLabel', symbol)
                 continue
 
@@ -732,7 +874,19 @@ def _expand_functional_group(mol, mappings, debug=True):
                         "attachment point (superatom_label_kept)"
                     )
                 continue
+            if mol_r is not None and not _has_attachment_point(mol_r):
+                mol_r = None
             if mol_r is None:
+                # Printed text the tables do not list: keep the decoded
+                # label as a labeled attachment point, flagged like the
+                # noble-gas rescue, so the molecule survives.
+                if decoded:
+                    notes.append(f"superatom_label_kept:{symbol}")
+                    atom.SetProp('atomLabel', symbol)
+                    atom.SetIsotope(0)
+                    if debug:
+                        print(f"Keeping unlisted label {symbol!r} as a labeled attachment point")
+                    continue
                 raise FunctionalGroupExpansionError(
                     f"functional_group_expansion_failed:{symbol}"
                 )
@@ -1355,9 +1509,10 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
     mol = Chem.RWMol()
     n = len(symbols)
     ids = []
+    letters = _variable_letter_atoms(symbols, edges)
     for i in range(n):
         symbol = symbols[i]
-        atom = _atom_from_predicted_symbol(symbol)
+        atom = _labelled_atom(symbol) if i in letters else _atom_from_predicted_symbol(symbol)
 
         if atom.GetSymbol() == '*':
             atom.SetProp('molFileAlias', symbol)
@@ -1367,7 +1522,7 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         ids.append(idx)
 
     # Repair over-valent graphs before building the molecule.
-    edges = repair_hypervalent_edges(symbols, edges)
+    edges = repair_hypervalent_edges([s if i not in letters else "*" for i, s in enumerate(symbols)], edges)
 
     # Re-attach orphaned dummies (degree 0 after repair) to nearest atom with valence room.
     edges = re_bond_orphan_dummies(symbols, edges, coords)

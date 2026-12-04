@@ -220,6 +220,30 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['SN'], 'SN', 'SN', 0),
     Substitution(['AgSe', 'AgScF3'], '[Ag+].[S-]C(F)(F)F', '[Ag+].[S-]C(F)(F)F', 0),
 
+    Substitution(['NCO'], 'N=C=O', '[N]=C=O', 0.4),
+    Substitution(['NCS'], 'N=C=S', '[N]=C=S', 0.4),
+    Substitution(['SCN'], 'SC#N', '[S]C#N', 0.4),
+    Substitution(['CH3S'], 'SC', '[S]C', 0.5),
+    Substitution(['COCH3', 'CH3CO'], 'C(=O)C', '[C](=O)C', 0.4),
+    Substitution(['CF2CF3'], 'C(F)(F)C(F)(F)F', '[C](F)(F)C(F)(F)F', 0.5),
+    Substitution(['SF5'], 'S(F)(F)(F)(F)F', '[S](F)(F)(F)(F)F', 0.4),
+    Substitution(['SF3'], 'S(F)(F)F', '[S](F)(F)F', 0.4),
+    Substitution(['BOC'], 'C(=O)OC(C)(C)C', '[C](=O)OC(C)(C)C', 0.2),
+    Substitution(['BOCNH', 'NHBOC'], 'NC(=O)OC(C)(C)C', '[NH]C(=O)OC(C)(C)C', 0.6),
+    Substitution(['CONH', 'CONH2', 'C(O)NH2', 'C(O)N'], 'C(=O)N', '[C](=O)N', 0.3),
+    Substitution(['NHCOCH3', 'CH3CONH', 'AcNH', 'AcHN'], 'NC(=O)C', '[NH]C(=O)C', 0.6),
+    Substitution(['CH2OCH3'], 'COC', '[CH2]OC', 0.5),
+    Substitution(['CO2Na', 'NaO2C', 'COONa', 'NaOCO'], 'C(=O)[O-].[Na+]', '[C](=O)[O-].[Na+]', 0.4),
+    Substitution(['CO2K', 'KO2C'], 'C(=O)[O-].[K+]', '[C](=O)[O-].[K+]', 0.4),
+    Substitution(['SO3Na', 'NaO3S'], 'S(=O)(=O)[O-].[Na+]', '[S](=O)(=O)[O-].[Na+]', 0.4),
+    Substitution(['SO3K'], 'S(=O)(=O)[O-].[K+]', '[S](=O)(=O)[O-].[K+]', 0.4),
+    Substitution(['OSO3H'], 'OS(=O)(=O)O', '[O]S(=O)(=O)O', 0.5),
+    Substitution(['SO2H'], 'S(=O)O', '[S](=O)O', 0.4),
+]
+
+SUBSTITUTIONS += [
+    Substitution([f'C{n}H{2 * n + 1}'], 'C' * n, '[CH2]' + 'C' * (n - 1), 0)
+    for n in range(2, 25)
 ]
 
 ABBREVIATIONS = {abbrv: sub for sub in SUBSTITUTIONS for abbrv in sub.abbrvs}

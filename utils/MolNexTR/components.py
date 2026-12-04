@@ -905,6 +905,15 @@ def decode_bond_limit(atom_count):
     return max(MAX_DECODE_BONDS, int(np.ceil(MAX_DECODE_BOND_RATIO * max(atom_count, 1))))
 
 
+def _balanced(text: str) -> bool:
+    depth = 0
+    for char in text:
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 def invalid_decode_symbol(symbol):
     text = str(symbol or "").strip()
     if len(text) > MAX_DECODE_SYMBOL_LEN:
@@ -936,6 +945,10 @@ def invalid_decode_symbol(symbol):
     if re.fullmatch(r"[A-Z]'+", label):
         return ""
     if re.fullmatch(r"[A-Z]", label):
+        return ""
+    # Printed text the tables do not list. Parentheses must balance and a
+    # bare number is not a label: neither can stand for anything on a page.
+    if re.fullmatch(r"[A-Za-z0-9(][A-Za-z0-9'()*+,\-]*", label) and _balanced(label) and not label.isdigit():
         return ""
     if is_markush_label(label):
         return ""
