@@ -95,9 +95,10 @@ def _molnextr_issue_reason(prediction):
     issues = tuple(getattr(prediction, 'quality_issues', ()) or ())
     if not issues:
         return ''
-    return 'MolNexTR output failed structure quality checks: ' + '; '.join(issues)
+    return _QUALITY_REASON_PREFIX + '; '.join(issues)
 
 
+_QUALITY_REASON_PREFIX = 'MolNexTR output failed structure quality checks: '
 _NON_FATAL_QUALITY_ISSUE_PREFIXES = (
     'low_confidence_molnextr_attachment_atom:',
     'superatom_label_kept:',
@@ -223,6 +224,7 @@ def _molnextr_has_fatal_quality_issue_from_dict(row_data: dict) -> bool:
     issues_str = str(row_data.get('MOLNEXTR_QUALITY_ISSUES', '') or '')
     if not issues_str:
         return False
+    issues_str = issues_str.removeprefix(_QUALITY_REASON_PREFIX)
     issues = [s.strip() for s in issues_str.split(';') if s.strip()]
     return any(
         not any(issue.startswith(p) for p in _NON_FATAL_QUALITY_ISSUE_PREFIXES)

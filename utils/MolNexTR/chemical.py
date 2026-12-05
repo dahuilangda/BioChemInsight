@@ -23,6 +23,7 @@ class FunctionalGroupExpansionError(ValueError):
 
 
 NUMBERED_DUMMY_ALIAS_RE = re.compile(r"^\[(\d+)\*\]$")
+EMBEDDED_VARIABLE_RE = re.compile(r"(?<![A-Za-z])[RXYQW](?![a-z])|(?<=[A-Z])[RXYQW]")
 
 
 def _load_label_classifier():
@@ -852,6 +853,10 @@ def _expand_functional_group(mol, mappings, debug=True):
                 continue
 
             bonds = atom.GetBonds()
+            if decoded and (not bonds or EMBEDDED_VARIABLE_RE.search(symbol)):
+                notes.append(f"superatom_label_kept:{symbol}")
+                atom.SetProp('atomLabel', symbol)
+                continue
             sub_smiles = get_smiles_from_symbol(symbol, mol_w, atom, bonds)
 
             # 从 SMILES 获得官能团分子
@@ -890,6 +895,11 @@ def _expand_functional_group(mol, mappings, debug=True):
                 raise FunctionalGroupExpansionError(
                     f"functional_group_expansion_failed:{symbol}"
                 )
+            if decoded and sum(1 for a in mol_r.GetAtoms() if a.GetNumRadicalElectrons()) > len(bonds):
+                notes.append(f"superatom_label_kept:{symbol}")
+                atom.SetProp('atomLabel', symbol)
+                atom.SetIsotope(0)
+                continue
 
             # ====== 记录原始键信息 & 可能受影响的手性中心 ======
             bond_infos = []
@@ -908,6 +918,8 @@ def _expand_functional_group(mol, mappings, debug=True):
                 adj_atom = mol_w.GetAtomWithIdx(adj_idx)
                 if adj_atom.GetChiralTag() != Chem.rdchem.ChiralType.CHI_UNSPECIFIED:
                     chiral_centers_affected.add(adj_idx)
+            if any(order == 3 and mol_w.GetAtomWithIdx(adj_idx).GetAtomicNum() in (8, 16, 34, 52) for adj_idx, order, _ in bond_infos):
+                raise FunctionalGroupExpansionError(f"functional_group_attachment_over_valent:{symbol}")
 
             # ====== 类 molzip_like：连接前标记手性中心邻居顺序 ======
             chiral_mark_dict = {}  # {chiral_idx: mark_name}
@@ -986,6 +998,8 @@ def _expand_functional_group(mol, mappings, debug=True):
                 raise FunctionalGroupExpansionError(
                     f"missing_functional_group_attachment_point:{symbol}"
                 )
+            if len(bonding_atoms_r) == 1 and len(bonding_atoms_w) > 1:
+                bonding_atoms_r *= len(bonding_atoms_w)
 
             if debug:
                 print(f"  Functional group connection points (bonding_atoms_r estimated): {bonding_atoms_r}")
@@ -1013,10 +1027,16 @@ def _expand_functional_group(mol, mappings, debug=True):
                 )
 
             # ====== 加键 + 继承方向 + 传递手性标记 ======
+            mol_w.UpdatePropertyCache(strict=False)
+            carried = [(mol_w.GetAtomWithIdx(idx).GetTotalNumHs(),
+                        mol_w.GetAtomWithIdx(idx).GetNumRadicalElectrons() or int(mol_w.GetAtomWithIdx(idx).GetAtomicNum() == 0))
+                       for idx in target_atoms]
+            spent = {}
             for info, target_idx in zip(bond_infos, target_atoms):
                 adj_idx, order_val, bond_dir = info
                 order_val = max(1, min(3, order_val))
                 mol_w.GetAtomWithIdx(adj_idx).SetNumRadicalElectrons(order_val)
+                spent[target_idx] = spent.get(target_idx, 0) + order_val
 
                 # 避免重复加键
                 existing_bond = mol_w.GetBondBetweenAtoms(adj_idx, target_idx)
@@ -1044,6 +1064,17 @@ def _expand_functional_group(mol, mappings, debug=True):
                                 f"  Transferring mark: dummy atom {i} (order {adj_order}, chiral center {chiral_idx})"
                                 f" -> new atom {target_idx}"
                             )
+
+            for target_idx, (hydrogen_count, free) in zip(target_atoms, carried):
+                target_atom = mol_w.GetAtomWithIdx(target_idx)
+                if target_atom.GetFormalCharge():
+                    continue
+                room = hydrogen_count + free - spent.get(target_idx, 0)
+                if room < 0:
+                    raise FunctionalGroupExpansionError(f"functional_group_attachment_over_valent:{symbol}")
+                if room != hydrogen_count:
+                    target_atom.SetNumExplicitHs(room)
+                    target_atom.SetNoImplicit(True)
 
             # ====== 连接后恢复手性（和 molzip_like 相同思想） ======
             for chiral_idx in chiral_centers_affected:

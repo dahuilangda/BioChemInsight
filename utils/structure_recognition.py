@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover
     project_constants = None
 
 from utils.markush_labels import is_markush_label
+from utils.MolNexTR.chemical import EMBEDDED_VARIABLE_RE
 from utils.MolNexTR.components import invalid_decode_symbol
 
 
@@ -483,7 +484,7 @@ def is_markush_atom_symbol(symbol: Any) -> bool:
         text = text[1:-1]
     if text in {"*", ""} or text.endswith("*"):
         return text == "*" or bool(text)
-    return is_markush_label(text)
+    return is_markush_label(text) or bool(EMBEDDED_VARIABLE_RE.search(text))
 
 
 def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
