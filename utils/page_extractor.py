@@ -167,12 +167,9 @@ def _spacing_separates_residues(sequence: str, notation: str, span: int | None, 
         return True
     if declared is not None:
         return len("".join(groups)) == declared
-    widths = {len(group) for group in groups[:-1]}
-    if len(widths) != 1 or 3 in widths:
-        return False
-    if len(groups) == 2:
-        return len(groups[0]) == 10 and len(groups[-1]) <= 10
-    return len(groups[-1]) <= len(groups[0])
+    lengths = [len(group) for group in groups]
+    return 3 not in lengths and max(lengths) >= 9 and len("".join(groups)) >= 14
+
 
 
 def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
