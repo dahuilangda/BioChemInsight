@@ -5,10 +5,25 @@ import csv
 import importlib.util
 import json
 import os
+import re
 import unicodedata
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
 from utils.sequence_evidence import sequence_evidence, sequence_listing_coverage
+from utils.sequence_parser import sequence_to_smiles
+
+SEQUENCE_STRUCTURE_MAX_RESIDUES = 60
+SEQUENCE_STRUCTURE_MIN_CYCLIC = 3
+
+
+def sequence_structure(sequence: str, cyclic: bool) -> str:
+    codes = re.sub(r"[^A-Za-z]", "", str(sequence or "")).upper()
+    if not codes or len(codes) > SEQUENCE_STRUCTURE_MAX_RESIDUES:
+        return ""
+    if cyclic and len(codes) < SEQUENCE_STRUCTURE_MIN_CYCLIC:
+        return ""
+    return sequence_to_smiles(codes, cyclic=cyclic) or ""
+
 
 class DocumentHarness:
     """Document-level state shared by every capability. Sequences come from
@@ -132,6 +147,12 @@ class DocumentHarness:
         rows = []
         by_sequence = {}
         by_label = {}
+        evidence = sequence_evidence(self.page_entities)
+        readings = {}
+        for entry in evidence:
+            reader = entry["seq_id"].strip().casefold() or entry.get("source_label", "").strip()
+            if reader:
+                readings.setdefault(reader, set()).add((entry["sequence_one_letter"], bool(entry.get("cyclic"))))
         for row in structure_rows:
             if row.get("STRUCTURE_TYPE") != "sequence_only" or row.get("STRUCTURE_REVIEW_SOURCE") == "user":
                 continue
@@ -141,7 +162,7 @@ class DocumentHarness:
             if notation and (ref or label):
                 key = ("seq_id", ref, notation) if ref else ("source_label", label, notation)
                 by_sequence.setdefault(key, row)
-        for entry in sequence_evidence(self.page_entities):
+        for entry in evidence:
             ref = entry["seq_id"].strip()
             label = entry.get("source_label", "").strip()
             notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
@@ -170,11 +191,18 @@ class DocumentHarness:
                 continue
             if (ref and (ref.casefold(), notation) in linked) or (not ref and (label, notation) in linked_labels):
                 continue
+            reader = ref.casefold() or label
+            agreed = len(readings.get(reader, ())) == 1
+            structure = (
+                sequence_structure(entry["sequence_one_letter"], bool(entry.get("cyclic")))
+                if agreed and entry.get("status") != "incomplete" else ""
+            )
             row = {
                 "COMPOUND_ID": label,
                 "PAGE_NUM": entry["page"],
                 "STRUCTURE_TYPE": "sequence_only",
                 "SMILES": "",
+                "SEQUENCE_SMILES": structure,
                 "SEQUENCE_REF": ref,
                 "SEQUENCE_TEXT": notation,
                 "CHAIN_ROLE": entry.get("chain_role", "").strip(),
@@ -196,6 +224,7 @@ class DocumentHarness:
             if len(notations) > 1:
                 for row in variants:
                     row["SEQUENCE_STATUS"] = "source_conflict"
+                    row["SEQUENCE_SMILES"] = ""
         return rows
 
     def attach_sequence_evidence(self, rows: list[dict]) -> None:
@@ -558,6 +587,7 @@ class DocumentHarness:
         report['sequence_listing'] = sequence_listing_coverage(self.page_entities)
         report['sequence_records_complete'] = sum(record.get('status') == 'complete' for record in sequences)
         report['sequence_records_incomplete'] = sum(record.get('status') == 'incomplete' for record in sequences)
+        report['sequence_tables_without_rows'] = sum(bool(page.get('sequence_table_empty')) for page in self.page_entities)
         report['services'] = self.service_report()
         report['page_entities'] = self.page_entities
         report_path = os.path.join(self.output_dir, 'coverage_report.json')

@@ -1174,7 +1174,9 @@ const App: React.FC = () => {
           return filteredOut !== 'true';
         })
         .map(({ record, index }) => {
-          const smilesValue = typeof record.SMILES === 'string' ? record.SMILES.trim() : '';
+          const smilesValue = [record.SMILES, record.SEQUENCE_SMILES]
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .find(Boolean) ?? '';
         const preservePose = requiresSourcePose(record);
         const molblockValue = getMolblockValue(record, preservePose);
         const previewKey = structureReviewIssue(record)
