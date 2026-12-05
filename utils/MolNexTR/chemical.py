@@ -1517,9 +1517,22 @@ def _repaired_edges(coords, symbols, edges):
     return re_bond_orphan_dummies(symbols, edges, coords), letters
 
 
+_MAX_GRAPH_DEGREE = 8
+
+
+def _overloaded_graph(edges):
+    return any(sum(1 for kind in row if kind) > _MAX_GRAPH_DEGREE for row in edges)
+
+
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                              return_notes=False):
     edges, letters = _repaired_edges(coords, symbols, edges)
+    if _overloaded_graph(edges):
+        if debug:
+            return '<invalid>', '', None, False, 'molnextr_overloaded_graph', []
+        if return_notes:
+            return '<invalid>', '', False, 'molnextr_overloaded_graph', []
+        return '<invalid>', '', False, 'molnextr_overloaded_graph'
     mol = Chem.RWMol()
     n = len(symbols)
     ids = []
