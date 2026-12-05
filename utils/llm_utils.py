@@ -54,6 +54,7 @@ from utils.model_harness import (
     ModelTimeoutError,
     ModelOutputLimitError,
     classify_exception,
+    contract_correction,
     extract_json_content,
     parse_validated_json_object,
     require_confidence_value,
@@ -3176,22 +3177,34 @@ def run_vision_json_task(
     if image_files is not None:
         image_files = tuple(paths)
 
-    def _operation():
+    refused = []
+
+    def _ask(asked):
         if image_files is not None or response_schema is not None or max_response_tokens is not None:
             return call_visual_model(
-                image_file, prompt, retries=1, preserve_response=preserve_response,
+                image_file, asked, retries=1, preserve_response=preserve_response,
                 image_files=image_files, response_schema=response_schema,
                 **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
             )
         if preserve_response:
-            return call_visual_model(image_file, prompt, retries=1, preserve_response=True)
-        return call_visual_model(image_file, prompt, retries=1)
+            return call_visual_model(image_file, asked, retries=1, preserve_response=True)
+        return call_visual_model(image_file, asked, retries=1)
+
+    def _parse(response_text):
+        try:
+            return parser(response_text)
+        except ValueError as exc:
+            refused.append(str(exc))
+            raise
+
+    def _operation():
+        return _ask(contract_correction(prompt, refused[-1]) if refused else prompt)
 
     return run_json_task(
         task_name=task_name,
         channel="vision",
         operation=_operation,
-        parser=parser,
+        parser=parser if parser is None else _parse,
         retry=VISION_MODEL_MAX_RETRIES if retry is None else retry,
         retry_delays=get_retry_delays(
             VISION_MODEL_RUNTIME, task_name, channel="vision"

@@ -343,9 +343,7 @@ def extract_json_content(text: str) -> str | None:
     return None
 
 
-def require_json_object(
-    response_text: str, task_name: str, *, allow_wrapped: bool = True
-) -> dict[str, Any]:
+def _load_json(response_text: str, task_name: str, *, allow_wrapped: bool = True):
     json_content = (
         extract_json_content(response_text) if allow_wrapped else response_text
     )
@@ -364,16 +362,40 @@ def require_json_object(
         raise ValueError(f"non-finite JSON constant: {value}")
 
     try:
-        payload = json.loads(
+        return json.loads(
             json_content,
             object_pairs_hook=unique_object,
             parse_constant=reject_constant,
         )
     except ValueError as exc:
         raise ModelContractError(f"{task_name} returned invalid JSON: {exc}") from exc
+
+
+def require_json_object(
+    response_text: str, task_name: str, *, allow_wrapped: bool = True
+) -> dict[str, Any]:
+    payload = _load_json(response_text, task_name, allow_wrapped=allow_wrapped)
     if not isinstance(payload, dict):
         raise ModelContractError(
             f"{task_name} returned {type(payload).__name__}, expected object"
+        )
+    return payload
+
+
+def array_shaped(response_text: str) -> bool:
+    text = response_text.strip() if isinstance(response_text, str) else ""
+    start, end, brace = text.find("["), text.rfind("]"), text.find("{")
+    return start != -1 and end > start and (brace == -1 or start < brace)
+
+
+def require_json_array(response_text: str, task_name: str) -> list[Any]:
+    if not array_shaped(response_text):
+        raise ModelContractError(f"{task_name} returned no JSON array")
+    text = response_text.strip()
+    payload = _load_json(text[text.find("["):text.rfind("]") + 1], task_name, allow_wrapped=False)
+    if not isinstance(payload, list):
+        raise ModelContractError(
+            f"{task_name} returned {type(payload).__name__}, expected array"
         )
     return payload
 
@@ -648,6 +670,14 @@ def run_with_retries(
         retry_delays=retry_delays,
         audit_path=audit_path,
         metadata=metadata,
+    )
+
+
+def contract_correction(prompt: str, error: BaseException | str) -> str:
+    return (
+        f"{prompt}\n\nThe previous response failed output validation: {str(error)[:2000]}\n"
+        "Return a complete corrected JSON object that satisfies the original task and output "
+        "contract. Use only source evidence; do not invent values."
     )
 
 
