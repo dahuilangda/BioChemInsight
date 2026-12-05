@@ -37,7 +37,6 @@ GENERIC_WORD_LABELS = {
     "Nu",
     "PEG",
     "PG",
-    "PMB",
 }
 SINGLE_LETTER_LABELS = {"A", "D", "E", "G", "J", "K", "L", "M", "Q", "T", "U", "V", "W", "X", "Y", "Z"}
 ELEMENT_SYMBOL_MARKUSH_LABEL_EXCEPTIONS = {

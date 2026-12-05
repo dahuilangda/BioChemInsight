@@ -118,7 +118,7 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['CO2H', 'HO2C', 'COOH'], 'C(=O)[OH]', "[C](=O)O", 0.5),  # COOH
     Substitution(['CN', 'NC'], 'C#[ND1]', "[C]#N", 0.5),
     Substitution(['OCH3', 'H3CO','CH3O'], '[OH0;D2][CH3]', "[O]C", 0.4),
-    Substitution(['SO3H'], 'S(=O)(=O)[OH]', "[S](=O)(=O)O", 0.4),
+    Substitution(['SO3H', 'HO3S'], 'S(=O)(=O)[OH]', "[S](=O)(=O)O", 0.4),
 
 
     ###MOLNEXTR
@@ -144,7 +144,7 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['TBA'], '[CH3;D1][C;D4]([CH3;D1])([CH3;D1])[CH3;D1]', "[CH3]C(C)(C)C", 0),  # Tert-Butyl alcohol
     Substitution(['DMF'], 'CN(C)C=O', "CN(C)C=O", 0),  # Dimethylformamide
     Substitution(['DMSO'], 'CS(=O)C', "CS(=O)C", 0),  # Dimethyl sulfoxide
-    Substitution(['THF'], 'C1CCCO1', "C1CCCO1", 0),  # Tetrahydrofuran
+    Substitution(['THF'], '[CH;D3]1[CH2][CH2][CH2][OH0;D2]1', "[CH]1CCCO1", 0),  # Tetrahydrofuran-2-yl
 #Substitution(['C19H15'], 'CC1=CC=CC=C1C2=CC=CC=C2C3=CC=CC=C3', 'CC1=CC=CC=C1C2=CC=CC=C2C3=CC=CC=C3', 0.5),# Trityl
     ### complex substituents
     Substitution(['-ClO4'], "Cl([O-])(=O)(=O)=O", "Cl([O-])(=O)(=O)=O", 0),  
@@ -246,7 +246,96 @@ SUBSTITUTIONS += [
     for n in range(2, 25)
 ]
 
-ABBREVIATIONS = {abbrv: sub for sub in SUBSTITUTIONS for abbrv in sub.abbrvs}
+DERIVED_SUBSTITUTIONS: List[Substitution] = [
+    Substitution(['SO3-'], '[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[S](=O)[O-]', 0.4),
+    Substitution(['SO3'], '[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[S](=O)[O-]', 0.4),
+    Substitution(['NaO3SO'], '[#8&D1&H0]=[#16&D4&H0](=[#8&D1&H0])(-[#8&D1&H0&-])-[#8&D2&H0].[#11&D0&H0&+]', 'O=S(=O)([O-])[O].[Na+]', 0.4),
+    Substitution(['COO-'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[C][O-]', 0.4),
+    Substitution(['CH3CH2'], '[#6&D1&H3]-[#6&D2&H2]', 'C[CH2]', 0.4),
+    Substitution(['C6H5'], '[#6&D3&H0]1:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:1', 'c1cc[c]cc1', 0.4),
+    Substitution(['OMOM'], '[#8&D2&H0]-[#6&D2&H2]-[#8&D2&H0]-[#6&D1&H3]', 'COC[O]', 0.4),
+    Substitution(['HOCH2'], '[#8&D1&H1]-[#6&D2&H2]', 'O[CH2]', 0.4),
+    Substitution(['H3CO2C'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D2&H0]-[#6&D1&H3]', 'CO[C]=O', 0.4),
+    Substitution(['OTHP'], '[#8&D2&H0]-[#6&D3&H1]1-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#8&D2&H0]-1', 'C1CCC([O])OC1', 0.4),
+    Substitution(['MOMO'], '[#6&D1&H3]-[#8&D2&H0]-[#6&D2&H2]-[#8&D2&H0]', 'COC[O]', 0.4),
+    Substitution(['H5C2'], '[#6&D1&H3]-[#6&D2&H2]', 'C[CH2]', 0.4),
+    Substitution(['CONHOH'], '[#6&D3&H0](=[#8&D1&H0])-[#7&D2&H1]-[#8&D1&H1]', 'O=[C]NO', 0.4),
+    Substitution(['TBDMSO'], '[#14&D4&H0](-[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3])(-[#6&D1&H3])(-[#6&D1&H3])-[#8&D2&H0]', 'CC(C)(C)[Si](C)(C)[O]', 0.4),
+    Substitution(['CO2-'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[C][O-]', 0.4),
+    Substitution(['COO'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[C][O-]', 0.4),
+    Substitution(['PO3H2'], '[#15&D4&H0](=[#8&D1&H0])(-[#8&D1&H1])-[#8&D1&H1]', 'O=[P](O)O', 0.4),
+    Substitution(['CO2'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[C][O-]', 0.4),
+    Substitution(['THPO'], '[#6&D2&H2]1-[#6&D3&H1](-[#8&D2&H0]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-1)-[#8&D2&H0]', 'C1CCC([O])OC1', 0.4),
+    Substitution(['O3S'], '[#8&D1&H0]=[#16&D4&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[S](=O)[O-]', 0.4),
+    Substitution(['OCOEt'], '[#8&D2&H0]-[#6&D3&H0](=[#8&D1&H0])-[#6&D2&H2]-[#6&D1&H3]', 'CCC(=O)[O]', 0.4),
+    Substitution(['CF2'], '[#6&D3&H1](-[#9&D1&H0])-[#9&D1&H0]', 'F[CH]F', 0.4),
+    Substitution(['BocNH'], '[#8&D2&H0](-[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3])-[#6&D3&H0](=[#8&D1&H0])-[#7&D2&H1]', 'CC(C)(C)OC(=O)[NH]', 0.4),
+    Substitution(['MeO2S'], '[#6&D1&H3]-[#16&D4&H0](=[#8&D1&H0])=[#8&D1&H0]', 'C[S](=O)=O', 0.4),
+    Substitution(['OLi'], '[#8&D2&H0]-[#3&D1&H0]', '[Li][O]', 0.4),
+    Substitution(['n-C4H9'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]', 'CCC[CH2]', 0.4),
+    Substitution(['OCF2CF2H'], '[#8&D2&H0]-[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#6&D3&H1](-[#9&D1&H0])-[#9&D1&H0]', 'FC(F)C(F)(F)[O]', 0.4),
+    Substitution(['HONH'], '[#8&D1&H1]-[#7&D2&H1]', 'O[NH]', 0.4),
+    Substitution(['H2O3P'], '[#15&D4&H0](=[#8&D1&H0])(-[#8&D1&H1])-[#8&D1&H1]', 'O=[P](O)O', 0.4),
+    Substitution(['H7C3'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]', 'CC[CH2]', 0.4),
+    Substitution(['H9C4'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]', 'CCC[CH2]', 0.4),
+    Substitution(['SnBu3'], '[#50&D4&H0](-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D1&H3])(-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D1&H3])-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D1&H3]', 'CCC[CH2][Sn]([CH2]CCC)[CH2]CCC', 0.4),
+    Substitution(['CH3CH2O'], '[#6&D1&H3]-[#6&D2&H2]-[#8&D2&H0]', 'CC[O]', 0.4),
+    Substitution(['O2NCH'], '[#6&D2&H1]-[#7&D3&H0&+](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[N+]([O-])[CH]', 0.4),
+    Substitution(['OCONH2'], '[#8&D2&H0]-[#6&D3&H0](=[#8&D1&H0])-[#7&D1&H2]', 'NC(=O)[O]', 0.4),
+    Substitution(['OCOPh'], '[#8&D2&H0]-[#6&D3&H0](=[#8&D1&H0])-[#6&D3&H0]1:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:1', 'O=C(c1ccccc1)[O]', 0.4),
+    Substitution(['OCOC6H5'], '[#8&D2&H0]-[#6&D3&H0](=[#8&D1&H0])-[#6&D3&H0]1:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:1', 'O=C(c1ccccc1)[O]', 0.4),
+    Substitution(['Troc'], '[#6&D4&H0](-[#6&D2&H2]-[#8&D2&H0]-[#6&D3&H0]=[#8&D1&H0])(-[#17&D1&H0])(-[#17&D1&H0])-[#17&D1&H0]', 'O=[C]OCC(Cl)(Cl)Cl', 0.4),
+    Substitution(['NHCONH2'], '[#7&D2&H1]-[#6&D3&H0](=[#8&D1&H0])-[#7&D1&H2]', 'NC(=O)[NH]', 0.4),
+    Substitution(['OPO3H2'], '[#8&D2&H0]-[#15&D4&H0](=[#8&D1&H0])(-[#8&D1&H1])-[#8&D1&H1]', 'O=P(O)(O)[O]', 0.4),
+    Substitution(['MeNH'], '[#6&D1&H3]-[#7&D2&H1]', 'C[NH]', 0.4),
+    Substitution(['SO3Li'], '[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#8&D2&H0]-[#3&D1&H0]', '[Li][O][S](=O)=O', 0.4),
+    Substitution(['CONHCH3'], '[#6&D3&H0](=[#8&D1&H0])-[#7&D2&H1]-[#6&D1&H3]', 'CN[C]=O', 0.4),
+    Substitution(['n-C5H11'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]', 'CCCC[CH2]', 0.4),
+    Substitution(['n-C3H7'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]', 'CC[CH2]', 0.4),
+    Substitution(['CONHNH2'], '[#6&D3&H0](=[#8&D1&H0])-[#7&D2&H1]-[#7&D1&H2]', 'NN[C]=O', 0.4),
+    Substitution(['t-C4H9'], '[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3]', 'C[C](C)C', 0.4),
+    Substitution(['Bzl'], '[#6&D2&H1]1:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D3&H0](:[#6&D2&H1]:1)-[#6&D2&H2]', 'c1ccc([CH2])cc1', 0.4),
+    Substitution(['NHCOCF3'], '[#7&D2&H1]-[#6&D3&H0](=[#8&D1&H0])-[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#9&D1&H0]', 'O=C(C(F)(F)F)[NH]', 0.4),
+    Substitution(['H13C6'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]', 'CCCCC[CH2]', 0.4),
+    Substitution(['CONHMe'], '[#6&D3&H0](=[#8&D1&H0])-[#7&D2&H1]-[#6&D1&H3]', 'CN[C]=O', 0.4),
+    Substitution(['CH2COO-'], '[#6&D2&H2]-[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=C([O-])[CH2]', 0.4),
+    Substitution(['CONMe2'], '[#6&D3&H0](=[#8&D1&H0])-[#7&D3&H0](-[#6&D1&H3])-[#6&D1&H3]', 'CN(C)[C]=O', 0.4),
+    Substitution(['C(O)OH'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H1]', 'O=[C]O', 0.4),
+    Substitution(['OSO3-'], '[#8&D2&H0]-[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#8&D1&H0&-]', 'O=S(=O)([O-])[O]', 0.4),
+    Substitution(['MOM'], '[#6&D2&H2]-[#8&D2&H0]-[#6&D1&H3]', 'CO[CH2]', 0.4),
+    Substitution(['Ot-Bu'], '[#8&D2&H0]-[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3]', 'CC(C)(C)[O]', 0.4),
+    Substitution(['SNa'], '[#16&D2&H0]-[#11&D1&H0]', '[Na][S]', 0.4),
+    Substitution(['PhCH2O'], '[#6&D3&H0]1(:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:1)-[#6&D2&H2]-[#8&D2&H0]', 'c1ccc(C[O])cc1', 0.4),
+    Substitution(['H2O3PO'], '[#8&D2&H0]-[#15&D4&H0](=[#8&D1&H0])(-[#8&D1&H1])-[#8&D1&H1]', 'O=P(O)(O)[O]', 0.4),
+    Substitution(['F3CF2C'], '[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#9&D1&H0]', 'FC(F)(F)[C](F)F', 0.4),
+    Substitution(['O2C'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D1&H0&-]', 'O=[C][O-]', 0.4),
+    Substitution(['Bu3Sn'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#50&D4&H0](-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D1&H3])-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D1&H3]', 'CCC[CH2][Sn]([CH2]CCC)[CH2]CCC', 0.4),
+    Substitution(['COCONH2'], '[#6&D3&H0](=[#8&D1&H0])-[#6&D3&H0](=[#8&D1&H0])-[#7&D1&H2]', 'NC(=O)[C]=O', 0.4),
+    Substitution(['SO2Na'], '[#16&D3&H0](=[#8&D1&H0])-[#8&D2&H0]-[#11&D1&H0]', 'O=[S][O][Na]', 0.4),
+    Substitution(['CF3CH2CH2'], '[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])(-[#9&D1&H0])-[#6&D2&H2]-[#6&D2&H2]', 'FC(F)(F)C[CH2]', 0.4),
+    Substitution(['HON'], '[#8&D1&H1]-[#7&D2&H0]', 'O[N]', 0.4),
+    Substitution(['COCF3'], '[#6&D3&H0](=[#8&D1&H0])-[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#9&D1&H0]', 'O=[C]C(F)(F)F', 0.4),
+    Substitution(['COOt-Bu'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D2&H0]-[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3]', 'CC(C)(C)O[C]=O', 0.4),
+    Substitution(['COMe'], '[#6&D3&H0](=[#8&D1&H0])-[#6&D1&H3]', 'C[C]=O', 0.4),
+    Substitution(['MeO2SHN'], '[#7&D2&H1]-[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#6&D1&H3]', 'CS(=O)(=O)[NH]', 0.4),
+    Substitution(['CO2CH2OCOt-Bu'], '[#6&D3&H0](=[#8&D1&H0])-[#8&D2&H0]-[#6&D2&H2]-[#8&D2&H0]-[#6&D3&H0](=[#8&D1&H0])-[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3]', 'CC(C)(C)C(=O)OCO[C]=O', 0.4),
+    Substitution(['CH2CONH2'], '[#6&D2&H2]-[#6&D3&H0](=[#8&D1&H0])-[#7&D1&H2]', 'NC(=O)[CH2]', 0.4),
+    Substitution(['CF2CF2CF3'], '[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#6&D4&H0](-[#9&D1&H0])(-[#9&D1&H0])-[#9&D1&H0]', 'FC(F)(F)C(F)(F)[C](F)F', 0.4),
+    Substitution(['THP'], '[#6&D2&H2]1-[#6&D3&H1]-[#8&D2&H0]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-1', 'C1CC[CH]OC1', 0.4),
+    Substitution(['BrCH2'], '[#35&D1&H0]-[#6&D2&H2]', 'Br[CH2]', 0.4),
+    Substitution(['ON'], '[#8&D1&H0]=[#7&D2&H0]', 'O=[N]', 0.4),
+    Substitution(['CH2C6H5'], '[#6&D2&H2]-[#6&D3&H0]1:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:[#6&D2&H1]:1', 'c1ccc([CH2])cc1', 0.4),
+    Substitution(['OSO3'], '[#8&D2&H0]-[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#8&D1&H1]', 'O=S(=O)(O)[O]', 0.4),
+    Substitution(['TBDMS'], '[#14&D4&H0](-[#6&D4&H0](-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3])(-[#6&D1&H3])-[#6&D1&H3]', 'CC(C)(C)[Si](C)C', 0.4),
+    Substitution(['CH3(CH2)5'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]', 'CCCCC[CH2]', 0.4),
+    Substitution(['MO'], '[#6&D1&H3]-[#8&D2&H0]', 'C[O]', 0.4),
+    Substitution(['NCN'], '[#7&D1&H0]#[#6&D2&H0]-[#7&D2&H0]', 'N#C[N]', 0.4),
+    Substitution(['CONHSO2CH3'], '[#6&D3&H0](=[#8&D1&H0])-[#7&D2&H1]-[#16&D4&H0](=[#8&D1&H0])(=[#8&D1&H0])-[#6&D1&H3]', 'CS(=O)(=O)N[C]=O', 0.4),
+    Substitution(['H33C16'], '[#6&D1&H3]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]-[#6&D2&H2]', 'CCCCCCCCCCCCCCC[CH2]', 0.4),
+    Substitution(['HOCH2CH2'], '[#8&D1&H1]-[#6&D2&H2]-[#6&D2&H2]', 'OC[CH2]', 0.4),
+]
+
+ABBREVIATIONS = {abbrv: sub for sub in SUBSTITUTIONS + DERIVED_SUBSTITUTIONS for abbrv in sub.abbrvs}
 
 VALENCES = {
     "H": [1], "Li": [1], "Be": [2], "B": [3], "C": [4], "N": [3, 5], "O": [2], "F": [1],
@@ -276,4 +365,4 @@ COLORS = {
 
 # tokens of condensed formula
 FORMULA_REGEX = re.compile(
-    r'(?:' + '|'.join([re.escape(k) for k in ABBREVIATIONS.keys()]) + r'|R[0-9]*|[A-Z][a-z]+|[A-Z]|[0-9]+|\(|\))')
+    r'(?:' + '|'.join([re.escape(k) for sub in SUBSTITUTIONS for k in sub.abbrvs]) + r'|R[0-9]*|[A-Z][a-z]+|[A-Z]|[0-9]+|\(|\))')
