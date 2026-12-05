@@ -527,8 +527,6 @@ def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
         text = str(raw_symbol or "").strip()
         is_markush = is_markush_atom_symbol(raw_symbol)
         symbol = normalize_atom_symbol(raw_symbol)
-        # Printed text the decode gate admitted is kept as a labelled
-        # attachment point or expanded; it is not an unsupported symbol.
         printed = text.startswith("[") and invalid_decode_symbol(text) == ""
         if (symbol and symbol not in SUPPORTED_MOLNEXTR_ATOMS
                 and text.strip("[]") not in kept_superatom_labels

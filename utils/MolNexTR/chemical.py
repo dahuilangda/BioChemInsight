@@ -114,8 +114,6 @@ def _is_noble_gas_fragment(mol) -> bool:
     )
 
 
-# Element symbols that double as Markush letters. Which reading holds is a
-# property of the atom's context, so _variable_letter_atoms decides per atom.
 MARKUSH_LETTERS = frozenset({"B", "K", "U", "V", "W", "Y"})
 R_LETTER_RE = re.compile(r"R[a-z]")
 R_GROUP_IN_LABEL_RE = re.compile(r"R\d")
@@ -132,14 +130,10 @@ def _bare_label(symbol) -> str:
 
 
 def _has_attachment_point(mol) -> bool:
-    """Whether an expanded fragment carries a free valence to attach with."""
     return any(a.GetAtomicNum() == 0 or a.GetNumRadicalElectrons() > 0 for a in mol.GetAtoms())
 
 
 def _variable_letter_text(symbol) -> bool:
-    """Bare letters the classifier's table-based rules do not cover: a bare
-    Markush letter, a bare R-letter. Bare noble gases are handled by the
-    noble-gas rescue below, so they are excluded here."""
     if str(symbol).startswith("["):
         return False
     text = _bare_label(symbol)
@@ -155,7 +149,6 @@ def _labelled_atom(symbol) -> Chem.Atom:
 
 
 def _closes_ring(edges, atom: int, first: int, second: int) -> bool:
-    """Whether a path from first to second avoids atom, i.e. atom sits on a ring."""
     seen = {first}
     frontier = [first]
     while frontier:
@@ -171,10 +164,6 @@ def _closes_ring(edges, atom: int, first: int, second: int) -> bool:
 
 
 def _variable_letter_atoms(symbols, edges) -> set:
-    """Indices of bracket element tokens that read as Markush letters here: a
-    bonded noble gas, or an uncharged atom of degree one or two on single
-    bonds to carbon whose symbol doubles as a variable letter and which does
-    not close a ring. Boron must be terminal."""
     table = Chem.GetPeriodicTable()
     chosen = set()
     for i, symbol in enumerate(symbols):
@@ -194,9 +183,6 @@ def _variable_letter_atoms(symbols, edges) -> set:
             continue
         if text not in MARKUSH_LETTERS and not R_LETTER_RE.fullmatch(text):
             continue
-        # A substituent variable only hangs off the carbon skeleton; an atom
-        # bonded to oxygen, a halogen, nitrogen, phosphorus or sulfur is the
-        # element (tungstates, vanadyls, boronic acids, catalysts).
         if text == "B" and len(bonds) != 1:
             continue
         if len(bonds) == 2 and _closes_ring(edges, i, *bonds):
@@ -214,11 +200,6 @@ def _abbreviation_atoms(symbol) -> int:
 
 
 def _formula_tokens(symbol) -> list[str] | None:
-    """Tokens of a condensed formula the parser may read: counts of at most
-    three digits, balanced parentheses, listed abbreviations, R-group markers
-    and element symbols that occur in formula text. The tokens must spell the
-    whole symbol, so no character of an unlisted abbreviation is dropped or
-    split, and the group may not exceed FORMULA_ATOM_CAP atoms."""
     if len(symbol) > 20:
         return None
     tokens = FORMULA_REGEX.findall(symbol)
@@ -834,8 +815,6 @@ def _expand_functional_group(mol, mappings, debug=True):
 
             if not (isinstance(symbol, str) and len(symbol) > 0):
                 continue
-            # A label the decoder read as a bracket token ([PPh3], [CO2R1])
-            # is printed text; a bare symbol comes from the SMILES path.
             alias = Chem.GetAtomAlias(atom)
             decoded = str(alias).startswith("[") and str(alias).endswith("]")
 
@@ -882,9 +861,6 @@ def _expand_functional_group(mol, mappings, debug=True):
             if mol_r is not None and not _has_attachment_point(mol_r):
                 mol_r = None
             if mol_r is None:
-                # Printed text the tables do not list: keep the decoded
-                # label as a labeled attachment point, flagged like the
-                # noble-gas rescue, so the molecule survives.
                 if decoded:
                     notes.append(f"superatom_label_kept:{symbol}")
                     atom.SetProp('atomLabel', symbol)
@@ -1536,9 +1512,6 @@ def _molblock_with_verified_stereo(block: str, molecule: Chem.Mol, smiles: str) 
 
 
 def _repaired_edges(coords, symbols, edges):
-    """The bond matrix a molecule is built from, and the atoms that read as
-    Markush letters here: over-valent atoms are relieved first, then orphaned
-    attachment points are re-attached."""
     letters = _variable_letter_atoms(symbols, edges)
     edges = repair_hypervalent_edges([s if i not in letters else "*" for i, s in enumerate(symbols)], edges)
     return re_bond_orphan_dummies(symbols, edges, coords), letters

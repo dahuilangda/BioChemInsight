@@ -946,10 +946,7 @@ def invalid_decode_symbol(symbol):
         return ""
     if re.fullmatch(r"[A-Z]", label):
         return ""
-    # Printed text the tables do not list. Parentheses must balance and a
-    # bare number is not a label: neither can stand for anything on a page.
     if re.fullmatch(r"[A-Za-z0-9(][A-Za-z0-9'()*+,\-]*", label) and _balanced(label) and not label.isdigit():
-        # printed text does not repeat one character three times; a decoder does
         return text if re.search(r"(.)\1{2,}", label) else ""
     if is_markush_label(label):
         return ""

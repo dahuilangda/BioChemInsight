@@ -140,11 +140,11 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['SO2NH2'], 'S(N)(=O)=O', '[S](N)(=O)=O', 0),
     Substitution(['NHCOtBu'], 'NC(=O)C(C)(C)C', '[NH]C(=O)C(C)(C)C', 0),
     Substitution(['SPh'], 'Sc1ccccc1', '[S]c1ccccc1', 0),
-    Substitution(['EtOH'], '[CH2;D2][CH3;D1][OH0;D2]', '[O]CC', 0),  # Ethanol
+    Substitution(['EtOH'], '[CH2;D2][CH3;D1][OH0;D2]', '[O]CC', 0),
     Substitution(['TBA'], '[CH3;D1][C;D4]([CH3;D1])([CH3;D1])[CH3;D1]', "[CH3]C(C)(C)C", 0),  # Tert-Butyl alcohol
     Substitution(['DMF'], 'CN(C)C=O', "CN(C)C=O", 0),  # Dimethylformamide
     Substitution(['DMSO'], 'CS(=O)C', "CS(=O)C", 0),  # Dimethyl sulfoxide
-    Substitution(['THF'], '[CH;D3]1[CH2][CH2][CH2][OH0;D2]1', "[CH]1CCCO1", 0),  # Tetrahydrofuran-2-yl
+    Substitution(['THF'], '[CH;D3]1[CH2][CH2][CH2][OH0;D2]1', "[CH]1CCCO1", 0),
 #Substitution(['C19H15'], 'CC1=CC=CC=C1C2=CC=CC=C2C3=CC=CC=C3', 'CC1=CC=CC=C1C2=CC=CC=C2C3=CC=CC=C3', 0.5),# Trityl
     ### complex substituents
     Substitution(['-ClO4'], "Cl([O-])(=O)(=O)=O", "Cl([O-])(=O)(=O)=O", 0),  
@@ -213,7 +213,7 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['N((SO2Ph))2'],'N(S(=O)(=O)c1ccccc1)S(=O)(=O)c1ccccc1','N(S(=O)(=O)c1ccccc1)S(=O)(=O)c1ccccc1',0.5),
     Substitution(['NHTs'], 'NS(=O)(=O)c1ccc(cc1)C', '[NH]S(=O)(=O)c1ccc(C)cc1', 0.5),
     Substitution(['OCOCH3'], 'OC(=O)C', '[O]C(=O)C', 0.5),
-    Substitution(['CO2tBu', 'CO2tBu'], 'C(=O)OC(C)(C)C', '[C](=O)OC(C)(C)C', 0.3),#这个替换好像不太对
+    Substitution(['CO2tBu', 'CO2tBu'], 'C(=O)OC(C)(C)C', '[C](=O)OC(C)(C)C', 0.3),
     Substitution(['ScH3', 'SCH3'], 'SC', '[S]C', 0.5),
     Substitution(['n-Pent'], 'CCCCC', '[CH2]CCCC', 0.5),
     Substitution(['SP'], 'S[P]', "SP", 0),
