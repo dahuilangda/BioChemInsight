@@ -12,13 +12,13 @@ computational provenance is a classification, never a reason to discard a result
 
 Return a JSON object with these fields.
 
-- `has_result_records` — boolean.
+- `decision` — one of `results`, `no_results`, or `unresolved`.
 - `confidence` — one of `high`, `medium`, or `low`.
 - `endpoints` — array of objects. Each object has string fields `endpoint`, `target`, `unit`, and `source_kind`. Use an empty string for a missing target or unit. Set `source_kind` to `experimental`, `predicted`, `calculated`, or `unknown`.
 - `evidence` — brief description of the visible result evidence.
 - `gap` — brief description of missing or illegible evidence, or an empty string.
 
-Use false and an empty endpoints array when there are no compound-level results. If result records are visibly present but their headers cannot be recovered, use true, an empty endpoints array and a specific gap. For endpoint, preserve a visible scientific endpoint symbol/abbreviation when the result header supplies one; do not replace it with a broad activity description. Names
+Use `no_results` and an empty endpoints array when there are no compound-level results. If result records are visibly present but their headers cannot be recovered, use `results`, an empty endpoints array and a specific gap. For endpoint, preserve a visible scientific endpoint symbol/abbreviation when the result header supplies one; do not replace it with a broad activity description. Names
 must be understandable scientific endpoint names, not arbitrary assay labels or table numbers.
 Do not invent units or targets. Keep distinct result columns distinct.
 

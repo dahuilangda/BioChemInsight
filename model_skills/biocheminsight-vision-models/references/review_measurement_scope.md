@@ -7,7 +7,7 @@ Use the scope and endpoint definitions below. Follow the response contract at th
 {{MEASUREMENT_SCOPE}}
 
 Return the endpoint descriptors under `endpoints`, together with `confidence`, `evidence` and `gap`.
-Use `decision` in place of `has_result_records`. Set it to one of the following.
+Set `decision` to one of the following.
 
 - `results` when the source establishes that the page contains result records. Identify the visible
   evidence and include only supported endpoint descriptors. Use `gap` for missing or illegible details.

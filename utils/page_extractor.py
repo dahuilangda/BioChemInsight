@@ -311,6 +311,7 @@ class PageEntityExtractor:
                 },
             )
             entries = []
+            table_empty = False
             if payload["has_sequence_table"]:
                 if self.check_cancel:
                     self.check_cancel()
@@ -329,15 +330,13 @@ class PageEntityExtractor:
                     },
                 )
                 entries = table["sequence_entries"]
-                if not entries:
-                    raise ModelEvidenceError(
-                        f"Sequence table on page {page_num} produced no rows"
-                    )
+                table_empty = not entries
             return {
                 "page_num": page_num,
                 "compounds": payload["compounds"],
                 "sequences": payload["sequences"],
                 "sequence_entries": entries,
+                "sequence_table_empty": table_empty,
                 "sequence_annotations": payload.get("sequence_annotations", []),
                 "sequence_listing_total": payload.get("sequence_listing_total"),
                 "rgroup_definitions": payload["rgroup_definitions"],

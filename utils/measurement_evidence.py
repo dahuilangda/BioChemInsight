@@ -134,7 +134,10 @@ def _format_measurement_column(observation, endpoint):
 
 def parse_local_evidence(text):
     from utils.model_harness import extract_json_content
-    payload = json.loads(extract_json_content(text))
+    content = extract_json_content(text)
+    if content is None:
+        raise ValueError('Local evidence returned no JSON object')
+    payload = json.loads(content)
     for key in ('compound_id', 'annotation_text', 'confidence', 'gap'):
         if not isinstance(payload.get(key), str):
             raise ValueError(f'Local evidence missing {key}')
@@ -162,12 +165,15 @@ def parse_local_evidence(text):
 
 def parse_page_evidence(text):
     from utils.model_harness import extract_json_content
-    payload = json.loads(extract_json_content(text))
+    content = extract_json_content(text)
+    if content is None:
+        raise ValueError('Measurement page review returned no JSON object')
+    payload = json.loads(content)
     if not isinstance(payload, dict):
         raise ValueError('Measurement page review must be an object')
     decision = payload.get('decision')
     if decision not in ('results', 'no_results', 'unresolved'):
-        raise ValueError('Invalid measurement-page decision')
+        raise ValueError('Measurement page review needs `decision` set to results, no_results or unresolved')
     if payload.get('confidence') not in ('high', 'medium', 'low'):
         raise ValueError('Invalid measurement-page confidence')
     for field in ('evidence', 'gap'):
@@ -358,6 +364,8 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
 
 
 _DISCOVERY_ROUNDS = 4
+_DISCOVERY_ATTEMPTS = 2
+_READ_AGAIN = {'timeout', 'provider_error'}
 
 
 class MeasurementDiscoveryIncomplete(RuntimeError):
@@ -420,29 +428,36 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
         workers = min(4, VISION_MODEL_CONCURRENCY)
         executor = ThreadPoolExecutor(max_workers=workers)
         try:
-            remaining = iter(pages)
-            futures = {}
-            while True:
+            for _ in range(_DISCOVERY_ATTEMPTS):
                 if check_cancel:
                     check_cancel()
-                for _ in range(workers - len(futures)):
-                    number = next(remaining, None)
-                    if number is None:
+                pending = [page for page in pages if page not in decisions
+                           and (page not in failures or failures[page] in _READ_AGAIN)]
+                for page in pending:
+                    failures.pop(page, None)
+                remaining = iter(pending)
+                futures = {}
+                while True:
+                    if check_cancel:
+                        check_cancel()
+                    for _ in range(workers - len(futures)):
+                        number = next(remaining, None)
+                        if number is None:
+                            break
+                        futures[executor.submit(read, number)] = number
+                    if not futures:
                         break
-                    futures[executor.submit(read, number)] = number
-                if not futures:
-                    break
-                ready, _ = wait(futures, return_when=FIRST_COMPLETED)
-                for future in ready:
-                    number = futures.pop(future)
-                    try:
-                        reading = future.result()
-                    except Exception as exc:
-                        failures[number] = classify_exception(exc)
-                        if isinstance(exc, ModelCapacityError):
-                            remaining = iter(())
-                    else:
-                        record(number, reading)
+                    ready, _ = wait(futures, return_when=FIRST_COMPLETED)
+                    for future in ready:
+                        number = futures.pop(future)
+                        try:
+                            reading = future.result()
+                        except Exception as exc:
+                            failures[number] = classify_exception(exc)
+                            if isinstance(exc, ModelCapacityError):
+                                remaining = iter(())
+                        else:
+                            record(number, reading)
         finally:
             executor.shutdown(cancel_futures=True)
     else:
