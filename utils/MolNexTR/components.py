@@ -38,7 +38,7 @@ from .models import TransformerDecoder, Embeddings
 MAX_DECODE_ATOMS = 128
 MAX_DECODE_BONDS = 160
 MAX_DECODE_BOND_RATIO = 2.5
-MAX_DECODE_SYMBOL_LEN = 8
+MAX_DECODE_SYMBOL_LEN = 24
 ELEMENT_SET = set(ELEMENTS)
 
 class _PositionAttentionModule(nn.Module):
@@ -949,7 +949,8 @@ def invalid_decode_symbol(symbol):
     # Printed text the tables do not list. Parentheses must balance and a
     # bare number is not a label: neither can stand for anything on a page.
     if re.fullmatch(r"[A-Za-z0-9(][A-Za-z0-9'()*+,\-]*", label) and _balanced(label) and not label.isdigit():
-        return ""
+        # printed text does not repeat one character three times; a decoder does
+        return text if re.search(r"(.)\1{2,}", label) else ""
     if is_markush_label(label):
         return ""
     return text

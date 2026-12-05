@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover
     project_constants = None
 
 from utils.markush_labels import is_markush_label
+from utils.MolNexTR.components import invalid_decode_symbol
 
 
 MOLNEXTR_MODEL_FILE = "molnextr_best.pth"
@@ -522,13 +523,17 @@ def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
         if not isinstance(atom, dict):
             continue
         raw_symbol = atom.get("atom_symbol")
+        text = str(raw_symbol or "").strip()
         is_markush = is_markush_atom_symbol(raw_symbol)
         symbol = normalize_atom_symbol(raw_symbol)
+        # Printed text the decode gate admitted is kept as a labelled
+        # attachment point or expanded; it is not an unsupported symbol.
+        printed = text.startswith("[") and invalid_decode_symbol(text) == ""
         if (symbol and symbol not in SUPPORTED_MOLNEXTR_ATOMS
-                and symbol not in kept_superatom_labels
-                and str(raw_symbol).strip() not in kept_superatom_labels
+                and text.strip("[]") not in kept_superatom_labels
                 and not _is_abbreviation_atom_label(raw_symbol)
-                and not is_markush):
+                and not is_markush
+                and not printed):
             unsupported.append(symbol)
         if is_markush:
             confidence = atom.get("confidence")
