@@ -13,7 +13,7 @@ import tempfile
 import unicodedata
 from collections import Counter
 from utils.measurement_evidence import measurement_reader_revision
-from utils.sequence_evidence import sequence_evidence
+from utils.sequence_evidence import compact_notation, sequence_evidence
 from pathlib import Path
 
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'high_resolution_source_graph'
@@ -539,9 +539,9 @@ def _attach_result_sequence(target, result, page_entities):
             and entry.get('status') != 'incomplete'
             and (entry['sequence_text'].strip() or entry['sequence_one_letter'])
         ]
-        variants = {entry['sequence_text'].strip() or entry['sequence_one_letter'] for entry in listing}
-        if len(variants) == 1:
-            target['SEQUENCE_TEXT'] = variants.pop()
+        readings = [entry['sequence_text'].strip() or entry['sequence_one_letter'] for entry in listing]
+        if len({compact_notation(value) for value in readings}) == 1:
+            target['SEQUENCE_TEXT'] = readings[0]
             pages.update(int(source) for entry in listing for source in entry['source_pages'])
     target['SEQUENCE_EVIDENCE_PAGES'] = json.dumps(sorted(pages))
     readings = _json(target.get('SEQUENCE_REFERENCE_EVIDENCE'), [])

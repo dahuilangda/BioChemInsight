@@ -1838,8 +1838,15 @@ async def launch_structure_task(
             csv_path = output_dir / "structures.csv"
             filtered_csv_path = output_dir / "filtered_structures.csv"
             failed_pages = _failed_extraction_pages(output_dir, "structure")
-            params = {**(_get_task_or_404(task_id).params or {}), "failed_structure_pages": failed_pages}
+            page_read_failures = _page_read_failures(output_dir)
+            params = {
+                **(_get_task_or_404(task_id).params or {}),
+                "failed_structure_pages": failed_pages,
+                "failed_page_reads": sorted(item["page"] for item in page_read_failures),
+            }
             coverage_message = f". Structure extraction failed on {len(failed_pages)} pages" if failed_pages else ""
+            if page_read_failures:
+                coverage_message += f". Page reading failed on {len(page_read_failures)} pages"
 
             if df is None or df.empty:
                 empty_df = pd.DataFrame()
@@ -2888,6 +2895,23 @@ def _failed_extraction_pages(output_dir: Path, stage: str, scopes=None) -> list[
     return sorted(pages)
 
 
+def _page_read_failures(output_dir: Path) -> list[dict]:
+    try:
+        coverage = json.loads((output_dir / "coverage_report.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [
+        item for item in coverage.get("page_reads_failed") or []
+        if isinstance(item, dict) and item.get("page") is not None
+    ]
+
+
+def _record_page_read_failures(coverage: dict, read_records: list, failures: list) -> None:
+    settled = {item["page_num"] for item in read_records} | {item["page"] for item in failures}
+    kept = [item for item in coverage.get("page_reads_failed") or [] if item.get("page") not in settled]
+    coverage["page_reads_failed"] = sorted([*kept, *failures], key=lambda item: item.get("page") or 0)
+
+
 async def launch_full_pipeline_task(
     task_id: str,
     pdf_id: str,
@@ -3153,6 +3177,8 @@ async def launch_full_pipeline_task(
             coverage = json.loads(coverage_path.read_text(encoding="utf-8")) if coverage_path.is_file() else {}
             incomplete_sequences = coverage.get("sequence_records_incomplete", 0)
             sequence_listing = coverage.get("sequence_listing") or {}
+            page_read_failures = _page_read_failures(output_dir)
+            unread_tables = coverage.get("sequence_tables_unread") or []
             from utils.sar_harness import save_sar_report
 
             sar_report = await _run_interruptible_step(task_id, "Preparing results for review", lambda: save_sar_report(
@@ -3173,6 +3199,7 @@ async def launch_full_pipeline_task(
             unreviewed_pages = _unreviewed_structure_pages(structure_diagnostics)
             incomplete = (
                 unreviewed_pages or failed_structure_pages or failed_assay_pages or missing_assays
+                or page_read_failures or unread_tables
                 or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps
                 or result_evidence_gaps or measurement_review_gaps
             )
@@ -3188,6 +3215,10 @@ async def launch_full_pipeline_task(
                 message += f". Structure review incomplete on {len(unreviewed_pages)} pages"
             if failed_structure_pages:
                 message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
+            if page_read_failures:
+                message += f". Page reading failed on {len(page_read_failures)} pages"
+            if unread_tables:
+                message += f". {len(unread_tables)} sequence tables could not be read"
             if failed_assay_pages:
                 message += f". Assay processing incomplete on {len(failed_assay_pages)} pages"
             if missing_assays:
@@ -3219,6 +3250,8 @@ async def launch_full_pipeline_task(
                     "assay_records_count": len(assay_records),
                     "missing_assay_names": missing_assays,
                     "failed_structure_pages": failed_structure_pages,
+                    "failed_page_reads": sorted(item["page"] for item in page_read_failures),
+                    "unread_sequence_tables": sorted(item["page"] for item in unread_tables if item.get("page") is not None),
                     "failed_assay_pages": failed_assay_pages,
                 },
             )
@@ -4150,11 +4183,13 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                     inventory = json.loads(inventory_cache.read_text())
                 else:
                     task_manager.update(task_id, status="running", progress=.03, message="Refreshing document evidence inventory")
+                    extractor = PageEntityExtractor(check_cancel=lambda: _raise_if_task_canceled(task_id))
                     inventory = await _run_interruptible_step(task_id, "Refreshing evidence inventory",
-                        lambda: PageEntityExtractor(check_cancel=lambda: _raise_if_task_canceled(task_id)).extract_pages(
+                        lambda: extractor.extract_pages(
                             str(pdf.stored_path), [int(item['page_num']) for item in inventory],
                         ))
                     inventory_cache.write_text(json.dumps(inventory, ensure_ascii=False))
+                    _record_page_read_failures(coverage, inventory, extractor.failed_pages)
                 coverage["page_entities"] = inventory
             if source.type == "full_pipeline" and "sequence_pages" not in coverage:
                 from utils.document_harness import DocumentHarness
@@ -4197,6 +4232,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                         task_id, "Reading remaining document pages",
                         lambda: extractor.extract_pages(str(pdf.stored_path), missing_pages),
                     )
+                    _record_page_read_failures(coverage, additions, extractor.failed_pages)
                     inventory = sorted([*inventory, *additions], key=lambda item: item["page_num"])
                     coverage["page_entities"] = inventory
                     sequence_pages = set(coverage.get("sequence_pages") or ())

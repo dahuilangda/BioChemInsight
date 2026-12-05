@@ -1,6 +1,10 @@
 from collections import defaultdict
 
 
+def compact_notation(notation) -> str:
+    return "".join(str(notation or "").split())
+
+
 def sequence_listing_coverage(page_entities):
     declared_totals = sorted({
         page["sequence_listing_total"] for page in page_entities if page.get("sequence_listing_total")
@@ -30,6 +34,7 @@ def sequence_evidence(page_entities):
         for entry in page["sequences"]:
             record = {
                 **entry,
+                "sequence_one_letter": "".join(str(entry["sequence_one_letter"] or "").split()),
                 "page": page["page_num"],
                 "source_pages": [page["page_num"]],
             }
@@ -39,6 +44,9 @@ def sequence_evidence(page_entities):
                 indexed[(ref, entry.get("in_sequence_listing"))].append(record)
             else:
                 records.append(record)
+    unverified = {
+        key for key, parts in indexed.items() if any(part.get("notation_unverified") for part in parts)
+    }
     for parts in indexed.values():
         merged = _complete_numbered_sequence(parts)
         if merged is None:
@@ -47,6 +55,11 @@ def sequence_evidence(page_entities):
             records.append(merged)
     for record in records:
         refs = annotations.get(record["seq_id"].strip().casefold(), ())
+        if record.get("notation_unverified") or (
+            record["seq_id"].strip().casefold(), record.get("in_sequence_listing")
+        ) in unverified:
+            record["status"] = "incomplete"
+            record["notation_unverified"] = True
         record["source_labels"] = sorted({
             label for label in (
                 record.get("source_label", "").strip(),
@@ -69,6 +82,11 @@ def _complete_numbered_sequence(parts):
     lengths = {part["declared_length"] for part in parts if part.get("declared_length")}
     labels = {part["source_label"] for part in parts if part.get("source_label")}
     roles = {part["chain_role"] for part in parts if part.get("chain_role")}
+    if len(parts) == 1 and not lengths:
+        only = parts[0]
+        codes = only["sequence_one_letter"]
+        if codes and only.get("first_residue") == 1 and only.get("last_residue") == len(codes):
+            return {**only, "status": "complete"}
     if len(lengths) != 1 or len(labels) > 1 or len(roles) > 1:
         return None
     length = next(iter(lengths))

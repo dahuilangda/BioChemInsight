@@ -9,16 +9,19 @@ import re
 import unicodedata
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
-from utils.sequence_evidence import sequence_evidence, sequence_listing_coverage
+from utils.sequence_evidence import compact_notation, sequence_evidence, sequence_listing_coverage
 from utils.sequence_parser import sequence_to_smiles
 
 SEQUENCE_STRUCTURE_MAX_RESIDUES = 60
 SEQUENCE_STRUCTURE_MIN_CYCLIC = 3
+CANONICAL_RESIDUES = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
 def sequence_structure(sequence: str, cyclic: bool) -> str:
     codes = re.sub(r"[^A-Za-z]", "", str(sequence or "")).upper()
     if not codes or len(codes) > SEQUENCE_STRUCTURE_MAX_RESIDUES:
+        return ""
+    if not CANONICAL_RESIDUES.issuperset(codes):
         return ""
     if cyclic and len(codes) < SEQUENCE_STRUCTURE_MIN_CYCLIC:
         return ""
@@ -38,6 +41,7 @@ class DocumentHarness:
         self.structure_pages = [int(p) for p in (structure_pages or [])]
         self.sequence_pages = sorted(set(sequence_pages))
         self.failed_structure_pages = sorted(set(failed_structure_pages))
+        self.page_reads_failed = []
         self.check_cancel = check_cancel
         self.page_entities: list[dict] = []
         self.sequence_entries: list[dict] = []
@@ -62,7 +66,7 @@ class DocumentHarness:
         is also filed as a SequenceEntity in the ledger (once)."""
         index: dict[str, list] = {}
         from utils.sequence_parser import SequenceRecord
-        from utils.page_extractor import validate_one_letter_sequence
+        from utils.page_extractor import one_letter_sequence
         for record in self.page_entities:
             page = record.get('page_num')
             for seq in record.get('sequences', []) or []:
@@ -70,9 +74,11 @@ class DocumentHarness:
                     raise ModelContractError(f'Page {page} sequence requires a string seq_id')
                 if type(seq.get('cyclic')) is not bool:
                     raise ModelContractError(f'Page {page} sequence cyclic must be a boolean')
+                if seq.get("notation_unverified"):
+                    continue
                 seq_id = seq['seq_id'].strip().casefold()
-                sequence = seq.get('sequence_one_letter')
-                validate_one_letter_sequence(sequence, f'Page {page} sequence_one_letter')
+                seq['sequence_one_letter'] = sequence = one_letter_sequence(
+                    seq.get('sequence_one_letter'), f'Page {page} sequence_one_letter')
                 notation = str(seq.get('sequence_text') or '').strip()
                 if not seq_id or not (sequence or notation):
                     continue
@@ -108,8 +114,12 @@ class DocumentHarness:
             audit_path = os.path.join(self.output_dir, 'model_calls.jsonl') if self.output_dir else None
             extractor = PageEntityExtractor(audit_path=audit_path, check_cancel=self.check_cancel)
             records = extractor.extract_pages(self.pdf_file, sorted(expected))
+            failed = list(extractor.failed_pages)
         else:
             records = self.page_entities
+            read = {record.get('page_num') for record in records
+                    if isinstance(record, dict) and record.get('ok') is True}
+            failed = [item for item in self.page_reads_failed if item['page'] not in read]
         if not isinstance(records, list):
             raise ModelContractError('Page evidence must be a list')
         seen = set()
@@ -121,27 +131,31 @@ class DocumentHarness:
                 raise ModelContractError(f'Unexpected or duplicate page evidence: {page!r}')
             seen.add(page)
             if record.get('ok') is not True:
-                raise ModelEvidenceError(f'Page evidence failed on page {page}: {record.get("error", "unverified record")}')
+                failed.append({'page': page, 'error': str(record.get("error", "unverified record"))})
+                continue
             for key in ('compounds', 'sequences', 'sequence_entries', 'rgroup_definitions'):
                 if not isinstance(record.get(key), list):
                     raise ModelContractError(f'Page {page} evidence requires {key} list')
             if not isinstance(record.get('page_summary'), str):
                 raise ModelContractError(f'Page {page} evidence requires page_summary string')
-        missing = expected - seen
+        missing = expected - seen - {item['page'] for item in failed}
         if missing:
             raise ModelEvidenceError(f'Missing page evidence: {sorted(missing)}')
-        records.sort(key=lambda record: record['page_num'])
-        self.page_entities = records
+        kept = sorted(
+            (record for record in records if record.get('ok') is True),
+            key=lambda record: record['page_num'])
+        if kept != self.page_entities:
+            self.page_entities = kept
+        self.page_reads_failed = failed
         return self.page_entities
 
     def sequence_rows(self, structure_rows: list[dict]) -> list[dict]:
         linked = {
-            (str(row.get("SEQUENCE_REF") or "").strip().casefold(),
-             str(row.get("SEQUENCE_TEXT") or "").strip())
+            (str(row.get("SEQUENCE_REF") or "").strip().casefold(), compact_notation(row.get("SEQUENCE_TEXT")))
             for row in structure_rows
         }
         linked_labels = {
-            (str(row.get("COMPOUND_ID") or "").strip(), str(row.get("SEQUENCE_TEXT") or "").strip())
+            (str(row.get("COMPOUND_ID") or "").strip(), compact_notation(row.get("SEQUENCE_TEXT")))
             for row in structure_rows if not row.get("SEQUENCE_REF") and row.get("COMPOUND_ID")
         }
         rows = []
@@ -150,6 +164,8 @@ class DocumentHarness:
         evidence = sequence_evidence(self.page_entities)
         readings = {}
         for entry in evidence:
+            if entry.get("notation_unverified"):
+                continue
             reader = entry["seq_id"].strip().casefold() or entry.get("source_label", "").strip()
             if reader:
                 readings.setdefault(reader, set()).add((entry["sequence_one_letter"], bool(entry.get("cyclic"))))
@@ -160,15 +176,16 @@ class DocumentHarness:
             label = str(row.get("COMPOUND_ID") or "").strip()
             notation = str(row.get("SEQUENCE_TEXT") or "").strip()
             if notation and (ref or label):
-                key = ("seq_id", ref, notation) if ref else ("source_label", label, notation)
+                key = ("seq_id", ref, compact_notation(notation)) if ref else ("source_label", label, compact_notation(notation))
                 by_sequence.setdefault(key, row)
-        for entry in evidence:
+        for entry in sorted(evidence, key=lambda entry: bool(entry.get("notation_unverified"))):
             ref = entry["seq_id"].strip()
             label = entry.get("source_label", "").strip()
             notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
             if not notation:
                 continue
-            key = ("seq_id", ref.casefold(), notation) if ref else ("source_label", label, notation)
+            key = ("seq_id", ref.casefold(), compact_notation(notation)) if ref else (
+                "source_label", label, compact_notation(notation))
             identified = bool(ref or label)
             pages = set(entry["source_pages"]) | set(entry["annotation_pages"])
             if identified and key in by_sequence:
@@ -189,7 +206,9 @@ class DocumentHarness:
                     if not row.get(field):
                         row[field] = entry.get(evidence, "").strip()
                 continue
-            if (ref and (ref.casefold(), notation) in linked) or (not ref and (label, notation) in linked_labels):
+            if (ref and (ref.casefold(), compact_notation(notation)) in linked) or (
+                not ref and (label, compact_notation(notation)) in linked_labels
+            ):
                 continue
             reader = ref.casefold() or label
             agreed = len(readings.get(reader, ())) == 1
@@ -212,13 +231,13 @@ class DocumentHarness:
             rows.append(row)
             if identified:
                 by_sequence[key] = row
-            if label and entry.get("cyclic") and entry["sequence_text"]:
+            if label and entry.get("cyclic") and entry["sequence_text"] and not entry.get("notation_unverified"):
                 by_label.setdefault(label, []).append(row)
         for variants in by_label.values():
             notations = {
-                row["SEQUENCE_TEXT"][2:-1]
-                if row["SEQUENCE_TEXT"].startswith("c(") and row["SEQUENCE_TEXT"].endswith(")")
-                else row["SEQUENCE_TEXT"]
+                compact_notation(row["SEQUENCE_TEXT"][2:-1]
+                                 if row["SEQUENCE_TEXT"].startswith("c(") and row["SEQUENCE_TEXT"].endswith(")")
+                                 else row["SEQUENCE_TEXT"])
                 for row in variants
             }
             if len(notations) > 1:
@@ -242,7 +261,7 @@ class DocumentHarness:
                 notation = unicodedata.normalize("NFKC", entry.get("sequence_text", "")).strip()
                 ref = entry.get("seq_id", "").strip().casefold()
                 if notation and ref:
-                    notation_refs.setdefault(notation, {}).setdefault(ref, set()).add(page["page_num"])
+                    notation_refs.setdefault(compact_notation(notation), {}).setdefault(ref, set()).add(page["page_num"])
         for entry in sequence_evidence(self.page_entities):
             if entry.get("status") == "incomplete":
                 continue
@@ -257,7 +276,7 @@ class DocumentHarness:
             notation_pages = {}
             if not declared_refs and ref not in by_id:
                 notation = unicodedata.normalize("NFKC", str(row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION") or "")).strip()
-                notation_pages = notation_refs.get(notation, {})
+                notation_pages = notation_refs.get(compact_notation(notation), {})
                 declared_refs = set(notation_pages)
             if len(declared_refs) == 1 and (not ref or ref not in by_id or row.get("STRUCTURE_TYPE") == "sequence_only"):
                 declared_ref = next(iter(declared_refs))
@@ -275,7 +294,7 @@ class DocumentHarness:
                 matches = local
             variants = {
                 (entry["seq_id"].strip().casefold(),
-                 entry["sequence_text"].strip() or entry["sequence_one_letter"])
+                 compact_notation(entry["sequence_text"].strip() or entry["sequence_one_letter"]))
                 for entry in matches
             }
             if len(variants) != 1:
@@ -284,14 +303,14 @@ class DocumentHarness:
             if not row.get("SEQUENCE_REF") and entry["seq_id"].strip():
                 row["SEQUENCE_REF"] = entry["seq_id"].strip()
             if not (row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")):
-                row["SEQUENCE_TEXT"] = variants.pop()[1]
+                row["SEQUENCE_TEXT"] = entry["sequence_text"].strip() or entry["sequence_one_letter"]
             local_notation = row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")
             notation_source_pages = {
                 page for entry in by_label.get(label, ())
                 for page in entry["source_pages"]
-                if str(page) == row_page or (
+                if str(page) == row_page or compact_notation(
                     entry["sequence_text"].strip() or entry["sequence_one_letter"]
-                ) == local_notation
+                ) == compact_notation(local_notation)
             }
             row["SEQUENCE_EVIDENCE_PAGES"] = json.dumps(sorted({
                 page for match in matches for page in (*match["source_pages"], *match["annotation_pages"])
@@ -308,10 +327,10 @@ class DocumentHarness:
         for row in rows:
             ref = str(row.get('SEQUENCE_REF') or '').strip().casefold()
             entries = entries_by_id.get(ref, [])
-            variants = {entry['sequence_text'].strip() for entry in entries}
-            if len(variants) != 1:
+            readings = [entry['sequence_text'].strip() for entry in entries]
+            if len({compact_notation(value) for value in readings}) != 1:
                 continue
-            row['SEQUENCE_TEXT'] = next(iter(variants))
+            row['SEQUENCE_TEXT'] = readings[0]
             for field in ('molecular_weight', 'molecular_formula', 'exact_mass',
                           'purity_percent', 'observed_ion'):
                 values = {entry[field] for entry in entries
@@ -391,7 +410,10 @@ class DocumentHarness:
                 continue
             page_records = seq_ids.get(ref, [])
             page = row.get('PAGE_NUM')
-            variants = {(record.sequence, record.source_span, record.cyclic) for record in page_records}
+            variants = {
+                (record.sequence, compact_notation(record.source_span), record.cyclic)
+                for record in page_records
+            }
             link = {
                 'compound_id': compound_id or f'SEQ{ref}',
                 'sequence_ref': ref,
@@ -520,6 +542,7 @@ class DocumentHarness:
         return {
             'pdf': os.path.abspath(self.pdf_file),
             'failed_structure_pages': self.failed_structure_pages,
+            'page_reads_failed': self.page_reads_failed,
             'sequence_pages': self.sequence_pages,
             'pages': {str(k): v for k, v in sorted(pages.items())},
             'total_rows': len(rows),
@@ -588,6 +611,9 @@ class DocumentHarness:
         report['sequence_records_complete'] = sum(record.get('status') == 'complete' for record in sequences)
         report['sequence_records_incomplete'] = sum(record.get('status') == 'incomplete' for record in sequences)
         report['sequence_tables_without_rows'] = sum(bool(page.get('sequence_table_empty')) for page in self.page_entities)
+        report['sequence_tables_unread'] = [
+            {'page': page['page_num'], 'error': page['sequence_table_error']}
+            for page in self.page_entities if page.get('sequence_table_error')]
         report['services'] = self.service_report()
         report['page_entities'] = self.page_entities
         report_path = os.path.join(self.output_dir, 'coverage_report.json')

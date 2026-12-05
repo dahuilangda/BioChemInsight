@@ -12,6 +12,9 @@ from pathlib import Path
 from utils.model_harness import (
     ModelContractError,
     ModelEvidenceError,
+    ModelOutputLimitError,
+    ModelProviderError,
+    ModelTimeoutError,
     require_json_object,
 )
 
@@ -35,6 +38,10 @@ PAGE_INVENTORY_VERSION = 5
 
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
+_PAGE_READ_FAILURES = (
+    ModelContractError, ModelEvidenceError, ModelOutputLimitError, ModelTimeoutError, ModelProviderError,
+)
+_PAGE_READ_STREAK = 3
 _COMPOUND_SCHEMA = _object_schema({
     "label_in_page": _STRING,
     "name": _STRING,
@@ -124,16 +131,51 @@ def _require_strings(item, keys, context):
             raise ModelContractError(f"{context}.{key} must be a string")
 
 
-def validate_one_letter_sequence(sequence: str, context: str) -> None:
-    if not isinstance(sequence, str) or any(
-        not "A" <= letter <= "Z" for letter in sequence
-    ):
-        raise ModelContractError(
-            f"{context} must contain uppercase ASCII residue codes without whitespace or modification notation"
-        )
+_CODES_MESSAGE = "must contain uppercase ASCII residue codes without modification notation"
+_SPACING_MESSAGE = (
+    "must not carry spaces between residue groups: leave it empty when a space "
+    "separates chains or an unreadable residue, otherwise write the residues without spaces"
+)
+_THREE_LETTER_MESSAGE = (
+    "carries three-letter residue codes: transcribe them as one-letter codes, "
+    "or leave it empty when a residue has no one-letter code"
+)
 
 
-def parse_page_entities(response_text: str) -> dict:
+def one_letter_sequence(sequence: str, context: str) -> str:
+    codes = _residue_codes(sequence)
+    if codes is None:
+        raise ModelContractError(f"{context} {_CODES_MESSAGE}")
+    return codes
+
+
+def _residue_codes(sequence) -> str | None:
+    codes = "".join(sequence.split()) if isinstance(sequence, str) else None
+    if codes is None or any(not "A" <= letter <= "Z" for letter in codes):
+        return None
+    return codes
+
+
+def _spacing_separates_residues(sequence: str, notation: str, span: int | None, declared: int | None) -> bool:
+    groups = sequence.split()
+    if len(groups) < 2 or all(len(group) == 1 for group in groups):
+        return True
+    printed = notation.split()
+    if printed != groups and "".join(printed) == "".join(groups):
+        return True
+    if span is not None and len("".join(groups)) == span:
+        return True
+    if declared is not None:
+        return len("".join(groups)) == declared
+    widths = {len(group) for group in groups[:-1]}
+    if len(widths) != 1 or 3 in widths:
+        return False
+    if len(groups) == 2:
+        return len(groups[0]) == 10 and len(groups[-1]) <= 10
+    return len(groups[-1]) <= len(groups[0])
+
+
+def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
     payload = require_json_object(
         response_text, "extract_page_entities", allow_wrapped=False
     )
@@ -157,9 +199,12 @@ def parse_page_entities(response_text: str) -> dict:
         )
         _require_keys(compound, compound_keys, context)
         _require_strings(compound, compound_keys, context)
-        validate_one_letter_sequence(
-            compound["sequence_one_letter"], f"{context}.sequence_one_letter"
-        )
+        raw = compound["sequence_one_letter"]
+        if any(not "A" <= letter <= "Z" for letter in raw):
+            if not final:
+                raise ModelContractError(f"{context}.sequence_one_letter {_CODES_MESSAGE}")
+            raw = ""
+        compound["sequence_one_letter"] = raw
         if (compound["structure_type"] in _NON_GRAPH_KINDS
                 and compound["evidence_kind"] in _NON_GRAPH_KINDS):
             compound["structure_type"] = "unknown"
@@ -172,6 +217,7 @@ def parse_page_entities(response_text: str) -> dict:
     sequence_keys = ("seq_id", "sequence_one_letter", "sequence_text", "cyclic")
     string_metadata = ("source_label", "chain_role")
     index_metadata = ("first_residue", "last_residue", "declared_length")
+    kept = []
     for index, sequence in enumerate(payload["sequences"]):
         context = f"page.sequences[{index}]"
         if not isinstance(sequence, dict):
@@ -185,27 +231,54 @@ def parse_page_entities(response_text: str) -> dict:
             value = sequence.get(field)
             if value is not None and (type(value) is not int or value < 1):
                 raise ModelContractError(f"{context}.{field} must be a positive integer or null")
-        validate_one_letter_sequence(
-            sequence["sequence_one_letter"], f"{context}.sequence_one_letter"
-        )
+        raw = sequence["sequence_one_letter"]
+        codes = _residue_codes(raw)
+        groups = raw.split()
+        three_letter = codes is not None and len(groups) > 1 and len(groups[0]) == 3
+        first = sequence.get("first_residue")
+        last = sequence.get("last_residue")
+        if first is not None and last is not None and last < first:
+            raise ModelContractError(f"{context} residue span must not end before it starts")
+        span = last - first + 1 if first is not None and last is not None else None
+        spaced = codes is not None and raw != codes
+        irregular = spaced and not _spacing_separates_residues(
+            raw, sequence["sequence_text"], span, sequence.get("declared_length"))
+        if codes is None:
+            problem = f"{context}.sequence_one_letter {_CODES_MESSAGE}"
+        elif three_letter:
+            problem = f"{context}.sequence_one_letter {_THREE_LETTER_MESSAGE}"
+            irregular = True
+        elif irregular:
+            problem = f"{context}.sequence_one_letter {_SPACING_MESSAGE}"
+        elif codes and span is not None and len(codes) != span:
+            problem = (
+                f"{context} residue count must match the printed span {first}–{last}; "
+                f"received {len(codes)} one-letter codes"
+            )
+        else:
+            problem = ""
+        if problem:
+            if not final:
+                raise ModelContractError(problem)
+            sequence["notation_unverified"] = True
+            if codes is None or irregular:
+                sequence["sequence_text"] = sequence["sequence_text"] or raw
+                codes = ""
+        sequence["sequence_one_letter"] = codes
         for field in ("cyclic", "in_sequence_listing"):
             if field in sequence and type(sequence[field]) is not bool:
                 raise ModelContractError(f"{context}.{field} must be a boolean")
-        first = sequence.get("first_residue")
-        last = sequence.get("last_residue")
-        codes = sequence["sequence_one_letter"]
-        if first is not None and last is not None:
-            if last < first or (codes and len(codes) != last - first + 1):
-                raise ModelContractError(
-                    f"{context} residue count must match the printed span {first}–{last}; received {len(codes)} one-letter codes"
-                )
         if (
             not sequence["sequence_one_letter"].strip()
             and not sequence["sequence_text"].strip()
             and not (sequence["seq_id"].strip() and first is None and last is None
                      and {"first_residue", "last_residue"} <= sequence.keys())
         ):
-            raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
+            if not final:
+                raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
+            continue
+        kept.append(sequence)
+    payload["sequences"] = kept
     annotations = payload.get("sequence_annotations", [])
     if not isinstance(annotations, list):
         raise ModelContractError("page.sequence_annotations must be a list")
@@ -270,12 +343,27 @@ class PageEntityExtractor:
     def __init__(self, audit_path: str | Path | None = None, *, check_cancel=None):
         self.audit_path = audit_path
         self.check_cancel = check_cancel
+        self.failed_pages: list[dict] = []
 
     def extract_page(
         self, pdf_file: str, page_num: int, ledger_digest: str = ""
     ) -> dict:
-        from utils.llm_utils import run_vision_json_task
+        from utils import perception_provider
+        from utils.llm_utils import VISION_MODEL_MAX_RETRIES, run_vision_json_task
+        from utils.perception_provider import REASK_LIMIT
         from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
+
+        agent = perception_provider.provider() == 'agent'
+        attempts = REASK_LIMIT if agent else max(1, int(VISION_MODEL_MAX_RETRIES or 1))
+        state = {"failed": 0, "answers": 0}
+
+        def retried(exc, response_text, attempt):
+            state["failed"] = attempt
+
+        def parse(response_text):
+            state["answers"] += 1
+            spent = state["answers"] if agent else state["failed"] + 1
+            return parse_page_entities(response_text, final=spent >= attempts)
 
         image = _render_page(pdf_file, page_num)
         try:
@@ -297,7 +385,9 @@ class PageEntityExtractor:
                 task_name="extract_page_entities",
                 image_file=image,
                 prompt=prompt,
-                parser=parse_page_entities,
+                parser=parse,
+                retry=attempts,
+                on_retry=retried,
                 response_schema=_PAGE_SCHEMA,
                 max_response_tokens=8192,
                 context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest(),
@@ -312,31 +402,38 @@ class PageEntityExtractor:
             )
             entries = []
             table_empty = False
+            table_error = ""
             if payload["has_sequence_table"]:
                 if self.check_cancel:
                     self.check_cancel()
-                table = run_vision_json_task(
-                    task_name="extract_sequence_table",
-                    image_file=image,
-                    prompt=load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md"),
-                    parser=parse_sequence_entries,
-                    response_schema=_SEQUENCE_TABLE_SCHEMA,
-                    preserve_response=True,
-                    audit_path=self.audit_path,
-                    metadata={
-                        "page": page_num,
-                        "pdf_file": os.fspath(pdf_file),
-                        "scope": "document_sequence_table",
-                    },
-                )
-                entries = table["sequence_entries"]
-                table_empty = not entries
+                try:
+                    table = run_vision_json_task(
+                        task_name="extract_sequence_table",
+                        image_file=image,
+                        prompt=load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md"),
+                        parser=parse_sequence_entries,
+                        response_schema=_SEQUENCE_TABLE_SCHEMA,
+                        max_response_tokens=8192,
+                        preserve_response=True,
+                        audit_path=self.audit_path,
+                        metadata={
+                            "page": page_num,
+                            "pdf_file": os.fspath(pdf_file),
+                            "scope": "document_sequence_table",
+                        },
+                    )
+                except _PAGE_READ_FAILURES as exc:
+                    table_error = f"{type(exc).__name__}: {exc}"
+                else:
+                    entries = table["sequence_entries"]
+                    table_empty = not entries
             return {
                 "page_num": page_num,
                 "compounds": payload["compounds"],
                 "sequences": payload["sequences"],
                 "sequence_entries": entries,
                 "sequence_table_empty": table_empty,
+                "sequence_table_error": table_error,
                 "sequence_annotations": payload.get("sequence_annotations", []),
                 "sequence_listing_total": payload.get("sequence_listing_total"),
                 "rgroup_definitions": payload["rgroup_definitions"],
@@ -353,11 +450,25 @@ class PageEntityExtractor:
     def extract_pages(self, pdf_file: str, pages: list[int]) -> list[dict]:
         records = []
         entities: list[str] = []
-        for page_num in sorted(set(pages)):
+        self.failed_pages = []
+        streak = []
+        pages = sorted(set(pages))
+        for page_num in pages:
             if self.check_cancel:
                 self.check_cancel()
             digest = "\n".join(entities[-40:])
-            record = self.extract_page(pdf_file, page_num, digest)
+            try:
+                record = self.extract_page(pdf_file, page_num, digest)
+            except _PAGE_READ_FAILURES as exc:
+                self.failed_pages.append({"page": page_num, "error": f"{type(exc).__name__}: {exc}"})
+                streak.append(exc)
+                if len(streak) >= _PAGE_READ_STREAK or len(self.failed_pages) == len(pages):
+                    raise next(
+                        (item for item in streak if not isinstance(item, ModelContractError)),
+                        streak[-1],
+                    )
+                continue
+            streak.clear()
             records.append(record)
             for compound in record["compounds"]:
                 if compound["evidence_kind"] == "claim_subject":

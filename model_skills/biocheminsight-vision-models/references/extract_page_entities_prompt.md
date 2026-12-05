@@ -27,15 +27,18 @@ conditions. Preserve the full source wording in evidence.
 Transcribe local identifiers and names exactly as printed. When the record contains a printed measurement, quote the value and its endpoint in result_value_evidence, including for template members and independently drawn compounds. Keep one record when the same table row supplies both substituents and results. Leave it empty when the subject only appears in a legend or an unlabelled plot, or has no reported value. In seq_id, return only the explicit
 sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when a sequence-listing identifier is unestablished. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Record the shared drawing once as a markush structure when it has a printed identifier. Use unknown for structure_type when a result row or template member has no separate structure drawing. Interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
-use uppercase ASCII residue codes without whitespace or modification notation. Use an empty
+use uppercase ASCII residue codes without modification notation. Do not copy into it the
+spaces that separate printed residues or residue groups. If a space separates chains or
+stands for an unreadable residue, leave sequence_one_letter empty. Use an empty
 sequence_one_letter when the notation is modified or cannot be represented unambiguously;
 preserve every modification and closure annotation in sequences[].sequence_text. Do not infer a missing cyclic linkage or residue.
 Read every visible sequence listing entry, including those without a compound drawing.
 In source_label capture the explicit subject label or name attached to the sequence.
 For an antibody capture its explicitly identified chain role in chain_role. Leave absent
 labels and roles empty. Transcribe only the residues visible on this page when an entry continues.
-Use first_residue and last_residue for the one-based span of those visible residues when
-the source coordinates establish the span. Record any explicitly stated full length in
+Set first_residue and last_residue only to position numbers printed beside the residues, for the
+one-based span of those visible residues. A listing that prints only a sequence identifier and
+its residues leaves both null. Record any explicitly stated full length in
 declared_length. When a page prints a sequence header and length but the residues
 begin on the next page, use the explicit identifier and any printed length with null coordinates
 and empty sequence strings. Use null for unavailable coordinates or length. A three-letter canonical

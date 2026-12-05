@@ -3142,6 +3142,7 @@ def run_vision_json_task(
     response_schema=None,
     context=None,
     max_response_tokens=None,
+    on_retry=None,
 ):
     """``context`` names what the question refers to besides the image.
     The answering agent's answers are kept per request, and the prompt's
@@ -3210,6 +3211,7 @@ def run_vision_json_task(
             VISION_MODEL_RUNTIME, task_name, channel="vision"
         ),
         audit_path=audit_path,
+        on_retry=on_retry,
         metadata={
             **(metadata or {}),
             "preserve_response": preserve_response,
