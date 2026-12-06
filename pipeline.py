@@ -29,8 +29,8 @@ from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
-    ModelContractError, ModelOutputLimitError, PerceptionAnswerLimitError, array_shaped, contract_correction,
-    parse_validated_json_object, require_decision_contract, require_json_array, run_json_task,
+    ModelContractError, ModelOutputLimitError, ModelTimeoutError, PerceptionAnswerLimitError, array_shaped,
+    contract_correction, parse_validated_json_object, require_decision_contract, require_json_array, run_json_task,
 )
 
 try:
@@ -421,7 +421,8 @@ def _build_structure_page_review_prompt(page_numbers):
 def _parse_structure_page_detection_response(response_text, page_numbers, task_name='structure_page_detection'):
     from utils.llm_utils import VISION_MODEL_OUTPUT_SCHEMAS
 
-    schema = VISION_MODEL_OUTPUT_SCHEMAS.get('structure_page_detection', {})
+    schema = VISION_MODEL_OUTPUT_SCHEMAS[task_name]
+    note, = (key for key in schema['decision_required_keys'] if key not in ('page', 'has_structure', 'confidence'))
     try:
         payload = parse_validated_json_object(response_text, schema, task_name)
     except ModelContractError:
@@ -447,10 +448,11 @@ def _parse_structure_page_detection_response(response_text, page_numbers, task_n
             if item['has_structure'] != decisions_by_page[page]['has_structure']:
                 raise ValueError(f"{task_name} returned conflicting decisions for page {page}")
             continue
+        detail = str(item.get(note) or '').strip()
         decisions_by_page[page] = {
             'has_structure': item.get('has_structure'),
             'confidence': str(item.get('confidence') or '').strip().lower(),
-            'reason': str(item.get('reason') or '').strip(),
+            note: detail.lower() if note in schema['decision_allowed_values'] else detail,
         }
 
     missing_pages = allowed_page_set - set(decisions_by_page)
@@ -488,7 +490,39 @@ def _agent_visual_call(image_path, prompt, task_name, gemma_callable, *, context
     return visual_call(image_path, prompt, task_name, gemma_callable, context=context)
 
 
+def _run_concurrently(step, items):
+    from utils.llm_utils import VISION_MODEL_CONCURRENCY
+
+    executor = ThreadPoolExecutor(max_workers=max(1, min(len(items), VISION_MODEL_CONCURRENCY - 1)))
+    try:
+        for future in as_completed([executor.submit(step, item) for item in items]):
+            future.result()
+    finally:
+        executor.shutdown(cancel_futures=True)
+
+
 _SPLIT_MIN_PAGES = 4
+_TIMEOUT_ATTEMPTS = 2
+_TIMEOUT_RETRY_SECONDS = 2
+
+
+def _ask_again_on_timeout(request):
+    for attempt in range(_TIMEOUT_ATTEMPTS):
+        if attempt:
+            time.sleep(_TIMEOUT_RETRY_SECONDS)
+        try:
+            return request()
+        except ModelTimeoutError as exc:
+            error = exc
+    raise error
+
+
+def _splits_batch(batch_pages, exc, state):
+    if len(batch_pages) <= 1:
+        return False
+    if isinstance(exc, ModelOutputLimitError):
+        return True
+    return len(batch_pages) > _SPLIT_MIN_PAGES and bool(state.get("refused"))
 
 
 def _ask_page_decisions(task_name, contact_sheet, prompt, batch_pages, *, attempts, audit_path,
@@ -532,14 +566,17 @@ def _ask_page_decisions(task_name, contact_sheet, prompt, batch_pages, *, attemp
 def detect_structure_pages_with_vision_contact_sheets(
     pdf_file, page_numbers, audit_path=None, *, check_cancel=None, sequence_scope=False,
 ):
-    from utils.perception_provider import sheet_layout
+    from utils import perception_provider
 
     page_numbers = [int(page) for page in page_numbers]
     task_name = "sequence_page_detection" if sequence_scope else "structure_page_detection"
     detected_pages = set()
     decisions_by_page = {}
-    batch_size, columns = sheet_layout(
-        STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
+    one_page_each = sequence_scope and perception_provider.provider() != "agent"
+    batch_size, columns = (
+        (1, 1) if one_page_each else perception_provider.sheet_layout(
+            STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
+    )
     attempts = max(1, int(STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES or 1) + 1)
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_detect_') as tmp_dir:
@@ -554,20 +591,26 @@ def detect_structure_pages_with_vision_contact_sheets(
                 if sequence_scope else _build_structure_page_detection_prompt(batch_pages)
             )
             context = {"skill_sha256": hashlib.sha256(prompt.encode()).hexdigest()} if sequence_scope else None
-            try:
-                batch_detected, batch_decisions = _ask_page_decisions(
+
+            def request():
+                return _ask_page_decisions(
                     task_name, contact_sheet, prompt, batch_pages, attempts=attempts, audit_path=audit_path,
                     context=context, state=state,
                     metadata={'scope': task_name, 'batch_index': batch_index, 'pages': batch_pages})
-            except ValueError as exc:
-                if len(batch_pages) <= _SPLIT_MIN_PAGES or not state.get("refused"):
+            try:
+                return _ask_again_on_timeout(request)
+            except (ValueError, ModelOutputLimitError) as exc:
+                if not _splits_batch(batch_pages, exc, state):
                     raise RuntimeError(
                         f"{task_name} failed for pages {batch_pages}: {exc}"
                     ) from exc
                 middle = len(batch_pages) // 2
+                found, decided = set(), {}
                 for part, pages in enumerate((batch_pages[:middle], batch_pages[middle:])):
-                    detect_batch((f"{batch_index}-{part + 1}", pages), state)
-                return
+                    part_found, part_decided = detect_batch((f"{batch_index}-{part + 1}", pages), state)
+                    found.update(part_found)
+                    decided.update(part_decided)
+                return found, decided
             except Exception as exc:
                 raise RuntimeError(
                     f"{task_name} failed for pages {batch_pages}: {exc}"
@@ -577,10 +620,17 @@ def detect_structure_pages_with_vision_contact_sheets(
                     os.remove(contact_sheet)
                 except OSError:
                     pass
-            detected_pages.update(batch_detected)
-            decisions_by_page.update(batch_decisions)
 
-        _run_in_rounds(lambda batch: detect_batch(batch, {}), enumerate(_chunked(page_numbers, batch_size), start=1))
+        def detect(batch):
+            found, decided = detect_batch(batch, {})
+            detected_pages.update(found)
+            decisions_by_page.update(decided)
+
+        batches = list(enumerate(_chunked(page_numbers, batch_size), start=1))
+        if one_page_each:
+            _run_concurrently(detect, batches)
+        else:
+            _run_in_rounds(detect, batches)
 
     missing = set(page_numbers) - decisions_by_page.keys()
     if missing:
@@ -622,11 +672,14 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
             prompt = _build_structure_page_review_prompt(batch_pages)
 
             attempts = max(1, int(STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES or 1) + 1)
-            try:
-                batch_reviewed, batch_decisions = _ask_page_decisions(
+
+            def request():
+                return _ask_page_decisions(
                     'structure_page_review', contact_sheet, prompt, batch_pages, attempts=attempts,
                     audit_path=audit_path, max_rejections=3,
                     metadata={'scope': 'structure_page_review', 'batch_index': batch_index, 'pages': batch_pages})
+            try:
+                batch_reviewed, batch_decisions = _ask_again_on_timeout(request)
                 reviewed_pages.update(batch_reviewed)
                 decisions_by_page.update(batch_decisions)
             except PerceptionPromptNeeded:

@@ -125,6 +125,66 @@
     },
     "description": "Contact-sheet page detection result. Every provided page must have exactly one decision object; detected pages are derived from decisions where has_structure=true."
   },
+  "structure_page_review": {
+    "type": "object",
+    "required_keys": [
+      "decisions"
+    ],
+    "decision_required_keys": [
+      "page",
+      "has_structure",
+      "confidence",
+      "reason"
+    ],
+    "decision_integer_keys": [
+      "page"
+    ],
+    "decision_boolean_keys": [
+      "has_structure"
+    ],
+    "decision_non_empty_string_keys": [
+      "reason"
+    ],
+    "decision_allowed_values": {
+      "confidence": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "description": "Strict structure page review result. Every provided page must have exactly one decision object; kept pages are derived from decisions where has_structure=true."
+  },
+  "sequence_page_detection": {
+    "type": "object",
+    "required_keys": [
+      "decisions"
+    ],
+    "decision_required_keys": [
+      "page",
+      "has_structure",
+      "confidence",
+      "evidence"
+    ],
+    "decision_integer_keys": [
+      "page"
+    ],
+    "decision_boolean_keys": [
+      "has_structure"
+    ],
+    "decision_allowed_values": {
+      "confidence": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "evidence": [
+        "sequence",
+        "identifier_link",
+        "none"
+      ]
+    },
+    "description": "Sequence page detection result. Every provided page must have exactly one decision object; evidence names the kind of sequence evidence without copying page text."
+  },
   "structure_to_id": {
     "type": "object",
     "required_keys": [

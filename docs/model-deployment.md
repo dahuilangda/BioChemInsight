@@ -32,6 +32,18 @@ docker compose config --quiet
 
 `/healthz` reports process readiness; it does not establish recognition accuracy.
 
+## Sequence page detection
+
+Under the deployment provider, sequence page detection asks the vision model for
+one page per request, rendered as a single labelled thumbnail, and reads a closed
+`evidence` vocabulary instead of free text. The page requests run concurrently on
+every vision slot except one, or one after another with a single slot. The
+spare slot serves the structure and assay detection stages that run beside it.
+A document costs one call per PDF page, and a detection or review request that
+times out is asked once more before the stage fails.
+
+The agent provider keeps multi-page sheets so that reviewers answer fewer panels.
+
 ## Vision proxy
 
 For deployments that share a vision proxy, set `VISION_MODEL_CONCURRENCY` in the environment used by both Compose commands to the number of simultaneous requests the upstream can handle. The application workers and proxy use this value. `VISION_MAX_CONCURRENT_REQUESTS` overrides the proxy limit independently. The proxy defaults to one and reports its configured capacity and current request count at `/healthz`.
