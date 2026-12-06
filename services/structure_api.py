@@ -1442,7 +1442,7 @@ def resolve_figure(
             return JSONResponse(status_code=422, content={"error": str(exc)})
         _file_figure_in_ledger(ledger, goal, crop_path)
 
-        attempts = [{"method": a.skill, "smiles": a.smiles, "verify": a.verify}
+        attempts = [{"method": a.skill, "smiles": a.smiles, "verify": a.verify, "detail": a.detail}
                     for a in goal.attempts if a.smiles is not None]
         selected = None
         if goal.smiles:
@@ -1460,8 +1460,9 @@ def resolve_figure(
                                    [f"{a['method']}: {v.get('verdict')}"])
                 reason = "; ".join(reasons)
             else:
-                reason = ("decode produced no SMILES and no sequence "
-                          "anchor was given")
+                failures = list(dict.fromkeys(a.detail for a in goal.attempts if a.detail))
+                reason = "; ".join(failures) or ("decode produced no SMILES and no "
+                                                 "sequence anchor was given")
             boundary = {"reason": reason[:500]}
         return {"goal": "trustworthy structure", "state": goal.state,
                 "attempts": attempts, "selected": selected,

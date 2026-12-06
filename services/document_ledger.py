@@ -114,7 +114,8 @@ class FigureEntity:
             "reason_code": self.reason_code,
             "evidence": [{"skill": e.skill, "input_ref": e.input_ref,
                           "output_digest": e.output_digest,
-                          "confidence": e.confidence} for e in self.evidence],
+                          "confidence": e.confidence, "detail": e.detail}
+                         for e in self.evidence],
             "contradictions": [c.to_dict() for c in self.contradictions],
             "gaps": [g.to_dict() for g in self.gaps],
         }
