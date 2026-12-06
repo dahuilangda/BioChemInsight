@@ -99,20 +99,12 @@ skills/verify_synth_data.py
 !/training/molnextr_markush/tools/train_fragment_attachment_expert.py
 /training/retired_data/
 /training/retired_multitask/
-/training/retired_runtime/retired/indigo/lib/
-/training/retired_runtime/tests/
-/training/retired_runtime/audit_*.py
-/training/retired_runtime/compare_*.py
-/training/retired_runtime/prepare_*.py
-/training/retired_runtime/score_*.py
-/training/retired_runtime/paired_benchmark.py
+/training/retired_runtime/
 /training/peptide_data/*
 !/training/peptide_data/spatial_recovery.py
-!/training/retired_runtime/retired/benchmark_formats.py
 /training/fusion/train_text_prior_v2.py
 /training/retired_dense/README.md
 /training/retired_spatial/README.md
-!training/retired_runtime/retired/constants.py
 
 # Generated data, reports and runtime state
 data/

@@ -46,7 +46,6 @@ COPY skills /app/skills
 COPY utils /app/utils
 COPY packages /app/packages
 COPY model_skills /app/model_skills
-COPY training/retired_runtime /app/training/retired_runtime
 COPY training/retired_spatial /app/training/retired_spatial
 COPY training/ocsr_reboot /app/training/ocsr_reboot
 COPY training/retired_dense /app/training/retired_dense
