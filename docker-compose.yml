@@ -167,6 +167,11 @@ services:
       - ./data:/app/data
       - ./output:/app/output
       - ./constants.py:/app/constants.py
+      - ./model_skills:/app/model_skills
+      - ./utils:/app/utils
+      - ./services:/app/services:ro
+      - ./skills:/app/skills:ro
+      - ./packages:/app/packages:ro
       - ./frontend/backend:/app/frontend/backend:ro
       - ./frontend/backend/data:/app/frontend/backend/data
     networks:
