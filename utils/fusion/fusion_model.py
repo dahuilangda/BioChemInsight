@@ -1,15 +1,12 @@
 """Fused page-level recognizer: encoder + light detection head + RoI + MoE.
 
-v2 (post-audit, 2026-10-01). Corrections vs the first prototype:
-
 * production ``swin_base`` hiddens are 3D (B, L, C) — normalized via
   :func:`utils.fusion.roi_collector.hidden_to_bchw`, never assumed 4D;
-* heads build **eagerly** in ``__init__`` (lazy creation broke the
-  optimizer/DDP contract and created inference tensors);
+* heads build **eagerly** in ``__init__`` (lazy creation breaks the
+  optimizer/DDP contract and creates inference tensors);
 * per-RoI hiddens carry **3 levels (256, 512, 1024)** matching the
   production multiscale attachment head;
-* AET now actually mixes predicted boxes into recognition training
-  (the previous version's predicted branch was unreachable dead code);
+* AET mixes predicted boxes into recognition training;
 * detection losses are computed inside ``forward`` with NaN guards.
 """
 from __future__ import annotations

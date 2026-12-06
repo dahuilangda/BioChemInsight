@@ -1,6 +1,6 @@
 """Differentiable RoI collection: page features -> per-box token grids.
 
-Contract (v2, corrected by independent audit 2026-10-01):
+Contract:
 
 * Production ``swin_base`` hiddens are **3D ``(B, L, C)`` flattened grids**
   (e.g. (1, 9216, 128) / (1, 2304, 256) / (1, 576, 512) / (1, 144, 1024));

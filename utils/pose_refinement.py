@@ -16,7 +16,7 @@ def refine_pose(mol, *, max_iterations=48, max_shift=0.32):
     from rdkit import Chem
     from scipy.optimize import minimize
     started = time.perf_counter()
-    report = {'algorithm': 'bounded_source_pose_v1', 'accepted': False}
+    report = {'algorithm': 'bounded_source_pose', 'accepted': False}
     if mol is None or not mol.GetNumConformers() or mol.GetNumAtoms() < 2:
         return {**report, 'status': 'missing_coordinates'}
     coordinates = np.asarray(mol.GetConformer().GetPositions(), dtype=float)

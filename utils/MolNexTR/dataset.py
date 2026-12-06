@@ -203,9 +203,6 @@ def get_transforms(input_size, test_file, augment=True, rotate=True, debug=False
     trans_list = []
     if augment and rotate:
         trans_list.append(SafeRotate(limit=90, border_mode=cv2.BORDER_CONSTANT, value=(255, 255, 255)))
-    # Isolate LineThicken only (gentle, kernel 1-2) — full_v3's comprehensive
-    # block (LineThicken + TightSegment + 5 others) corrupted the specialist.
-    # Test line-thickness alone, the validated root cause.
     trans_list.append(CropWhite(pad=crop_pad))
     if test_file == 'real/acs.csv' or test_file == 'real/UOB.csv':
         trans_list.append(PadToSquare(p=1))
@@ -217,10 +214,6 @@ def get_transforms(input_size, test_file, augment=True, rotate=True, debug=False
             PadWhite(pad_ratio=0.4, p=0.2),
         ]
         if real_match:
-            # ISOLATED LineThicken only (gentle, kernel 1-2). The thinning test
-            # proved line width is THE blocker for * emission (thin real → 31/31).
-            # full_v3's 8-augmentation block corrupted the specialist; this tests
-            # line-thickness alone, without the corruption.
             trans_list += [
                 LineThicken(kernel_min=1, kernel_max=2, p=0.9),
             ]

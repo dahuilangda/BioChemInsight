@@ -2053,8 +2053,6 @@ class MoEDecoder(nn.Module):
         expert_dec_out_by_idx = None
         if self.expert_kind == "full_mixture":
             if getattr(self, "unfreeze_expert0", False) and self.expert0_reference is not None:
-                # v8-style: expert0 TRAINABLE (fine-tuned on fragments for backbone).
-                # Run WITH grad so the preserve-loss can update it.
                 token_logits_0, _target0, dec_out_0 = self.experts[0].decoder[atom_format](
                     features, labels, label_lengths, logit_bias=None)
                 # Frozen reference for the KL anchor that preserves complete.

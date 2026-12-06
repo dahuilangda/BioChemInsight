@@ -203,10 +203,9 @@ class LabelReaderCNN(nn.Module):
         return self.classifier(self.features(x))
 
 
-class LabelReaderCNNV2(nn.Module):
-    """Digit-decomposition head (train_label_reader_head_v2): shared trunk
-    with magnitude/units/tens classification heads replacing the 290-class
-    whole-label memorization."""
+class LabelReaderDigitHead(nn.Module):
+    """Digit-decomposition head: shared trunk with magnitude/units/tens
+    classification heads replacing the 290-class whole-label memorization."""
 
     def __init__(self):
         super().__init__()
@@ -233,15 +232,15 @@ class LabelReaderCNNV2(nn.Module):
 
 
 def _load_label_reader(checkpoint_path):
-    """Load a label reader checkpoint (v1 whole-class or v2 digit head)."""
+    """Load a label reader checkpoint (whole-class or digit head)."""
     import torch
     checkpoint = torch.load(checkpoint_path, map_location="cpu",
                             weights_only=False)
     arch = checkpoint.get("arch")
     if arch == "label_reader_cnn_v2":
-        model = LabelReaderCNNV2()
+        model = LabelReaderDigitHead()
         model.load_state_dict(checkpoint["state_dict"])
-        return model, "v2"
+        return model, "digit_head"
     classes = checkpoint["classes"]
     model = LabelReaderCNN(len(classes))
     model.load_state_dict(checkpoint["state_dict"])
@@ -282,12 +281,12 @@ def read_labels_with_classifier(image, points, checkpoint_path,
         return {"labels": {}, "cells": len(points or [])}
     model, arch = _load_label_reader(checkpoint_path)
     classes = None
-    if arch != "v2":
+    if arch != "digit_head":
         classes = arch
     model.eval()
 
     def _read_crop(crop_gray):
-        if arch == "v2":
+        if arch == "digit_head":
             return _predict_number(model, crop_gray)
         resized = cv2.resize(crop_gray, (64, 64)).astype(np.float32) / 255.0
         tensor = torch.from_numpy(resized).unsqueeze(0).unsqueeze(1)

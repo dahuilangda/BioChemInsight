@@ -1,11 +1,10 @@
 """Page-level dataset adapter for fusion training (MG2 page_image + refs).
 
-v2 (post-audit): MG2 ``page_image`` is a pyarrow struct ``{'bytes','path'}``
-and must be decoded through ``payload['bytes']`` — the naive ``np.asarray``
-branch silently dropped **every** row (audit finding). Decoding is now
-lazy (row-pointer based): 54k pages × ~3MB never all live in memory.
-``test-*.parquet`` shards are excluded to avoid leaking the official eval
-split into training.
+MG2 ``page_image`` is a pyarrow struct ``{'bytes','path'}`` and must be
+decoded through ``payload['bytes']``; the naive ``np.asarray`` branch drops
+**every** row. Decoding is lazy (row-pointer based): 54k pages × ~3MB never
+all live in memory. ``test-*.parquet`` shards are excluded to avoid leaking
+the official eval split into training.
 """
 from __future__ import annotations
 
