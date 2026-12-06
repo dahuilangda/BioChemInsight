@@ -4,7 +4,7 @@ from rdkit import Chem, RDLogger
 
 RDLogger.DisableLog("rdApp.*")
 
-from skills.residue_lexicon import NotBackboneFormError, _canonical_fragment
+from skills.residue_lexicon import _canonical_fragment
 
 
 def _is_carbonyl_carbon(atom) -> bool:
@@ -104,7 +104,7 @@ def backbone_fragment(smiles: str) -> str | None:
         reordered = Chem.RenumberAtoms(mol, order)
         try:
             return _canonical_fragment(reordered)
-        except (NotBackboneFormError, Exception):
+        except Exception:
             continue
     return None
 
