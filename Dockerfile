@@ -109,7 +109,6 @@ COPY activity_parser.py /app/activity_parser.py
 COPY constants.py /app/constants.py
 COPY utils /app/utils
 COPY model_skills /app/model_skills
-COPY bin /app/bin
 RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')"
 
 COPY packages/cyclopeptide2d/src /app/packages/cyclopeptide2d/src
