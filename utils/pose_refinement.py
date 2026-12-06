@@ -1,9 +1,3 @@
-"""Bounded 2D sketch refinement; source coordinates are a constraint, not a seed.
-
-A sparse molecular distance/angle objective with analytical gradients is solved
-inside a per-atom trust region. No atom permutation, reflection, canonical
-orientation, graph edit, or macrocycle template substitution is performed.
-"""
 from __future__ import annotations
 import itertools
 import math
@@ -182,11 +176,6 @@ def refine_pose(mol, *, max_iterations=48, max_shift=0.32):
 
 
 def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
-    """Transfer exact or sufficiently large common-core image coordinates.
-
-    The graph always comes from the requested SMILES. A timeout or inadequate
-    correspondence returns None; canonical re-layout is not called a source pose.
-    """
     from rdkit import Chem
     from rdkit.Chem import rdDepictor, rdFMCS
     from rdkit.Geometry import Point2D

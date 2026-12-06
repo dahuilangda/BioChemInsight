@@ -1,4 +1,3 @@
-"""Definition-legend page mining from PP-OCR text-line boxes."""
 from __future__ import annotations
 
 import re

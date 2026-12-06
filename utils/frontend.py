@@ -1,4 +1,3 @@
-"""Frontend review workspace URL construction."""
 from __future__ import annotations
 
 import os

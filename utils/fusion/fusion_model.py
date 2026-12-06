@@ -1,14 +1,3 @@
-"""Fused page-level recognizer: encoder + light detection head + RoI + MoE.
-
-* production ``swin_base`` hiddens are 3D (B, L, C) — normalized via
-  :func:`utils.fusion.roi_collector.hidden_to_bchw`, never assumed 4D;
-* heads build **eagerly** in ``__init__`` (lazy creation breaks the
-  optimizer/DDP contract and creates inference tensors);
-* per-RoI hiddens carry **3 levels (256, 512, 1024)** matching the
-  production multiscale attachment head;
-* AET mixes predicted boxes into recognition training;
-* detection losses are computed inside ``forward`` with NaN guards.
-"""
 from __future__ import annotations
 
 import math
@@ -46,8 +35,6 @@ class FusionConfig:
 
 
 class LightDetectionHead(nn.Module):
-    """Anchor-free single-class head (DINO-lite): ltrb + centerness."""
-
     def __init__(self, in_channels: int, cfg: FusionConfig) -> None:
         super().__init__()
         layers: list[nn.Module] = []
@@ -92,19 +79,6 @@ def _iou_matrix(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 def detection_losses(pred_boxes: torch.Tensor, pred_scores: torch.Tensor,
                      gt_boxes: torch.Tensor,
                      points: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
-    """FCOS center-assignment detection losses.
-
-    A grid cell is POSITIVE when its center falls inside a GT box (the
-    standard FCOS/DINO rule); its regression target is the ltrb distance
-    to that box's edges. Background cells carry only the score loss. This
-    replaces the earlier IoU-threshold matching, which deadlocked on real
-    pages: at init only 3/2304 cells reached IoU>0.3, so BCE's negative
-    dominance drove centerness to all-zero and positives never reappeared
-    
-
-    ``points``: (P, 2) normalized cell centers matching ``pred_boxes``'s
-    grid order; callers that lack it fall back to IoU matching.
-    """
     zero = pred_boxes.sum() * 0.0
     if gt_boxes.numel() == 0 or pred_boxes.numel() == 0:
         return {"loss_det": zero}
@@ -137,8 +111,6 @@ def detection_losses(pred_boxes: torch.Tensor, pred_scores: torch.Tensor,
 
 
 class FusedStructureRecognizer(nn.Module):
-    """encoder(page) -> detection head -> RoI collector -> MoE decoder."""
-
     def __init__(self, encoder: nn.Module, decoder: Any, cfg: FusionConfig | None = None) -> None:
         super().__init__()
         self.cfg = cfg or FusionConfig()
@@ -159,7 +131,6 @@ class FusedStructureRecognizer(nn.Module):
         }
 
     def detect(self, hiddens: list[torch.Tensor]):
-        """Return (per-image xyxy boxes, per-image scores, per-image flat boxes/scores for loss)."""
         level_name = {1: "mid", 2: "fine"}[self.cfg.detection_level]
         feats = self._levels(hiddens)[level_name]
         ltrb, centerness = self._head(feats)
@@ -183,13 +154,6 @@ class FusedStructureRecognizer(nn.Module):
 
     @staticmethod
     def _align_ids(chosen, gt_boxes, box_structure_ids):
-        """Map structure ids onto the *chosen* boxes (AET-safe).
-
-        When the chosen boxes ARE the ground truth, caller ids pass through.
-        When AET picked predicted boxes, each predicted box inherits the
-        structure of its best-IoU ground-truth box on that page (matching
-        the recognition target to whatever region the RoI actually shows).
-        """
         if gt_boxes is None or box_structure_ids is None:
             return box_structure_ids
         aligned: list[list[int]] = []
@@ -327,20 +291,6 @@ class FusedStructureRecognizer(nn.Module):
 
 
 class CascadeStructureRecognizer(nn.Module):
-    """M1 cascade path: detect once, then re-crop at native resolution.
-
-    The RoI route was rejected: the information
-    bottleneck sits BEFORE roi_align — a page squeezed to 384² gives each
-    structure only a sliver of the 12×12 coarse grid, while the decoder was
-    trained on crops that own the full grid. Cascade closes that gap by
-    construction: the detected box is cropped from the FULL-RESOLUTION page
-    image, resized to 384² exactly like the two-stage pipeline, and passed
-    through the stock encoder + MoE decoder (weights untouched). Only the
-    detection head is new — which is exactly the Phase-1 efficiency
-    architecture (one detection forward replaces tiles/mask-completion, the
-    crop forward replaces nothing).
-    """
-
     def __init__(self, encoder: nn.Module, decoder: Any,
                  head: LightDetectionHead, cfg: FusionConfig,
                  fine_level: int = 2) -> None:
@@ -374,17 +324,6 @@ class CascadeStructureRecognizer(nn.Module):
     @staticmethod
     def tighten_box_with_ink(box: torch.Tensor, page_gray: "torch.Tensor",
                              margin: int = 4, shrink_steps: int = 6) -> torch.Tensor:
-        """Shrink a detected box to the ink it contains.
-
-        The Stage-A head emits loose boxes on real layouts (trained on pasted
-        synthetics with full-cell margins). The two-stage pipeline achieves
-        tight crops via mask expansion; here we take the cheap deterministic
-        proxy: inside the detected box, find the ink (dark pixel) bounding
-        region and re-emit that (with a small margin), iteratively shrinking
-        when the first pass still catches stray ink rows/columns.
-
-        ``page_gray``: (H, W) float tensor of the full-res page in [0, 1].
-        """
         height, width = page_gray.shape
         x1 = int(max(0.0, float(box[0])) * width)
         y1 = int(max(0.0, float(box[1])) * height)
@@ -417,13 +356,6 @@ class CascadeStructureRecognizer(nn.Module):
 
     @classmethod
     def production_crop_transform(cls, crop_bgr: "np.ndarray") -> "torch.Tensor":
-        """The exact inference preprocessing the decoder was trained under:
-        long-edge-512 pre-upscale -> CropWhite(pad=50) -> Resize(384) ->
-        ToGray -> Normalize. Skipping CropWhite collapses exact to 0
-        ); skipping the pre-upscale changes CropWhite's RELATIVE
-        pad (50px absolute) — a 130px-tall crop gets 2x50px margins and the
-        ink fills only ~57% of the canvas instead of ~84%, shrinking line
-        sizes to ~0.68x of the training distribution."""
         import cv2 as _cv2
         import numpy as _np
         from utils.MolNexTR.dataset import get_transforms
@@ -444,7 +376,6 @@ class CascadeStructureRecognizer(nn.Module):
         tighten_with_ink: bool = False,
         markush_repair_recognizer=None,
     ) -> list[dict[str, Any]]:
-        """Detect on the 384 view; re-crop each box from the full-res page."""
         boxes = self.detect(page_tensor_384)
         if tighten_with_ink:
             gray = page_image_full[0].mean(dim=0)
@@ -514,21 +445,6 @@ class CascadeStructureRecognizer(nn.Module):
 
 
 class DomainRoutedDetector(nn.Module):
-    """Per-domain detection: a tiny layout classifier picks head+threshold.
-
-    The round-a14c7b0 finding: one head cannot serve both domains at once —
-    the mg2 head (full-page single structure) achieves top box quality on
-    crop-like layouts, the synth/mix heads cover multi-structure layouts,
-    and the score threshold that maximizes detection F1 (0.90) starves the
-    cascade downstream. Routing keeps each head's specialist quality while
-    the classifier (a 2-conv net over the 384 view) picks which to apply,
-    and each domain carries its own cascade threshold.
-
-    Layout proxy for training the router: connected-component count of the
-    ink mask after morphological cleanup — cheap, no labels needed beyond
-    the pages we already have.
-    """
-
     def __init__(self, encoder: nn.Module, heads: dict[str, LightDetectionHead],
                  fine_level: int = 2, thresholds: dict[str, float] | None = None,
                  nms_ious: dict[str, float] | None = None) -> None:
@@ -582,8 +498,6 @@ class DomainRoutedDetector(nn.Module):
 
 
 class RoutedCascadeRecognizer(nn.Module):
-    """Cascade recognizer driven by DomainRoutedDetector."""
-
     def __init__(self, encoder: nn.Module, decoder: Any,
                  detector: DomainRoutedDetector) -> None:
         super().__init__()

@@ -72,11 +72,6 @@ def _page_image_maps(payload, expected_pages):
 
 
 def extract_page_images(payload, expected_pages, imgs_dir):
-    """Decode the chart crops the service returned for these pages into
-    *imgs_dir*. Returns ({page: [relative paths]}, undecodable names);
-    paths mirror the <img src="imgs/..."> refs already present in the
-    page markdown. A filename reused across pages with different content
-    is a naming fault and raises."""
     import base64
     import binascii
 
@@ -114,7 +109,6 @@ def extract_page_images(payload, expected_pages, imgs_dir):
 
 
 def check_server_health(server_url: str, timeout: int = 10) -> bool:
-    """Return *True* if the OCR service is reachable and Redis is connected."""
     try:
         response = requests.get(
             f"{server_url.rstrip('/')}/healthz",
@@ -220,23 +214,6 @@ def request_pdf_to_markdown(
     retry_backoff_seconds: float = 5.0,
     check_cancel: Callable[[], None] | None = None,
 ) -> Dict[str, Any]:
-    """Submit a PDF OCR job and block until the result is ready.
-
-    Parameters
-    ----------
-    timeout_seconds
-        Overall deadline for the job to reach *completed* status.
-    submit_timeout
-        Per-request HTTP timeout for the initial ``POST`` that uploads the
-        PDF and enqueues the job.
-    max_submit_retries
-        Number of submit retries for connection failures, timeouts, and
-        transient server responses. Polling retries within its own deadline.
-    retry_backoff_seconds
-        Base delay between submit retries; actual delay is
-        ``retry_backoff_seconds * 2 ** attempt`` (with default ``max_submit_retries=2``:
-        5 s at attempt 0, 10 s at attempt 1; the final attempt raises on failure).
-    """
     endpoint = f"{server_url.rstrip('/')}/v1/pdf-to-markdown"
     last_exc: Exception | None = None
 

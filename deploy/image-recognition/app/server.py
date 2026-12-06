@@ -1,4 +1,3 @@
-"""Shared vision model, serial access: one request at a time, retry hint when busy."""
 from __future__ import annotations
 import logging, os, time
 import httpx

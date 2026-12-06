@@ -13,36 +13,24 @@ from mdutils.mdutils import MdUtils
 
 
 class Writer(object):
-
   def __init__(self, filename:str, blocks:list) -> None:
-    '''
-    description: 
-    param {str} filename: filename of pdf document
-    param {list} blocks: list of Blocks
-    '''
     self.blocks_ = blocks
 
-    #root_dir
     self.root_dir_ = os.path.splitext(filename)[0]
     if not os.path.exists(self.root_dir_):
         os.makedirs(self.root_dir_)
 
-    #md_file
     basename, _ = os.path.splitext(os.path.basename(filename))
     md_name = os.path.join(self.root_dir_, basename)
     self.md_file_ = MdUtils(file_name=md_name, title=basename)
 
   def gen_markdown(self, has_footer: bool = False):
-      '''
-      description: 
-      param {bool} has_footer: whether to write footer or not
-      '''
       img_id = 0
-      all_syntax = []  # 存储所有块的 syntax
+      all_syntax = []
 
       for block in self.blocks_:
           syntax = ''
-          
+
           if block.is_figure:
               syntax = block.gen_image_syntax(self.root_dir_, img_id)
               img_id += 1
@@ -50,10 +38,9 @@ class Writer(object):
               syntax = block.gen_table_syntax() + '\n'
           elif block.is_paragraph:
               syntax = block.gen_paragraph_syntax(has_footer)
-          
-          all_syntax.append(syntax)  # 添加每个块的 syntax 到列表
 
-      # 将所有语法内容一起写入文件
+          all_syntax.append(syntax)
+
       for syntax in all_syntax:
           self.md_file_.write(syntax)
 

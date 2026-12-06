@@ -1,4 +1,3 @@
-"""Local durable storage shared by the web, dispatcher and workers."""
 
 from contextlib import contextmanager, closing
 from functools import lru_cache

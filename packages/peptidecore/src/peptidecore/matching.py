@@ -1,4 +1,3 @@
-"""Exact monomer matches with explicit attachment boundaries."""
 
 from __future__ import annotations
 
@@ -68,7 +67,6 @@ def _port_partitions(ports, groups=()):
 
 
 def _attachment_queries(query, ports):
-    """Allow distinct attachment bonds to meet the same external atom."""
     for groups in _port_partitions(ports):
         replacements = {other[2]: group[0][2] for group in groups for other in group[1:]}
         if not replacements:

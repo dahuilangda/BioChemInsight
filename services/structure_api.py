@@ -1,4 +1,3 @@
-"""BioChemInsight document, structure and chemistry API."""
 from __future__ import annotations
 
 import asyncio
@@ -154,7 +153,6 @@ def detect_structures(
     conf: float = Query(0.25, ge=0.05, le=0.95),
     include_crops: bool = Query(False, alias="include_crops"),
 ):
-    """Detect structure bounding boxes on a page image."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -172,7 +170,6 @@ def detect_structures(
 def recognize_structure(
     file: UploadFile = File(...), include_image_pose: bool = False, unique_pose_cells: bool = False,
 ):
-    """Recognize a structure in a cropped image."""
     contents = file.file.read()
     try:
         image = _decode_upload(contents)
@@ -236,7 +233,6 @@ def parse_page(
     conf: float = Query(0.25, ge=0.05, le=0.95),
     include_crops: bool = Query(False, alias="include_crops"),
 ):
-    """Detect and recognize structures on a page."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -268,7 +264,6 @@ def parse_page(
     return {"count": len(structures), "structures": structures}
 
 
-
 _ID_PATTERNS = [
     (re.compile(r"SEQ\s*ID(?:\s*NO)?\.?\s*[:.]?\s*(\d{1,5})", re.IGNORECASE), "seq_id"),
     (re.compile(r"COMPOUND(?:\s*(?:NO|NUMBER))?\.?\s*[:.]?\s*"
@@ -295,8 +290,6 @@ def _extract_id_candidates(text: str) -> list[dict]:
 
 
 def _label_bands(page: np.ndarray, bbox: list[int]) -> list[dict]:
-    """Figure-label regions: the band under the box (patent convention) and
-    a slim band above, both padded to give the OCR engine some margin."""
     h, w = page.shape[:2]
     x0, y0, x1, y1 = bbox
     box_h = max(1, y1 - y0)
@@ -322,7 +315,6 @@ def _label_bands(page: np.ndarray, bbox: list[int]) -> list[dict]:
 
 
 def _ocr_image(image: np.ndarray, timeout: float = _OCR_TIMEOUT_SECONDS) -> str:
-    """Read document text from one image."""
     ok, buf = cv2.imencode(".png", image)
     if not ok:
         raise RuntimeError("band encode failed")
@@ -351,11 +343,6 @@ def read_compound_labels(
     page: int = Form(..., ge=1),
     boxes: str = Form(...),
 ):
-    """Read numbered labels adjacent to structure boxes from the PDF text layer.
-
-    Boxes use normalized page coordinates in left, top, right, bottom order.
-    The response follows the submitted box order. Unresolved labels are null.
-    """
     import fitz
     from utils.compound_labels import resolve_compound_labels
 
@@ -399,14 +386,6 @@ def identify_compound_id(
     bbox: str | None = Form(default=None),
     conf: float = Query(0.25, ge=0.05, le=0.95),
 ):
-    """Compound/sequence ID printed near a structure figure.
-
-    Give the page plus one bbox (JSON list [x0,y0,x1,y1]); without bbox the
-    page is auto-detected and every box is labelled. Returns the OCR text of
-    the label bands and structured ID candidates.
-
-    sync endpoint: FastAPI runs it in a worker thread, so the serial OCR
-    calls cannot stall the event loop."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -441,18 +420,12 @@ def identify_compound_id(
     return {"count": len(results), "structures": results}
 
 
-
 @app.post("/v1/structures/route")
 def route_structure(
     file: UploadFile = File(...),
     smiles: str = Form(...),
     structure_type: str = Form(default=""),
 ):
-    """Markush-vs-complete routing decision for one structure.
-
-    Combines the declared type, chemistry facts (dummy atoms on the decoded
-    SMILES) and, when the image is readable, the VLM arbiter's judgment on
-    whether the decode broke the macrocycle."""
     contents = file.file.read()
     tmp_path = None
     try:
@@ -472,8 +445,6 @@ def route_structure(
     finally:
         if tmp_path:
             os.unlink(tmp_path)
-
-
 
 
 _harness_lock = threading.Lock()
@@ -624,16 +595,12 @@ def harness_review_url(task_id: str):
 
 @app.get("/v1/harness/perception/requests")
 def perception_requests():
-    """Vision calls the pipeline awaits when PERCEPTION_PROVIDER=agent:
-    each carries a rendered sheet, the prompt and its request_id."""
     from utils.perception_provider import pending_requests
     return {"requests": [request for request in pending_requests() if not request.get("connection")]}
 
 
 @app.post("/v1/harness/perception/{request_id}/answer")
 def perception_answer(request_id: str, payload: dict = Body(...)):
-    """Submit the answer text for one pending perception request (the
-    pipeline's own parser consumes it verbatim)."""
     import os as _os
     from utils.perception_provider import answer_request
     result = answer_request(request_id, str(payload.get("answer") or ""))
@@ -849,10 +816,6 @@ def _ion_measurement(payload: dict) -> tuple[float | None, int | None]:
 
 @app.post("/v1/ocr")
 def ocr_page(file: UploadFile = File(...)):
-    """Extract Markdown text from a page image.
-
-    sync endpoint: the OCR call can take minutes; FastAPI's worker thread
-    pool keeps the event loop (including /healthz) responsive."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -865,15 +828,12 @@ def ocr_page(file: UploadFile = File(...)):
     return {"text": text}
 
 
-
 @app.post("/v1/sequences/extract")
 def extract_sequences(
     text: str = Form(...),
     page_num: int = Form(default=0),
     to_smiles: bool = Query(True, alias="to_smiles"),
 ):
-    """OCR text -> sequence records (one-/three-letter residues), optionally
-    with head-to-tail cyclic SMILES for each record."""
     from utils.sequence_parser import extract_sequences_from_text, sequence_to_smiles
 
     records = extract_sequences_from_text(text, page_num=page_num)
@@ -891,7 +851,6 @@ def sequence_smiles(
     sequence: str = Form(...),
     cyclic: bool = Form(default=True),
 ):
-    """One-letter peptide sequence -> canonical SMILES."""
     from utils.sequence_parser import sequence_to_smiles
 
     smiles = sequence_to_smiles(sequence, cyclic=cyclic)
@@ -905,10 +864,6 @@ def build_cyclopeptide(
     n_methyl_positions: str = Form(default="[]",
                                    description="JSON list of 0-based backbone positions"),
 ):
-    """Modified-residue cyclopeptide -> canonical SMILES.
-
-    Deterministic assembly from the patent cyclopeptide vocabulary (Nle,
-    4Pal, Trp7Cl/OMe, bMeTrp, aMeS, Hyp, PipOH, ACPC, NMeG, Oxa, ...)."""
     from utils.sequence_parser import build_cyclopeptide_smiles
 
     try:
@@ -924,16 +879,10 @@ def build_cyclopeptide(
             "smiles": smiles, "ok": bool(smiles)}
 
 
-
 @app.post("/v1/peptides/smiles-to-sequence")
 def smiles_to_sequence_endpoint(
     file: UploadFile = File(...),
 ):
-    """Decode a cyclic-peptide SMILES into its ordered residue list.
-
-    Uses amide-N segmentation + per-unit canonical substructure matching
-    against the vocabulary (incl. non-standard: 4Pal, Trp7Cl, aMeS, ACPC,
-    Nle, PipOH, Hyp, NMeG, 7azaTrp, Sbridge, Pseudoproline, ...)."""
     contents = file.file.read()
     smi = contents.decode('utf-8').strip()
     from utils.residue_typer import smiles_to_sequence
@@ -1015,10 +964,6 @@ def cross_validate_bidirectional(
     file: UploadFile = File(...),
     sequence_text: str = Form(..., description="JSON list of anchor residue codes"),
 ):
-    """Bidirectional validation: decoded SMILES vs sequence-anchor residues.
-
-    Returns per-residue typed comparison after rotation alignment, naming
-    which residues differ and whether the backbone atom count matches."""
     contents = file.file.read()
     smi = contents.decode('utf-8').strip()
     try:
@@ -1034,9 +979,6 @@ def cross_validate_bidirectional(
     return result
 
 
-
-
-
 @app.get("/v1/skills")
 def skills_listing():
     from skills.registry import listing, load_skills
@@ -1046,7 +988,6 @@ def skills_listing():
 
 @app.post("/v1/skills/{name}/invoke")
 def skill_invoke(name: str, payload: dict = Body(default={})):
-    """Invoke a registered skill in a worker thread."""
     from skills.registry import get, load_skills
     from utils.model_harness import ModelHarnessError
     load_skills()
@@ -1074,17 +1015,11 @@ def skill_invoke(name: str, payload: dict = Body(default={})):
                             content={"error": f"{type(exc).__name__}: {exc}"[:300]})
 
 
-
-
 _LEDGERS: dict = {}
 _LEDGERS_MAX = 256
 
 
 def _ledger_for_payload(payload: dict) -> DocumentLedger:
-    """Per-document ledger keyed by the payload's document id.
-
-    A missing document_id is a named rejection, never an 'adhoc' bucket
-    that mixes unrelated documents into one ledger."""
     doc_id = str(payload.get("document_id") or "").strip()
     if not doc_id:
         raise ValueError("document_id is required")
@@ -1097,12 +1032,8 @@ def _ledger_for_payload(payload: dict) -> DocumentLedger:
     return existing
 
 
-
 @app.post("/v1/harness/parse-sequence")
 def parse_sequence(payload: dict = Body(default={})):
-    """Sequence-aware document entry: routes antibody/enzyme chains to the
-    numbering skill, HGVS strings to the variant-site skill, and files the
-    results in the document ledger with provenance."""
     from skills.registry import get, load_skills
     load_skills()
     try:
@@ -1152,8 +1083,6 @@ def parse_sequence(payload: dict = Body(default={})):
     return results
 
 
-
-
 _ACTIVITY_JOIN_PROMPT = """You are joining a patent bioactivity table to the \
 compound structures found on the same patent page.
 
@@ -1181,7 +1110,6 @@ TABLE TEXT (OCR):
 
 
 def _llm_json(prompt: str, timeout: float = 180.0) -> dict:
-    """One structured-question call to the visual LLM; strict JSON out."""
     import constants
     from openai import OpenAI
 
@@ -1215,15 +1143,6 @@ def link_activity(
     table_bbox: str | None = Form(default=None),
     conf: float = Query(0.25, ge=0.05, le=0.95),
 ):
-    """Compound-ID -> activity linkage for one patent page.
-
-    The join runs where the evidence lives: the page's activity table text
-    and the page's structure-label IDs enter one model call together, and
-    the model emits the (compound -> values) mapping with evidence spans.
-    No alias maps, no order assumptions.
-
-    sync endpoint: page OCR + 2N band OCRs + one LLM call run in a worker
-    thread, not on the event loop."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -1270,7 +1189,6 @@ def link_activity(
             "table_text": table_text}
 
 
-
 _PAGE_LABELS_PROMPT = """IMAGE 1 is one page of a patent. It contains chemical \
 structure figures, each with a printed label nearby (below or beside it): a \
 compound number, a "SEQ ID NO: N" reference, and sometimes a compound name.
@@ -1306,16 +1224,6 @@ def harness_parse_page(
     include_crops: bool = Query(False, alias="include_crops"),
     max_structures: int = Query(12, ge=1, le=60),
 ):
-    """One patent page in -> the complete structured record out.
-
-    Runs every harness capability in document context: box detection,
-    Structure recognition per figure, spatial label assignment (IDs,
-    names, SEQ references — one model call for the whole page, not one OCR
-    per label band), routing with the arbiter, sequence extraction from the
-    page text, and the activity join when the page carries a table.
-
-    sync endpoint: page OCR + per-figure recognition + two LLM calls run
-    in a worker thread, not on the event loop."""
     contents = file.file.read()
     try:
         page = _decode_upload(contents)
@@ -1416,14 +1324,7 @@ def _valid_smiles(smiles: str) -> bool:
     return Chem.MolFromSmiles(smiles) is not None
 
 
-
 def _ink_ring_signature(crop_path: str) -> dict:
-    """Deterministic macrocycle indicator from the crop's ink geometry.
-
-    A drawn giant ring has a large hollow interior inside a big convex
-    outline — a feature no open-chain drawing imitates and no VLM needs to
-    read. convex_deficit = 1 - (ink bbox fill of the convex hull); a ring
-    with a hollow centre leaves a large deficit."""
     image = cv2.imread(crop_path)
     if image is None:
         return {"macrocycle_like": None}
@@ -1453,18 +1354,6 @@ def _verify_structure_impl(crop_path: str | None, smiles: str,
                            declared_mw: float | None,
                            sequence_text: str | None,
                            visual_review: str | None = None) -> dict:
-    """Independent-signal verification of a decoded structure.
-
-    Every signal answers a different question and none trusts another:
-      graph      — is the candidate chemically parseable
-      formula    — does the atom inventory match the declared formula
-      MW         — does the molecular weight match the declared value
-      sequence   — does a deterministic rebuild from the sequence text
-                   agree with the decode (Tanimoto)
-      ink geometry — does the crop drawing show a hollow-centre giant ring
-                     that the decode must preserve (deterministic CV)
-      visual review — does the agent see agreement between source and candidate
-    The verdict is verified only when every available signal agrees."""
     from rdkit import Chem, RDLogger
     from rdkit.Chem import DataStructs, rdMolDescriptors
     RDLogger.DisableLog("rdApp.*")
@@ -1560,11 +1449,6 @@ def verify_structure(
     sequence_text: str | None = Form(default=None),
     visual_review: Literal["matches", "differs", "uncertain"] = Form(...),
 ):
-    """Multi-signal verification: does this decode deserve trust?
-
-    SMILES validity, formula and mass agreement, sequence-text
-    rebuild agreement, and visual review provide independent evidence.
-    The calling agent supplies the visual review."""
     contents = file.file.read()
     crop_path = None
     try:
@@ -1580,20 +1464,14 @@ def verify_structure(
             os.unlink(crop_path)
 
 
-
 def _figure_fsm_goal(crop_path: str, sequence_text: str | None,
                      formula: str | None, mw: float | None):
-    """Run the FSM for one figure crop. Synchronous on purpose — the
-    endpoint calls it via asyncio.to_thread so the model calls inside
-    cannot stall the event loop."""
     fsm = FigureFSM(page_num=0, bbox=[0, 0, 0, 0], crop_path=crop_path,
                     sequence_text=sequence_text, formula=formula, mw=mw)
     return fsm.run()
 
 
 def _file_figure_in_ledger(ledger: DocumentLedger, goal, crop_path: str) -> FigureEntity:
-    """File the resolved figure — its evidence, contradictions and gaps —
-    in the per-document ledger. Nothing is silently dropped."""
     reason_code = goal.reason_code
     reason_code = reason_code.value if isinstance(reason_code, ReasonCode) \
         else reason_code
@@ -1633,13 +1511,6 @@ def resolve_figure(
     mw: float | None = Form(default=None),
     document_id: str = Form(...),
 ):
-    """Goal: the most trustworthy SMILES for this figure, with an evidence
-    trail — or an explicit capability-boundary report.
-
-    FigureFSM is the single orchestrator: ensemble decode -> shared
-    multi-signal verification -> deterministic rebuild from the sequence
-    anchor; the best-verified candidate is selected and the figure — with
-    its gaps and contradictions — is filed in the per-document ledger."""
     contents = file.file.read()
     try:
         image = _decode_upload(contents)
@@ -1689,8 +1560,6 @@ def resolve_figure(
 
 
 def _route_decision(decision) -> dict:
-    """RouteDecision -> response dict; the single mapping for both callers
-    (the /v1/structures/route endpoint and parse-page)."""
     action = {
         "keeper": "retain_candidate",
         "glyph": "resolve_variable_structure",
@@ -1701,8 +1570,6 @@ def _route_decision(decision) -> dict:
 
 
 def _route_crop(crop_path: str, smiles: str) -> dict:
-    """Route one decoded figure. Failures raise — parse-page then fails
-    loudly instead of passing an {"error": ...} fake success downstream."""
     if not smiles:
         return {"kind": None, "reason": "no SMILES to route"}
     from utils.structure_router import judge

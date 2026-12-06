@@ -59,12 +59,6 @@ ABBREVIATIONS, RGROUP_SYMBOLS = _load_molnextr_symbols()
 
 
 def markush_label_category(label: str) -> str:
-    """Classify text in a dummy/pseudo-atom label context.
-
-    This is intentionally label-context only. A real atom parsed by RDKit/CDK
-    as atomic number 18 is argon even though the text "Ar" can be a Markush
-    aryl placeholder when it appears as a dummy/pseudo atom label.
-    """
     text = normalize_label(label)
     if not text:
         return "empty"

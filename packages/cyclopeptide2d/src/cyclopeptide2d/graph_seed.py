@@ -1,4 +1,3 @@
-"""Fit registered rigid fragments to a full molecular graph embedding."""
 
 import math
 import time

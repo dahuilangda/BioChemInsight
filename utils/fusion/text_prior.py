@@ -1,19 +1,3 @@
-"""VTL text-prior injection for the frozen Swin+MoE cascade decoder.
-
-MarkushGrapher-2 protocol (design literature): freeze the visual
-encoder and the MoE decoder entirely; train ONLY a lightweight text
-projection that encodes OCR cells (character tokens + normalized bboxes)
-into the decoder's memory space, concatenated to the visual tokens.
-Literature delta on markush tasks: 3 -> 55 CXSMILES accuracy (M2S), with
-a small gain on complete structures (89.1 -> 89.8).
-
-This module implements the minimal BioChemInsight-compatible version:
-- inputs: page crop (visual tokens from the frozen Swin) + MG2-style OCR
-  cells [{bbox: [x1,y1,x2,y2], text: str}]
-- a 2-layer transformer text encoder over char+box embeddings (d=256 to
-  match dec_hidden), projected to 1024 and ADDED to the visual tokens
-  (residual, zero-initialized output so training starts at the baseline).
-"""
 from __future__ import annotations
 
 import math
@@ -32,8 +16,6 @@ def build_char_vocab():
 
 
 class TextPriorProjector(nn.Module):
-    """OCR char+bbox tokens -> decoder memory-space residual."""
-
     def __init__(self, out_dim: int = 1024, d_model: int = 256, layers: int = 2,
                  max_text_tokens: int = 96):
         super().__init__()
@@ -53,7 +35,6 @@ class TextPriorProjector(nn.Module):
         self.max_text_tokens = max_text_tokens
 
     def encode_cells(self, cells: list[dict]) -> torch.Tensor:
-        """cells -> (T, d_model) token tensor (device: module's)."""
         device = self.char_emb.weight.device
         ids, boxes = [], []
         for cell in cells or []:
@@ -79,11 +60,6 @@ class TextPriorProjector(nn.Module):
         return self.encoder(x).squeeze(0)
 
     def forward(self, visual_tokens: torch.Tensor, cells: list[dict]) -> torch.Tensor:
-        """Add projected text tokens (padded to T) onto the visual memory.
-
-        visual_tokens: (B, L, C). Text residual is zero-padded to L — the
-        decoder sees baseline visual tokens plus text evidence.
-        """
         text = self.encode_cells(cells)
         proj = self.out_proj(text)
         B, L, C = visual_tokens.shape

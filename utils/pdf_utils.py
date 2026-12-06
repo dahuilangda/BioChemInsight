@@ -6,18 +6,12 @@ import uuid
 from .file_utils import create_directory
 
 def generate_uuid_directory(base_dir="output"):
-    """
-    Creates a unique directory for each run based on UUID and returns the path.
-    """
     unique_id = str(uuid.uuid4())
     output_dir = os.path.join(base_dir, unique_id)
     os.makedirs(output_dir, exist_ok=True)
     return output_dir
 
 def save_pdf_page_range(input_path, output_dir, page_start, page_end):
-    """
-    Saves a specific page range from the input PDF to a new PDF file.
-    """
     page_start = page_start - 1
 
     with open(input_path, 'rb') as file:
@@ -33,9 +27,6 @@ def save_pdf_page_range(input_path, output_dir, page_start, page_end):
     return output_file
 
 def save_pdf_single_page(input_path, output_dir, page_start, page_end):
-    """
-    Saves a single page from the input PDF to a new PDF file list.
-    """
     page_start = page_start - 1
     page_end = page_end - 1
     files = []
@@ -52,10 +43,6 @@ def save_pdf_single_page(input_path, output_dir, page_start, page_end):
     return files
 
 def split_pdf_to_images(input_path, images_dir, page_start=1, page_end=None):
-    """
-    Splits a PDF into individual page images.
-    """
-
     create_directory(images_dir)
 
     with open(input_path, 'rb') as file:

@@ -1,9 +1,3 @@
-"""Shape-checked objectives and supervision for atom/chemical-edge learning.
-
-Indices and coordinates are image-local. Coordinates use normalized (x, y)
-positions in [0, 1]; missing supervision is represented by explicit masks or
--100 labels, never by invented negative edges or coordinate targets.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -65,14 +59,6 @@ def focal_objectness_loss(
     gamma: float = 2.0,
     reduction: str = 'mean',
 ) -> Tensor:
-    """Stable binary focal loss; broadcasting targets or masks is forbidden.
-
-    Targets must be binary, or -100 for missing labels. An explicit false mask
-    also removes a query from both the loss and its mean denominator. Empty or
-    wholly missing supervision returns a differentiable zero. Half/BF16 inputs
-    reduce in FP32; float64 stays float64 for gradient checks. For distributed
-    accumulation, request ``sum`` and divide by the global valid-query count.
-    """
     value = _floating(logits, 'logits')
     if not isinstance(targets, Tensor) or targets.shape != logits.shape or targets.device != logits.device:
         raise ValueError('targets must have exactly the logits shape and device; broadcasting is forbidden')
@@ -83,7 +69,6 @@ def focal_objectness_loss(
     selected = targets[valid]
     if not torch.isfinite(selected).all() or ((selected != 0) & (selected != 1)).any():
         raise ValueError('valid objectness targets must be zero or one')
-    # Avoid NaNs from intentionally unannotated/masked positions.
     truth = torch.where(valid, targets, torch.zeros_like(targets)).to(value.dtype)
     probability = value.sigmoid()
     p_t = torch.where(truth.bool(), probability, 1 - probability)
@@ -105,12 +90,6 @@ def masked_coordinate_l1(
     *,
     reduction: str = 'mean',
 ) -> Tensor:
-    """Sum x/y L1 per annotated atom, then mean over annotated atoms.
-
-    The mask has exactly the coordinate tensor's leading shape. Missing target
-    pairs may contain NaNs but are never consumed; prediction tensors must be
-    finite everywhere. A wholly missing task returns a differentiable zero.
-    """
     value = _floating(coordinates, 'coordinates')
     if value.ndim < 1 or value.shape[-1] != 2:
         raise ValueError('coordinates must have two components on the last axis')
@@ -141,12 +120,6 @@ def hungarian_atom_cost(
     alpha: float = 0.25,
     gamma: float = 2.0,
 ) -> Tensor:
-    """Return Q x N assignment costs: focal positive-minus-negative plus L1.
-
-    This computes no assignment and transfers nothing to the CPU. Callers can
-    pass the result to a linear-sum solver. Ground-truth counts/coordinates
-    belong only to supervised matching, never to image-only inference.
-    """
     logits = _floating(objectness_logits, 'objectness_logits')
     points = _coordinates(coordinates, 'coordinates')
     gold = _coordinates(target_coordinates, 'target_coordinates')
@@ -167,12 +140,6 @@ def hungarian_atom_cost(
 
 
 def merge_chemical_probabilities(probabilities: Tensor) -> Tensor:
-    """Merge normalized seven-class probabilities to [none,single,double,triple,aromatic].
-
-    The input must already be probabilities. Classes 1, 5 and 6 are ordinary
-    or depicted-stereo single bonds. This operation marginalizes their mass;
-    it does not infer wedge direction. Passing raw logits is an error.
-    """
     value = _floating(probabilities, 'probabilities')
     if value.ndim < 1 or value.shape[-1] != 7:
         raise ValueError('probabilities must have seven classes on the last axis')
@@ -186,7 +153,6 @@ def merge_chemical_probabilities(probabilities: Tensor) -> Tensor:
 
 
 def logits_to_chemical_probabilities(logits: Tensor) -> Tensor:
-    """Softmax seven-class logits, then marginalize single-bond subclasses."""
     value = _floating(logits, 'logits')
     if value.ndim < 1 or value.shape[-1] != 7:
         raise ValueError('logits must have seven classes on the last axis')
@@ -211,14 +177,6 @@ def make_denoising_targets(
     noise_std: float = 0.015,
     generator: torch.Generator | None = None,
 ) -> DenoisingTargets:
-    """Build unbatched DN anchors with explicit negative-near-atom masking.
-
-    Positive anchors are noisy gold positions; their targets remain the exact
-    gold positions. Random negative anchors within the exclusion radius of any
-    gold atom have unknown objectness, not a fabricated negative label. The
-    radius uses normalized image coordinates and must be chosen for the actual
-    pixel/bond scale. Empty gold or negative sets are supported.
-    """
     gold = _coordinates(gold_points, 'gold_points')
     negative = _coordinates(negative_points, 'negative_points')
     indices = _indices(positive_indices, 'positive_indices', len(gold), gold.device)
@@ -267,14 +225,6 @@ def matched_supervision(
     gold_edges: Tensor | None = None,
     complete_annotations: bool = True,
 ) -> MatchedTargets:
-    """Vectorize a one-to-one matching into query-indexed supervision.
-
-    Unknown element/edge labels use -100. Unmatched query pairs are ignored by
-    the edge loss, rather than asserted to be no-bond. With complete annotations
-    every gold atom must be matched, and unmatched queries are known no-object.
-    For partial annotations set ``complete_annotations=False``: unmatched
-    objectness is then unknown too. Coordinate masks concern entire (x,y) pairs.
-    """
     if not isinstance(num_queries, int) or not isinstance(num_gold, int) or num_queries < 0 or num_gold < 0:
         raise ValueError('num_queries and num_gold must be nonnegative integers')
     q = _indices(query_indices, 'query_indices', num_queries)

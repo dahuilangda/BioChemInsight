@@ -1,20 +1,3 @@
-"""Page-type classification over OCR page text (signal-based, calibrated).
-
-A patent page can carry different evidence classes, each served by a
-different skill:
-
-  compound_table    dense per-compound rows: MW patterns, SEQ-ID
-                    annotations, SMILES text, assay grade columns
-  abbreviation_table monomer-definition rows (code -> chemical name)
-  assay_text        experimental prose with assay terms and numbers
-  2d_structure      drawn structure figures -> OCSR rung
-  prose             narrative text (skipped by structure skills)
-
-Signals are CONTENT measurements on the page text (pattern densities),
-combined by a calibrated score rather than hard buckets, so partially
-damaged OCR still classifies. Thresholds were fitted on a real 293-page
-corpus; `calibrate()` re-fits them from any labeled corpus.
-"""
 from __future__ import annotations
 
 import re
@@ -39,8 +22,6 @@ def _strip_tags(markdown: str) -> str:
 
 
 def _smiles_parseable(markdown: str) -> int:
-    """SMILES lines that RDKit accepts (the only SMILES signal that
-    matters; character-shape heuristics false-positive on prose)."""
     hits = 0
     for line in re.sub(r"<[^>]+>", "\n", markdown).split("\n"):
         text = line.strip()
@@ -51,8 +32,6 @@ def _smiles_parseable(markdown: str) -> int:
 
 
 def page_signals(markdown: str) -> dict:
-    """Content signals for one OCR page. Every signal is a count/density
-    measured on the page itself — nothing here knows any patent."""
     flat = _strip_tags(markdown)
     words = max(len(flat.split()), 1)
     return {
@@ -75,10 +54,6 @@ class PageTypeScores:
 
 
 def classify_page(markdown: str, min_signals: int = 1) -> PageTypeScores:
-    """Score one page against the taxonomy. Scoring is additive over
-    independent signals; a page takes the type with the strongest support
-    and `min_signals` guards against single-weak-signal misfires on
-    prose."""
     s = page_signals(markdown)
     scores = {
         "compound_table": (s["seq_mentions"] >= 1) + (s["mw_patterns"] >= 1) * 2
@@ -102,7 +77,6 @@ def classify_page(markdown: str, min_signals: int = 1) -> PageTypeScores:
 
 
 def classify_corpus(pages: Iterable[tuple[object, str]]) -> dict:
-    """Classify many (page_key, markdown) pages -> {type: [page_keys]}."""
     by_type: dict[str, list] = {}
     for key, md in pages:
         pts = classify_page(md)

@@ -1,10 +1,3 @@
-"""Atomic skill: HGVS variant notation parsing.
-
-Parses 'NM_000546.6:c.743G>A' style strings into structured sites
-(accession, kind, position, ref, alt). Bare protein notation
-('p.Thr284Ile') is accepted by supplying a placeholder accession for the
-parse and reporting the accession as null.
-"""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
@@ -64,8 +57,6 @@ def _parse_one(text: str) -> dict:
               "oneOf": [{"required": ["hgvs"]}, {"required": ["hgvs_string"]}],
           })
 async def parse_variants(payload: dict) -> dict:
-    """List of HGVS strings (or one) -> parsed sites; failures are named
-    per input, never silently dropped."""
     if "hgvs" in payload and "hgvs_string" in payload:
         return {"ok": False, "error": "Specify hgvs or hgvs_string, not both"}
     texts = payload.get("hgvs", payload.get("hgvs_string"))

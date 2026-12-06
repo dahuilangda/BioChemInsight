@@ -1,8 +1,3 @@
-"""Frozen diagnostic inputs with exact atom-order and pixel-coordinate lineage.
-
-The small synthetic drawings exercise the input contract; they are not a real
-world benchmark. Existing peptide inputs retain their admitted source splits.
-"""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -81,11 +76,9 @@ def peptide_record(row, split):
     if 'perm' in row:
         order = list(row['perm'])
     else:
-        # Find an atom-attribute/bond/stereo preserving target-to-drawing map.
         order = list(drawing.GetSubstructMatch(gold, useChirality=True))
     if len(order) != gold.GetNumAtoms() or len(set(order)) != len(order):
         raise ValueError('Incomplete atom mapping')
-    # Canonical identity alone is permutation invariant and cannot verify xy.
     def atom_state(atom):
         return (atom.GetAtomicNum(), atom.GetIsotope(), atom.GetFormalCharge(),
                 atom.GetNumExplicitHs(), atom.GetIsAromatic())
@@ -122,7 +115,6 @@ def peptide_record(row, split):
 
 
 def prepare_sample(record, tokenizer, input_size, max_tokens=4096):
-    """Use one transform for image + coordinates; never independently recrop."""
     import torch
     from utils.MolNexTR.dataset import get_transforms
     if digest(record['file_path']) != record['image_sha256']:
@@ -142,7 +134,6 @@ def prepare_sample(record, tokenizer, input_size, max_tokens=4096):
     labels, indices = tokenizer.smiles_to_sequence(record['SMILES'], coords=xy.tolist())
     if len(indices) != mol.GetNumAtoms() or len(labels) > max_tokens or 3 in labels:
         raise ValueError('Incomplete tokenizer coverage or exceeded decode budget')
-    # Verify tokenizer roundtrip; no unknowns/random coordinate fallback allowed.
     text = tokenizer.sequence_to_smiles(labels[1:])
     if exact_key(text['smiles']) != exact_key(record['SMILES']) or len(text['coords']) != len(indices):
         raise ValueError('Tokenizer roundtrip changed complete structure')
@@ -161,7 +152,6 @@ def prepare_sample(record, tokenizer, input_size, max_tokens=4096):
 
 
 def build_gate(out):
-    """Freeze a difficult training memorization gate and separate diagnostics."""
     import pyarrow as pa
     import pyarrow.ipc as ipc
     import pyarrow.compute as pc
@@ -179,7 +169,6 @@ def build_gate(out):
         candidates = [row for row in pool if row['peptide_stratum'] in strata]
         if len(strata) == 1:
             candidates.sort(key=lambda r: (r['n_atoms'], r['record_key']))
-            # Cover the range, including large (>300-atom) cases.
             candidates = [candidates[int((len(candidates)-1)*q/3)] for q in range(4)] + candidates
         for stratum in strata:
             count = 0
@@ -200,7 +189,6 @@ def build_gate(out):
             lookup.update({r['record_key']: r for r in rows})
     for row in selected:
         records.append(peptide_record({**row, **lookup[row['record_key']]}, 'train'))
-    # Distinct chemistry and original validation split; never random heldout views.
     for i, s in enumerate(['CCN(CC)CC', 'N[C@@H](Cc1ccccc1)C(=O)O']):
         records.append(draw_small(s, out, 'validation', i))
     validation = []

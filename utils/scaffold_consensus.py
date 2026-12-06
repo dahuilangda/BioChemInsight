@@ -1,8 +1,3 @@
-"""Recover an ambiguous scaffold from independent whole names and explicit fragments.
-
-No atom deletion rule or document-specific scaffold is encoded: all proposed
-cores come from bounded, attachment-aware graph subtraction and exact reassembly.
-"""
 from collections import defaultdict
 from itertools import product
 import hashlib

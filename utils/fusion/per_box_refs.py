@@ -1,26 +1,3 @@
-"""Per-box refs expansion: teacher-forcing supervision for multi-box pages.
-
-The MoE trainer's ``refs`` batch is **per sample** (per page in fusion
-terms): sequence targets ``refs[fmt] = [tensor(B, T, ...), lengths(B, 1)]``,
-``coords``/``attachment_*`` padded per-sample tensors, and
-``decoder_task_mask`` per page (dataset.py collate; entry.py:844). The
-fused recognizer feeds the decoder ``(sum(K), 144, C)`` features where K_i
-is the number of boxes on page i — so refs must be expanded **per box, in
-RoICollector order (page-major, boxes within a page in detection order)**.
-
-Two regimes are supported:
-
-* single-structure pages (Stage P1: MG2 one-structure pages, K may exceed 1
-  through duplicated detections) — every box of a page inherits that page's
-  (only) structure target;
-* multi-structure pages (Stage P2) — the caller supplies
-  ``box_structure_ids[page][box] = structure index`` and per-page structure
-  refs built by stacking the individual structure refs along dim 0 first.
-
-The adapter is strict: any key whose batch dimension does not match the page
-count, or an assignment out of range, raises ``ValueError`` naming the key —
-no silent misalignment between boxes and labels.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -40,7 +17,6 @@ PADDED_KEYS = {
 
 def _flat_index(per_page_counts: list[int], box_structure_ids: list[list[int]] | None,
                 structure_counts: list[int] | None, batch_size: int, key: str) -> torch.Tensor:
-    """Build the gather index over the structure axis for every emitted box."""
     if box_structure_ids is None:
         ids = [[0] * k for k in per_page_counts]
     else:
@@ -86,19 +62,6 @@ def expand_refs_for_boxes(
     box_structure_ids: list[list[int]] | None = None,
     structure_counts: list[int] | None = None,
 ) -> ExpandedRefs:
-    """Expand per-page refs to per-box refs in RoICollector order.
-
-    Parameters
-    ----------
-    refs : trainer-style refs dict (dataset.py collate + entry.py additions)
-    per_page_counts : K_i per page; must be non-negative, at least one total
-    structure_labels : optional (B,) routing supervision -> (sum(K),)
-    box_structure_ids : per page, per box structure index (None = all page's
-        boxes use structure 0 — the explicit form of the old coincidence)
-    structure_counts : structures per page; required when any page has >1
-        structure, in which case refs' batch axis is interpreted as
-        concatenated per-structure rows (page-major)
-    """
     refs_axis = _infer_batch_size(refs)
     total_boxes = sum(per_page_counts)
     if total_boxes == 0:

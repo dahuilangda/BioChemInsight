@@ -1,4 +1,3 @@
-"""Linear peptide sequence input and export."""
 
 from __future__ import annotations
 

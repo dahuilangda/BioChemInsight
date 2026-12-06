@@ -1,4 +1,3 @@
-"""Bond-axis reflections of complete pendant subgraphs."""
 
 from __future__ import annotations
 

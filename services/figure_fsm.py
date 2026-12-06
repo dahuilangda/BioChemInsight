@@ -1,26 +1,3 @@
-"""Per-figure goal FSM: decode -> verify -> anchor repair -> one terminal state.
-
-Orchestrates the resolution of a single cropped figure:
-
-    DETECTED
-      -> _phase_decode  ensemble decode (original / square pad / 2x upscale /
-                        margin trim); distinct candidates deduplicated by
-                        canonical SMILES, each verified with the shared
-                        multi-signal verifier in structure_api
-      -> _phase_repair  deterministic rebuild from the sequence anchor
-                        (the rebuild's own self-agreement signal excluded)
-      -> _select        best-verified candidate wins; ties go to the
-                        anchor-derived rebuild
-
-Terminal states (exactly one per goal):
-    RESOLVED       verification verdict "verified"
-    REVIEW_QUEUED  a SMILES exists but verification could not confirm it
-    UNSOLVABLE     no candidate at all (decode empty, no usable anchor)
-
-The caller owns the input crop's lifetime; this module removes its own
-decode temporaries. The resolved figure lands in the per-document
-DocumentLedger by the caller (structure_api /v1/harness/resolve-figure).
-"""
 from __future__ import annotations
 
 import hashlib
@@ -46,7 +23,6 @@ _VERIFY_RANK = {"verified": 3, "unverified": 2, "contradiction": 1,
 
 
 def _verify_rank(verify: Optional[dict]) -> int:
-    """Trustworthiness rank: verified > unverified > contradiction > rejected."""
     return _VERIFY_RANK.get((verify or {}).get("verdict"), 0)
 
 
@@ -78,7 +54,6 @@ class Attempt:
 
 @dataclass
 class FigureGoal:
-    """Per-figure goal state — the FSM's working state object."""
     page: int
     bbox: List[int]
     crop_path: str
@@ -101,8 +76,6 @@ class FigureGoal:
 
 
 class FigureFSM:
-    """Runs the per-figure goal state machine against the skill APIs."""
-
     def __init__(self, page_num: int, bbox: List[int], crop_path: str,
                  sequence_text: Optional[str] = None,
                  formula: Optional[str] = None,
@@ -112,7 +85,6 @@ class FigureFSM:
             sequence_text=sequence_text, formula=formula, mw=mw)
 
     def run(self) -> FigureGoal:
-        """Execute the FSM until a terminal state is reached."""
         g = self.goal
         self._phase_decode()
         self._phase_repair()
@@ -134,9 +106,6 @@ class FigureFSM:
 
 
     def _phase_decode(self):
-        """Ensemble decode over image preparations. Distinct candidates are
-        deduplicated by canonical SMILES (agreement across preparations is
-        evidence) and each is verified; selection happens in _select."""
         g = self.goal
         from utils.retired_service import retired_service
         candidates: Dict[str, dict] = {}
@@ -177,11 +146,6 @@ class FigureFSM:
 
     def _phase_verify(self, smiles: str,
                       exclude_anchor: bool = False) -> Dict[str, Any]:
-        """Single verification entry point, delegated to the shared
-        multi-signal implementation in structure_api. Lazy import here:
-        structure_api imports this module, so a module-level import would
-        be circular. The anchor-derived rebuild excludes the sequence
-        self-agreement signal — it cannot testify for itself."""
         g = self.goal
         anchor = None if exclude_anchor else g.sequence_text
         from services.structure_api import _verify_structure_impl
@@ -189,12 +153,6 @@ class FigureFSM:
                                       anchor)
 
     def _phase_repair(self):
-        """Repair rung: deterministic rebuild from the sequence anchor. The
-        rebuild IS derived from the anchor, so the sequence self-agreement
-        signal is excluded from its verification — RDKit validity, declared
-        anchors, ink geometry and the arbiter judge it. A rebuild identical
-        (canonical SMILES) to a decoded candidate reuses that candidate's
-        verification instead of re-paying the VLM call."""
         g = self.goal
         if not g.sequence_text:
             return
@@ -211,9 +169,6 @@ class FigureFSM:
             smiles=built, verify=verify))
 
     def _select(self):
-        """Best-verified candidate becomes the goal's result; among equals
-        the candidate that CAME from the sequence anchor (the patent's own
-        notation) outranks a decoded guess."""
         g = self.goal
 
         def _rank(a: Attempt) -> tuple:
@@ -234,7 +189,6 @@ class FigureFSM:
         g.source = best.skill
 
     def _best_reason(self) -> str:
-        """Pick the most specific reason code from the attempt trail."""
         g = self.goal
         if not g.smiles:
             return ReasonCode.DECODE_FAILED_ALL_STRATEGIES
@@ -244,7 +198,6 @@ class FigureFSM:
 
 
     def _canonical_twin(self, smiles: str) -> Optional[Attempt]:
-        """Verified decode candidate with the same canonical SMILES."""
         key, _ = self._canonical_key(smiles)
         for a in self.goal.attempts:
             if a.smiles is None or a.verify is None \
@@ -256,11 +209,6 @@ class FigureFSM:
 
     @staticmethod
     def _canonical_key(smiles: str) -> tuple[str, bool]:
-        """Dedup key: canonical SMILES for parseable output, a content hash
-        otherwise (two distinct-but-equal-length invalid outputs must not
-        collide). An RDKit fault on one SMILES is a per-input fact here:
-        the explicit invalid branch below still keys the string and marks
-        it unparseable, so nothing is silently dropped."""
         try:
             mol = Chem.MolFromSmiles(smiles)
             if mol is not None:
@@ -270,11 +218,6 @@ class FigureFSM:
         return f"invalid:{hashlib.sha1(smiles.encode()).hexdigest()[:12]}", False
 
     def _decode_variants(self, crop_path: str) -> list[tuple[str, str]]:
-        """Image preparations for the decode ensemble: original, square pad
-        (avoid aspect distortion in the 512 resize), 2x upscale (sharper
-        bonds) and white-margin trim (big borders resize the molecule
-        smaller). The returned paths belong to the decode phase, which
-        removes them after decoding; the original stays on the caller."""
         image = cv2.imread(crop_path)
         if image is None:
             return []

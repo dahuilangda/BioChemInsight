@@ -1,20 +1,3 @@
-"""Atomic skill: Markush template -> enumerated concrete molecules.
-
-Assembly path: a template (SMILES with atom-mapped dummies, or a V3000
-molblock) carries attachment dummies ([*:1]); each label pairs with a
-fragment's dummy; Chem.molzip performs the bond formation, RDKit
-sanitization is the gate. Two correctness checks guard every member:
-
-  pre  — each paired label appears exactly once per side, and both
-         dummies have a single neighbour
-  post — graded sanitization (valence vs kekulization reported separately)
-         plus formula cross-validation when the patent declares one
-
-Combination enumeration: fragments given per label as a list enumerate
-every combination (library size = product of candidate counts, capped).
-V3000 molblocks route through skills.markush_assemble.v3000, which
-normalizes LINKNODE placement and enumerates via rdMolEnumerator.
-"""
 from __future__ import annotations
 
 import itertools
@@ -100,8 +83,6 @@ async def assemble(payload: dict) -> dict:
 
 
 def _dummy_label(atom) -> str:
-    """Attachment label of a dummy atom: atom map number first, then the
-    V3000 dummyLabel (RDKit stores 'R'-symbol dummies that way)."""
     map_num = atom.GetAtomMapNum()
     if map_num:
         return str(map_num)
@@ -111,7 +92,6 @@ def _dummy_label(atom) -> str:
 
 
 def _label_counts(mol) -> dict[str, list[int]]:
-    """label -> indices of the dummy (atomic-number-0) atoms carrying it."""
     labels: dict[str, list[int]] = {}
     for a in mol.GetAtoms():
         if a.GetAtomicNum() != 0:
@@ -160,7 +140,6 @@ def _precheck(mol, combo: dict) -> tuple[bool, str]:
 
 
 def _append_fragment(rw: Chem.RWMol, frag: Chem.Mol) -> int:
-    """Append frag's atoms and bonds to rw; return frag's atom-0 index."""
     offset = rw.GetNumAtoms()
     for a in frag.GetAtoms():
         rw.AddAtom(Chem.Atom(a))
@@ -171,11 +150,6 @@ def _append_fragment(rw: Chem.RWMol, frag: Chem.Mol) -> int:
 
 
 def _stitch(mol, combo: dict) -> tuple[Chem.Mol | None, str]:
-    """Merge template and its fragments. Labels present on both sides
-    route through molzip (it forms the seam bonds); labels only on the
-    template bond the dummy's neighbour to the fragment's first atom and
-    drop the dummy. Returns (merged mol, "") or (None, named reason); the
-    caller records the reason as a gap."""
     em = Chem.RWMol(mol)
     pending_plain: list[tuple[str, Chem.Mol]] = []
     for label, frag_smiles in combo.items():
@@ -225,7 +199,6 @@ def _stitch(mol, combo: dict) -> tuple[Chem.Mol | None, str]:
 
 
 def _gate(mol, declared_formula) -> tuple[dict | None, str]:
-    """Graded sanitization + formula cross-validation."""
     try:
         Chem.SanitizeMol(mol)
     except Chem.AtomValenceException as exc:
@@ -254,11 +227,6 @@ def _gate(mol, declared_formula) -> tuple[dict | None, str]:
 
 
 def _join_activity(members: list[dict], rows: list[dict]) -> list[dict]:
-    """Join only through an explicit molecular identity, never row order/formula.
-
-    A molecular formula cannot distinguish structural isomers. Unresolved
-    ownership is retained once as an unmatched row rather than a Cartesian join.
-    """
     by_key = {}
     for index, member in enumerate(members):
         by_key.setdefault(member.get('inchikey'), []).append((index, member))

@@ -531,8 +531,6 @@ def side_from_point(point: torch.Tensor) -> torch.Tensor:
 
 
 class FragmentAttachmentExpert(nn.Module):
-    """Frozen-base expert for fragment attachment localization and risk scoring."""
-
     def __init__(
         self,
         input_dim: int,
@@ -1915,11 +1913,6 @@ def main() -> None:
     device = torch.device(f"cuda:{int(ddp['local_rank'])}") if ddp["enabled"] else select_single_process_device(args)
     config = vars(args).copy()
     config["output_dir"] = str(output_dir)
-    # Train the endpoint expert WITH real-style degradation. The legacy
-    # augment=False trained on clean RDKit images, so the expert's heads
-    # miscalibrated on degraded real patent crops (sidecar_confidence 0.176 vs
-    # 0.97 synthetic). At inference load_frozen_encoder is called with
-    # augment=False / no real_match, so this only affects training.
     config["augment"] = True
     config["real_match"] = True
     config["input_sha256"] = {

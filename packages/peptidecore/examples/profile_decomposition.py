@@ -1,4 +1,3 @@
-"""Measure decomposition of SMILES supplied in a JSON list or mapping."""
 
 import argparse
 import hashlib
@@ -17,7 +16,7 @@ from peptidecore import PeptideError, core_library, decompose_smiles, to_helm
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=3)

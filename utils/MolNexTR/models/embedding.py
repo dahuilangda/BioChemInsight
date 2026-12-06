@@ -1,4 +1,3 @@
-""" Embeddings module """
 import math
 import warnings
 
@@ -13,16 +12,6 @@ class SequenceTooLongError(Exception):
 
 
 class PositionalEncoding(nn.Module):
-    """Sinusoidal positional encoding for non-recurrent neural networks.
-
-    Implementation based on "Attention Is All You Need"
-    :cite:`DBLP:journals/corr/VaswaniSPUJGKP17`
-
-    Args:
-       dropout (float): dropout parameter
-       dim (int): embedding size
-    """
-
     def __init__(self, dropout, dim, max_len=5000):
         if dim % 2 != 0:
             raise ValueError("Cannot use sin/cos positional encoding with "
@@ -40,15 +29,6 @@ class PositionalEncoding(nn.Module):
         self.dim = dim
 
     def forward(self, emb, step=None):
-        """Embed inputs.
-
-        Args:
-            emb (FloatTensor): Sequence of word vectors
-                ``(seq_len, batch_size, self.dim)``
-            step (int or NoneType): If stepwise (``seq_len = 1``), use
-                the encoding for this position.
-        """
-
         emb = emb * math.sqrt(self.dim)
         step = step or 0
         if self.pe.size(0) < step + emb.size(0):
@@ -62,46 +42,6 @@ class PositionalEncoding(nn.Module):
 
 
 class Embeddings(nn.Module):
-    """Words embeddings for encoder/decoder.
-
-    Additionally includes ability to add sparse input features
-    based on "Linguistic Input Features Improve Neural Machine Translation"
-    :cite:`sennrich2016linguistic`.
-
-
-    .. mermaid::
-
-       graph LR
-          A[Input]
-          C[Feature 1 Lookup]
-          A-->B[Word Lookup]
-          A-->C
-          A-->D[Feature N Lookup]
-          B-->E[MLP/Concat]
-          C-->E
-          D-->E
-          E-->F[Output]
-
-    Args:
-        word_vec_size (int): size of the dictionary of embeddings.
-        word_padding_idx (int): padding index for words in the embeddings.
-        feat_padding_idx (List[int]): padding index for a list of features
-                                   in the embeddings.
-        word_vocab_size (int): size of dictionary of embeddings for words.
-        feat_vocab_sizes (List[int], optional): list of size of dictionary
-            of embeddings for each feature.
-        position_encoding (bool): see :class:`~onmt.modules.PositionalEncoding`
-        feat_merge (string): merge action for the features embeddings:
-            concat, sum or mlp.
-        feat_vec_exponent (float): when using `-feat_merge concat`, feature
-            embedding size is N^feat_dim_exponent, where N is the
-            number of values the feature takes.
-        feat_vec_size (int): embedding dimension for features when using
-            `-feat_merge mlp`
-        dropout (float): dropout probability.
-        freeze_word_vecs (bool): freeze weights of word vectors.
-    """
-
     def __init__(self, word_vec_size,
                  word_vocab_size,
                  word_padding_idx,
@@ -123,13 +63,10 @@ class Embeddings(nn.Module):
 
         self.word_vec_size = word_vec_size
 
-        # Dimensions and padding for constructing the word embedding matrix
         vocab_sizes = [word_vocab_size]
         emb_dims = [word_vec_size]
         pad_indices = [word_padding_idx]
 
-        # Dimensions and padding for feature embedding matrices
-        # (these have no effect if feat_vocab_sizes is empty)
         if feat_merge == 'sum':
             feat_dims = [word_vec_size] * len(feat_vocab_sizes)
         elif feat_vec_size > 0:
@@ -141,25 +78,14 @@ class Embeddings(nn.Module):
         emb_dims.extend(feat_dims)
         pad_indices.extend(feat_padding_idx)
 
-        # The embedding matrix look-up tables. The first look-up table
-        # is for words. Subsequent ones are for features, if any exist.
         emb_params = zip(vocab_sizes, emb_dims, pad_indices)
         embeddings = [nn.Embedding(vocab, dim, padding_idx=pad, sparse=sparse)
                       for vocab, dim, pad in emb_params]
         emb_luts = Elementwise(feat_merge, embeddings)
 
-        # The final output size of word + feature vectors. This can vary
-        # from the word vector size if and only if features are defined.
-        # This is the attribute you should access if you need to know
-        # how big your embeddings are going to be.
         self.embedding_size = (sum(emb_dims) if feat_merge == 'concat'
                                else word_vec_size)
 
-        # The sequence of operations that converts the input sequence
-        # into a sequence of embeddings. At minimum this consists of
-        # looking up the embeddings for each word and feature in the
-        # input. Model parameters may require the sequence to contain
-        # additional operations as well.
         super(Embeddings, self).__init__()
         self.make_embedding = nn.Sequential()
         self.make_embedding.add_module('emb_luts', emb_luts)
@@ -181,7 +107,6 @@ class Embeddings(nn.Module):
     def _validate_args(self, feat_merge, feat_vocab_sizes, feat_vec_exponent,
                        feat_vec_size, feat_padding_idx):
         if feat_merge == "sum":
-            # features must use word_vec_size
             if feat_vec_exponent != 0.7:
                 warnings.warn("Merging with sum, but got non-default "
                               "feat_vec_exponent. It will be unused.")
@@ -189,7 +114,6 @@ class Embeddings(nn.Module):
                 warnings.warn("Merging with sum, but got non-default "
                               "feat_vec_size. It will be unused.")
         elif feat_vec_size > 0:
-            # features will use feat_vec_size
             if feat_vec_exponent != -1:
                 warnings.warn("Not merging with sum and positive "
                               "feat_vec_size, but got non-default "
@@ -207,21 +131,13 @@ class Embeddings(nn.Module):
 
     @property
     def word_lut(self):
-        """Word look-up table."""
         return self.make_embedding[0][0]
 
     @property
     def emb_luts(self):
-        """Embedding look-up table."""
         return self.make_embedding[0]
 
     def load_pretrained_vectors(self, emb_file):
-        """Load in pretrained embeddings.
-
-        Args:
-          emb_file (str) : path to torch serialized embeddings
-        """
-
         if emb_file:
             pretrained = torch.load(emb_file)
             pretrained_vec_size = pretrained.size(1)
@@ -234,15 +150,6 @@ class Embeddings(nn.Module):
                 self.word_lut.weight.data.copy_(pretrained)
 
     def forward(self, source, step=None):
-        """Computes the embeddings for words and features.
-
-        Args:
-            source (LongTensor): index tensor ``(len, batch, nfeat)``
-
-        Returns:
-            FloatTensor: Word embeddings ``(len, batch, embedding_size)``
-        """
-
         if self.position_encoding:
             for i, module in enumerate(self.make_embedding._modules.values()):
                 if i == len(self.make_embedding._modules.values()) - 1:
@@ -257,4 +164,3 @@ class Embeddings(nn.Module):
     def update_dropout(self, dropout):
         if self.position_encoding:
             self._modules['make_embedding'][1].dropout.p = dropout
-

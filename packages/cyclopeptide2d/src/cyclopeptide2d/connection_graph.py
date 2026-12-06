@@ -1,4 +1,3 @@
-"""Lift registered monomer connections to exact atomic layout boundaries."""
 
 from __future__ import annotations
 

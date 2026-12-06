@@ -1,4 +1,3 @@
-"""Assemble patent sequence candidates and check chemical consistency."""
 from __future__ import annotations
 
 import itertools
@@ -14,10 +13,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if __name__ == "__main__" and __package__ is None:
     sys.path.insert(0, ROOT)
 
-from rdkit import Chem, RDLogger                      # noqa: E402
-from rdkit.Chem import rdMolDescriptors               # noqa: E402
+from rdkit import Chem, RDLogger
+from rdkit.Chem import rdMolDescriptors
 
-from skills.peptide_notation.skill import (   # noqa: E402
+from skills.peptide_notation.skill import (
     _assemble, _find_amine_and_carboxyl)
 
 RDLogger.DisableLog("rdApp.*")
@@ -167,8 +166,6 @@ STD_BASELINE = {
 
 
 def _std_fragments() -> dict:
-    """Backbone-form fragments for the 20 standard letters: lexicon
-    entries (figure-verified) override the fixed baseline."""
     frags = dict(STD_BASELINE)
     for ch in sorted(STD_SET):
         entry = LEXICON.get(ch.casefold())
@@ -227,12 +224,6 @@ _FAMILY_OPTIONS = {
 
 def split_notation(sequence: str,
                    linear_notation: bool = False) -> tuple[list[str], list[str]]:
-    """Sequence line -> (ring codes, tail codes). Parentheses are
-    respected so side-chain tags like K(N-Biotin) stay one token.
-
-    US/KRAS families wrap the ring in cyclo(...); the GPC3 family prints a
-    bare hyphen-joined linear sequence (whole string is the ring, optional
-    -NH2 tail is stripped)."""
     seq = sequence.strip()
     if linear_notation:
         seq = re.sub(r"-\s*N\s*H\s*2\s*$", "", seq, flags=re.I)
@@ -301,11 +292,6 @@ def split_notation(sequence: str,
 
 
 def split_merged(token: str) -> list[str]:
-    """Split an OCR-fused token ('aMeSF4SO2NH2' = 'aMeS-F4SO2NH2') by
-    greedy longest lexicon-key cover. A cover into >=2 parts wins over
-    the whole-key reading; single parts must be multi-char keys or
-    uppercase standard letters so ordinary names never fall apart.
-    Documented corpus aliases (SPLIT_ALIASES) run first."""
     alias = SPLIT_ALIASES.get(token.casefold())
     if alias:
         return list(alias)
@@ -344,19 +330,12 @@ def split_merged(token: str) -> list[str]:
     return best if best else whole
 
 
-
 _NME_RE = re.compile(r"^Me(?=[A-Z])")
 _DFORM_RE = re.compile(r"^d(?=[A-Z0-9])")
 _DAME_RE = re.compile(r"^da(?=[A-Z])")
 
 
 def normalize_token(token: str, opts: dict) -> tuple[str, dict]:
-    """One sequence token -> (base code, flags). Flags carry the N-methyl
-    and D-form markers that the notation prints as prefixes ('MeK',
-    'dF'), plus the OCR-stable lowercase-'l'-for-isoleucine convention of
-    the GPC3 family and the per-style token alias table (compound-table
-    OCR of the Cys series). Everything is recorded, never silently
-    folded."""
     flags: dict = {}
     code = token
     if opts.get("d_prefix"):
@@ -388,9 +367,6 @@ def normalize_token(token: str, opts: dict) -> tuple[str, dict]:
 
 
 def _n_methyl_fragment(fragment: str) -> str:
-    """Backbone-form fragment -> its N-methyl variant (leading backbone
-    amine gains a methyl branch). Ring-nitrogen fragments (Pro-line)
-    transform the same way since their N is the leading atom."""
     if fragment.startswith("N("):
         return fragment
     if fragment.startswith("N"):
@@ -399,15 +375,11 @@ def _n_methyl_fragment(fragment: str) -> str:
 
 
 def _std_n_methyl(code: str) -> str | None:
-    """N-methyl variant of a standard single-letter fragment, else None."""
     frag = STD_FRAGMENTS.get(code.upper())
     return _n_methyl_fragment(frag) if frag else None
 
 
 def resolve_token(code: str, flags: dict) -> tuple[str | None, str | None]:
-    """Flag-aware token resolution -> (fragment, key). Resolution order:
-    flag-qualified standard letter, lexicon (flag-aware n_methyl guard),
-    CODE_ALIASES. Returns (None, None) when unknown."""
     if len(code) == 1 and code.upper() in STD_FRAGMENTS:
         frag = STD_FRAGMENTS[code.upper()]
         key = "std:" + code.upper()
@@ -435,13 +407,8 @@ def resolve_token(code: str, flags: dict) -> tuple[str | None, str | None]:
     return None, None
 
 
-
 def _assemble_thioether(units: list[dict], cap_fragment: str,
                         ) -> tuple[str | None, str, list[str]]:
-    """Linear chain of units + N-terminal chloroacetyl cap + intramolecular
-    S-alkylation of the cap's CH2-Cl onto the LAST unit's free thiol.
-    Deterministic RWMol construction; the exact-mass arbitration still decides
-    the reading. Returns (smiles, error, notes)."""
     notes: list[str] = []
     try:
         em = Chem.RWMol()
@@ -532,9 +499,6 @@ CLAC_CAP_FRAGMENT = "ClCC=O"
 
 def _thioether_reading(codes: list[str],
                        opts: dict) -> tuple[list[str], str] | None:
-    """Detect the cap/thiol reading for a thioether-style row.
-    Returns (chain_codes, cap_fragment) or None when the row has no
-    chloroacetyl-cap pattern."""
     fold = [c.casefold() for c in codes]
     cap = None
     chain = list(codes)
@@ -554,15 +518,10 @@ _MISC_NOTE_RE = re.compile(
 
 
 def filter_notes(notes: list[str]) -> list[str]:
-    """Drop cross-link descriptors and Acetylated/Amidated-residue
-    markers; they describe caps/topology, not residues."""
     return [n for n in notes if not _MISC_NOTE_RE.search(n)]
 
 
 def _name_variants(name: str) -> list[str]:
-    """Deterministic OCR normalization: casefold, drop the listing's
-    dedup suffixes ('Sarcosine 13'), and repair the classic 1/l swap
-    ('1-Norleucine' -> 'l-norleucine')."""
     s = " ".join(str(name).split())
     out = []
     folded = s.casefold()
@@ -574,7 +533,6 @@ def _name_variants(name: str) -> list[str]:
 
 
 def resolve_name(name: str) -> tuple[str | None, str | None]:
-    """SITE name -> (fragment_smiles, lexicon key). None when unknown."""
     for variant in _name_variants(name):
         entry = _residue_entry(variant)
         if entry:
@@ -583,10 +541,6 @@ def resolve_name(name: str) -> tuple[str | None, str | None]:
 
 
 def resolve_code(code: str) -> tuple[str | None, str | None]:
-    """Code -> (fragment_smiles, lexicon key), e.g. 'W', 'Sar', 'Nle'.
-    Single-letter standard codes resolve through the standard fragment
-    table (with the asparagine override), not through arbitrary lexicon
-    keys that may collide with another notation."""
     if len(code) == 1 and code.upper() in STD_FRAGMENTS:
         return STD_FRAGMENTS[code.upper()], "std:" + code.upper()
     alias = CODE_ALIASES.get(code.casefold())
@@ -606,8 +560,6 @@ def _is_anchor(code: str, note: str) -> bool:
 
 
 def _pair_score(code: str, note: str, frags: dict[str, str]) -> float:
-    """Score for pairing one code with one note (both resolved forms are
-    pre-computed in frags: code -> fragment or '', note -> fragment or '')."""
     if len(code) == 1 and code.upper() in STD_SET:
         return W_ANCHOR if _is_anchor(code, note) else W_STD_MISMATCH
     nfrag = frags.get("n:" + note) or ""
@@ -621,8 +573,6 @@ def _pair_score(code: str, note: str, frags: dict[str, str]) -> float:
 
 def dp_align(codes: list[str], notes: list[str],
              frags: dict[str, str]) -> tuple[float, list[tuple[int, int]]]:
-    """Monotone alignment of notes onto codes maximizing the anchor /
-    fragment-agreement score. Returns (score, [(code_idx, note_idx)])."""
     n, m = len(codes), len(notes)
     if m == 0:
         return 0.0, []
@@ -664,9 +614,6 @@ def dp_align(codes: list[str], notes: list[str],
 
 def candidate_alignments(codes: list[str],
                          notes: list[str]) -> list[dict]:
-    """Deterministic hypothesis list: the direct order first, then ring
-    rotations whose DP score at least ties the direct one, best first.
-    Each candidate maps note index -> original code index."""
     if not notes:
         return [{"score": 0.0, "rotation": 0, "pairs": []}]
     def prep(cs):
@@ -691,12 +638,6 @@ def candidate_alignments(codes: list[str],
 
 
 def _variant_sets(codes: list[str]) -> list[tuple[str, dict]]:
-    """Deterministic fallback fragment sets for the recurring mass-refuted
-    code families, as a bounded Cartesian product of per-family options.
-    A 'cap:' prefix marks an N-acyl cap that is lifted out of the ring.
-    Options are ordered lexicon-first; the exact-mass arbitration decides which
-    reading (if any) holds for the row. Bounded: rows carry at most a few
-    families, so the product stays small."""
     families = _FAMILY_OPTIONS
     present = []
     for code in codes:
@@ -721,11 +662,6 @@ def _variant_sets(codes: list[str]) -> list[tuple[str, dict]]:
 def build_units(codes: list[str], notes: list[str],
                 pairs: list[tuple[int, int]],
                 variant_map: dict | None = None) -> tuple[list[dict], list[dict]]:
-    """Resolve every code: the paired SITE name outranks the code itself
-    (the listing name is the authoritative description). Returns
-    (resolvable units in ring order, unknown positions). Codes present
-    in variant_map get that fragment as a fallback override; the mass
-    arbitration decides whether the override holds for the row."""
     name_of = {ci: notes[nj] for ci, nj in pairs}
     units: list[dict] = []
     caps: list[str] = []
@@ -774,9 +710,6 @@ def exact_mass(smiles: str) -> float | None:
 
 def _build_units_tokens(tokens: list[tuple[str, dict]],
                         ) -> tuple[list[dict], list[dict]]:
-    """Flag-aware token resolution -> (units, unknown). Units carry the
-    same shape as build_units output; every fragment comes from
-    resolve_token (standard-letter table, lexicon, aliases)."""
     units: list[dict] = []
     unknown: list[dict] = []
     for ci, (code, flags) in enumerate(tokens):
@@ -793,7 +726,6 @@ def _build_units_tokens(tokens: list[tuple[str, dict]],
 
 def _mass_trial(trial: dict, smiles: str | None, error: str,
                 declared: float) -> dict:
-    """Shared mass arbitration: fills trial in place; returns it."""
     if not smiles:
         trial["failure"] = f"assembly failed: {error}"
         return trial
@@ -814,9 +746,6 @@ def _mass_trial(trial: dict, smiles: str | None, error: str,
 
 def _align_tokens_thioether(tokens: list[tuple[str, dict]],
                             declared: float, opts: dict) -> dict | None:
-    """Chloroacetyl-cap thioether reading (KRAS Cys/ClAc series, GPC3
-    family). Returns a trial dict, or None when the row has no cap
-    pattern. No DP/rotation: this family's row order is the chain order."""
     codes = [c for c, _ in tokens]
     reading = _thioether_reading(codes, opts)
     if reading is None:
@@ -843,9 +772,6 @@ def _align_tokens_thioether(tokens: list[tuple[str, dict]],
 def _align_tokens_direct(tokens: list[tuple[str, dict]], notes: list[str],
                          declared: float, tail: list[str],
                          variant: str = "flags-direct") -> dict:
-    """Head-to-tail assembly over flag-aware tokens (Me/d-prefixed rows of
-    the new families). No SITE notes exist for these patents; the mass
-    arbitration arbitrates."""
     units, unknown = _build_units_tokens(tokens)
     trial = {
         "ok": False, "smiles": None, "codes": [c for c, _ in tokens],
@@ -863,9 +789,6 @@ def _align_tokens_direct(tokens: list[tuple[str, dict]], notes: list[str],
 
 
 def align_row(row: dict, entry: dict | None, opts: dict | None = None) -> dict:
-    """One TABLE 1 row -> reference record (ok, smiles, codes, names, delta).
-    opts (from _style_opts) switches on the new-family notation paths;
-    the US default path below is unchanged."""
     opts = opts or _style_opts("us", None)
     if opts.get("strict_named_chemistry"):
         from skills.markush_assemble.rebuild_row_candidates import rebuild_row
@@ -1034,7 +957,6 @@ def align_row(row: dict, entry: dict | None, opts: dict | None = None) -> dict:
 def run(limit: int = 0, table_path: str | None = None,
         listing_path: str | None = None, result_path: str | None = None,
         style: str | None = None, opts: dict | None = None) -> dict:
-    """Assemble rows using the supplied table and optional sequence listing."""
     rows = json.load(open(table_path or TABLE1_PATH, encoding="utf-8"))
     listing = {}
     lp = LISTING_PATH if table_path is None and listing_path is None else listing_path
@@ -1115,7 +1037,7 @@ def run(limit: int = 0, table_path: str | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser()
     parser.add_argument("limit_pos", nargs="?", type=int, default=0,
                         help="row limit")
     parser.add_argument("--table", help="patent table JSON")

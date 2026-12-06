@@ -13,7 +13,7 @@ try:
     from rdkit.Chem import rdCoordGen, rdDepictor, rdMolAlign
     from rdkit.Geometry import Point3D
     _HAS_COORDGEN = True
-except ImportError:  # pragma: no cover - RDKit is expected in the runtime image
+except ImportError:
     Chem = None
     Point3D = None
     _HAS_COORDGEN = False
@@ -32,10 +32,6 @@ def has_conformer(mol) -> bool:
 
 
 def heavy_atom_composition(mol) -> dict:
-    """Element-symbol -> count for heavy, non-dummy atoms (excludes H and the
-    R/* dummy, atomic number 0).  Used to compare skeletons regardless of how
-    attachment points are represented.
-    """
     if mol is None or Chem is None:
         return {}
     counts: Counter = Counter()
@@ -51,13 +47,6 @@ _COUNTS_LINE_RE = re.compile(r"^\s*\d+\s+\d+\s")
 
 
 def normalize_molblock_header(molblock: str) -> str:
-    """Re-align a molblock's 3-line header before the counts line.
-
-    MolNexTR/RDKit molblocks are sometimes stored or stripped such that the
-    leading blank "molecule name" line is lost, which shifts every line up by
-    one and makes RDKit fail to locate the counts line.  This finds the counts
-    line and re-inserts header padding so the block parses reliably.
-    """
     if not molblock:
         return molblock or ''
     lines = molblock.splitlines()
@@ -73,7 +62,6 @@ def normalize_molblock_header(molblock: str) -> str:
 
 
 def _skeleton_smiles(mol):
-    """Canonical SMILES of the heavy-atom skeleton (no H, no dummies, no stereo)."""
     from rdkit import Chem as _Chem
     edit = _Chem.RWMol(mol)
     for index in sorted((atom.GetIdx() for atom in edit.GetAtoms() if atom.GetAtomicNum() in (0, 1)), reverse=True):
@@ -86,17 +74,6 @@ def _skeleton_smiles(mol):
 
 
 def smiles_molblock_consistent(smiles: str | None, molblock: str | None) -> bool:
-    """Return True when *molblock* and *smiles* describe the same heavy skeleton.
-
-    Compares the canonical skeleton SMILES (heavy atoms, stereochemistry and
-    dummies stripped), falling back to element composition when either side
-    fails to canonicalize. This catches atom loss/gain AND bond-order changes
-    (e.g. an aromatic ring decoded as cyclohexane keeps composition but not
-    the skeleton).
-
-    Fail-open: returns True when either input is missing or unparseable —
-    "nothing to reconcile". Not a fail-closed output check.
-    """
     if not smiles or not molblock or Chem is None:
         return True
     try:
@@ -119,11 +96,6 @@ def smiles_molblock_consistent(smiles: str | None, molblock: str | None) -> bool
 
 
 def mol_from_smiles_coordgen(smiles: str):
-    """Build a molecule from *smiles* with a clean CoordGen 2D layout.
-
-    Falls back to ``rdDepictor.Compute2DCoords`` when CoordGen is unavailable.
-    Returns None if the SMILES cannot be parsed.
-    """
     if not smiles or Chem is None:
         return None
     mol = Chem.MolFromSmiles(smiles)
@@ -520,11 +492,6 @@ def layout_fragment_on_scaffold_attachment(
 
 
 def normalize_bond_lengths(mol, target: float = 1.5) -> int:
-    """Scale all 2D coordinates so the median bond length equals *target*.
-
-    Bonds involving dummy atoms (atomic number 0) are excluded from the
-    median calculation.  Returns the number of bonds used (0 = no change).
-    """
     if not has_conformer(mol):
         return 0
     lengths = []
@@ -552,13 +519,6 @@ def normalize_bond_lengths(mol, target: float = 1.5) -> int:
 
 
 def _regenerate_with_coordgen(mol) -> bool:
-    """Regenerate the 2D layout with CoordGen (Schrodinger), in place.
-
-    Preserves stereochemistry: wedge bond directions (``BondDir``) are captured
-    before regeneration and reapplied afterwards.  Dummy R-group atoms are kept.
-    On any failure the molecule is left untouched and False is returned so the
-    caller can fall back to the pose-preserved layout.
-    """
     if not _HAS_COORDGEN or not has_conformer(mol):
         return False
     try:
@@ -584,7 +544,6 @@ def _regenerate_with_coordgen(mol) -> bool:
 
 
 def optimize_2d_layout(mol, structure_type: str | None = None) -> str:
-    """Polish existing coordinates inside a bounded source-pose trust region."""
     if not has_conformer(mol):
         return "skipped_no_conformer"
     normalize_bond_lengths(mol)
@@ -596,5 +555,3 @@ def optimize_2d_layout(mol, structure_type: str | None = None) -> str:
         return f"{result['algorithm']}:{result['status']};rms={result.get('rms_shift_bonds', 0):.4f};max={result.get('max_shift_bonds', 0):.4f}"
     except Exception:
         return "pose_refinement_failed_source_coordinates_retained"
-
-

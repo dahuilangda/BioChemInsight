@@ -1,18 +1,3 @@
-"""Sheet-level reading through the vision model (serial, checkpointed).
-
-LEGACY PATH for dense chemical sheets: on WO2025137159 EXAMPLE sheets
-every per-compound transcription call timed out (90s budget, both
-retries), which the vision contract already refuses. Dense sheets
-now route through VLBlockReader (utils/vl_block_reader.py,
-PaddleOCR-VL-1.6 block crops). This module remains for short
-targeted queries that fit inside the vision timeout.
-
-Self-hosted model servers are a shared, finite resource: this reader is
-strictly serial (one request at a time), patient (probe-checked start, per-call
-retry-then-skip), and resumable (a JSONL checkpoint holds every completed
-sheet; reruns skip completed work). No caller may raise the concurrency —
-parallel campaigns against the shared server wedge it for everyone.
-"""
 from __future__ import annotations
 
 import json
@@ -62,8 +47,6 @@ def _extract_json(reply: str):
 
 
 class SheetTableReader:
-    """Serial per-sheet reading with a crash-safe checkpoint."""
-
     def __init__(self, checkpoint_path: str, retry_limit: int = 2,
                  probe_max_wait_s: int = 21600):
         self.checkpoint_path = Path(checkpoint_path)
@@ -90,8 +73,6 @@ class SheetTableReader:
                                 ensure_ascii=False) + "\n")
 
     def probe_ready(self, probe_png: str) -> bool:
-        """Block until the vision server answers one tiny call, or the
-        wait budget runs out. The campaign starts only on a live server."""
         deadline = time.time() + self.probe_max_wait_s
         while time.time() < deadline:
             try:
@@ -117,12 +98,6 @@ class SheetTableReader:
 
     def read_sheet(self, png: str, sheet_id: str) -> tuple[list[dict],
                                                             list[str], bool]:
-        """Inventory + per-compound targeted transcription. Returns
-        (records, gaps, retryable): a compound that fails twice is named
-        and skipped; an unreadable inventory or a sheet whose compounds
-        all gapped is flagged retryable so callers do not checkpoint it
-        as done — a degraded-server empty read is not evidence of an
-        empty sheet."""
         gaps: list[str] = []
         inv = _extract_json(self._call(png, INVENTORY_PROMPT)) or {}
         cids = [str(c) for c in inv.get("compounds", []) if str(c).strip()]
@@ -148,8 +123,6 @@ class SheetTableReader:
 
 def run_serial(pages: list[int], png_of, checkpoint_path: str,
                probe_png: str, out_path: str | None = None) -> dict:
-    """Serial campaign over `pages`. Resumable: completed sheets are
-    skipped from the checkpoint."""
     reader = SheetTableReader(checkpoint_path)
     pending = [p for p in pages if str(p) not in reader.done]
     print(f"sheets: {len(pages)} total, {len(pending)} pending, "

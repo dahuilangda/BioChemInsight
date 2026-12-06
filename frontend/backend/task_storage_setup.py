@@ -1,4 +1,3 @@
-"""Provision the task store or migrate it offline from the former registry."""
 
 import argparse
 import json
@@ -122,7 +121,7 @@ def provision(path, source_url=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--initialize", action="store_true")
     mode.add_argument("--migrate", action="store_true")

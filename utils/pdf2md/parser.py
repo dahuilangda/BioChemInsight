@@ -28,7 +28,7 @@ def get_page_areas(page:Page, lang:str="en") -> list[Area]:
       area = Area(i)
       area.parse()
       areas.append(area)
-      
+
   return areas
 
 def get_page_blocks(page:Page, is_scan_ver:bool, lang:str="en") -> list:
@@ -55,10 +55,10 @@ def get_page_blocks(page:Page, is_scan_ver:bool, lang:str="en") -> list:
       block = TextBlock(d)
 
     blocks.append(block)
-  
+
   blocks.sort(key=lambda x:(x.rect_.y0, x.rect_.x0))
   return blocks
-  
+
 def add_title_level(blocks:list):
   titles = [i for i in blocks if i.type_ == 'title']
   if not titles:
@@ -90,7 +90,7 @@ def merge_spanning_tables(blocks):
   for current_table in blocks:
       if previous_table is not None and current_table is not None:
         if previous_table.is_table and current_table.is_table:
-            if is_same_table_continued(previous_table, current_table):        
+            if is_same_table_continued(previous_table, current_table):
                 previous_table.merge_with(current_table)
                 continue
 
@@ -113,11 +113,11 @@ def is_scanned_pdf(doc):
 def parse_file(filename:str, lang:str='en') -> list:
   doc = fitz.open(filename)
   is_scanned_file = is_scanned_pdf(doc)
-  
+
   blocks = []
   for page in doc:
     blocks += get_page_blocks(page, is_scanned_file, lang)
-  
+
   doc.close()
 
   add_title_level(blocks)

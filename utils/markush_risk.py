@@ -1,18 +1,3 @@
-"""Unified per-structure risk score (harness roadmap: replace fixed gate
-ordering with one calibrated bucket that every gate can read).
-
-The pipeline already tracks several independent signals per structure:
-MolNexTR calibrated confidence, MoE routing confidence, detector (box) score,
-quality-issue strings, and review verdicts. Gates historically hard-coded
-their own threshold on one signal each; this module merges them into a single
-0-1 risk with named buckets so gate policy becomes data, not scattered
-constants.
-
-risk = 1 - weighted_goodness, where each signal contributes evidence that the
-decode is safe. Missing signals are neutral (0.5 goodness), never evidence of
-safety — a structure with no detector score must not look safer than one with
-a bad score.
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -38,8 +23,6 @@ def _clip01(value: Any) -> float | None:
 
 
 def _issue_goodness(issues: Any) -> float:
-    """Any non-empty quality-issue string is a hard safety deduction; more
-    distinct issues deduce more but never below 0."""
     text = str(issues or '').strip()
     if not text:
         return 1.0
@@ -48,11 +31,6 @@ def _issue_goodness(issues: Any) -> float:
 
 
 def compute_structure_risk(record: dict) -> dict:
-    """Unified risk for one structure record (dict with the standard columns).
-
-    Returns {'risk': float, 'bucket': 'low'|'medium'|'high',
-             'signals': {name: (goodness|None, weight)}, 'missing': [names]}.
-    """
     confidence = _clip01(record.get('MOLNEXTR_CONFIDENCE'))
     routing = _clip01(record.get('MOLNEXTR_ROUTING_CONFIDENCE'))
     detector = _clip01(record.get('DETECTOR_SCORE'))
@@ -97,8 +75,6 @@ def compute_structure_risk(record: dict) -> dict:
 
 
 def annotate_records(records: list) -> dict:
-    """Annotate a list of structure dicts in place with RISK_* columns and
-    return bucket counts. Non-dict entries are skipped."""
     counts = {"low": 0, "medium": 0, "high": 0}
     for record in records or []:
         if not isinstance(record, dict):

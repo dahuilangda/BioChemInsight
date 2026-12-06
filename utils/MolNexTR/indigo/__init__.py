@@ -1,18 +1,9 @@
-#
-#
 # Copyright (C) from 2009 to Present EPAM Systems.
-#
-# This file is part of Indigo toolkit.
-#
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
-#
 # http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
@@ -40,8 +31,6 @@ class IndigoException(Exception):
 
 
 class IndigoObject(object):
-    """Docstring for class IndigoObject."""
-
     def __init__(self, dispatcher, id, parent=None):
         self.id = id
         self.dispatcher = dispatcher
@@ -647,70 +636,36 @@ class IndigoObject(object):
         return self.dispatcher._checkResult(Indigo._lib.indigoValence(self.id))
 
     def checkValence(self):
-
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self.dispatcher._setSessionId()
         return self.dispatcher._checkResult(
             Indigo._lib.indigoCheckValence(self.id)
         )
 
     def checkQuery(self):
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self.dispatcher._setSessionId()
         return self.dispatcher._checkResult(
             Indigo._lib.indigoCheckQuery(self.id)
         )
 
     def checkRGroups(self):
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self.dispatcher._setSessionId()
         return self.dispatcher._checkResult(
             Indigo._lib.indigoCheckRGroups(self.id)
         )
 
     def checkChirality(self):
-
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self.dispatcher._setSessionId()
         return self.dispatcher._checkResult(
             Indigo._lib.indigoCheckChirality(self.id)
         )
 
     def check3DStereo(self):
-
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self.dispatcher._setSessionId()
         return self.dispatcher._checkResult(
             Indigo._lib.indigoCheck3DStereo(self.id)
         )
 
     def checkStereo(self):
-
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self.dispatcher._setSessionId()
         return self.dispatcher._checkResult(
             Indigo._lib.indigoCheckStereo(self.id)
@@ -1111,12 +1066,6 @@ class IndigoObject(object):
         )
 
     def getSGroupCoords(self):
-        """
-        Returns:
-            XY coordinates for Data sgroup
-        ::
-            Since 1.3.0
-        """
         self.dispatcher._setSessionId()
         xyz = Indigo._lib.indigoGetSGroupCoords(self.id)
         if xyz is None:
@@ -2329,8 +2278,6 @@ class Indigo(object):
     _crtp = None
     _lib = None
 
-    # Python embeds path into .pyc code if method is marked with @staticmethod
-    # This causes an error when Indigo is loaded from different places by relative path
     def _initStatic(self, path=None):
         def cdll_if_exists(cdll_path_):
             if os.path.exists(cdll_path_):
@@ -2429,8 +2376,6 @@ class Indigo(object):
         if Indigo._lib is None:
             self._initStatic(path)
         self._sid = Indigo._lib.indigoAllocSessionId()
-        # Capture a reference to the _lib to access it in the __del__ method because
-        # at interpreter shutdown, the module's global variables are set to None
         self._lib = Indigo._lib
         self._setSessionId()
         self.IndigoObject = IndigoObject
@@ -3562,24 +3507,6 @@ class Indigo(object):
         )
 
     def loadMoleculeFromBuffer(self, data):
-        """
-        Loads molecule from given buffer. Automatically detects input format
-
-        Args:
-            * buf - byte array
-
-        Usage:
-            ```
-            with open (..), 'rb') as f:
-                m = indigo.loadMoleculeFromBuffer(f.read())
-            ```
-        Raises:
-            Exception if structure format is incorrect
-
-        ::
-
-            Since version 1.3.0
-        """
         if sys.version_info[0] < 3:
             buf = map(ord, data)
         else:
@@ -3762,13 +3689,6 @@ class Indigo(object):
         )
 
     def loadFingerprintFromBuffer(self, buffer):
-        """Creates a fingerprint from the supplied binary data
-
-        :param buffer:  a list of bytes
-        :return:        a fingerprint object
-
-        Since version 1.3.0
-        """
         self._setSessionId()
         length = len(buffer)
 
@@ -3784,15 +3704,6 @@ class Indigo(object):
         )
 
     def loadFingerprintFromDescriptors(self, descriptors, size, density):
-        """Packs a list of molecule descriptors into a fingerprint object
-
-        :param descriptors:  list of normalized numbers (roughly) between 0.0 and 1.0
-        :param size:         size of the fingerprint in bytes
-        :param density:      approximate density of '1's vs `0`s in the fingerprint
-        :return:             a fingerprint object
-
-        Since version 1.3.0
-        """
         self._setSessionId()
         length = len(descriptors)
 
@@ -4116,20 +4027,6 @@ class Indigo(object):
         )
 
     def nameToStructure(self, name, params=None):
-        """
-        Converts a chemical name into a corresponding structure
-
-        Args:
-            * name - a name to parse
-            * params - a string containing parsing options or nullptr if no options are changed
-
-        Raises:
-            Exception if parsing fails or no structure is found
-
-        ::
-
-            Since version 1.3.0
-        """
         if params is None:
             params = ""
         self._setSessionId()
@@ -4152,11 +4049,6 @@ class Indigo(object):
         )
 
     def transformHELMtoSCSR(self, item):
-        """
-        ::
-
-            Since version 1.3.0
-        """
         self._setSessionId()
         return self.IndigoObject(
             self,

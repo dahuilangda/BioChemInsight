@@ -79,7 +79,6 @@ def _read_ledger(name: str) -> list[dict]:
     return out
 
 
-
 def task_usage(task_id: str) -> dict:
     answered = set()
     deployment_tokens = []

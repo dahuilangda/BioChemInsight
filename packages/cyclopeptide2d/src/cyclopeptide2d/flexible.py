@@ -1,4 +1,3 @@
-"""Joint atom refinement with fixed intrinsic ring geometry."""
 
 from __future__ import annotations
 

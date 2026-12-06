@@ -10,7 +10,6 @@ class DecodeStrategy(object):
 
         self.batch_size = batch_size
         self.parallel_paths = parallel_paths
-        # result catching
         self.predictions = [[] for _ in range(batch_size)]
         self.scores = [[] for _ in range(batch_size)]
         self.token_scores = [[] for _ in range(batch_size)]
@@ -49,7 +48,7 @@ class DecodeStrategy(object):
 
     def ensure_min_length(self, log_probs):
         if len(self) <= self.min_length:
-            log_probs[:, self.eos] = -1e20 # forced non-end
+            log_probs[:, self.eos] = -1e20
 
     def ensure_max_length(self):
         if len(self) == self.max_length + 1:
@@ -60,4 +59,3 @@ class DecodeStrategy(object):
 
     def update_finished(self):
         raise NotImplementedError
-

@@ -1,17 +1,3 @@
-"""VLM-assisted fragment SMILES correction.
-
-When the vision model reads a fragment SMILES directly from the patent image,
-this module decides whether to accept the VLM's reading over MolNexTR's
-decoded SMILES, based on RDKit-computed similarity and atom-count difference.
-
-Decision matrix (no fallback, no hard-coded examples):
-
-- VLM SMILES unparseable / empty          -> keep MolNexTR
-- Tanimoto >= 0.95 and |dummy-stripped atom count diff| <= 1
-                                           -> accept VLM (simple correction)
-- Tanimoto < 0.5                           -> reject (too divergent)
-- otherwise                                -> keep MolNexTR (uncertain)
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -20,7 +6,7 @@ try:
     from rdkit import Chem
     from rdkit.Chem import AllChem, DataStructs
     _HAS_RDKIT = True
-except ImportError:  # pragma: no cover
+except ImportError:
     Chem = None
     AllChem = None
     DataStructs = None
@@ -28,8 +14,6 @@ except ImportError:  # pragma: no cover
 
 
 def _strip_dummy(mol) -> Chem.Mol | None:
-    """Remove dummy atoms (atomic number 0) from *mol*, returning None on
-    failure or if the stripped molecule is invalid / disconnected."""
     if mol is None:
         return None
     rw = Chem.RWMol(mol)
@@ -76,8 +60,6 @@ def _atom_count(mol) -> int:
 
 
 def _validate_fragment_smiles(smiles: str) -> bool:
-    """A usable fragment SMILES must sanitize, have exactly one dummy atom of
-    degree 1, and be a single connected fragment."""
     mol = _mol_from_smiles(smiles)
     if mol is None:
         return False
@@ -99,8 +81,6 @@ def _canonical_smiles(mol) -> str | None:
 
 
 def _ring_signature(mol) -> tuple | None:
-    """Sorted tuple of ring sizes — a compact signature of the ring system.
-    None if the molecule has no rings or the ring info is unavailable."""
     if mol is None:
         return None
     try:
@@ -121,8 +101,6 @@ def _is_isomorphic(mol_a, mol_b) -> bool:
 
 
 def _mcs_coverage(mol_a, mol_b) -> float:
-    """Fraction of atoms covered by the maximum common substructure,
-    a more robust similarity than Tanimoto for direction-reversed SMILES."""
     if mol_a is None or mol_b is None or Chem is None:
         return 0.0
     try:
@@ -136,8 +114,6 @@ def _mcs_coverage(mol_a, mol_b) -> float:
 
 
 def _looks_truncated(smiles: str) -> bool:
-    """MolNexTR collapsed to a trivial fragment (e.g. *CC) — a sign the
-    decode failed and the VLM reading should be trusted."""
     stripped = smiles.replace('*', '').strip()
     if not stripped:
         return False
@@ -153,26 +129,6 @@ def correct_fragment_smiles(
     vlm_smiles: str,
     molnextr_quality_issues: str = '',
 ) -> dict[str, Any]:
-    """Compare MolNexTR's decoded SMILES with the VLM's reading.
-
-    Decision logic (no fallback):
-    - VLM unparseable                    -> keep MolNexTR
-    - Same molecule (isomorphic)         -> keep MolNexTR (no correction)
-    - MolNexTR truncated (*CC or <=2 atoms) -> accept VLM if it is a valid
-      fragment and not absurdly larger (atom_diff <= 4)
-    - MolNexTR has quality issues        -> accept VLM only when very close
-      (mcs >= 0.9 and |atom_diff| <= 1)
-    - Very divergent (mcs < 0.5)         -> reject
-    - Otherwise                          -> keep MolNexTR
-
-    Returns a dict with:
-      - status: 'no_change' | 'accepted' | 'rejected' | 'keep_molnextr'
-      - corrected_smiles: the SMILES to use (MolNexTR's unless accepted)
-      - similarity: Morgan Tanimoto between the two (0.0 on parse failure)
-      - mcs_coverage: maximum-common-substructure atom coverage
-      - atom_diff: dummy-stripped atom count difference (vlm - molnextr)
-      - reason: short human-readable decision reason
-    """
     if not _HAS_RDKIT:
         return {
             'status': 'keep_molnextr',

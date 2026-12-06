@@ -32,7 +32,6 @@ _MASS_READING_RE = re.compile(r"(?<![A-Za-z])m\s*/\s*z(?![A-Za-z])", flags=re.IG
 
 
 def is_nmr_spectral_value(value: str) -> bool:
-    """True when an assignment value is NMR characterization, not a substituent."""
     return bool(_NMR_SPECTRAL_VALUE_RE.search(str(value or "")))
 
 

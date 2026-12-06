@@ -1,4 +1,3 @@
-"""Geometry acquisition only: a detection never claims identity or a decoded graph."""
 from pathlib import Path
 import json
 import os

@@ -1,4 +1,3 @@
-"""Versioned monomer definitions and attachment validation."""
 
 from __future__ import annotations
 

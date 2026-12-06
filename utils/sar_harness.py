@@ -1,9 +1,3 @@
-"""Document-wide SAR evidence accounting and bounded, gap-driven tool selection.
-
-A successful API call is not a correctness verdict. Geometry, molecular identity,
-subject labels and measurements are separate evidence domains. External name
-lookup is eligible only for a source-supported name and a recorded need.
-"""
 from __future__ import annotations
 import asyncio
 import hashlib
@@ -453,7 +447,6 @@ def save_sar_report(output_dir, records, *, persist=True, **context):
 
 
 async def resolve_gap_name(report, action):
-    """Execute one eligible name operation with registry audit and no implicit PubChem fallback."""
     from skills.registry import get, load_skills
     if action['operation'] not in {'opsin_resolve', 'pubchem_lookup'}:
         raise ValueError('Action is not a name-resolution operation')
@@ -468,7 +461,6 @@ async def resolve_gap_name(report, action):
 
 
 def select_recovery_actions(report, max_actions=8, audit_path=None):
-    """A semantic planner ranks only host-eligible actions; it cannot fabricate inputs."""
     eligible = [action for action in plan_recovery(report, max_actions=64) if not action['requires_review']]
     if not eligible:
         return []
@@ -551,7 +543,6 @@ def _attach_result_sequence(target, result, page_entities):
 
 
 def _append_observations(records, extracted, page_entities=None):
-    """Only a unique ID/graph pair can claim table values. Ambiguity remains a separate row."""
     for result in extracted['records']:
         subject = result['compound_id']
         matches = [row for row in records if str(row.get('COMPOUND_ID') or '') == subject and str(row.get('STRUCTURE_TYPE') or '') not in {'markush','fragment','text_substituent'}]
@@ -757,10 +748,6 @@ def attach_result_tables(records, pdf_file, page_entities, *, audit_path=None, c
 
 
 def new_recovery_session(parent_report):
-    """A user-requested new task gets a fresh budget; evidence history survives.
-
-    Checkpoint resume subsequently restores that task's own budget usage.
-    """
     return {**parent_report, 'attempts': list(parent_report.get('attempts') or []),
         'parent_actions_used': int(parent_report.get('recovery_actions_used') or 0),
         'recovery_actions_used': 0, 'planning_failures': []}
@@ -1020,8 +1007,6 @@ def reconcile_inventoried_structure_regions(records, page_entities):
 
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None,
                      filtered_structures=(), markush_groups=None):
-    """Bounded observe→plan→act→verify→replan loop. Recovery produces reviewable rows;
-    only independent verification can promote a decoded structure to resolved."""
     from utils.measurement_evidence import review_structure_regions, read_measurement_page
     import constants
     from copy import deepcopy

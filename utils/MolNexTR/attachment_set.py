@@ -1,11 +1,3 @@
-"""Set-prediction head for routed Markush/fragment attachment experts.
-
-The autoregressive MolNexTR stream is a strong molecular backbone parser but
-is a poor place to learn sparse variable endpoints from coordinate-free patent
-labels.  This module follows DETR's set-prediction formulation: learned queries
-predict attachment objectness, image-space points, bonded/standalone state,
-bond type, and global cardinality directly from frozen encoder features.
-"""
 
 from __future__ import annotations
 
@@ -18,8 +10,6 @@ import torch.nn.functional as F
 
 
 class AttachmentSetHead(nn.Module):
-    """DETR-style sparse attachment detector over MolNexTR encoder tokens."""
-
     def __init__(
         self,
         feature_dim: int,
@@ -134,15 +124,6 @@ class AttachmentSetHead(nn.Module):
 
 
 class MultiScaleAttachmentSetHead(AttachmentSetHead):
-    """Multi-scale query decoder with a learned spatial anchor pointer.
-
-    The final MolNexTR Swin map is only 12x12. Variable labels and wavy bond
-    endpoints require earlier 48x48/24x24 evidence, so the production head
-    projects and concatenates the last three frozen encoder stages. A separate
-    anchor point predicts the bonded backbone atom location; inference resolves
-    that point against atoms decoded by frozen expert0.
-    """
-
     def __init__(
         self,
         feature_dims: tuple[int, ...] | list[int],
@@ -261,16 +242,6 @@ class MultiScaleAttachmentSetHead(AttachmentSetHead):
 
 
 class MultiScaleAttachmentPointerHead(MultiScaleAttachmentSetHead):
-    """Multi-scale set detector with a pointer over expert0 decoder atoms.
-
-    Continuous image coordinates remain useful localization supervision, but
-    the production edit must ultimately choose a discrete atom in expert0's
-    graph. The pointer scores every decoded atom from its autoregressive hidden
-    state and, when available, its image coordinate. This closes the previous
-    train/deploy gap where an L1-regressed point was resolved by an arbitrary
-    distance radius after decoding.
-    """
-
     def __init__(
         self,
         feature_dims: tuple[int, ...] | list[int],
@@ -403,7 +374,6 @@ class MultiScaleAttachmentPointerHead(MultiScaleAttachmentSetHead):
         atom_coords: torch.Tensor | None = None,
         atom_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Match each visual attachment query to its decoder-owned dummy atom."""
         return self._atom_pointer_logits(
             outputs,
             atom_features,
@@ -417,16 +387,6 @@ class MultiScaleAttachmentPointerHead(MultiScaleAttachmentSetHead):
 
 
 class MultiScaleAttachmentHeatmapPointerHead(MultiScaleAttachmentPointerHead):
-    """Decoder-atom pointer plus query-conditioned dense point localization.
-
-    The categorical atom pointer resolves attachment topology. A separate
-    48x48 query heatmap models the visible dummy/R-label center as a spatial
-    distribution instead of forcing one MLP to regress a potentially
-    multi-modal coordinate. The inherited continuous point head supplies a
-    warm-started spatial prior; a learned sub-cell residual removes grid
-    quantization at deployment.
-    """
-
     def __init__(
         self,
         feature_dims: tuple[int, ...] | list[int],
@@ -539,7 +499,6 @@ def _bilinear_spatial_cross_entropy(
     logits: torch.Tensor,
     target_points: torch.Tensor,
 ) -> torch.Tensor:
-    """Dimension-normalized spatial CE with bilinear sub-cell targets."""
     matrix = _bilinear_spatial_nll_matrix(logits, target_points)
     if matrix.size(0) != matrix.size(1):
         raise ValueError(
@@ -553,7 +512,6 @@ def _bilinear_spatial_nll_matrix(
     logits: torch.Tensor,
     target_points: torch.Tensor,
 ) -> torch.Tensor:
-    """Return normalized bilinear NLL for every heatmap/target pair."""
     if logits.ndim != 3:
         raise ValueError(f"point heatmap logits must be (N,H,W), got {logits.shape}")
     height, width = int(logits.size(-2)), int(logits.size(-1))
@@ -603,8 +561,6 @@ def _linear_sum_assignment(cost: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
             torch.as_tensor(col, dtype=torch.long, device=cost.device),
         )
     except Exception:
-        # Deterministic fallback for minimal runtime environments. Formal
-        # training installs scipy and therefore uses exact Hungarian matching.
         work = cost.detach().clone()
         rows, cols = [], []
         for _ in range(min(work.size(0), work.size(1))):
@@ -664,14 +620,6 @@ def attachment_set_loss(
     heatmap_cost_weight: float = 2.0,
     heatmap_diversity_loss_weight: float = 0.5,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor | None]]:
-    """Hungarian set loss with partial-label support for real patent OCR cells.
-
-    Complete sets supervise unmatched queries as ``no object``. Partial sets
-    supervise matched positives only, while the independently known dummy count
-    trains cardinality on every row. This avoids treating an unmatched real OCR
-    variable as a negative label.
-    """
-
     if not outputs_by_expert:
         zero = points.sum() * 0.0
         return zero, {}

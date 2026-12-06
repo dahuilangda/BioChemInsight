@@ -77,12 +77,9 @@ def resize_small_image_to_long_edge(image, target_long_edge=0):
     return cv2.resize(image, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
 
 
-
-
 def add_functional_group(indigo, mol, debug=False):
     if random.random() > INDIGO_FUNCTIONAL_GROUP_PROB:
         return mol
-    # Delete functional group and add a pseudo atom with its abbrv
     substitutions = [sub for sub in SUBSTITUTIONS]
     random.shuffle(substitutions)
     for sub in substitutions:
@@ -105,7 +102,6 @@ def add_functional_group(indigo, mol, debug=False):
                     for nei in atom.iterateNeighbors():
                         if nei.index() not in atoms_ids:
                             if nei.symbol() == 'H':
-                                # indigo won't match explicit hydrogen, so remove them explicitly
                                 atoms_ids.add(nei.index())
                             else:
                                 superatom.addBond(nei, nei.bond().bondOrder())
@@ -209,7 +205,6 @@ def get_transforms(input_size, test_file, augment=True, rotate=True, debug=False
 
     if augment:
         trans_list += [
-            # NormalizedGridDistortion(num_steps=10, distort_limit=0.3),
             A.CropAndPad(percent=[-0.01, 0.00], keep_size=False, p=0.5),
             PadWhite(pad_ratio=0.4, p=0.2),
         ]
@@ -236,9 +231,7 @@ def get_transforms(input_size, test_file, augment=True, rotate=True, debug=False
     return A.Compose(trans_list, keypoint_params=A.KeypointParams(format='xy', remove_invisible=False))
 
 
-
 def generate_output_smiles(indigo, mol):
-    # TODO: if using mol.canonicalSmiles(), explicit H will be removed
     smiles = mol.smiles()
     mol = indigo.loadMolecule(smiles)
     if '*' in smiles:
@@ -256,7 +249,6 @@ def generate_output_smiles(indigo, mol):
         return mol, output
     else:
         if ' ' in smiles:
-            # special cases with extension
             smiles = smiles.split(' ')[0]
         return mol, smiles
 
@@ -312,7 +304,6 @@ def get_graph(mol, image, shuffle_nodes=False, pseudo_coords=False):
     for bond in mol.iterateBonds():
         s = index_map[bond.source().index()]
         t = index_map[bond.destination().index()]
-        # 1/2/3/4 : single/double/triple/aromatic
         edges[s, t] = bond.bondOrder()
         edges[t, s] = bond.bondOrder()
         if bond.bondStereo() in [5, 6]:
@@ -337,7 +328,7 @@ def generate_indigo_image(smiles, mol_augment=True, default_option=False, shuffl
     indigo.setOption('render-label-mode', 'hetero')
     indigo.setOption('render-font-family', 'Arial')
     if not default_option:
-        thickness = random.uniform(0.5, 2)  # limit the sum of the following two parameters to be smaller than 4
+        thickness = random.uniform(0.5, 2)
         indigo.setOption('render-relative-thickness', thickness)
         indigo.setOption('render-bond-line-width', random.uniform(1, 4 - thickness))
         if random.random() < 0.5:
@@ -367,8 +358,7 @@ def generate_indigo_image(smiles, mol_augment=True, default_option=False, shuffl
             mol, smiles = generate_output_smiles(indigo, mol)
 
         buf = renderer.renderToBuffer(mol)
-        img = cv2.imdecode(np.asarray(bytearray(buf), dtype=np.uint8), 1)  # decode buffer to image
-        # img = np.repeat(np.expand_dims(img, 2), 3, axis=2)  # expand to RGB
+        img = cv2.imdecode(np.asarray(bytearray(buf), dtype=np.uint8), 1)
         graph = get_graph(mol, img, shuffle_nodes, pseudo_coords)
         success = True
     except Exception:
@@ -386,9 +376,6 @@ class TrainDataset(Dataset):
         self.df = df
         self.args = args
         self.tokenizer = tokenizer
-        # Phase 2: emit a MolParser-style <sep>[anchor:*] suffix on the dummy-free
-        # backbone for fragment rows (attachment metadata OUTSIDE the AR structure
-        # trajectory). Inert unless --phase2-sep is passed (smoke/full Phase-2 train).
         self.phase2_sep = bool(getattr(args, 'phase2_sep', False))
         import sys as _sys
         print(f"[phase2-sep] TrainDataset.phase2_sep={self.phase2_sep} (split={split})", file=_sys.stderr)
@@ -422,7 +409,6 @@ class TrainDataset(Dataset):
                                         augment=(self.labelled and args.augment),
                                         real_match=bool(getattr(args, "real_match", False)))
         self.clean_transform = get_transforms(args.input_size, args.test_file, augment=False)
-        # optional per-row ChemicalOCR cells (JSON: [{bbox, text}]).
         self.has_ocr_cells = 'ocr_cells' in df.columns
         self._pending_cell_keypoints = None
         self._pending_cell_texts = None
@@ -434,7 +420,6 @@ class TrainDataset(Dataset):
         }
         self.raw_image_cache_size = max(0, int(getattr(args, "raw_image_cache_size", 0) or 0))
         self.raw_image_cache = OrderedDict()
-        # self.fix_transform = A.Compose([A.Transpose(p=1), A.VerticalFlip(p=1)])
         self.dynamic_indigo = (dynamic_indigo and split == 'train')
         if self.labelled and not dynamic_indigo and args.coords_file is not None:
             if args.coords_file == 'aux_file':
@@ -481,9 +466,6 @@ class TrainDataset(Dataset):
         return image.copy()
 
     def _begin_ocr_cells(self, idx, image):
-        """Stage ChemicalOCR cell corners (pixel space) for the upcoming
-        image_transform call, so cells ride the exact same augmentation draw
-        as the atom coordinates."""
         self._pending_cell_keypoints = None
         self._pending_cell_texts = None
         self._transformed_cell_keypoints = None
@@ -513,7 +495,6 @@ class TrainDataset(Dataset):
         self._pending_cell_texts = [str(cell["text"]) for cell in cells]
 
     def _finish_ocr_cells(self, ref, image):
-        """Emit the fixed-size cells tensor from the transformed corners."""
         texts = self._pending_cell_texts
         points = self._transformed_cell_keypoints
         cells = None
@@ -534,11 +515,8 @@ class TrainDataset(Dataset):
         self._transformed_cell_keypoints = None
 
     def image_transform(self, image, coords=[], renormalize=False, transform=None):
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)  # .astype(np.float32)
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         active_transform = transform or self.transform
-        # merge ChemicalOCR cell corners into the SAME keypoints array
-        # (one random draw for atoms and cells), split right after the call so
-        # atom-coordinate normalization semantics stay untouched.
         pending_pts = self._pending_cell_keypoints
         self._pending_cell_keypoints = None
         atom_coords = np.asarray(coords, dtype=np.float64).reshape(-1, 2)
@@ -571,7 +549,6 @@ class TrainDataset(Dataset):
         return image
 
     def attachment_targets(self, idx):
-        """Return sparse attachment supervision in the unaugmented image frame."""
         if "structure_type_label" not in self.df.columns:
             return None
         row = self.df.loc[idx]
@@ -632,9 +609,6 @@ class TrainDataset(Dataset):
             point_dummy_indices = list(dummy_indices)
             complete = True
         else:
-            # A real image with no matched attachment point is an unlabeled
-            # set, not an observed empty set. Cardinality remains supervised,
-            # while objectness/pointer losses must not invent negatives.
             point_dummy_indices = []
             complete = False
 
@@ -748,7 +722,6 @@ class TrainDataset(Dataset):
                 self.smiles[idx], mol_augment=self.args.mol_augment, default_option=self.args.default_option,
                 shuffle_nodes=self.args.shuffle_nodes, pseudo_coords=self.pseudo_coords,
                 include_condensed=self.args.include_condensed)
-            # raw_image = image
             end = time.time()
             if idx < 30 and self.args.save_image:
                 path = os.path.join(self.args.save_path, 'images')
@@ -811,10 +784,6 @@ class TrainDataset(Dataset):
                         if attachment_targets is not None
                         else []
                     ) or []
-                    # OCR R-label centers are more precise attachment targets
-                    # than an atom-center pose fit. Transform them in the exact
-                    # same augmentation call as the recovered atom coordinates
-                    # so the two supervision streams cannot drift apart.
                     if explicit_points:
                         point_pixels = np.asarray(explicit_points, dtype=float)
                         point_pixels[:, 0] *= w
@@ -944,8 +913,6 @@ class TrainDataset(Dataset):
                 ref['edges'] = torch.ones(len(indices), len(indices), dtype=torch.long) * (-100)
 
     def _is_phase2_fragment(self, idx) -> bool:
-        """True iff row idx is an attachment_fragment with the alignment columns
-        Phase 2 needs (decoder_dummy_atom_index, fragment_backbone_smiles)."""
         try:
             row = self.df.loc[idx]
         except Exception:
@@ -963,7 +930,6 @@ class TrainDataset(Dataset):
         return bool(pd.notna(backbone) and str(backbone).strip())
 
     def _strict_row_edge_matrix(self, idx, atom_count):
-        """Materialize the mandatory decoder graph stored in the dataframe."""
         raw_edges = (
             optional_text(self.df.loc[idx, "edges"])
             if "edges" in self.df.columns
@@ -1021,23 +987,13 @@ class TrainDataset(Dataset):
         return matrix
 
     def _phase2_fragment_inputs(self, idx, coords, edges):
-        """Return (backbone_smiles, backbone_coords, backbone_edges, anchor_idx)
-        for a fragment row. `edges` is the (n×n) adjacency matrix; the dummy atom is
-        last (decoder_dummy_atom_index). Strip the dummy row/col ⇒ backbone submatrix;
-        the anchor = the atom bonded to the dummy (nonzero in the dummy column)."""
         row = self.df.loc[idx]
-        # This prefix is explicitly linearized in the same atom order as
-        # decoder_coords/decoder_edges. The canonical fragment_backbone_smiles
-        # is a chemistry-reporting field and can carry a different stereo/order
-        # serialization, so it must not be paired with decoder graph tensors.
         backbone_smiles = str(row["fragment_decoder_backbone_prefix"])
         dummy_idx = int(row["decoder_dummy_atom_index"])
         if dummy_idx < 0:
             raise ValueError(
                 f"phase2 fragment row {idx} has invalid dummy index {dummy_idx}"
             )
-        # coords: list of [x,y]; the verified data contract currently places
-        # the dummy last, but remapping below remains correct for any index.
         if coords is not None:
             if dummy_idx >= len(coords):
                 raise ValueError(
@@ -1049,9 +1005,6 @@ class TrainDataset(Dataset):
                 f"phase2 fragment row {idx} lacks decoder coordinates"
             )
         if edges is None:
-            # Static-image training stores the decoder graph in the dataframe;
-            # unlike the dynamic Indigo path, it has no in-memory graph object.
-            # This is the sole graph source and malformed payloads fail above.
             edges = self._strict_row_edge_matrix(idx, len(coords))
         e = edges if isinstance(edges, torch.Tensor) else torch.tensor(edges)
         if e.dim() != 2 or e.shape[0] != e.shape[1] or dummy_idx >= e.shape[0]:
@@ -1068,8 +1021,6 @@ class TrainDataset(Dataset):
                 raise ValueError(
                     f"phase2 fragment row {idx} dummy has no neighbors"
                 )
-            # Some synthetic fragments have ring-connected dummy atoms (degree 2).
-            # Use the first neighbor as the anchor and zero out the other bond.
             source_anchor = neighbors[0]
             for other in neighbors[1:]:
                 e[other, dummy_idx] = 0
@@ -1078,9 +1029,6 @@ class TrainDataset(Dataset):
             source_anchor = neighbors[0]
         bond_type = int(e[source_anchor, dummy_idx])
         if bond_type != 1:
-            # Forcibly normalize to single bond instead of crashing — some
-            # synthetic fragments have aromatic/double dummy bonds that the
-            # generator didn't filter. The decoder target is always single.
             e[source_anchor, dummy_idx] = 1
             e[dummy_idx, source_anchor] = 1
         anchor = source_anchor - int(source_anchor > dummy_idx)
@@ -1093,9 +1041,6 @@ class TrainDataset(Dataset):
         tokenizer = self.tokenizer['chartok_coords']
         if smiles is None or type(smiles) is not str:
             smiles = ""
-        # Phase 2: for fragment rows, replace the dummy-bearing target with the
-        # dummy-free backbone + a `<sep>[anchor:*]` attachment EXTENSION (metadata
-        # lives OUTSIDE the AR structure trajectory ⇒ no structure corruption).
         extension_ids = []
         phase2_fragment = self.phase2_sep and int(
             self.df.loc[idx].get("structure_type_label", -1) or -1
@@ -1106,14 +1051,6 @@ class TrainDataset(Dataset):
                     f"phase2 fragment row {idx} lacks the native attachment contract"
                 )
             smiles, coords, edges, anchor = self._phase2_fragment_inputs(idx, coords, edges)
-            # Fragment decoder keeps coordinate supervision: the (x,y) tokens anchor
-            # each atom to its image position, which is essential for the model to
-            # learn which atom the wavy-attachment dummy bonds to. Dropping coords
-            # (nopose) caused systematic dummy-attachment-site errors because the
-            # decoder lost the spatial cue distinguishing the attachment carbon
-            # from neighbouring atoms. BioChemInsight assembly only consumes the
-            # SMILES, but coordinate supervision during training improves the
-            # symbol/edge accuracy that produces that SMILES.
             extension_text = "[%d:*]" % int(anchor)
             extension_ids = [
                 tokenizer.symbol_to_id(c) for c in extension_text
@@ -1122,14 +1059,12 @@ class TrainDataset(Dataset):
                 raise ValueError(
                     f"phase2 fragment row {idx} extension uses an unknown token"
                 )
-            # Phase-2 diagnostic (prints a few times then quiets)
             if getattr(TrainDataset, "_sep_diag", 0) < 3:
                 TrainDataset._sep_diag = getattr(TrainDataset, "_sep_diag", 0) + 1
                 import sys as _sys
                 print(f"[phase2-sep] idx={idx} backbone={smiles!r} anchor={anchor} ext={extension_text}", file=_sys.stderr)
         label, indices = tokenizer.smiles_to_sequence(smiles, coords, mask_ratio=mask_ratio)
         if extension_ids and getattr(tokenizer, "sep_id", None) is not None:
-            # insert <sep> + extension before the trailing EOS
             label = label[:-1] + [tokenizer.sep_id] + extension_ids + [EOS_ID]
             if len(label) > max_len:
                 raise ValueError(
@@ -1165,7 +1100,6 @@ class TrainDataset(Dataset):
 
 
 class AuxTrainDataset(Dataset):
-
     def __init__(self, args, train_df, aux_df, tokenizer):
         super().__init__()
         self.train_dataset = TrainDataset(args, train_df, tokenizer, dynamic_indigo=args.dynamic_indigo)
@@ -1182,7 +1116,6 @@ class AuxTrainDataset(Dataset):
 
 
 def pad_images(imgs):
-    # B, C, H, W
     max_shape = [0, 0]
     for img in imgs:
         for i in range(len(max_shape)):
@@ -1211,18 +1144,11 @@ def bms_collate(batch):
         for key in seq_formats:
             refs[key][0].append(ref[key])
             refs[key][1].append(torch.LongTensor([len(ref[key])]))
-    # Sequence
     for key in seq_formats:
-        # this padding should work for atomtok_with_coords too, each of which has shape (length, 4)
         refs[key][0] = pad_sequence(refs[key][0], batch_first=True, padding_value=PAD_ID)
         refs[key][1] = torch.stack(refs[key][1]).reshape(-1, 1)
-    # Time
-    # if 'time' in formats:
-    # refs['time'] = [ex[2]['time'] for ex in batch]
-    # Coords
     if 'coords' in formats:
         refs['coords'] = pad_sequence([ex[2]['coords'] for ex in batch], batch_first=True, padding_value=-1.)
-    # OCR conditioning cells: fixed-size per-row tensors → (B, S, F)
     if 'ocr_cells' in formats:
         refs['ocr_cells'] = torch.stack([ex[2]['ocr_cells'] for ex in batch])
     if 'attachment_points' in formats:
@@ -1277,7 +1203,6 @@ def bms_collate(batch):
         refs['attachment_count'] = torch.stack(
             [ex[2]['attachment_count'] for ex in batch]
         ).long()
-    # Edges
     if 'edges' in formats:
         edges_list = [ex[2]['edges'] for ex in batch]
         max_len = max([len(edges) for edges in edges_list])

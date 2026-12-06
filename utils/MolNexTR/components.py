@@ -1,4 +1,3 @@
-""" model components"""
 import importlib.util
 import math
 import numpy as np
@@ -42,8 +41,6 @@ MAX_DECODE_SYMBOL_LEN = 24
 ELEMENT_SET = set(ELEMENTS)
 
 class _PositionAttentionModule(nn.Module):
-    """ Position attention module"""
-
     def __init__(self, in_channels, **kwargs):
         super(_PositionAttentionModule, self).__init__()
         self.conv_b = nn.Conv2d(in_channels, in_channels // 8, 1)
@@ -65,8 +62,6 @@ class _PositionAttentionModule(nn.Module):
 
 
 class _ChannelAttentionModule(nn.Module):
-    """Channel attention module"""
-
     def __init__(self, **kwargs):
         super(_ChannelAttentionModule, self).__init__()
         self.beta = nn.Parameter(torch.zeros(1))
@@ -117,7 +112,6 @@ class _DAHead(nn.Module):
         )
 
 
-
     def forward(self, x):
         feat_p = self.conv_p1(x)
         feat_p = self.pam(feat_p)
@@ -136,7 +130,6 @@ class _DAHead(nn.Module):
         return tuple(outputs)
 
 
-
 class Encoder(nn.Module):
     def __init__(self, args, pretrained=False):
         super().__init__()
@@ -145,14 +138,13 @@ class Encoder(nn.Module):
         if model_name.startswith('resnet'):
             self.model_type = 'resnet'
             self.cnn = timm.create_model(model_name, pretrained=pretrained)
-            self.n_features = self.cnn.num_features  # encoder_dim
+            self.n_features = self.cnn.num_features
             self.cnn.global_pool = nn.Identity()
             self.cnn.fc = nn.Identity()
         elif model_name.startswith('convnext'):
             self.model_type = 'convnext'
             self.cnn = timm.create_model(model_name, pretrained=pretrained)
-            self.n_features = 1024  # encoder_dim
-            # self.cnn.global_pool = nn.Identity()
+            self.n_features = 1024
             self.cnn.fc = nn.Identity()
         elif model_name.startswith('swin'):
             self.model_type = 'vision_transformer'
@@ -172,8 +164,6 @@ class Encoder(nn.Module):
         def layer_forward(layer, x, hiddens):
             for blk in layer.blocks:
                 if not torch.jit.is_scripting() and layer.use_checkpoint:
-                    # Non-reentrant checkpointing keeps parameters trainable
-                    # even with requires_grad=False inputs from frozen stages.
                     x = torch.utils.checkpoint.checkpoint(
                         blk,
                         x,
@@ -191,7 +181,7 @@ class Encoder(nn.Module):
         hiddens = []
         for layer in transformer.layers:
             x, hiddens = layer_forward(layer, x, hiddens)
-        x = transformer.norm(x)  # B L C
+        x = transformer.norm(x)
         hiddens[-1] = x.view_as(hiddens[-1])
         return x, hiddens
 
@@ -211,14 +201,12 @@ class Encoder(nn.Module):
 
 
 class TransformerDecoderBase(nn.Module):
-
     def __init__(self, args):
         super().__init__()
         self.args = args
 
         self.enc_trans_layer = nn.Sequential(
             nn.Linear(args.encoder_dim, args.dec_hidden_size)
-            # nn.LayerNorm(args.dec_hidden_size, eps=1e-6)
         )
         self.enc_pos_emb = nn.Embedding(144, args.encoder_dim) if args.enc_pos_emb else None
 
@@ -242,7 +230,7 @@ class TransformerDecoderBase(nn.Module):
     def enc_transform(self, encoder_out):
         batch_size = encoder_out.size(0)
         encoder_dim = encoder_out.size(-1)
-        encoder_out = encoder_out.view(batch_size, -1, encoder_dim)  # (batch_size, num_pixels, encoder_dim)
+        encoder_out = encoder_out.view(batch_size, -1, encoder_dim)
         max_len = encoder_out.size(1)
         device = encoder_out.device
         if self.enc_pos_emb:
@@ -253,8 +241,6 @@ class TransformerDecoderBase(nn.Module):
 
 
 class TransformerDecoderAR(TransformerDecoderBase):
-    """Autoregressive Transformer Decoder"""
-
     def __init__(self, args, tokenizer):
         super().__init__(args)
         self.tokenizer = tokenizer
@@ -270,24 +256,16 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
     def dec_embedding(self, tgt, step=None):
         pad_idx = self.embeddings.word_padding_idx
-        tgt_pad_mask = tgt.data.eq(pad_idx).transpose(1, 2)  # [B, 1, T_tgt]
+        tgt_pad_mask = tgt.data.eq(pad_idx).transpose(1, 2)
         if self.decoder_token_positions:
             emb = self.embeddings(tgt.transpose(0, 1), step=step).transpose(0, 1)
         else:
             emb = self.embeddings(tgt, step=step)
-        assert emb.dim() == 3  # batch x len x embedding_dim
+        assert emb.dim() == 3
         return emb, tgt_pad_mask
 
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
                 ocr_memory=None):
-        """Training mode.
-
-        ``ocr_memory``: optional ``(memory (B, S, C), pad_mask (B, 1, S))``
-        prepended to the visual memory BEFORE ``enc_transform`` — mirrors the
-        inference-side concat in ``MoEDecoder.decode`` so train and inference
-        share one memory layout. ``pad_mask`` follows key-padding semantics
-        (True = masked out).
-        """
         mem_pad_mask = None
         if ocr_memory is not None:
             ocr_mem, mem_pad_mask = ocr_memory
@@ -296,7 +274,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         batch_size, max_len, _ = encoder_out.size()
         memory_bank = self.enc_transform(encoder_out)
 
-        tgt = labels.unsqueeze(-1)  # (b, t, 1)
+        tgt = labels.unsqueeze(-1)
         tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
         src_pad_mask = None
         if mem_pad_mask is not None:
@@ -311,7 +289,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                                    tgt_pad_mask=tgt_pad_mask,
                                    src_pad_mask=src_pad_mask)
 
-        logits = self.output_layer(dec_out)  # (b, t, h) -> (b, t, v)
+        logits = self.output_layer(dec_out)
         if logit_bias is not None:
             logits = logits + logit_bias.to(logits.device, dtype=logits.dtype).unsqueeze(1)
         return logits[:, :-1], labels[:, 1:], dec_out
@@ -333,11 +311,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
     ):
-        """Inference mode. Autoregressively decode the sequence — **GREEDY ONLY**.
-        ``beam_size > 1`` is clamped to 1 (beam search never emitted EOS within
-        ``max_length`` on this greedily-trained decoder). ``labels`` is used
-        for partial prediction; standard decoding passes ``labels=None``.
-        """
         if int(beam_size) != 1:
             import warnings
             warnings.warn(
@@ -355,22 +328,17 @@ class TransformerDecoderAR(TransformerDecoderBase):
             pad=PAD_ID, bos=SOS_ID, eos=EOS_ID,
             return_attention=False, return_hidden=True)
 
-        # adapted from onmt.translate.translator
         results = {
             "predictions": None,
             "scores": None,
             "attention": None
         }
 
-        # (2) prep decode_strategy. Possibly repeat src objects.
         _, memory_bank = decode_strategy.initialize(memory_bank=memory_bank)
         star_token_id = terminal_star_token_id
         star_budgets = None
         star_logit_bias = None
         generated_star_counts = None
-        # <sep> masking: when allow_sep is False (default — frozen base /
-        # expert0 / complete rows), <sep> is masked to -inf every step so it
-        # is never emitted (byte-identical to pre-<sep> decoding).
         sep_id = getattr(self.tokenizer, "sep_id", None)
         if decode_constraints:
             star_token_id = decode_constraints.get(
@@ -405,7 +373,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 dtype=torch.bool, device=memory_bank.device,
             )
 
-        # (3) Begin decoding step by step:
         for step in range(decode_strategy.max_length):
             emitted_tgt = decode_strategy.current_predictions.view(-1, 1, 1)
             tgt = emitted_tgt
@@ -414,9 +381,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 mask = label.eq(MASK_ID).long()
                 tgt = tgt * mask + label * (1 - mask)
             if mask_y_coordinate_context:
-                # Keep the emitted y coordinate in the output sequence but feed
-                # a MASK sentinel as decoder context (coordinates are
-                # unavailable, not fabricated, in real patent graph rows).
                 is_y = torch.tensor(
                     [
                         self.tokenizer.is_y(int(token))
@@ -437,10 +401,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
             attn = dec_attn.get("std", None)
 
-            dec_logits = self.output_layer(dec_out)  # [b, t, h] => [b, t, v]
+            dec_logits = self.output_layer(dec_out)
             dec_logits = dec_logits.squeeze(1)
-            # Phase 2: forbid <sep> unless the caller opts in (trainable markush/
-            # fragment decoder). Default False ⇒ base/expert0 never emit <sep>.
             if (
                 not allow_sep
                 and sep_id is not None
@@ -526,8 +488,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
             log_probs = F.log_softmax(dec_logits, dim=-1)
 
             if output_mask is not None:
-                # Grammar follows what was emitted. The MASK sentinel is only
-                # decoder context and must not allow another coordinate token.
                 log_probs.masked_fill_(output_mask, -10000)
             if (
                 star_token_id is not None
@@ -540,9 +500,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     log_probs[exhausted, int(star_token_id)] = -10000
 
             if allow_sep and sep_id is not None:
-                # After <sep>, decode under the extension's finite grammar;
-                # malformed semantic output is rejected after decoding, not
-                # repaired.
                 for row_index, emitted_sequence in enumerate(
                     decode_strategy.alive_seq.tolist()
                 ):
@@ -557,9 +514,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     if allowed_ids:
                         grammar_mask[list(allowed_ids)] = False
                     else:
-                        # Only reachable from a pre-existing invalid prefix;
-                        # end it so strict materialization can report the
-                        # failure instead of running to max decode length.
                         grammar_mask[EOS_ID] = False
                     log_probs[row_index].masked_fill_(grammar_mask, -10000)
 
@@ -598,7 +552,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
             select_indices = decode_strategy.select_indices
             if any_finished and beam_size == 1:
-                # Reorder states.
                 memory_bank = memory_bank.index_select(0, select_indices)
                 if labels is not None:
                     labels = labels.index_select(0, select_indices)
@@ -615,7 +568,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     )
                 self.map_state(lambda state, dim: state.index_select(dim, select_indices))
 
-        results["scores"] = decode_strategy.scores  # fixed to be average of token scores
+        results["scores"] = decode_strategy.scores
         results["token_scores"] = decode_strategy.token_scores
         results["predictions"] = decode_strategy.predictions
         results["attention"] = decode_strategy.attention
@@ -630,7 +583,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
         return results["predictions"], results['scores'], results["token_scores"], results["hidden"]
 
-    # adapted from onmt.decoders.models
     def map_state(self, fn):
         def _recursive_map(struct, batch_dim=0):
             for k, v in struct.items():
@@ -644,16 +596,12 @@ class TransformerDecoderAR(TransformerDecoderBase):
             _recursive_map(self.decoder.state["cache"])
 
     def _step_logits(self, tgt_token, memory_bank, step, logit_bias=None):
-        """Run ONE autoregressive decode step: identical logits to the greedy
-        path given the same ``memory_bank``/``tgt_token``; used by MoEDecoder
-        to run experts in lockstep and mix per-step logits.
-        """
         tgt = tgt_token.view(-1, 1, 1)
         tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
         dec_out, _dec_attn, *_ = self.decoder(
             tgt_emb=tgt_emb, memory_bank=memory_bank,
             tgt_pad_mask=tgt_pad_mask, step=step)
-        dec_logits = self.output_layer(dec_out).squeeze(1)  # [b, v]
+        dec_logits = self.output_layer(dec_out).squeeze(1)
         if logit_bias is not None:
             step_bias = logit_bias.to(dec_logits.device, dtype=dec_logits.dtype)
             if step_bias.size(0) != dec_logits.size(0):
@@ -663,7 +611,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
 
 class GraphPredictor(nn.Module):
-
     def __init__(self, decoder_dim, coords=False, compact=False, image_width=None, segment_neighbors=0):
         super(GraphPredictor, self).__init__()
         self.coords = coords
@@ -771,10 +718,6 @@ def decode_terminal_dummy_single_bond_map(
     edge_scores,
     symbols,
 ):
-    """Conditional MAP edge decode for a terminal fragment dummy: solve the
-    constrained global argmax over all anchors (exactly one terminal dummy
-    with one single bond), leaving backbone-backbone decisions untouched.
-    """
     symbols = list(symbols or [])
     dummy_indices = [
         index for index, symbol in enumerate(symbols)
@@ -871,8 +814,6 @@ def decode_terminal_dummy_single_bond_map(
                 continue
         del log_block
     except Exception:
-        # Missing chemistry support is an explicit no-action result; silently
-        # decoding an unconstrained invalid edge would violate the contract.
         valid_anchor_locals = []
 
     if not valid_anchor_locals:
@@ -924,9 +865,6 @@ def invalid_decode_symbol(symbol):
     if not label or len(label) > MAX_DECODE_SYMBOL_LEN - 2:
         return text
     if re.fullmatch(r"\d*:?\*", label):
-        # `*` and `1*` and `[1:*]` (isotope-numbered dummy) are all legitimate
-        # attachment-point symbols — the numbered form is the assembly
-        # contract's convention, not a decode defect ().
         return ""
     if label in ABBREVIATIONS:
         return ""
@@ -954,8 +892,6 @@ def invalid_decode_symbol(symbol):
 
 
 class Decoder(nn.Module):
-    """This class is a wrapper for different decoder architectures, and support multiple decoders."""
-
     def __init__(self, args, tokenizer):
         super(Decoder, self).__init__()
         self.args = args
@@ -1000,7 +936,6 @@ class Decoder(nn.Module):
 
     def forward(self, encoder_out, hiddens, refs, logit_biases=None,
                 ocr_memory=None):
-        """Training mode. Compute the logits with teacher forcing."""
         results = {}
         refs = to_device(refs, encoder_out.device)
         logit_biases = logit_biases or {}
@@ -1046,8 +981,6 @@ class Decoder(nn.Module):
         keep_topk: int = 1,
         unique_pose_cells: bool = False,
     ):
-        """Inference mode. Call each decoder's decode method (if required), convert the output format (e.g. token to
-        sequence). Beam search is not supported yet."""
         results = {}
         predictions = []
         logit_biases = logit_biases or {}
@@ -1095,7 +1028,6 @@ class Decoder(nn.Module):
                     symbols = pred[format_].get('symbols') or []
                     atom_count = len(symbols)
                     pred['decode_atom_count'] = atom_count
-                    # Raw token ids (MRT rollout rescoring + decode telemetry).
                     pred[format_]['_token_sequence'] = list(sequence)
                     if EOS_ID not in sequence:
                         pred['decode_quality_issue'] = 'molnextr_decode_missing_eos'
@@ -1124,7 +1056,6 @@ class Decoder(nn.Module):
                             predictions[i][format_]['atom_scores'] = []
                             predictions[i][format_].pop('average_token_score', None)
                             continue
-                        # -1: y score, -2: x score, -3: symbol score
                         indices = np.array(predictions[i][format_]['indices']) - 3
                         if format_ == 'chartok_coords':
                             atom_scores = []
@@ -1173,7 +1104,7 @@ class Decoder(nn.Module):
                     atom_format = 'chartok_coords'
                 else:
                     raise NotImplemented
-                dec_out = results[atom_format][3]  # batch x n_best x len x dim
+                dec_out = results[atom_format][3]
                 pose_images = (
                     self.atom_pose.image_features(hiddens[1], hiddens[0]) if self.pose_conditioned_edges else None
                 )
@@ -1191,8 +1122,8 @@ class Decoder(nn.Module):
                             predictions[i]['edge_scores'] = {}
                             predictions[i][atom_format].pop('average_token_score', None)
                         continue
-                    hidden = dec_out[i][0].unsqueeze(0)  # 1 * len * dim
-                    indices = torch.LongTensor(predictions[i][atom_format]['indices']).unsqueeze(0)  # 1 * k
+                    hidden = dec_out[i][0].unsqueeze(0)
+                    indices = torch.LongTensor(predictions[i][atom_format]['indices']).unsqueeze(0)
                     if return_atom_hidden or self.pose_conditioned_edges:
                         gather_indices = indices.to(hidden.device).clamp(
                             min=0,
@@ -1213,7 +1144,7 @@ class Decoder(nn.Module):
                             points = hidden.new_tensor(predictions[i][atom_format]['coords']).reshape(1, -1, 2)
                         local = {'image': hiddens[1][i:i + 1], 'points': points}
                     pred = graph(hidden, indices, **local)
-                    prob = F.softmax(pred['edges'].squeeze(0).permute(1, 2, 0), dim=2).detach().cpu().numpy()  # k * k * 7
+                    prob = F.softmax(pred['edges'].squeeze(0).permute(1, 2, 0), dim=2).detach().cpu().numpy()
                     edge_pred, edge_score = get_edge_prediction(prob)
                     if structured_terminal_dummy_edge:
                         (

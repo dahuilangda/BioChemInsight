@@ -1,4 +1,3 @@
-"""Strict, plain pretrained MolNexTR path, without production MoE or repairs."""
 from __future__ import annotations
 from pathlib import Path
 import hashlib
@@ -53,11 +52,6 @@ class WarmStartRecognizer(nn.Module):
         return self.decoder(features,hiddens,refs)
 
     def losses(self,image,refs):
-        """FP32 token mean + per-image balanced chemical edge mean.
-
-        No drawing wedge labels are invented from chemical-only annotations.
-        Native learned direction logits remain distinct, marginalized for loss.
-        """
         from training.retired_multitask.edges import chemical_edge_sums
         output=self(image,refs)
         logits,targets,_=output['chartok_coords']
@@ -72,7 +66,6 @@ class WarmStartRecognizer(nn.Module):
 
     @torch.no_grad()
     def predict_image(self,image,*,max_tokens=4096,max_atoms=512):
-        """Image-only decode; callers must not pass targets or gold atom counts."""
         if image.ndim!=4 or image.shape[0]!=1:raise ValueError('Use one image per diagnostic decode')
         if max_tokens < 1 or max_atoms < 1: raise ValueError('Invalid decode budget')
         was_training=self.training
@@ -106,7 +99,6 @@ class WarmStartRecognizer(nn.Module):
             symmetric=(probabilities+probabilities.transpose(0,1)[...,reverse])*.5
             matrix=symmetric.argmax(-1)
             matrix.fill_diagonal_(0)
-            # No bond-count clipping, valence pruning or native chemical repair.
             result['edges']=matrix.cpu().tolist()
             result['graph_bond_count']=int(torch.triu(matrix.ne(0),diagonal=1).sum())
             return result

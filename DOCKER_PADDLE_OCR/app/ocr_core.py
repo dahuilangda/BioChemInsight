@@ -1,20 +1,16 @@
-"""PaddleOCR document parsing pipeline (PaddleOCR-VL-1.6)."""
 import logging
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from paddleocr import PaddleOCRVL  # type: ignore
+from paddleocr import PaddleOCRVL
 
-# Reuse environment variables set in the Dockerfile
 PADDLEOCR_DEVICE = __import__("os").environ.get("PADDLEOCR_DEVICE", "gpu")
 PADDLEOCR_LANG = __import__("os").environ.get("PADDLEOCR_LANG", "auto")
 PADDLEOCR_RENDER_SCALE = float(__import__("os").environ.get("PADDLEOCR_RENDER_SCALE", "1.3"))
 PADDLEOCR_USE_DOC_ORIENTATION = __import__("os").environ.get("PADDLEOCR_USE_DOC_ORIENTATION", "false").lower() == "true"
 PADDLEOCR_USE_DOC_UNWARPING = __import__("os").environ.get("PADDLEOCR_USE_DOC_UNWARPING", "false").lower() == "true"
 PADDLEOCR_MAX_NEW_TOKENS = int(__import__("os").environ.get("PADDLEOCR_MAX_NEW_TOKENS", "4096"))
-# decoder repetition-loop guard; the model's generate() drops per-call
-# values, so this lands in the cached generation_config instead
 PADDLEOCR_NO_REPEAT_NGRAM_SIZE = int(__import__("os").environ.get("PADDLEOCR_NO_REPEAT_NGRAM_SIZE", "20"))
 
 LOGGER = logging.getLogger(__name__)
@@ -27,22 +23,13 @@ SUPPORTED_IMAGE_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".
 
 
 class OcrCore:
-    """PaddleOCR-VL-1.6 document parsing: markdown and Word outputs."""
-
     def __init__(self, default_lang: Optional[str] = None):
         self.default_lang = default_lang
         self._pipelines: Dict[Optional[str], PaddleOCRVL] = {}
-        # Fail fast: a dedicated worker must surface model/GPU errors at boot,
-        # not on the first queued job.
         self._get_pipeline(self.default_lang)
 
     @staticmethod
     def _patch_generation_config() -> None:
-        """The VL decoder loops on repetitive SMILES motifs (arginine/
-        aspartate runs) and its generate() only forwards max_new_tokens/
-        use_cache — any per-call no_repeat_ngram_size is dropped. The
-        durable switch is the model's own generation_config, patched in
-        the local model cache (idempotent)."""
         import json
 
         root = Path("/root/.paddlex/official_models/PaddleOCR-VL-1.6")
@@ -78,8 +65,6 @@ class OcrCore:
         return pipeline
 
     def _predict_file(self, path: Path, lang: Optional[str]) -> list:
-        # Cap per-region VL decoding: a degenerate block can otherwise loop
-        # for tens of minutes and wedge the single-worker queue.
         return list(self._get_pipeline(lang or self.default_lang).predict(
             str(path), max_new_tokens=PADDLEOCR_MAX_NEW_TOKENS))
 
@@ -95,7 +80,6 @@ class OcrCore:
         lang: Optional[str],
         cancel_check=None,
     ) -> Tuple[list, int]:
-        """Return one result per page and the first 1-based source page."""
         import fitz
 
         with fitz.open(pdf_path) as doc:
@@ -152,9 +136,6 @@ class OcrCore:
 
     @staticmethod
     def _encode_markdown_images(result: Any) -> Dict[str, str]:
-        """Base64-encode the chart crops paddle embedded as <img> refs, so
-        figure-only assay pages can be read downstream. paddlex emits PIL
-        images or ndarrays depending on the pipeline stage."""
         import base64
         import io
 
@@ -198,7 +179,6 @@ class OcrCore:
         page_end: Optional[int] = None,
         lang: Optional[str] = None,
     ) -> Path:
-        """Caller owns the returned path and copies it before use."""
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "input.pdf"
             source.write_bytes(contents)
@@ -215,7 +195,6 @@ class OcrCore:
         suffix: str = ".png",
         lang: Optional[str] = None,
     ) -> Path:
-        """Caller owns the returned path and copies it before use."""
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / f"input{suffix}"
             source.write_bytes(contents)
@@ -227,7 +206,6 @@ class OcrCore:
         return output
 
     def _as_document(self, results: list):
-        """Merge page results into one document result when several pages."""
         if len(results) == 1:
             return results[0]
         pipeline = next(iter(self._pipelines.values()))

@@ -1,4 +1,3 @@
-"""Whole-page chemical structure detection."""
 from __future__ import annotations
 
 import os
@@ -22,7 +21,6 @@ def _weights_path() -> Path:
 
 
 def detect_structures_on_page(page_bgr, conf: float = _CONF) -> list:
-    """Detect chemical structures on a page. Returns [(x0, y0, x1, y1, score)]."""
     global _MODEL
     if _MODEL is None:
         from ultralytics import YOLO

@@ -1,13 +1,3 @@
-"""Re-anchor perception requests and answers to content-addressed ids.
-
-Ids were minted with task_id in the digest context, defeating
-cross-task dedup; identity is task-agnostic now. This recomputes each
-record's id under the new rule, copies answers to the new ids, and
-rewrites pending requests (sheets renamed alongside, ghosted old-id
-files removed). Record paths stay in container form; file access
-rewrites the /app/output prefix to the host mount. Idempotent; run
-while no pipeline child is writing requests.
-"""
 from __future__ import annotations
 
 import json

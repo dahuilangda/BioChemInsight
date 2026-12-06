@@ -1,14 +1,3 @@
-"""Atomic skill: cyclopeptide notation -> built, mass-checked SMILES.
-
-Audit-and-correct loop:
-
-The language model reads a cyclopeptide line notation (any patent style,
-OCR noise included) and proposes unit definitions; RDKit validates each
-fragment and the assembler builds the molecule; the declared formula /
-exact mass from the patent table closes the loop. Every rejection feeds
-back to the model as a specific correction request, and every attempt is
-recorded — nothing silently overwritten, no silent fallback.
-"""
 from __future__ import annotations
 
 import json
@@ -33,7 +22,6 @@ _PROMPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def _load_prompt() -> str:
-    """The model contract lives in prompt.md — one source, no drift."""
     text = open(_PROMPT_PATH, encoding="utf-8").read()
     return text.split("<<<PROMPT", 1)[1].rsplit("PROMPT>>>", 1)[0].strip()
 
@@ -52,7 +40,6 @@ def _client():
 
 
 def _vocabulary_hint() -> str:
-    """Known monomer codes, as working memory for the reader."""
     lex = lexicon_snapshot()
     codes = sorted(k for k, v in lex.items() if v.get("note") != ""
                    and len(k) <= 20 and k[0].isupper())
@@ -60,8 +47,7 @@ def _vocabulary_hint() -> str:
 
 
 class ModelCallError(RuntimeError):
-    """LLM API call failed, or the reply was broken JSON; named apart from
-    chemistry rejections so the attempt trail records the real cause."""
+    pass
 
 
 def _ask_model(notation: str, context: str, feedback: str) -> dict | None:
@@ -94,8 +80,6 @@ def _ask_model(notation: str, context: str, feedback: str) -> dict | None:
 
 
 def _fragment_ok(smiles: str) -> str | None:
-    """RDKit gate + canonicalization to backbone form (amine first, alpha
-    carboxyl stripped to C(=O)). None when not an amino-acid skeleton."""
     if not smiles:
         return None
     mol = Chem.MolFromSmiles(smiles)
@@ -105,8 +89,6 @@ def _fragment_ok(smiles: str) -> str | None:
 
 
 def _validate_units(parsed: dict) -> tuple[list[dict], list[str]]:
-    """Per-unit resolution: the lexicon (previously verified definitions)
-    outranks the model's fresh proposal; both pass the RDKit gate."""
     lex = {k.casefold(): v for k, v in lexicon_snapshot().items()}
     units, failures = [], []
     for u in parsed.get("units", []):
@@ -151,13 +133,6 @@ MACRO_DIGIT = 10
 
 
 def _find_amine_and_carboxyl(mol):
-    """(amine N idx, carboxyl C idx) of a backbone-form fragment; either
-    may be None for non-amino fragments (caps). The alpha carboxyl is the
-    carbonyl adjacent to the carbon that carries the amine — never the
-    first carbonyl in atom order (side-chain acids would win that scan).
-    An O-leading fragment (hydroxy-acid depsipeptide unit, e.g. the KRAS
-    family's phenyllactic FLac) occupies the same chain slot: the incoming
-    ester/amide bond lands on its hydroxyl oxygen."""
     amine = carboxyl = None
     head_symbol = mol.GetAtomWithIdx(0).GetSymbol() if mol.GetNumAtoms() else None
     if head_symbol not in ("N", "O"):
@@ -198,12 +173,6 @@ def _find_amine_and_carboxyl(mol):
 
 def _assemble(units: list[dict], parsed: dict,
               ) -> tuple[str | None, str, list[str]]:
-    """Molecule-graph assembly: fragments are combined with RWMol and the
-    backbone bonds (carboxyl C -> amine N, ring closure, cap, tail,
-    terminal) are added explicitly. No SMILES text surgery, so ring digits,
-    bracket amines and stray hydroxyls cannot corrupt the bond order.
-    Returns (smiles, error, notes); notes carry every silent-correction
-    decision the caller must surface."""
     notes: list[str] = []
     try:
         frags = []
@@ -284,9 +253,6 @@ def _cap_acyl_smiles(cap: dict) -> str:
 
 
 def _to_backbone_form(fragment: str) -> str:
-    """Safety net: strip the alpha carboxyl's OH, found via the backbone
-    amine's alpha carbon (side-chain acids survive). Lexicon entries are
-    already backbone form, so this normally passes through."""
     mol = Chem.MolFromSmiles(fragment)
     if mol is None:
         return fragment
@@ -336,8 +302,6 @@ def _to_backbone_form(fragment: str) -> str:
 
 
 def _head_amine(fragment: str, digit: int, branch: str) -> str:
-    """Mark the first unit's amine with the ring digit; attach the cap acyl
-    as a branch (N,N-diacyl convention). Handles plain and bracket amines."""
     mol = Chem.MolFromSmiles(fragment)
     if mol is None:
         return fragment
@@ -357,14 +321,6 @@ def _exact_mass(smiles: str) -> float | None:
 
 def read_and_build(notation: str, declared_mass: float | None = None,
                    context: str = "", style_opts: dict | None = None) -> dict:
-    """Notation -> built SMILES.
-
-    Order of capability, per the resolution ladder: the deterministic
-    evidence path first (lexicon + document memory; with a declared mass
-    the arbitration can accept without any model call), then the model
-    audit-and-correct loop for whatever the evidence left unresolved. A
-    deterministic failure is not a fallback answer — its named reasons
-    seed the model loop's first correction request."""
     preface = _deterministic_preflight(notation, declared_mass, style_opts)
     if preface.get("ok"):
         return preface
@@ -458,10 +414,6 @@ def read_and_build(notation: str, declared_mass: float | None = None,
 
 def _deterministic_preflight(notation: str, declared_mass: float | None,
                              style_opts: dict | None) -> dict:
-    """Evidence-ladder pass before any model call. Lexicon + document
-    memory + catalog candidates; a declared mass is the only acceptance.
-    Returns an accepted result (same shape the model loop returns), or a
-    record whose named reasons seed the model loop's first correction."""
     try:
         from utils.peptide_harness import (NotationRow,
                                            PeptideResolutionHarness)
@@ -505,15 +457,12 @@ def _deterministic_preflight(notation: str, declared_mass: float | None,
 
 
 def context_seed(notation: str) -> str:
-    """Stable per-notation document key for the inline harness (keeps the
-    document-memory scoping deterministic across calls)."""
     import hashlib
     return "inline:" + hashlib.sha1(
         notation.encode("utf-8")).hexdigest()[:10]
 
 
 def _lexicon_pin(key: str, entry: dict) -> None:
-    """Cache a validated definition for future calls."""
     if not key:
         return
     with _LOCK:
@@ -524,8 +473,6 @@ def _lexicon_pin(key: str, entry: dict) -> None:
 
 
 def _lexicon_evict(keys: list[str]) -> None:
-    """Drop suspect definitions: a mass-verification failure implicates every
-    cached entry the failed assembly used."""
     with _LOCK:
         lex = _load()
         removed = False
@@ -548,7 +495,6 @@ def _lexicon_evict(keys: list[str]) -> None:
                         },
                     })
 async def invoke(payload: dict) -> dict:
-    """Atomic operation: notation (+ optional declared mass) -> SMILES."""
     notation = str(payload.get("notation", "")).strip()
     if not notation:
         return {"skill": SKILL, "smiles": None, "units": [], "topology": {},

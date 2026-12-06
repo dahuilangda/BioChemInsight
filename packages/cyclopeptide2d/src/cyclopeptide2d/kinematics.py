@@ -1,4 +1,3 @@
-"""Generate initial residue poses from connection directions."""
 
 from __future__ import annotations
 
@@ -52,7 +51,6 @@ def _ports(problem: PoseProblem, residue: int, sign: int, adjacency):
 
 
 def _select_diverse(candidates, count):
-    """Select candidates by score and differences in reflection signs and poses."""
     if len(candidates) <= count:
         return candidates
     pool = candidates[: max(count * 4, 16)]
@@ -99,12 +97,6 @@ def _segment_bounds(segments):
 def _segment_penalties(
     new_segments, placed_segments, margin=0.02, weight=500.0, *, placed_bounds=None
 ):
-    """Crossing and clearance cost of new bonds against placed bonds.
-
-    The seed loop's atom-overlap term cannot see an X crossing: two bonds
-    may cross with every atom far from the other bond. Returns the summed
-    penalty for one extension.
-    """
     costs = _segment_costs(
         new_segments[None], placed_segments, margin, weight, placed_bounds=placed_bounds
     )
@@ -196,10 +188,6 @@ def port_seeds(
     crossing_penalty: float = 0.0,
     scorer: SearchScorer | None = None,
 ) -> list[PortSeed]:
-    """Search residue connection directions and propose initial poses.
-
-    Levels stop at the deadline and the surviving beam is used as is: a
-    partial beam still beats an abandoned layout."""
     if width < 1 or count < 1 or overlap <= 0:
         raise ValueError("Beam width, seed count and overlap threshold must be positive")
     frames, native = problem.frames, problem.local

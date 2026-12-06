@@ -1,20 +1,3 @@
-"""Sequence extraction: amino-acid/nucleotide sequences from OCR page
-text, with peptide→SMILES support.
-
-Patent context: cyclic-peptide patents (scanned PDFs with no text layer)
-carry sequences as OCR'd tables and ST.25-style listings.
-
-  extract_sequences_from_text(text, page_num) -> list[SequenceRecord]
-    - one-letter amino-acid runs (>= MIN_AA_LEN, line-broken like ST.25)
-    - three-letter code tables (Ala/Arg/... -> one letter)
-    - SEQ ID NO: N association (nearest preceding label)
-    - nucleotide runs classified separately (DNA/RNA)
-    - cyclic annotation detection (cyclo/cyclic/head-to-tail)
-  sequence_to_smiles(seq, cyclic=True) -> canonical SMILES
-    - standard 20 residues, L-configuration, head-to-tail macrocycle
-    - enables the cross-check: sequence-derived structure vs image-decoded
-      structure
-"""
 from __future__ import annotations
 
 import re
@@ -70,19 +53,11 @@ class SequenceRecord:
 
 
 def _clean_candidate(raw: str) -> str:
-    """Strip whitespace/dashes/positions digits from an OCR'd sequence run."""
     text = re.sub(r"[^A-Za-z]", "", raw)
     return text.upper()
 
 
 def extract_sequences_from_text(text: str, page_num: int = 0) -> list[SequenceRecord]:
-    """Extract sequence records from one page of OCR/markdown text.
-
-    Combines one-letter runs (label-anchored first), three-letter residue
-    names, and nucleotide runs. Compressed English headers that OCR flattens
-    into AA-code letter-runs (SEQ ID NO → SEQIDNO) are stripped as prefixes
-    before the orphan-length gate.
-    """
     if not text:
         return []
     records: list[SequenceRecord] = []
@@ -146,13 +121,6 @@ def extract_sequences_from_text(text: str, page_num: int = 0) -> list[SequenceRe
 
 
 def extract_from_three_letter(text: str, page_num: int = 0) -> list[SequenceRecord]:
-    """Extract sequences written in three-letter code (Ala-Arg-...).
-
-    Residues must be separated ONLY by whitespace/dash/comma — any other
-    letter material between names (prose, labels, table headers) terminates
-    the chain, so 'Cys-Ala-Lys-Gly ... text ... Gly Gly Ser' yields two
-    records, not one merged 12-mer.
-    """
     records: list[SequenceRecord] = []
     if not text:
         return records
@@ -176,12 +144,6 @@ def extract_from_three_letter(text: str, page_num: int = 0) -> list[SequenceReco
 
 
 def sequence_to_smiles(seq: str, cyclic: bool = True) -> str | None:
-    """One-letter peptide -> canonical SMILES (L-residues, optional
-    head-to-tail macrocycle). Non-standard letters (B/Z/J/X/O) return None.
-
-    Proline fragments use ring digit 1 (internal pyrrolidine); the macrocycle
-    closes on ring digit 9, so digit clashes are avoided by construction.
-    """
     seq = re.sub(r"[^A-Za-z]", '', str(seq or '')).upper()
     if not seq or any(ch not in _SIDECHAIN for ch in seq):
         return None
@@ -266,9 +228,6 @@ _EXOTIC_RING_RESIDUES = {
 
 
 def _unit_fragment(code: str, position: int, n_methyl, head: bool = False):
-    """One macrocycle unit: returns the fragment starting with its amine
-    (N9-tagged for the head position). Units start with the amine and end
-    with C(=O), so they chain head-to-tail unchanged."""
     import re as _re
     unit = EXOTIC_RESIDUE_UNITS.get(code)
     if unit:
@@ -291,17 +250,6 @@ def _unit_fragment(code: str, position: int, n_methyl, head: bool = False):
 
 
 def build_cyclopeptide_smiles(residues, n_methyl_positions=None):
-    """Deterministic head-to-tail cyclic peptide from residue codes.
-
-    The head amine opens ring digit 9 and the trailing 9 closes the
-    macrocycle. Fragments keep their own ring digits — each opens and
-    closes inside its fragment — except a digit that is still open at
-    that point (9); it is renamed to the next free one. Accepts the
-    modified-residue vocabulary (4Pal, Trp7Cl, Nle, aMeS, NMeG, ACPC,
-    PipOH, Hyp, Tyr, NMeGlu, Sbridge_AsnEt, Pseudoproline, 7azaTrp,
-    HypOCM, MeAPeC). N-methylation applies at the given 0-based positions
-    on plain residues.
-    Returns canonical SMILES or None on assembly failure."""
     codes = [str(code).strip() for code in residues or [] if str(code).strip()]
     codes = [EXOTIC_RESIDUE_ALIASES.get(c, c) for c in codes]
     if len(codes) < 3:
@@ -346,11 +294,6 @@ def build_cyclopeptide_smiles(residues, n_methyl_positions=None):
 
 
 def parse_cyclopeptide_notation(text: str) -> list[str]:
-    """'cyclo(Nle-4Pal-PipOH-W)' -> ['Nle', '4Pal', 'PipOH', 'W'].
-
-    Splits the head-to-tail notation on dashes, keeping parenthesised
-    groups (side chains) as single tokens. Also accepts a bare dash- or
-    comma-separated list without the cyclo() wrapper."""
     text = str(text or '').strip()
     wrapper = re.match(r'^cyclo\s*\((.*)\)$', text, re.IGNORECASE | re.DOTALL)
     if wrapper:
@@ -377,8 +320,6 @@ def parse_cyclopeptide_notation(text: str) -> list[str]:
 
 
 def rebuild_from_anchor(sequence_text: str):
-    """Anchor text -> SMILES: cyclo-notation grammar first, then the
-    one-letter grammar. Single rebuild path for verify and FSM repair."""
     codes = parse_cyclopeptide_notation(sequence_text)
     built = build_cyclopeptide_smiles(codes) if codes else None
     if built:

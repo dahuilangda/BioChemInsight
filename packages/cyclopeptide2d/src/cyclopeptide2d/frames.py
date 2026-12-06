@@ -1,4 +1,3 @@
-"""Residue coordinates and connection geometry."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -71,10 +70,6 @@ def _unit_tree_bonds(fragment: Chem.Mol, xy: np.ndarray, anchors: set[int]) -> n
 
 
 def residue_units_linear(mol: Chem.Mol, order: list[int]) -> list[dict] | None:
-    """Partition a linear backbone order at amide nitrogens.
-
-    The order must start at the chain nitrogen; each unit spans up to the
-    next amide nitrogen and ends on its carbonyl."""
     adj = _adjacency(mol)
     pos = {a: k for k, a in enumerate(order)}
     cyc = {a: {x for x in adj[a] if x in pos and x != a} for a in order}
@@ -109,7 +104,6 @@ def residue_units_linear(mol: Chem.Mol, order: list[int]) -> list[dict] | None:
 def peptide_frames(
     mol: Chem.Mol, *, backbone_template: Literal["auto", "residue", "cycle"] = "residue"
 ) -> tuple[list[ResidueFrame], list[int], list[tuple[int, int]]]:
-    """Build residue coordinates and connection geometry from the molecular graph."""
     if backbone_template not in ("auto", "residue", "cycle"):
         raise ValueError("unsupported_backbone_template")
     linear_order = linear_backbone_order(mol)

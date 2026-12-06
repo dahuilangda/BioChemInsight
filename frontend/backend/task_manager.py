@@ -31,8 +31,6 @@ def _looks_like_non_terminal_message(message: str) -> bool:
 
 @dataclass
 class Task:
-    """Represents a long-running backend job."""
-
     id: str
     type: str
     status: str = "pending"

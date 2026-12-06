@@ -1,4 +1,3 @@
-"""Split notation sections while preserving nested groups and quoted values."""
 
 from .errors import PeptideError
 

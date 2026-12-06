@@ -1,9 +1,3 @@
-"""MolMole Patent300: real patent pages with structure detection annotations.
-
-300 pages, 2,482 structure bboxes (category_id 1 = molecule; category 2 =
-labels/text we exclude). This is the real-page detection supervision the
-fusion head needs to close the synthetic-to-real domain gap.
-"""
 from __future__ import annotations
 
 import json
@@ -18,12 +12,6 @@ CATEGORY_STRUCTURE = 1
 
 
 class MolMolePageDataset(Dataset):
-    """Pages + normalized xyxy GT boxes for the structure category.
-
-    Images download lazily from the HF mirror on first access (row-pointer
-    style, same pattern as MG2PageDataset); annotations are local.
-    """
-
     def __init__(self, annotation_path: str | Path, image_root: str | Path,
                  limit: int = 0, train_fraction: float = 0.85,
                  split: str = "train", seed: int = 13) -> None:

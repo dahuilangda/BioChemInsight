@@ -1,4 +1,3 @@
-"""Cartesian atoms and rigid ring systems in one coordinate chart."""
 
 import math
 
@@ -100,11 +99,6 @@ class RigidCoordinates:
         return result
 
     def scatter(self, rows, atoms, gx, gy, count, values):
-        """Dense Jacobian in chart coordinates from Cartesian entries.
-
-        Entry e belongs to row rows[e] and differentiates with respect to the
-        position of atom atoms[e] by (gx[e], gy[e]). The result has `count`
-        rows; entries of one row that reach the same coordinate are summed."""
         self.coordinates(values)
         width = len(self.initial)
         base = np.asarray(rows, dtype=int) * width

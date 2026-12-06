@@ -1,4 +1,3 @@
-"""Constrained optimization of cyclic peptide residue poses."""
 
 from __future__ import annotations
 
@@ -23,10 +22,6 @@ Report = dict[str, Any]
 
 
 def _sparse_entries(sparse: np.ndarray) -> tuple[IndexArray, IndexArray, FloatArray]:
-    """Row, column and distance of cKDTree.sparse_distance_matrix(..., output_type="ndarray").
-
-    SciPy 1.15 and later return a structured array with fields i, j, v; earlier
-    versions return three columns."""
     if sparse.dtype.names is not None:
         return sparse["i"], sparse["j"], sparse["v"]
     return sparse[:, 0].astype(int), sparse[:, 1].astype(int), sparse[:, 2]
@@ -43,8 +38,6 @@ class _ContactCache(NamedTuple):
 
 
 class PoseProblem:
-    """Optimize residue translations and rotations with analytic derivatives."""
-
     def __init__(
         self,
         mol: Chem.Mol,
@@ -245,7 +238,6 @@ class PoseProblem:
         return poses.ravel()
 
     def linear_seed(self, seed: int) -> FloatArray:
-        """Zigzag chain along the x axis with a gentle alternating tilt."""
         poses = np.zeros((self.k, 3))
         x = y = 0.0
         phase = float(self.rng.uniform(0, 2 * math.pi))
@@ -338,10 +330,6 @@ class PoseProblem:
         return np.vstack((jac, -jac))
 
     def stereo_slack(self, x: FloatArray) -> FloatArray:
-        """Signed-height slack of every double-crosslink reference atom.
-
-        Positive slack means the drawn geometry reproduces the bond's E/Z
-        stereo descriptor; empty when no C=C crosslink carries stereo."""
         if self.stereo_planes is None:
             return np.zeros(0)
         from .topology import half_plane_constraints
@@ -356,8 +344,6 @@ class PoseProblem:
         return half_plane_constraints(self, x, self.stereo_planes, jacobian=True)
 
     def stereo_constraints(self):
-        """SLSQP inequality dicts keeping every C=C crosslink on its
-        specified side of the double bond."""
         if self.stereo_planes is None:
             return []
         return [
@@ -400,7 +386,6 @@ class PoseProblem:
         ).reshape(rows, 3 * self.k)
 
     def clearance_polish(self, start, rounds=4, deadline=None):
-        """Add nearby contacts as constraints and check separation after each solve."""
         x = start.copy()
         active_aa, active_ab = set(), set()
         report = {}
@@ -498,7 +483,6 @@ class PoseProblem:
         return x, report
 
     def contact_repair(self, x, rounds=4, deadline=None):
-        """Minimize contact violations subject to bond and interface constraints."""
         x = x.copy()
         report = {"rounds": 0, "converged": False}
         rank_before = self.defect_rank(x)[0]
@@ -587,7 +571,6 @@ class PoseProblem:
         return x, report
 
     def _scatter(self, ids, vectors):
-        """Sum Cartesian derivatives by atom index."""
         flat = np.bincount(
             np.concatenate((2 * ids, 2 * ids + 1)),
             weights=np.concatenate((vectors[:, 0], vectors[:, 1])),
@@ -596,11 +579,6 @@ class PoseProblem:
         return flat[0::2], flat[1::2]
 
     def _contact_query(self, xy: FloatArray, aa_margin: float, ab_margin: float, extra: float):
-        """Contact rows within reach plus `extra`, by exact spatial queries.
-
-        A point within r of a segment of length L lies within L/2 + r of its
-        midpoint. Actual bond lengths keep this bound valid before ring closure.
-        The index is rebuilt on every call because residue coordinates can change."""
         tree = cKDTree(xy)
         pairs = tree.query_pairs(
             self._aa_max_rest + aa_margin + extra, output_type="ndarray"
@@ -623,7 +601,6 @@ class PoseProblem:
     def contact_candidates(
         self, xy: FloatArray, aa_margin: float = 0.0, ab_margin: float = 0.0
     ) -> tuple[IndexArray, IndexArray]:
-        """Find contact rows with exact spatial queries."""
         margins = (aa_margin, ab_margin)
         extra = self._CONTACT_MARGIN if not (aa_margin or ab_margin) else 0.0
         cache = self._contact_cache
@@ -658,13 +635,6 @@ class PoseProblem:
     def segment_candidates(
         self, xy: FloatArray, centres: FloatArray
     ) -> tuple[IndexArray, IndexArray]:
-        """Cross-frame bond pairs that could sit within the clearance margin.
-
-        Every point of a bond lies within max(|end - centre|) of its frame
-        centre, so the midpoint gap bounds the segment distance from below.
-        Same-frame pairs are skipped: their clearance is a fixed property of
-        the residue template, not something the solver can change.
-        """
         q, r = xy[self.bonds[:, 0]], xy[self.bonds[:, 1]]
         mid = (q + r) * 0.5
         ext = np.linalg.norm(xy - centres[self.owner], axis=1)
@@ -701,14 +671,6 @@ class PoseProblem:
         margin: float = 0.05,
         weight: float = 200.0,
     ) -> float:
-        """Penalise segment pairs closer than the margin, with gradients.
-
-        The closest-point parameters sit at their constrained optimum on the
-        active branch, so by the envelope theorem the derivative is just the
-        endpoint chain of the unit separation vector — no differentiation of
-        the clamp cascade. At exact contact the unit vector degenerates and
-        a perpendicular of the first segment serves as the push direction.
-        """
         a, b = xy[self.bonds[i, 0]], xy[self.bonds[i, 1]]
         c, d = xy[self.bonds[j, 0]], xy[self.bonds[j, 1]]
         d1, d2 = b - a, d - c
@@ -853,7 +815,6 @@ class PoseProblem:
         angle_constraints: bool = False,
         deadline: float | None = None,
     ) -> tuple[FloatArray, Report]:
-
         def out_of_time():
             return deadline is not None and time.monotonic() > deadline
 
@@ -991,7 +952,6 @@ class PoseProblem:
         return rank, sorted(implicated), frozenset(influence)
 
     def conformer_moves(self, implicated, fine=False):
-        """Generate rotations at uncharged, nonchiral methylene junctions."""
         adj = [set() for _ in range(self.n)]
         for a, b in self.bonds:
             adj[int(a)].add(int(b))
@@ -1053,7 +1013,6 @@ class PoseProblem:
                         yield k, pivot, sorted(moving), delta
 
     def attachment_moves(self, implicated):
-        """Generate side-chain rotations within the allowed attachment angles."""
         adj = [set() for _ in range(self.n)]
         for a, b in self.bonds:
             adj[int(a)].add(int(b))
@@ -1112,10 +1071,6 @@ class PoseProblem:
                             yield k, pivot, sorted(moving), angle
 
     def subtree_moves(self, implicated):
-        """Generate rotations about non-ring single bonds.
-
-        Bond lengths and interface coordinates remain fixed. Junction angles
-        must stay within 12 degrees of the original residue coordinates."""
         adjacency = [set() for _ in range(self.n)]
         for a, b in self.bonds:
             adjacency[a].add(b)
@@ -1202,7 +1157,6 @@ class PoseProblem:
         return candidate, valid, True
 
     def template_refine(self, x, rounds=2, deadline=None, max_trials=500):
-        """Choose subtree rotations that reduce the number or extent of defects."""
         rank, implicated = self.defect_rank(x)
         accepted, trials = [], 0
         for _ in range(rounds):
@@ -1343,7 +1297,6 @@ class PoseProblem:
         }
 
     def discrete_refine(self, x, rounds=4, deadline=None, max_trials=14):
-        """Reoptimize single and coupled residue reflections."""
         from itertools import combinations, zip_longest
 
         rank, implicated = self.defect_rank(x)

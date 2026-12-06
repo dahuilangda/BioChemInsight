@@ -1,4 +1,3 @@
-"""Result diffs and revision restore helpers."""
 
 import copy
 import hashlib

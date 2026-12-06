@@ -3,9 +3,6 @@ from .decode_strategy import DecodeStrategy
 
 
 class BeamSearch(DecodeStrategy):
-    """Generation with beam search.
-    """
-
     def __init__(self, pad, bos, eos, batch_size, beam_size, n_best, min_length,
                  return_attention, max_length, return_hidden=False):
         super(BeamSearch, self).__init__(
@@ -13,10 +10,8 @@ class BeamSearch(DecodeStrategy):
         self.beam_size = beam_size
         self.n_best = n_best
 
-        # result caching
         self.hypotheses = [[] for _ in range(batch_size)]
 
-        # beam state
         self.top_beam_finished = torch.zeros([batch_size], dtype=torch.bool)
 
         self._batch_offset = torch.arange(batch_size, dtype=torch.long)
@@ -25,9 +20,6 @@ class BeamSearch(DecodeStrategy):
         self.done = False
 
     def initialize(self, memory_bank, device=None):
-        """Repeat src objects `beam_size` times.
-        """
-
         def fn_map_state(state, dim):
             return torch.repeat_interleave(state, self.beam_size, dim=dim)
 
@@ -44,7 +36,6 @@ class BeamSearch(DecodeStrategy):
         self.topk_log_probs = torch.tensor(
             [0.0] + [float("-inf")] * (self.beam_size - 1), device=device
         ).repeat(self.batch_size)
-        # buffers for the topk scores and 'backpointer'
         self.topk_scores = torch.empty((self.batch_size, self.beam_size), dtype=torch.float, device=device)
         self.topk_ids = torch.empty((self.batch_size, self.beam_size), dtype=torch.long, device=device)
         self._batch_index = torch.empty([self.batch_size, self.beam_size], dtype=torch.long, device=device)
@@ -57,7 +48,6 @@ class BeamSearch(DecodeStrategy):
 
     @property
     def current_backptr(self):
-        # for testing
         return self.select_indices.view(self.batch_size, self.beam_size)
 
     @property
@@ -65,52 +55,33 @@ class BeamSearch(DecodeStrategy):
         return self._batch_offset
 
     def _pick(self, log_probs):
-        """Return token decision for a step.
-
-        Args:
-            log_probs (FloatTensor): (B, vocab_size)
-
-        Returns:
-            topk_scores (FloatTensor): (B, beam_size)
-            topk_ids (LongTensor): (B, beam_size)
-        """
         vocab_size = log_probs.size(-1)
 
-        # Flatten probs into a list of probabilities.
         curr_scores = log_probs.reshape(-1, self.beam_size * vocab_size)
         topk_scores, topk_ids = torch.topk(curr_scores, self.beam_size, dim=-1)
         return topk_scores, topk_ids
 
     def advance(self, log_probs, attn=None, hidden=None, label=None):
-        """
-        Args:
-            log_probs: (B * beam_size, vocab_size)
-        """
         vocab_size = log_probs.size(-1)
 
-        # (non-finished) batch_size
         _B = log_probs.shape[0] // self.beam_size
 
-        step = len(self)  # alive_seq
+        step = len(self)
         self.ensure_min_length(log_probs)
 
         prev_topk_log_probs = self.topk_log_probs
-        # Multiply probs by the beam probability
         log_probs += self.topk_log_probs.view(_B * self.beam_size, 1)
 
         curr_length = step + 1
-        curr_scores = log_probs / curr_length  # avg log_prob
+        curr_scores = log_probs / curr_length
         self.topk_scores, self.topk_ids = self._pick(curr_scores)
-        # topk_scores/topk_ids: (batch_size, beam_size)
 
-        # Recover log probs
         torch.mul(self.topk_scores, curr_length, out=self.topk_log_probs)
 
-        # Resolve beam origin and map to batch index flat representation.
         self._batch_index = self.topk_ids // vocab_size
         self._batch_index += self._beam_offset[:_B].unsqueeze(1)
         self.select_indices = self._batch_index.view(_B * self.beam_size)
-        self.topk_ids.fmod_(vocab_size)  # resolve true word ids
+        self.topk_ids.fmod_(vocab_size)
         selected_cum_log_probs = self.topk_log_probs
         selected_prev_log_probs = prev_topk_log_probs.index_select(0, self.select_indices)
         step_log_token_scores = (selected_cum_log_probs - selected_prev_log_probs).view(_B * self.beam_size, 1)
@@ -122,7 +93,6 @@ class BeamSearch(DecodeStrategy):
             -1,
         )
 
-        # Append last prediction.
         self.alive_seq = torch.cat(
             [self.alive_seq.index_select(0, self.select_indices),
              self.topk_ids.view(_B * self.beam_size, 1)], -1)
@@ -150,7 +120,7 @@ class BeamSearch(DecodeStrategy):
 
     def update_finished(self):
         _B_old = self.topk_log_probs.shape[0]
-        step = self.alive_seq.shape[-1]  # len(self)
+        step = self.alive_seq.shape[-1]
         self.topk_log_probs.masked_fill_(self.is_finished, -1e10)
 
         self.is_finished = self.is_finished.to('cpu')
@@ -169,15 +139,12 @@ class BeamSearch(DecodeStrategy):
         for i in range(self.is_finished.size(0)):
             b = self._batch_offset[i]
             finished_hyp = self.is_finished[i].nonzero(as_tuple=False).view(-1)
-            # Store finished hypothesis for this batch.
-            for j in finished_hyp:  # Beam level: finished beam j in batch i
+            for j in finished_hyp:
                 self.hypotheses[b].append((
                     self.topk_scores[i, j],
-                    predictions[i, j, 1:],  # Ignore start token
+                    predictions[i, j, 1:],
                     attention[:, i, j, :self.memory_length]
                     if attention is not None else None))
-            # End condition is the top beam finished and we can return
-            # n_best hypotheses.
             finish_flag = self.top_beam_finished[i] != 0
             if finish_flag and len(self.hypotheses[b]) >= self.n_best:
                 best_hyp = sorted(
@@ -193,11 +160,6 @@ class BeamSearch(DecodeStrategy):
                     self.hidden[b].append(
                         hidden[i, n] if hidden is not None else [])
             elif finish_flag:
-                # Max-length termination can mark the top beam as finished
-                # without an EOS-terminated hypothesis in self.hypotheses.
-                # Return the live top beam so the caller can report
-                # molnextr_decode_missing_eos instead of crashing with an
-                # empty candidate list.
                 for n in range(min(self.n_best, self.beam_size)):
                     self.scores[b].append(self.topk_scores[i, n].item())
                     self.token_scores[b].append(torch.exp(token_scores[i, n]).tolist())
@@ -218,7 +180,6 @@ class BeamSearch(DecodeStrategy):
             return
 
         _B_new = non_finished.shape[0]
-        # Remove finished batches for the next step
         self.top_beam_finished = self.top_beam_finished.index_select(0, non_finished)
         self._batch_offset = self._batch_offset.index_select(0, non_finished)
         non_finished = non_finished.to(self.topk_ids.device)

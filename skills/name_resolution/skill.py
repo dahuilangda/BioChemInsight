@@ -1,4 +1,3 @@
-"""Local parsing and remote identity lookup are separate, auditable operations."""
 from __future__ import annotations
 import asyncio
 from skills.registry import register

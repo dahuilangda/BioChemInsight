@@ -1,4 +1,3 @@
-"""Extract and review source-linked compound measurements."""
 
 import asyncio
 

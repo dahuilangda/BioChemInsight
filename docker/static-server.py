@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-"""SPA/static server with precompressed assets and a streaming API proxy."""
 import argparse
 import http.client
 import mimetypes

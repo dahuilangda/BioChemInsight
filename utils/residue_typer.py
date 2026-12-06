@@ -1,22 +1,3 @@
-"""Residue typing: decompose a decoded cyclic-peptide SMILES into its
-ordered residue/unit codes, typed against the vocabulary.
-
-Backbone model: the macrocycle ring path is segmented at every amide N
-(a ring N bonded to an in-path carbonyl C). Each N→N interval is one unit
-(single residues, multi-alpha units like lanthionine bridges or
-pseudoproline rings — anything the vocabulary can build).
-
-Typing: each unit's atoms (path span + side chains hanging off it) are
-extracted as a submolecule, the unit amine N is anchored with atom map 1,
-stereochemistry stripped, and the canonical SMILES compared against
-precomputed signatures for every vocabulary code. Isomorphic units with the
-same amine anchor produce identical signatures.
-
-API:
-  smiles_to_sequence(smiles) -> (codes, ok, detail)
-    codes in cycle order starting from an arbitrary unit (caller rotates
-    against an anchor list for comparison).
-"""
 from __future__ import annotations
 
 import math
@@ -43,7 +24,6 @@ def _strip_stereo(mol):
 
 
 def reference_signatures() -> dict[str, str]:
-    """code -> canonical unit signature, for every buildable code."""
     global _SIGNATURES
     if _SIGNATURES is None:
         sigs: dict[str, str] = {}
@@ -82,8 +62,6 @@ def _largest_ring_path(mol) -> list[int]:
 
 
 def _amide_n_indices(mol, path: set[int]) -> list[int]:
-    """Ring N indices that are backbone amide nitrogens: bonded to an
-    in-path carbonyl carbon."""
     out = []
     for i in path:
         atom = mol.GetAtomWithIdx(i)
@@ -108,7 +86,6 @@ def _amide_n_indices(mol, path: set[int]) -> list[int]:
 
 
 def _extract_unit(mol, atoms: set[int]):
-    """RWMol copy of the unit's atoms (same extraction both sides)."""
     rw = Chem.RWMol()
     idx_map = {}
     for a in sorted(atoms):
@@ -136,11 +113,6 @@ def _unit_canonical(mol, atoms: set[int]) -> str:
 
 
 def smiles_to_sequence(smiles: str) -> tuple[list[str], bool, str]:
-    """Type a cyclic-peptide SMILES into ordered vocabulary codes.
-
-    Returns (codes, ok, detail). codes are in cycle order starting from an
-    arbitrary unit; ok=False when the molecule has no typeable macrocycle
-    or a unit matches no vocabulary code."""
     mol = Chem.MolFromSmiles(smiles or "")
     if mol is None:
         return [], False, "SMILES does not parse"
@@ -208,9 +180,6 @@ def smiles_to_sequence(smiles: str) -> tuple[list[str], bool, str]:
 
 
 def compare_with_anchor(smiles: str, anchor_codes: list[str]) -> dict:
-    """Typed comparison: decoded residues vs sequence-anchor residues,
-    rotated to the best alignment. Returns per-position agreement and the
-    residue-level diff."""
     got, ok, detail = smiles_to_sequence(smiles)
     if not ok:
         return {"ok": False, "detail": detail}

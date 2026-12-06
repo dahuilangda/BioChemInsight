@@ -1,4 +1,3 @@
-"""Per-compound-block table reading through PaddleOCR-VL-1.6."""
 from __future__ import annotations
 
 import json
@@ -46,7 +45,6 @@ def parse_vl_table(text: str) -> list[list[str]]:
 
 
 class VLBlockReader:
-
     def __init__(self, model_path: str, device: str = "cuda:0",
                  no_repeat_ngram_size: int = 20):
         self.model_path = model_path

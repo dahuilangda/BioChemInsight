@@ -1,7 +1,3 @@
-"""Synthesize verified member structures for series-range structure rows.
-
-Members come from full chemical names or substituent descriptions assembled
-onto the scaffold; all are verified against a substantial common core."""
 
 import re
 import unicodedata
@@ -32,10 +28,6 @@ def _contains_cjk(text):
 
 
 def english_name_for_lookup(full_name, audit_path=None, series_id=''):
-    """Return an English compound name for external lookup.
-
-    Non-English names are translated; '' means no definite compound name.
-    """
     name = ' '.join(str(full_name or '').translate(_NAME_DASH_TRANSLATION).split())
     if not name:
         return ''
@@ -67,7 +59,6 @@ def name_to_molecule(full_name, audit_path=None, series_id=''):
 
 
 def parse_full_molecule_smiles(smiles):
-    """Parse and sanitize a complete-molecule SMILES; None when invalid."""
     text = str(smiles or '').strip()
     if not text or '*' in text:
         return None
@@ -83,7 +74,6 @@ def parse_full_molecule_smiles(smiles):
 
 
 def parse_attachment_fragment_smiles(smiles):
-    """Parse a fragment SMILES that must carry exactly one dummy atom."""
     text = str(smiles or '').strip()
     if not text or '*' not in text:
         return None
@@ -104,7 +94,6 @@ def parse_attachment_fragment_smiles(smiles):
 
 
 def molblock_dummy_atoms(molblock):
-    """Return (index, label) for dummy atoms in a molblock molecule."""
     mol = Chem.MolFromMolBlock(str(molblock or ''), sanitize=False)
     if mol is None:
         return []
@@ -134,10 +123,6 @@ def _pair_shared_core_atoms(mol_a, mol_b):
 
 
 def quarantine_core_outliers(candidate_mols):
-    """Quarantine members that conflict with the series medoid core.
-
-    Returns (kept dict, quarantine reasons dict).
-    """
     if not candidate_mols:
         return {}, {}
     items = list(candidate_mols.items())
@@ -163,11 +148,6 @@ def quarantine_core_outliers(candidate_mols):
 
 
 def member_set_common_core(mols):
-    """Find the maximum common substructure shared by all member molecules.
-
-    Returns (mcs_mol, reason) — mcs_mol is None with a reason when the member
-    set does not agree on a substantial common core.
-    """
     if not mols:
         return None, 'no members'
     if len(mols) < MIN_MEMBERS_FOR_CONSISTENCY:
@@ -203,7 +183,6 @@ def member_set_common_core(mols):
 
 
 def synthesize_member_from_name(full_name, smiles=None):
-    """Verify a name-derived member structure; returns mol or None."""
     mol = parse_full_molecule_smiles(smiles) if smiles else None
     if mol is None:
         return None
@@ -218,7 +197,6 @@ def synthesize_member_from_name(full_name, smiles=None):
 
 
 def substituent_consistent_with_name(substituent_text, full_name):
-    """Return True when the substituent text does not contradict the full name."""
     substituent = ' '.join(str(substituent_text or '').lower().translate(_NAME_DASH_TRANSLATION).split())
     name = ' '.join(str(full_name or '').lower().translate(_NAME_DASH_TRANSLATION).split())
     substituent = substituent.strip(' ()[]')
@@ -260,7 +238,6 @@ _FIXED_SUBSTITUENT_SMILES = {
 
 
 def substituent_text_to_attachment_fragment(substituent_text, audit_path=None, series_id=''):
-    """Resolve a printed substituent to a locally validated attachment fragment."""
     token = unicodedata.normalize('NFKC', str(substituent_text or '')).translate(_NAME_DASH_TRANSLATION)
     token = re.sub(r'\s*-\s*', '-', token.strip())
     if token in {'', '-'}:
@@ -288,23 +265,16 @@ def _connectivity_smiles(mol):
 
 
 def structures_agree(mol_a, mol_b):
-    '''True when two molecules have identical connectivity.'''
     if mol_a is None or mol_b is None:
         return False
     return _connectivity_smiles(mol_a) == _connectivity_smiles(mol_b)
 
 
 def fills_every_variable(mol) -> bool:
-    """Whether an assembled member carries no placeholder atom."""
     return not any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())
 
 
 def assemble_member_on_scaffold(scaffold_molblock, attachment_smiles, variable_position=''):
-    """Attach a text-derived substituent fragment onto a scaffold dummy site.
-
-    The scaffold's drawn pose is preserved; coordinates are generated for the
-    substituent atoms only. Returns (mol, reason).
-    """
     from utils.markush_assembly import _combine_at_site, _dummy_sites_by_variable
 
     fragment = parse_attachment_fragment_smiles(attachment_smiles)
@@ -367,7 +337,6 @@ def build_member_record(
     synthesis_note='',
     lookup_evidence='',
 ):
-    """Build a structures.csv row for a synthesized series member."""
     smiles = Chem.MolToSmiles(mol)
     molblock = Chem.MolToMolBlock(mol)
     source_pages = _source_pages_from_row(series_row)
@@ -400,7 +369,6 @@ def build_member_record(
 
 
 def collect_series_rows(structure_records):
-    """Select structure records whose compound id is a series range."""
     series_rows = []
     for record in structure_records or []:
         if not isinstance(record, dict):
@@ -424,11 +392,6 @@ _FIGURE_CONTEXT_RE = None
 
 
 def discover_text_declared_series(page_contexts, min_named_members=3, max_members=64):
-    """Find series declarations in document text.
-
-    Numeric-only ranges (page/year-like) and figure/table/scheme-prefixed
-    tokens do not declare compound series.
-    """
     global _TEXT_SERIES_RANGE_RE, _FIGURE_CONTEXT_RE
     import re
     if _TEXT_SERIES_RANGE_RE is None:
@@ -496,11 +459,6 @@ def discover_text_declared_series(page_contexts, min_named_members=3, max_member
 
 
 def harvest_full_names_from_text(member_ids, page_contexts):
-    """Read name headings tied to explicit IDs; only a local parse admits a name.
-
-    Preserve line boundaries so spectroscopy prose cannot swallow the next
-    heading. Normalize typographical hyphens, never chemical case or stereo.
-    """
     import re
     import unicodedata
     candidates = {}
@@ -542,11 +500,6 @@ def synthesize_series_members(
     audit_path=None,
     max_members_per_series=64,
 ):
-    """Synthesize verified member structures for series-range structure rows.
-
-    Returns (member_rows, report). member_rows are structures.csv rows;
-    report records per-series decisions for the output evidence file.
-    """
     from utils.llm_utils import extract_series_member_assignments
 
     page_contexts = [item for item in (page_contexts or []) if isinstance(item, dict)]

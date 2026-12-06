@@ -1,8 +1,3 @@
-"""Graph-level repair for spurious "ghost" carbons the decoder emits at wavy
-attachment vertices: Pattern A (amino) ``*C(C)N...`` -> ``*CN...`` and
-Pattern B (amide) ``*CC(=O)N...`` -> ``*C(=O)N...``. Unmatched cases are
-left unchanged; only fragment/markush rows are touched.
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -33,9 +28,6 @@ def _is_carbonyl_carbon(mol: Chem.Mol, idx: int) -> bool:
 
 
 def _drop_ghost_and_rebond(mol: Chem.Mol, dummy_idx: int, ghost_idx: int, target_idx: int, bond_type: Chem.BondType) -> str | None:
-    """Remove ghost_idx, rebond dummy->target with bond_type. Returns new molblock
-    or None on failure. The target is tagged before removal so the re-bond lands
-    on the same atom, never on an iteration-order lookalike."""
     rw = Chem.RWMol(mol)
     rw.GetAtomWithIdx(target_idx).SetAtomMapNum(98)
     for n in mol.GetAtomWithIdx(ghost_idx).GetNeighbors():
@@ -67,10 +59,6 @@ def _drop_ghost_and_rebond(mol: Chem.Mol, dummy_idx: int, ghost_idx: int, target
 
 
 def _path_to_heteroatom(mol: Chem.Mol, start_idx: int, exclude: int, max_depth: int = 3) -> list[int] | None:
-    """BFS from start_idx through carbon atoms to the nearest heteroatom
-    (N/O/S/P). Returns [start_idx, ..., hetero_idx] or None; ``exclude`` is
-    never traversed.
-    """
     from collections import deque
     queue: deque[tuple[int, list[int]]] = deque([(start_idx, [start_idx])])
     visited: set[int] = {start_idx, exclude}
@@ -93,10 +81,6 @@ def _path_to_heteroatom(mol: Chem.Mol, start_idx: int, exclude: int, max_depth: 
 
 
 def _collect_carbon_subtree(mol: Chem.Mol, start_idx: int, exclude: int, dummy_idx: int | None = None) -> tuple[set[int], bool]:
-    """Collect all carbon atoms reachable from start_idx without passing
-    through ``exclude``. is_safe=False flags a branch containing a heteroatom
-    or ring, which must NOT be removed.
-    """
     visited: set[int] = {start_idx}
     stack = [start_idx]
     while stack:
@@ -107,10 +91,8 @@ def _collect_carbon_subtree(mol: Chem.Mol, start_idx: int, exclude: int, dummy_i
             if nbidx == exclude or nbidx in visited or nbidx == dummy_idx:
                 continue
             if nb.GetSymbol() not in ("C", "H"):
-                # Hitting a non-carbon means this is a real substituent, not ghost
                 return visited, False
             if nb.GetSymbol() == "C" and nb.IsInRing():
-                # Carbon in a ring — removing it would destroy a real ring system
                 return visited, False
             visited.add(nbidx)
             stack.append(nbidx)
@@ -118,26 +100,19 @@ def _collect_carbon_subtree(mol: Chem.Mol, start_idx: int, exclude: int, dummy_i
 
 
 def _drop_carbon_branches(mol: Chem.Mol, center_idx: int, branch_indices: list[tuple[int, str]]) -> str | None:
-    """Remove the spurious carbon branch atoms from center_idx, keeping the
-    dummy→center→heteroatom chain intact (``*C(C)NCCO`` -> ``*CNCCO``).
-    Multi-atom branches are removed as whole subtrees.
-    """
     rw = Chem.RWMol(mol)
     dummy_idx = _find_single_dummy(mol)
 
-    # Collect all atoms to remove: for each branch carbon, find its entire
-    # subtree (atoms reachable without going through center_idx or dummy_idx).
     atoms_to_remove: set[int] = set()
     for bidx, _ in branch_indices:
         subtree, is_safe = _collect_carbon_subtree(mol, bidx, center_idx, dummy_idx)
         if not is_safe:
-            return None  # branch contains heteroatom or ring — not a ghost
+            return None
         atoms_to_remove.update(subtree)
 
     if not atoms_to_remove:
         return None
 
-    # Remove all bonds to these atoms, then remove atoms (descending order).
     for aidx in atoms_to_remove:
         atom = rw.GetAtomWithIdx(aidx)
         for nb in list(atom.GetNeighbors()):
@@ -153,7 +128,6 @@ def _drop_carbon_branches(mol: Chem.Mol, center_idx: int, branch_indices: list[t
         Chem.SanitizeMol(repaired)
         if _find_single_dummy(repaired) is None:
             return None
-        # Reject disconnected fragments (orphan atoms left behind)
         if len(Chem.GetMolFrags(repaired)) != 1:
             return None
         return Chem.MolToMolBlock(repaired)
@@ -162,12 +136,6 @@ def _drop_carbon_branches(mol: Chem.Mol, center_idx: int, branch_indices: list[t
 
 
 def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] | None = None) -> tuple[str, str]:
-    """Return (repaired_molblock, status) where status is one of
-    "repaired_amino", "repaired_amide", "repaired_mask", "not_applicable",
-    "unparseable". Input is returned unchanged unless a pattern matched AND
-    the ghost candidate sits on a detected wavy/asterisk mark: topology
-    alone never justifies rewriting a decoded molecule.
-    """
     if not molblock:
         return molblock, "not_applicable"
     mol = Chem.MolFromMolBlock(molblock, sanitize=False)
@@ -192,10 +160,6 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
 
     carbon_branches = [(idx, sym) for idx, sym in others if sym == "C"]
     heteros = [(idx, sym) for idx, sym in others if sym in HETERO_SYMBOLS]
-    # Topology alone cannot distinguish a ghost vertex from a real methylene
-    # (R-CH2-amides and branched alkyl attachments are valid). The rewrite
-    # requires positive detector evidence: the ghost candidate must sit on a
-    # wavy/asterisk mark (in the image frame — model coords are y-up).
     norm_coords = (mask_context or {}).get("atom_norm_coords") or []
 
     def _on_attachment_mark(atom_idx: int) -> bool:
@@ -211,21 +175,13 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
 
     ghost_on_mark = _on_attachment_mark(ghost_idx)
 
-    # Pattern A (amino): ``*C(C)N...`` — the branch carbon is the ghost (the
-    # wavy vertex misread as a 3-way junction). Remove the carbon branches,
-    # keep dummy→C→hetero; the central carbon is the real methylene.
     if ghost_on_mark and carbon_branches and len(heteros) == 1:
         target_idx, _ = heteros[0]
         if all(sym in HETERO_SYMBOLS or sym == "C" for _, sym in others):
-            # Remove only the carbon branches; keep dummy→C→hetero.
             new_block = _drop_carbon_branches(mol, ghost_idx, carbon_branches)
             if new_block is not None:
                 return new_block, "repaired_amino"
 
-    # Pattern A' (delayed heteroatom): the central carbon has only carbon
-    # neighbors; one leads to a heteroatom within 2 hops (chain continuation),
-    # the others are ghost branches. Collapse any extra methylene on the
-    # leading path (``*C(C)CN1CCC1`` -> ``*CN1CCC1``).
     if ghost_on_mark and not heteros and len(carbon_branches) >= 2:
         leads_to_hetero = []
         dead_end_carbons = []
@@ -238,7 +194,6 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
         if len(leads_to_hetero) == 1 and dead_end_carbons:
             chain_cidx, hetero_path = leads_to_hetero[0]
             target_hetero_idx = hetero_path[-1]
-            # Validate dead-end branches are safe to remove (no heteroatoms/rings)
             atoms_to_remove: set[int] = set()
             abort = False
             for cidx, _ in dead_end_carbons:
@@ -249,21 +204,17 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
                 atoms_to_remove.update(subtree)
             if abort:
                 return molblock, "not_applicable"
-            # Remove the intermediate chain carbons (path[:-1] = all C's before hetero)
             for intermediate_c in hetero_path[:-1]:
                 atoms_to_remove.add(intermediate_c)
 
-            # Tag the target heteroatom BEFORE removal so we can find it after
             rw = Chem.RWMol(mol)
             rw.GetAtomWithIdx(target_hetero_idx).SetAtomMapNum(99)
-            # Remove all bonds to atoms being removed
             for aidx in atoms_to_remove:
                 atom = rw.GetAtomWithIdx(aidx)
                 for nb in list(atom.GetNeighbors()):
                     b = rw.GetBondBetweenAtoms(aidx, nb.GetIdx())
                     if b is not None:
                         rw.RemoveBond(aidx, nb.GetIdx())
-            # Remove atoms (descending order)
             for aidx in sorted(atoms_to_remove, reverse=True):
                 rw.RemoveAtom(aidx)
 
@@ -276,7 +227,6 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
                 return molblock, "not_applicable"
             new_center_idx = new_center_atoms[0].GetIdx()
 
-            # Find the tagged heteroatom deterministically
             new_hetero_idx = None
             for atom in repaired.GetAtoms():
                 if atom.GetAtomMapNum() == 99:
@@ -284,12 +234,10 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
                     break
             if new_hetero_idx is None or new_hetero_idx == new_center_idx:
                 return molblock, "not_applicable"
-            # Bond center→hetero if not already bonded
             if repaired.GetBondBetweenAtoms(new_center_idx, new_hetero_idx) is None:
                 rw2 = Chem.RWMol(repaired)
                 rw2.AddBond(new_center_idx, new_hetero_idx, Chem.BondType.SINGLE)
                 repaired = rw2.GetMol()
-            # Clear the map num tag
             rw3 = Chem.RWMol(repaired)
             for atom in rw3.GetAtoms():
                 if atom.GetAtomMapNum() == 99:
@@ -300,15 +248,12 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
                 Chem.SanitizeMol(repaired)
                 if _find_single_dummy(repaired) is None:
                     return molblock, "not_applicable"
-                # Reject disconnected fragments
                 if len(Chem.GetMolFrags(repaired)) != 1:
                     return molblock, "not_applicable"
                 return Chem.MolToMolBlock(repaired), "repaired_amino_delayed"
             except Exception:
                 return molblock, "not_applicable"
 
-    # Pattern B (amide): ghost has exactly one neighbor, a carbonyl carbon
-    # (C with =O). Remove ghost, bond dummy to the carbonyl carbon.
     if ghost_on_mark and len(others) == 1:
         c_idx, c_sym = others[0]
         if c_sym == "C" and _is_carbonyl_carbon(mol, c_idx):
@@ -316,20 +261,15 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
             if new_block is not None:
                 return new_block, "repaired_amide"
 
-    # Pattern C (mask-guided): topology is ambiguous (legit *CN vs ghost *CCN).
-    # If the decoded dummy's coordinate is far from every detected wavy/asterisk
-    # mask, the decoder placed the dummy inside the structure and the adjacent
-    # carbon is a ghost vertex.
     if mask_context and len(others) == 1:
         idx, sym = others[0]
         if sym in HETERO_SYMBOLS:
             norm_coords = mask_context.get("atom_norm_coords") or []
             if 0 <= dummy_idx < len(norm_coords) and norm_coords[dummy_idx] is not None:
                 dx, dy = norm_coords[dummy_idx]
-                # Model coords are y-up; detector boxes are image-frame y-down.
                 far_from_mark = not _point_in_masks(
                     dx, 1.0 - dy, mask_context, classes=("wavy", "asterisk"),
-                    expand=0.15,  # generous tolerance: dummy may be slightly offset
+                    expand=0.15,
                 )
                 if far_from_mark and _has_attachment_mark(mask_context):
                     gt_bond = mol.GetBondBetweenAtoms(ghost_idx, idx)
@@ -342,10 +282,6 @@ def repair_ghost_attachment_carbon(molblock: str, mask_context: dict[str, Any] |
 
 
 def apply_ghost_repair(result: dict[str, Any], *, expected_type: str, mask_context: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Repair a fragment/markush prediction result in place; complete rows and
-    non-dict results are returned unchanged. ``mask_context`` carries DECIMER
-    detections (see repair_ghost_attachment_carbon) for ambiguous ties.
-    """
     if str(expected_type or "").strip().lower() not in {"fragment", "markush"}:
         return result
     if not isinstance(result, dict):
@@ -361,7 +297,6 @@ def apply_ghost_repair(result: dict[str, Any], *, expected_type: str, mask_conte
         m = Chem.MolFromMolBlock(new_block, sanitize=False)
         if m is not None:
             Chem.SanitizeMol(m)
-            # Reject if the repair produced a disconnected structure
             if len(Chem.GetMolFrags(m)) != 1:
                 return result
             new_smiles = Chem.MolToSmiles(m, canonical=True, isomericSmiles=True)
@@ -377,10 +312,6 @@ def apply_ghost_repair(result: dict[str, Any], *, expected_type: str, mask_conte
 
 
 def _point_in_masks(cx: float, cy: float, mask_context: dict[str, Any] | None, classes: tuple[str, ...] | None = None, expand: float = 0.0) -> bool:
-    """True if normalized point (cx,cy) falls inside (or within ``expand`` of)
-    any detected attachment-mask bbox of the requested classes. mask_context
-    holds {"detections": [{"class","cx","cy","bw","bh"}, ...]}.
-    """
     if not mask_context:
         return False
     detections = mask_context.get("detections") or []
@@ -399,7 +330,6 @@ def _point_in_masks(cx: float, cy: float, mask_context: dict[str, Any] | None, c
 
 
 def _has_attachment_mark(mask_context: dict[str, Any] | None, classes: tuple[str, ...] = ("wavy", "asterisk")) -> bool:
-    """True if the detector found any wavy/asterisk attachment mark."""
     if not mask_context:
         return False
     return any(d.get("class") in classes for d in (mask_context.get("detections") or []))

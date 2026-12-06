@@ -1,16 +1,3 @@
-"""Offloaded R-group label reader.
-
-The graph decoder reads superscript R-labels poorly (MarkushGrapher-2's
-no-OCR ablation collapses label accuracy 56->4); the labels live in small
-image regions next to the dummy atoms whose coordinates the decode already
-provides. This module crops those regions, composites them into one indexed
-grid, and reads every label in a single VLM call — offloading label identity
-from the decoder to a dedicated reading pass.
-
-Prototype scope: functions are pure (crop/grid/read/parse) and unit-tested
-on synthetic renders; production wiring and bulk validation against the 248
-numbering-only failures are follow-ups.
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -25,11 +12,6 @@ _LABEL_GRID_COLUMNS = 6
 
 
 def crop_label_windows(image, points, frac: float = _LABEL_CROP_FRACTION):
-    """Crop a square window around each (x, y) point.
-
-    *image* is a BGR ndarray; *points* are normalized [0..1] coordinates as
-    produced by the decode's coords head. Returns list of crops (same order).
-    """
     try:
         import cv2
         import numpy as np
@@ -55,7 +37,6 @@ def crop_label_windows(image, points, frac: float = _LABEL_CROP_FRACTION):
 
 
 def build_label_grid(crops, cell: int = _LABEL_GRID_CELL, columns: int = _LABEL_GRID_COLUMNS):
-    """Composite crops into one white grid with index labels (1-based)."""
     try:
         import cv2
         import numpy as np
@@ -120,13 +101,6 @@ def parse_label_read_payload(response_text: str) -> dict:
 
 
 def dummy_points_from_raw(raw: Any):
-    """Dummy-only attachment points in decoded atom order.
-
-    atom_sets[i] mirrors the i-th decoded atom (model.py builds it straight
-    from the chartok symbol stream), so filtering on '*' here both removes
-    non-dummy proposals and fixes the slot order for SMILES rewriting.
-    Returns (points, dummy_atom_indices).
-    """
     points, indices = [], []
     for index, atom in enumerate(raw.get("atom_sets") or []):
         if not isinstance(atom, dict):
@@ -144,18 +118,12 @@ def dummy_points_from_raw(raw: Any):
 
 
 def normalize_label_number(label) -> int | None:
-    """'R1a' -> 1, 'R12' -> 12, 'unknown' -> None (first digit group)."""
     import re
     digits = re.findall(r"\d+", str(label or ""))
     return int(digits[0]) if digits else None
 
 
 def rewrite_dummy_isotopes(smiles: str, numbers) -> str:
-    """Rewrite the k-th [n*] isotope in *smiles* with numbers[k] in order.
-
-    None entries (unreadable labels) leave that dummy unchanged; fewer
-    numbers than dummies leave the tail unchanged.
-    """
     import re
     if not smiles:
         return smiles
@@ -177,13 +145,10 @@ def rewrite_dummy_isotopes(smiles: str, numbers) -> str:
 
 
 def labels_to_numbers(labels: dict, count: int) -> list:
-    """Reader slot map {cell: label} -> per-slot normalized numbers."""
     return [normalize_label_number(labels.get(slot)) for slot in range(count)]
 
 
 class LabelReaderCNN(nn.Module):
-    """Mirror of the training-time architecture (train_label_reader_head)."""
-
     def __init__(self, num_classes: int):
         super().__init__()
         self.features = nn.Sequential(
@@ -204,9 +169,6 @@ class LabelReaderCNN(nn.Module):
 
 
 class LabelReaderDigitHead(nn.Module):
-    """Digit-decomposition head: shared trunk with magnitude/units/tens
-    classification heads replacing the 290-class whole-label memorization."""
-
     def __init__(self):
         super().__init__()
         self.features = nn.Sequential(
@@ -232,7 +194,6 @@ class LabelReaderDigitHead(nn.Module):
 
 
 def _load_label_reader(checkpoint_path):
-    """Load a label reader checkpoint (whole-class or digit head)."""
     import torch
     checkpoint = torch.load(checkpoint_path, map_location="cpu",
                             weights_only=False)
@@ -248,7 +209,6 @@ def _load_label_reader(checkpoint_path):
 
 
 def _predict_number(model, crop_gray):
-    """Three-head forward → number (None when heads disagree impossibly)."""
     import cv2
     import numpy as np
     import torch
@@ -266,12 +226,6 @@ def _predict_number(model, crop_gray):
 
 def read_labels_with_classifier(image, points, checkpoint_path,
                                 window: int = 96):
-    """Classifier-backed label read: crop windows around each dummy point
-    (offset grid, since labels sit up-right of the atom), classify each with
-    the cells-bbox-trained CNN, and take the majority confident class.
-
-    Returns {'labels': {slot: number}, 'cells': len(points)}.
-    """
     import torch
 
     import cv2
@@ -331,11 +285,6 @@ def read_labels_with_classifier(image, points, checkpoint_path,
 
 def read_labels_for_points(image, points, known_labels=None,
                            vision_read_fn=None, audit_path=None):
-    """End-to-end: crops -> grid -> one VLM call -> {dummy_index: label}.
-
-    *vision_read_fn* defaults to the production vision task runner; tests
-    inject a stub. Returns {'labels': {index: label}, 'cells': total}.
-    """
     crops = crop_label_windows(image, points)
     grid = build_label_grid(crops)
     if grid is None:

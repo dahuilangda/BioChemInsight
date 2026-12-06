@@ -1,4 +1,3 @@
-"""Recover monomer graphs from an atomic structure and verify their assembly."""
 
 from __future__ import annotations
 
@@ -259,7 +258,6 @@ def decompose_smiles(
     max_states: int = 20000,
     max_matches: int = 20000,
 ) -> DecompositionResult:
-    """Find exact monomer covers and retain unresolved structures and alternatives."""
     if (
         not math.isfinite(timeout)
         or timeout <= 0

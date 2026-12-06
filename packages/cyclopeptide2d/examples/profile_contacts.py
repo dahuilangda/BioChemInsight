@@ -1,4 +1,3 @@
-"""Compare spatial and exhaustive contact calculations and layout times."""
 
 import argparse
 import json
@@ -18,7 +17,7 @@ def exhaustive(self, xy, aa_margin=0.0, ab_margin=0.0):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--references", type=Path, default=Path(__file__).with_name("reviewed_references.json")
     )

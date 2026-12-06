@@ -1,4 +1,3 @@
-"""Keep local OPSIN calls independent of process cwd, UID and concurrent calls."""
 from pathlib import Path
 import tempfile
 

@@ -1,25 +1,4 @@
 #!/usr/bin/env python
-"""Stage-B training: joint recognition adaptation over RoI features.
-
-Recognition supervision comes from synthetic multi-structure pages whose
-pasted crops carry known SMILES (self-labeled — no teacher calls). The
-decoder consumes per-box RoI token grids via the delivered machinery:
-
-  page -> (frozen) Swin -> detection head -> RoICollector -> per-box tokens
-        -> expand_refs_for_boxes (labels per box, page-major order)
-        -> reanchor_refs (RoI-frame supervision)
-        -> MoEDecoder.training_forward (teacher-forced)
-
-Coordinate supervision is symbol-only (mask_ratio=1 semantics: every atom
-token followed by two MASK tokens) — synthetic pages have no atom coords.
-Edges come from the RDKit graph of each SMILES (same construction as the
-real-uspto complete shard). structure_labels route every box to expert0
-(complete) since the crop pool is complete-compounds only.
-
-Usage:
-  python training/fusion/train_stage_b.py --pages 20000 --epochs 1 \
-      --output experiments/fusion/stage_b
-"""
 from __future__ import annotations
 
 import argparse
@@ -45,7 +24,6 @@ MAX_LEN = 480
 
 
 def build_tokenizer():
-    """Match the production tokenizer wiring (tokenization.py:622)."""
     from utils.MolNexTR.tokenization import CharTokenizer
 
     return CharTokenizer(64, str(ROOT / "utils/MolNexTR/vocab/vocab_chars.json"),
@@ -53,13 +31,6 @@ def build_tokenizer():
 
 
 class PageWithRefs(torch.utils.data.Dataset):
-    """Wraps a page dataset; emits (image_tensor, gt_boxes, per-page refs).
-
-    Per-structure refs are built the way ``TrainDataset`` does for
-    coordinate-missing rows: chartok sequence with MASK coords, atom
-    indices, RDKit edges, structure label 0 (complete).
-    """
-
     def __init__(self, inner, tokenizer, size: int = 384) -> None:
         self.inner = inner
         self.tokenizer = tokenizer
@@ -72,7 +43,7 @@ class PageWithRefs(torch.utils.data.Dataset):
         from rdkit import Chem, RDLogger
 
         RDLogger.DisableLog("rdApp.*")
-        smiles = smiles.split("|")[0].strip() or "C"  # drop CXSMILES payload
+        smiles = smiles.split("|")[0].strip() or "C"
         label, indices = self.tokenizer.smiles_to_sequence(smiles, coords=None, mask_ratio=1)
         if len(label) > MAX_LEN:
             return None
@@ -100,20 +71,20 @@ class PageWithRefs(torch.utils.data.Dataset):
         resized = cv2.resize(item["image"], (self.size, self.size),
                              interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
         gray = resized.mean(axis=2, keepdims=True)
-        normalized = (gray - 0.447) / 0.226  # ImageNet gray, as Stage A
+        normalized = (gray - 0.447) / 0.226
         image = np.repeat(normalized, 3, axis=2).transpose(2, 0, 1)
         structures = []
         boxes = []
         smiles_list = item.get("smiles") or ([item["cxsmiles"]] if item.get("cxsmiles") else [])
         if not smiles_list:
-            smiles_list = ["C"]  # page without usable target: degenerate guard
+            smiles_list = ["C"]
         for box, smiles in zip(item["boxes"], smiles_list):
             refs = self._structure_refs(smiles)
             if refs is None:
                 continue
             boxes.append(box)
             structures.append(refs)
-        if not structures:  # degenerate page: fall back to full-page box
+        if not structures:
             structures = [self._structure_refs("C")]
             boxes = [np.array([0.02, 0.02, 0.98, 0.98], dtype=np.float32)]
         return {
@@ -126,7 +97,6 @@ class PageWithRefs(torch.utils.data.Dataset):
 def collate(batch):
     images = torch.stack([b["image"] for b in batch])
     gt_boxes = [b["boxes"] for b in batch]
-    # page-concatenated structure rows (structure_counts axis)
     all_structures: list[dict] = []
     structure_counts = [len(b["structures"]) for b in batch]
     for b in batch:
@@ -135,9 +105,6 @@ def collate(batch):
     max_t = int(lengths.max())
     atom_idx_rows = [s["atom_indices"] for s in all_structures]
     atom_idx_lens = torch.tensor([[len(a)] for a in atom_idx_rows], dtype=torch.long)
-    # The decoder sizes its edge logits from the token stream's atom count,
-    # so the edge target must use the SAME N (not the RDKit N, which can
-    # differ for bracket/charged spellings).
     max_n = max(int(atom_idx_lens.max()), max(int(s["edges"].shape[0]) for s in all_structures))
     labels = torch.full((len(all_structures), max_t), PAD_ID, dtype=torch.long)
     edge_mat = torch.full((len(all_structures), max_n, max_n), -100, dtype=torch.long)
@@ -155,9 +122,7 @@ def collate(batch):
         "edges": edge_mat,
         "decoder_task_mask": torch.ones(len(all_structures), dtype=torch.bool),
     }
-    structure_labels = torch.zeros(len(all_structures), dtype=torch.long)  # complete
-    # ids are LOCAL per page ([0..count-1]); expand_refs_for_boxes applies
-    # the page offset itself when structure_counts is provided
+    structure_labels = torch.zeros(len(all_structures), dtype=torch.long)
     box_structure_ids = [list(range(count)) for count in structure_counts]
     return images, gt_boxes, refs, structure_labels, box_structure_ids, structure_counts
 
@@ -203,8 +168,6 @@ def main() -> None:
             model._collector.load_state_dict(state["collector"])
         print(f"loaded Stage-A detection head from {args.stage_a_heads}", flush=True)
 
-    # freeze policy: encoder + decoder frozen; detection head + RoI projection
-    # trainable; optionally unfreeze decoder last-N cross-attn layers
     for parameter in model.encoder.parameters():
         parameter.requires_grad_(False)
     for parameter in model.decoder.parameters():
@@ -213,9 +176,6 @@ def main() -> None:
         for parameter in model._head.parameters():
             parameter.requires_grad_(False)
     if args.unfreeze_decoder_last:
-        # decoder layer stack lives at decoder.decoder['<fmt>'].decoder.layers[i]
-        # (TransformerDecoder); unfreeze the LAST N layers + output head of
-        # every format decoder so the recognition side can adapt to RoI tokens
         import re as _re
 
         layer_names = [name for name, _ in model.decoder.named_parameters()
@@ -234,10 +194,6 @@ def main() -> None:
                 parameter.requires_grad_(True)
         print(f"unfrozen decoder tensors: {len(chosen)}", flush=True)
     if args.unfreeze_interface:
-        # Bridging-style (arXiv:2404.04624): keep frozen backbone weights but
-        # train the interface — encoder projection, LayerNorms, and the
-        # multiscale attachment projections. Zero-init residual would be the
-        # full recipe; interface unfreeze is the quick B1 variant.
         interface_markers = ("enc_trans_layer", "enc_pos_emb",
                              "LayerNorm", "norm", "_project_level",
                              "_project_multiscale", "attachment_set_heads")
@@ -284,9 +240,6 @@ def main() -> None:
             if recognition is None:
                 step += 1
                 continue
-            # MoEDecoder.forward returns the RAW fwd payload; the training
-            # losses are computed by compute_moe_loss (same split as the
-            # production trainer in moe_trainer/entry.py).
             det_loss = output["losses"].get("loss_det")
             expanded = output.get('per_box_refs')
             box_labels = expanded.structure_labels if expanded is not None else structure_labels
@@ -294,7 +247,7 @@ def main() -> None:
                 recognition, structure_labels=box_labels.to(device))
             loss = losses["loss"]
             if det_loss is not None:
-                loss = loss + det_loss  # FOTS-style joint objective, lambda=1
+                loss = loss + det_loss
             if loss is None or not torch.isfinite(loss):
                 step += 1
                 skipped = getattr(main, '_skipped', 0) + 1

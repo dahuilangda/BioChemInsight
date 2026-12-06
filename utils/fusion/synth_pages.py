@@ -1,13 +1,3 @@
-"""Synthetic multi-structure pages for fusion Stage P2.
-
-Stage A's boundary was single-structure pages with
-box ~= full page. This generator pastes K real structure crops (from the
-MolScribe uspto_mol TIF pool — real patent ink) onto a white canvas in a
-reading-order grid, with margins, optional ruling lines and text-noise
-strips, and records per-structure GT boxes + SMILES. That gives the
-multi-instance detection/regression signal P2 needs without any new
-annotation budget.
-"""
 from __future__ import annotations
 
 import io
@@ -46,12 +36,6 @@ class SynthPageConfig:
 
 
 class SyntheticMultiStructureDataset(Dataset):
-    """Pages with K pasted structures; GT boxes + per-structure SMILES.
-
-    ``index_path``: the MolScribe uspto_mol CSV (file_path, SMILES).
-    ``image_root``: directory that CSV's file_path values are relative to.
-    """
-
     def __init__(self, index_path: str | Path, image_root: str | Path,
                  pages: int = 20000, config: SynthPageConfig | None = None) -> None:
         import csv as csv_mod

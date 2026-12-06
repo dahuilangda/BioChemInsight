@@ -1,10 +1,3 @@
-"""Weighted Levenshtein corrector for chemical OCR confusions .
-
-Hand-tuned substitution costs for OCR-confusable character pairs (MolGrapher
-abbreviation_detector.py pattern) plus a population-frequency prior from our
-markush label corpus (R1: 35k, R2: 34k, R3: 24k, …). Used to correct OCR
-misreads of R-group labels (R1→Rl, R5→RS, 0↔O, 8↔B) before isotope rewrite.
-"""
 from __future__ import annotations
 
 import re
@@ -33,7 +26,6 @@ def _subst_cost(a: str, b: str) -> float:
 
 
 def _levenshtein_weighted(a: str, b: str) -> float:
-    """Weighted Levenshtein distance with chemical confusion costs."""
     m, n = len(a), len(b)
     dp = [[0.0] * (n + 1) for _ in range(m + 1)]
     for i in range(m + 1):
@@ -55,17 +47,6 @@ def _levenshtein_weighted(a: str, b: str) -> float:
 
 def correct_r_label(raw: str, known_labels: list[int] | None = None,
                     max_distance: float = 1.5) -> int | None:
-    """Correct an OCR-mangled R-label to the nearest known label.
-
-    Args:
-        raw: raw OCR text (e.g. 'Rl', 'RS', 'r1', 'R1a')
-        known_labels: valid label numbers (from the document's scope);
-            if None, uses the population prior.
-        max_distance: maximum weighted Levenshtein distance.
-
-    Returns:
-        Corrected label number, or None if no known label is within range.
-    """
     digits = re.findall(r"\d+", str(raw or ""))
     if digits:
         number = int(digits[0])
@@ -91,5 +72,4 @@ def correct_r_label(raw: str, known_labels: list[int] | None = None,
 def batch_correct_r_labels(raw_labels: list[str | int],
                            known_labels: list[int] | None = None,
                            max_distance: float = 1.5) -> list[int | None]:
-    """Correct a batch of raw label strings."""
     return [correct_r_label(raw, known_labels, max_distance) for raw in raw_labels]

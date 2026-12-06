@@ -1,4 +1,3 @@
-"""Read sequence identifiers from structure figures."""
 
 from __future__ import annotations
 
@@ -31,7 +30,6 @@ Return only JSON with status, seq_id, label_text, and confidence.
 
 
 def _band_geometry(height: int, width: int) -> list[tuple[str, int, int]] | None:
-    """Return label strips for crops that are not already band-shaped."""
     if width <= 0 or height * 3 <= width:
         return None
     band_px = int(min(max(0.35 * height, 60), 320))
@@ -44,8 +42,6 @@ def _band_geometry(height: int, width: int) -> list[tuple[str, int, int]] | None
 def _prepare_views(
     image: np.ndarray, debug_dir: str | None = None, stem: str = "crop"
 ) -> list[tuple[str, bytes]]:
-    """Encode the views sent to the model: bottom band, top band, then the
-    full crop. White framing keeps glyphs at crop edges legible."""
     height, width = image.shape[:2]
     views: list[tuple[str, np.ndarray]] = []
     for name, y0, y1 in _band_geometry(height, width) or []:

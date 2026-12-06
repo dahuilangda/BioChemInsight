@@ -22,7 +22,7 @@ from functools import lru_cache, partial, wraps
 
 try:
     import constants as project_constants
-except ImportError:  # pragma: no cover
+except ImportError:
     project_constants = None
 
 os.environ.setdefault(
@@ -64,7 +64,7 @@ try:
     from rdkit.Chem import AllChem
     from rdkit.Chem import rdchem
     from rdkit.Geometry import Point3D
-except ImportError:  # pragma: no cover - optional dependency
+except ImportError:
     Chem = None
     Draw = None
     rdDepictor = None
@@ -554,7 +554,6 @@ def _mol_from_molblock(molblock: str) -> Chem.Mol:
 
 
 def _prepare_mol_for_render(mol: Chem.Mol) -> Chem.Mol:
-    """Make a detached copy before applying render-time label overrides."""
     return Chem.Mol(mol)
 
 
@@ -660,7 +659,7 @@ def render_smiles_to_image(
                 if (fresh_mol is not None and fresh_mol.GetNumConformers() > 0
                         and smiles_molblock_consistent(normalized_smiles, Chem.MolToMolBlock(fresh_mol))):
                     mol = fresh_mol
-            except Exception:  # pragma: no cover - keep the molblock version on failure
+            except Exception:
                 pass
     else:
         if not normalized_smiles:
@@ -670,7 +669,7 @@ def render_smiles_to_image(
             raise HTTPException(status_code=400, detail="无法解析提供的 SMILES")
         try:
             rdDepictor.Compute2DCoords(mol)
-        except Exception:  # pragma: no cover - coordinates may already exist
+        except Exception:
             pass
 
     if structure_type == "complete_compound" and not normalized_smiles and any(
@@ -767,7 +766,7 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
     for atom_data in graph.atoms:
         try:
             atom = Chem.Atom(atom_data.element)
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             raise HTTPException(status_code=400, detail=f"无法识别元素 {atom_data.element}") from exc
         new_idx = rw_mol.AddAtom(atom)
         id_map[atom_data.id] = new_idx
@@ -784,14 +783,14 @@ def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
         order = max(1, min(int(bond.order or 1), 3))
         try:
             rw_mol.AddBond(id_map[bond.a1], id_map[bond.a2], bond_type_map[order])
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             raise HTTPException(status_code=400, detail="无法创建化学键") from exc
 
     mol = rw_mol.GetMol()
 
     try:
         Chem.SanitizeMol(mol)
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         raise HTTPException(status_code=400, detail=f"结构不合法: {exc}") from exc
 
     conf = Chem.Conformer(len(graph.atoms))
@@ -856,7 +855,7 @@ def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmi
                     error=str(exc.detail),
                 )
             )
-        except Exception as exc:  # pragma: no cover - defensive per-row isolation
+        except Exception as exc:
             results.append(
                 RenderSmilesBatchResult(
                     key=item.key,
@@ -986,17 +985,10 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
     return records
 
 
-
-
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _csv_safe_frame(frame: "pd.DataFrame") -> "pd.DataFrame":
-    """Neutralize spreadsheet formula injection in cells destined for CSV.
-
-    Cells beginning with = + - @ or a tab are written with a leading single
-    quote so Excel/WPS treat them as text, not formulas.
-    """
     def _clean(value):
         if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
             return "'" + value
@@ -1390,13 +1382,6 @@ _HEAVY_TASK_PARAM_KEYS = {"structure_records", "assay_records"}
 
 
 def _compact_task_params_for_list(params: Dict[str, Any]) -> Dict[str, Any]:
-    """Return lightweight params for Jobs list responses.
-
-    Completed full-pipeline tasks keep extracted records in ``params`` so that
-    opening the task can restore results. Returning those large arrays on every
-    Jobs poll makes the list slow and network-heavy. The list only needs
-    summaries; ``/api/tasks/{task_id}`` still returns the full params.
-    """
     compact: Dict[str, Any] = {}
     for key, value in (params or {}).items():
         if key in _HEAVY_TASK_PARAM_KEYS:
@@ -1420,7 +1405,6 @@ def _compact_task_params_for_list(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _compact_task_params_for_detail(params: Dict[str, Any]) -> Dict[str, Any]:
-    """Keep task-detail state restorable without returning embedded result rows."""
     compact: Dict[str, Any] = {}
     for key, value in (params or {}).items():
         if key in _HEAVY_TASK_PARAM_KEYS:
@@ -1504,7 +1488,6 @@ def get_verification_sheet(item_id: str):
 
 
 def _heartbeat(task_id: str, message: str) -> None:
-    """Refresh a task's liveness timestamp during a long synchronous stage."""
     try:
         task_manager.update(task_id, message=message)
     except Exception:
@@ -1532,7 +1515,7 @@ def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width:
             img_bytes = pix.tobytes("png")
     except HTTPException:
         raise
-    except Exception as exc:  # pragma: no cover - defensive
+    except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to render page: {exc}") from exc
 
     if max_width and pix.width > max_width:
@@ -1547,7 +1530,7 @@ def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width:
                     buffer = io.BytesIO()
                     resized.save(buffer, format="PNG", optimize=True)
                     img_bytes = buffer.getvalue()
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Failed to resize page: {exc}") from exc
 
     encoded = base64.b64encode(img_bytes).decode("utf-8")
@@ -1818,7 +1801,7 @@ async def launch_structure_task(
             def progress_callback(current_page, total_pages, message):
                 _raise_if_task_canceled(task_id)
                 if total_pages > 0:
-                    progress = 0.05 + (current_page / total_pages) * 0.8 
+                    progress = 0.05 + (current_page / total_pages) * 0.8
                     task_manager.update(task_id, progress=min(progress, 0.85), message=message)
 
             def task_runner() -> Optional[pd.DataFrame]:
@@ -1954,8 +1937,8 @@ async def launch_assay_task(
                             structure_source_sha256 = hashlib.sha256(structure_source).hexdigest()
                             print(f"Using {len(compound_id_list)} compounds from structure source task for matching")
                             task_manager.update(
-                                task_id, 
-                                progress=0.08, 
+                                task_id,
+                                progress=0.08,
                                 message=f"Using {len(compound_id_list)} compounds from structure source for matching"
                             )
                         else:
@@ -2166,7 +2149,7 @@ async def launch_merge_task(
 ) -> None:
     async with task_semaphore:
         task_manager.update(task_id, status="running", progress=0.1, message="Preparing data merge")
-        
+
         try:
             structure_task = _get_task_or_404(structure_task_id)
             if structure_task.status != "completed":
@@ -2180,7 +2163,7 @@ async def launch_merge_task(
                 message="Merge not started", error=detail,
             )
             return
-        
+
         output_dir = TASK_OUTPUT_ROOT / task_id
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2190,13 +2173,13 @@ async def launch_merge_task(
             structures_df = pd.read_csv(io.BytesIO(structure_source), dtype={"COMPOUND_ID": str})
             structure_source_sha256 = hashlib.sha256(structure_source).hexdigest()
             compound_id_list = assay_subject_ids(structures_df.fillna("").to_dict(orient="records"))
-            
+
             task_manager.update(task_id, progress=0.2, message=f"Loaded {len(structures_df)} structures")
-            
+
             def task_runner() -> Dict[str, Dict[str, object]]:
                 assay_data_dicts = {}
                 reused_page_text = {}
-                
+
                 for idx, assay_task_id in enumerate(assay_task_ids):
                     _raise_if_task_canceled(task_id)
                     assay_task = _get_task_or_404(assay_task_id)
@@ -2204,13 +2187,13 @@ async def launch_merge_task(
                         raise ValueError(f"Assay task {assay_task_id} must be completed")
                     if assay_task.type != "bioactivity_extraction":
                         raise ValueError(f"Invalid assay task type: {assay_task_id}")
-                    
+
                     params = assay_task.params or {}
                     pdf_id = assay_task.pdf_id
                     pages = params.get("pages", [])
                     assay_names = params.get("assay_names", [])
                     lang = params.get("lang", DEFAULT_OCR_LANG)
-                    
+
                     batch_results = {}
                     if (
                         _linked_structure_task_id(assay_task) == structure_task_id
@@ -2251,24 +2234,24 @@ async def launch_merge_task(
 
                     progress = 0.2 + (idx + 1) / len(assay_task_ids) * 0.6
                     task_manager.update(
-                        task_id, 
-                        progress=progress, 
+                        task_id,
+                        progress=progress,
                         message=f"Prepared assay results {idx + 1}/{len(assay_task_ids)}"
                     )
-                
+
                 if reused_page_text:
                     snapshot = output_dir / "assay_page_contents.json"
                     if snapshot.is_file():
                         reused_page_text.update(json.loads(snapshot.read_text(encoding="utf-8")))
                     snapshot.write_text(json.dumps(reused_page_text, ensure_ascii=False), encoding="utf-8")
                 return assay_data_dicts
-            
+
             assay_data_dicts = await _run_interruptible_step(
                 task_id,
                 "Preparing assay results",
                 task_runner,
             )
-            
+
             task_manager.update(task_id, progress=0.9, message="Merging structure and assay data")
 
             from pipeline import merge_data, synthesize_series_members_stage
@@ -2285,10 +2268,10 @@ async def launch_merge_task(
 
             merged_csv_path = merge_data(structures_df, assay_data_dicts, str(output_dir))
             _heartbeat(task_id, "Finalizing merged results")
-            
+
             merged_df = pd.read_csv(merged_csv_path)
             records = merged_df.to_dict('records')
-            
+
             task_manager.update(
                 task_id,
                 status="completed",
@@ -2319,8 +2302,6 @@ async def launch_merge_task(
 
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-
-
 
 
 _PATENT_PROXY = os.getenv("PATENT_DOWNLOAD_PROXY", "")
@@ -2357,8 +2338,6 @@ async def launch_patent_import(task_id: str, number: str) -> None:
 
 
 async def _download_patent(number: str) -> UploadPDFResponse:
-    """Download a patent PDF by number (Google Patents) through the
-    configured HTTP proxy and register it like a manual upload."""
     import httpx
     async with httpx.AsyncClient(
             proxy=_PATENT_PROXY or None, timeout=90, follow_redirects=True,
@@ -2524,7 +2503,6 @@ def _pdf_preview_image(path: str, modified: int, page_num: int) -> bytes:
 @app.get("/api/pdfs/{pdf_id}/preview/{page_num}")
 @limit_request_work(render_capacity)
 def get_pdf_preview(pdf_id: str, page_num: int) -> Response:
-    """Readable first paint while the PDF.js module and vector page load."""
     document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
     if not 1 <= page_num <= document.total_pages:
         raise HTTPException(status_code=404, detail="Page not found")
@@ -2568,11 +2546,6 @@ def recognize_structure_image(
 
 
 def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
-    """Recognize a user-selected region using the shared inference service.
-
-    Coordinates are normalized XYWH in the displayed PDF page, independent
-    of browser zoom and device pixel ratio. The result retains source evidence.
-    """
     import math
     import uuid
     from utils.api_harness import APIHarness
@@ -3396,9 +3369,6 @@ def _mark_awaiting_perception(task_id: str, exc) -> None:
 
 
 def _publish_waiting(task_id: str) -> None:
-    """A call has started waiting for an answer: surface the task as waiting
-    now, not when its wait budget runs out, so the next status poll returns
-    the request."""
     task = task_manager.get(task_id) if task_id else None
     if task is None or task.status not in {"running", "pending"}:
         return
@@ -3407,8 +3377,6 @@ def _publish_waiting(task_id: str) -> None:
 
 
 def _publish_running(task_id: str) -> None:
-    """An answer landed: back to running while the process continues, so the
-    resume sweep does not start a second process for the same task."""
     task = task_manager.get(task_id) if task_id else None
     if task is None or task.status != "awaiting_perception":
         return
@@ -3423,8 +3391,6 @@ def _install_perception_wait_hooks() -> None:
 
 @app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
 def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
-    """The rendered sheet image for one perception request, so a coding
-    agent on another host can read it with its own vision."""
     _get_task_or_404(task_id)
     from utils.perception_provider import request_dir, request_record, waits_for
     record = request_record(request_id)
@@ -3438,11 +3404,6 @@ def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
 
 @app.get("/api/tasks/{task_id}/perception/requests")
 def task_perception_requests(task_id: str):
-    """Pending perception requests for one task as a bounded batch
-    (PERCEPTION_BATCH_SIZE, default 8): every sheet is an image in the
-    answering agent's context, so never surface the whole backlog at
-    once. `pending` is the true total; answer the batch and re-poll —
-    answered requests drop out and the next batch appears."""
     _get_task_or_404(task_id)
     pending = _task_pending_requests(task_id)
     batch = [dict(request) for request in _perception_batch(pending)]
@@ -3458,11 +3419,6 @@ def task_perception_requests(task_id: str):
 @app.post("/api/tasks/{task_id}/perception/{request_id}/answer")
 def task_perception_answer(task_id: str, request_id: str,
                            payload: dict = Body(...)):
-    """Answer one perception request. When the last pending request for
-    the task is answered the task returns to pending and re-enqueues —
-    the run resumes from its checkpoints with every prior call replayed
-    from answer files. A request that holds several images is answered
-    with one object keyed by image number."""
     _get_task_or_404(task_id)
     from utils.perception_provider import store_answer
     outcome = store_answer(request_id, str(payload.get("answer") or ""),
@@ -4291,18 +4247,11 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
             task_manager.update(task_id, status="failed", progress=1, message="SAR recovery failed", error=str(exc))
 
 
-
 def _task_output_dir(task) -> Path:
     return Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
 
 
 def _annotation_artifact_path(value: str, task_dir: Path) -> str:
-    """Resolve a structure artifact path recorded in task outputs.
-
-    Values may be container-absolute, host-absolute (backfilled tasks) or
-    task-relative; anything under structures_group_N is remapped into the
-    task directory, where a copy always exists.
-    """
     if not value:
         return value
     marker = "structures_group_"
@@ -4405,7 +4354,6 @@ def _save_annotations(task, annotations: Dict[str, dict]) -> None:
 
 
 def _smiles_from_molblock(molblock: str) -> str:
-    """Canonical SMILES derived from the molblock (single source of truth)."""
     try:
         from rdkit import Chem, RDLogger
         RDLogger.DisableLog("rdApp.*")
@@ -4423,9 +4371,6 @@ _ANNOTATION_BUCKET = {
     "raw_fragment": "attachment_fragment",
     "raw_text_substituent": "markush_layout",
 }
-
-
-
 
 
 @app.get("/api/tasks/{task_id}/annotation-items", response_model=AnnotationItemsResponse)
@@ -4488,11 +4433,6 @@ def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> An
 
 @app.delete("/api/tasks/{task_id}")
 def delete_task(task_id: str) -> TaskStatusResponse:
-    """Delete a task's output directory and registry entries.
-
-    The task record itself is kept with status "deleted" so history stays
-    auditable; only the (potentially large) artifacts are removed.
-    """
     _require_editable_task(task_id)
     task = _get_task_or_404(task_id)
     updated = task_manager.update(task_id, status="deleted", data=None,
@@ -4563,20 +4503,20 @@ def merge_structure_activity_records(
                 assay_values[_assay_column_name(str(key), str(metadata.get("unit") or ""))] = value_text
             if assay_values:
                 assay_data_dict.setdefault(compound_id, {}).update(assay_values)
-    
+
     print(f"Activity data for {len(assay_data_dict)} compounds")
-    
+
     merged_df = structures_df.copy()
     merged_df['COMPOUND_ID'] = merged_df['COMPOUND_ID'].astype(str)
-    
+
     all_assay_fields = set()
     for assay_values in assay_data_dict.values():
         all_assay_fields.update(assay_values.keys())
-    
+
     for field in all_assay_fields:
         if field not in merged_df.columns:
             merged_df[field] = None
-    
+
     from utils.measurement_evidence import measurement_link_status, split_unverified_measurements
 
     assay_subjects = pd.Series(
@@ -4598,7 +4538,7 @@ def merge_structure_activity_records(
                 'MEASUREMENT_LINK_STATUS': status or 'identifier_unverified'})
         for field, value in assay_values.items():
             merged_df.loc[mask, field] = value
-    
+
     if assay_only_rows:
         merged_df = pd.concat([merged_df, pd.DataFrame(assay_only_rows)], ignore_index=True)
 
@@ -4615,14 +4555,11 @@ def merge_structure_activity_records(
     output_dir.mkdir(parents=True, exist_ok=True)
     _csv_safe_frame(merged_df).to_csv(merged_csv_path, index=False, encoding="utf-8-sig")
     print(f"Merged data saved to {merged_csv_path}")
-    
+
     return merged_csv_path
 
 
 def merge_structure_activity_data(structure_task_id: str, activity_data: List[Dict[str, Any]], output_dir: Path) -> Optional[Path]:
-    """
-    合并结构数据和活性数据，类似 pipeline.py 的 merge_data 函数
-    """
     try:
         structure_task = task_manager.get(structure_task_id)
         if not structure_task or structure_task.status != "completed" or not structure_task.result_path:
@@ -5111,7 +5048,7 @@ def _prepare_results_export(task_id: str) -> Path:
         return zip_path
 
     csv_path = Path(task.result_path)
-    
+
     if not csv_path.exists():
         raise HTTPException(status_code=404, detail="Artifact file missing")
 
@@ -5134,7 +5071,7 @@ def get_artifact(path: str) -> dict:
     try:
         with artifact_path.open("rb") as fh:
             content = fh.read()
-    except OSError as exc:  # pragma: no cover - defensive
+    except OSError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     encoded = base64.b64encode(content).decode("utf-8")
     suffix = artifact_path.suffix.lower()

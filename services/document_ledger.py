@@ -1,26 +1,3 @@
-"""Document Ledger: typed state object for cross-capability patent parsing.
-
-Design principles (from Gero et al. self-verification, Mint-Agent evidence
-ledger, and the MolParser/HARVEST patent-mining literature):
-- Every extracted entity carries provenance (skill, input_ref, confidence)
-- Contradictions between skills are first-class rows, never overwritten
-- Gaps (missing fields after all skills attempted) enable gap-filling
-- Cross-capability inference runs only when the ledger makes both sides
-  visible (e.g., a figure whose decode failed but whose sequence anchor
-  succeeded — the ledger makes both visible to the repair logic)
-
-Usage:
-    ledger = DocumentLedger()
-    ledger.add_figure(page=3, bbox=[...], smiles="...", id="SEQ53",
-                      evidence=EvidenceRecord(skill="recognize", ...))
-    ledger.gap_fill()   # cross-capability inference
-    ledger.report()     # terminal states + outstanding gaps
-
-Status: wired into the production pipeline — utils/document_harness.py
-files every reconciled structure row and page-read sequence here and
-persists the ledger as document_ledger.json; gap_fill composes the
-peptide capability through skills/registry by name.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -176,12 +153,6 @@ class ActivityEntity:
 
 
 class DocumentLedger:
-    """Document-scoped accumulator for all extracted entities, evidence,
-    contradictions, and gaps. Enables cross-capability gap-filling:
-    a figure's decode failure can be rescued by the sequence path, and an
-    activity table's row can be linked to a figure via the shared seq_id —
-    only because the ledger makes both visible to the repair logic."""
-
     def __init__(self, document_id: str):
         self.document_id = document_id
         self.figures: Dict[str, FigureEntity] = {}
@@ -227,7 +198,6 @@ class DocumentLedger:
 
     def fill_gap(self, entity_id: str, field: str, value: Any,
                  filled_by: str):
-        """Fill a known gap — recorded as evidence, never silent."""
         fig = self.figures.get(entity_id)
         if fig is None:
             return
@@ -242,8 +212,6 @@ class DocumentLedger:
 
 
     def gap_fill(self):
-        """Cross-capability inference — only runs when the ledger makes
-        both sides visible. Never guesses; always records the source."""
         for fig in self.figures.values():
             if fig.smiles or not fig.seq_id:
                 continue
@@ -282,17 +250,10 @@ class DocumentLedger:
 
     @staticmethod
     def _assemble_from_codes(codes) -> Optional[str]:
-        """Residue codes -> cyclopeptide SMILES via the shared assembler.
-        One implementation: the registry's sequence_to_smiles skill is a
-        pass-through of this same function, so the ledger calls it directly."""
         from utils.sequence_parser import build_cyclopeptide_smiles
         return build_cyclopeptide_smiles(codes)
 
     def _find_sequence_by_id(self, seq_id: str, page: int) -> Optional[SequenceEntity]:
-        """Match a figure's SEQ label ("SEQ ID NO: 53" / "SEQ53" / "53")
-        against registered sequence entities by digit-exact seq_id. A
-        non-match is a non-match: no substring hits ("3" is not in "53"),
-        no page-proximity guessing — mismatches stay visible as gaps."""
         digits = re.sub(r"[^0-9]", "", seq_id)
         if not digits:
             return None

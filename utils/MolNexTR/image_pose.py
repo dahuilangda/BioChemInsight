@@ -94,7 +94,6 @@ class ImageAtomPose(nn.Module):
         return points
 
 
-
 class MarkushPositionHead(nn.Module):
     def __init__(self, width: int):
         super().__init__()

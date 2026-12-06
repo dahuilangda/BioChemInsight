@@ -1,21 +1,3 @@
-"""V3000 molblock bridge: normalize LINKNODE placement, delegate enumeration.
-
-RDKit (verified on 2026.09.1) reads LINKNODE specs only in their inline
-CTfile form `M  V30 LINKNODE minrep maxrep nbonds (inatom outatom)*nbonds`
-placed directly after the BOND block. Block-wrapped forms (BEGIN/END
-LINKNODE) and specs parked in other spec-legal positions are skipped with
-a warning, so the variation is silently lost. This module is the
-normalizing pass: it rewrites every LINKNODE spec into the one position
-every reader accepts and hands the result to RDKit's production
-enumerator (rdMolEnumerator) instead of re-implementing repeat-unit
-expansion. Behaviour and the RDKit quirks motivating it are documented in
-research/v3000_linknode_reference_impls.md (section 2.3, locally
-reproduced) and research/v3000_linknode_spec.md.
-
-Scope: single-CTAB template molblocks. Position-variation bonds
-(ENDPTS=/ATTACH=) need no normalization - RDKit stores them as bond
-properties wherever they appear - and are enumerated by the same call.
-"""
 from __future__ import annotations
 
 from rdkit import Chem
@@ -25,17 +7,10 @@ _PREFIX = "M  V30 "
 
 
 class V3000ParseError(ValueError):
-    """A LINKNODE spec that is malformed (as opposed to spec-legal but
-    unsupported, which becomes a named note instead of an error)."""
+    pass
 
 
 def _logical_records(molblock: str) -> list[tuple[bool, str]]:
-    """Split the molblock into logical lines as (is_v30, text) records.
-
-    A trailing '-' splices the following physical 'M  V30 ' lines onto the
-    current one (CTfile continuation rule); a non-prefixed line breaks the
-    splice and the pending text is flushed as its own record.
-    """
     records: list[tuple[bool, str]] = []
     pending: str | None = None
     for raw in molblock.splitlines():
@@ -58,13 +33,6 @@ def _logical_records(molblock: str) -> list[tuple[bool, str]]:
 
 
 def _linknode_line(tokens: list[str], notes: list[str]) -> str | None:
-    """Grammar-check one LINKNODE arg list; return its canonical line.
-
-    Malformed specs raise V3000ParseError with the named fault. Spec-legal
-    specs that RDKit cannot enumerate (nbonds != 2; nbonds=1 attachment
-    points are allowed by the CTfile spec) are dropped with a named note
-    rather than passed on to be silently discarded by RDKit.
-    """
     try:
         args = [int(t) for t in tokens]
     except ValueError:
@@ -91,16 +59,6 @@ def _linknode_line(tokens: list[str], notes: list[str]) -> str | None:
 
 
 def normalize_linknodes(molblock: str) -> tuple[str, list[str]]:
-    """Rewrite the molblock with every LINKNODE spec inline after END BOND.
-
-    Returns (normalized text, notes). Non-V3000 text and files without
-    LINKNODE specs pass through unchanged; already-inline specs are
-    re-emitted at the same spot, so the pass is idempotent. Placement
-    matters because RDKit only reads LINKNODE lines in the window directly
-    after the BOND block. When a rebuild happens (LINKNODE specs present),
-    continuation splices are flattened into single physical lines - the
-    logical content is identical.
-    """
     notes: list[str] = []
     links: list[str] = []
     kept: list[str] = []
@@ -148,17 +106,6 @@ def normalize_linknodes(molblock: str) -> tuple[str, list[str]]:
 
 
 def enumerate_molblock(molblock: str) -> tuple[list[Chem.Mol], list[str]]:
-    """Template variants for a molblock, via RDKit's enumerator.
-
-    Pipeline: normalize LINKNODE placement, parse with RDKit, enumerate,
-    sanitize each variant. The parse itself is tolerant (sanitize=False)
-    and keeps explicit hydrogens (removeHs=False) because dropping them
-    renumbers atoms and desyncs the atom indices stored inside the
-    LINKNODE/ENDPTS properties. Returns (variants, notes); notes carry the
-    named reason whenever the enumerator was skipped or a variant could
-    not be sanitized. Raises V3000ParseError when RDKit cannot parse the
-    molblock at all.
-    """
     normalized, notes = normalize_linknodes(molblock)
     base = Chem.MolFromMolBlock(normalized, sanitize=False, removeHs=False)
     if base is None:

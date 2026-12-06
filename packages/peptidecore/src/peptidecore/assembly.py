@@ -1,4 +1,3 @@
-"""Assemble monomers through explicit attachment pairs."""
 
 from __future__ import annotations
 

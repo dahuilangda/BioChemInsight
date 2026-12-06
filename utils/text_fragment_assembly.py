@@ -1,4 +1,3 @@
-"""Assemble explicitly assigned text substituents with independent visual verification."""
 from __future__ import annotations
 import hashlib
 import json

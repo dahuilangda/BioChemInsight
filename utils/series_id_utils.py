@@ -1,4 +1,3 @@
-"""Series-range compound identifiers, expanded only to members named in text."""
 
 import re
 
@@ -35,11 +34,6 @@ def _enumerate_series_members(series):
 
 
 def parse_series_range_id(raw_value):
-    """Parse a range-form identifier into its series grammar.
-
-    Returns a dict with the base token, member kind, and enumerated member
-    identifiers, or None when the value is not a range-form identifier.
-    """
     parts = parse_compound_id_parts(raw_value)
     core = str(parts.get('core') or '').strip() if parts else str(raw_value or '').strip()
     if not core:
@@ -70,7 +64,6 @@ def parse_series_range_id(raw_value):
 
 
 def discover_series_members_in_text(series_id, text):
-    """Return the series members that the given text names, in series order."""
     series = parse_series_range_id(series_id)
     if not series:
         return []
@@ -86,10 +79,6 @@ def discover_series_members_in_text(series_id, text):
 
 
 def expand_official_ids_with_series_members(official_ids, text):
-    """Expand range-form official identifiers with members named in the text.
-
-    Returns (ids with appended members, series id -> discovered members).
-    """
     ids = []
     seen = set()
     expansion = {}
@@ -112,10 +101,6 @@ def expand_official_ids_with_series_members(official_ids, text):
 
 
 def split_series_member_keys(keys, official_ids):
-    """Split keys into standalone keys and keys that are members of an official series.
-
-    A member that is itself an official identifier stays standalone.
-    """
     official = {str(item or '').strip() for item in official_ids or []}
     member_keys = set()
     for official_id in official:
@@ -133,4 +118,3 @@ def split_series_member_keys(keys, official_ids):
         else:
             standalone.append(key)
     return standalone, members
-

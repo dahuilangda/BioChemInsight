@@ -1,17 +1,3 @@
-"""Skill storage: residue lexicon. LLM-normalized definitions for chemical residue names
-and patent monomer codes, validated by RDKit and cached on disk.
-
-Role split:
-  - the language model reads a residue NAME (ST.25/ST.26 SITE note) or a
-    patent monomer CODE and emits a canonical JSON definition;
-  - RDKit is the gate: the fragment must parse and satisfy the backbone
-    contract (amine-first, carboxyl-last) before it enters the lexicon;
-  - validated entries persist in data/residue_lexicon.json, so each name
-    costs one LLM call ever.
-
-The lexicon is the vocabulary for both directions of the cyclopeptide
-harness: sequence -> SMILES assembly and SMILES -> sequence typing.
-"""
 from __future__ import annotations
 
 import json
@@ -45,8 +31,7 @@ _LOCK = threading.Lock()
 
 
 class LexiconCorruptError(RuntimeError):
-    """The lexicon file exists but is not valid JSON; refuse to continue
-    from an empty lexicon (the next _save would overwrite every entry)."""
+    pass
 
 
 def _load() -> dict[str, Any]:
@@ -78,13 +63,10 @@ def _client():
 
 
 class ModelCallError(RuntimeError):
-    """LLM API call failed, or the reply was broken JSON; distinct from a
-    chemistry rejection so callers can tell the two apart."""
+    pass
 
 
 def _ask(spec: str, context: str) -> dict | None:
-    """One LLM call -> parsed JSON definition, or None when the reply
-    carries no JSON object at all. API faults raise ModelCallError."""
     client, model = _client()
     user = f"Residue: {spec}" + (f"\nContext: {context}" if context else "")
     try:
@@ -108,12 +90,10 @@ def _ask(spec: str, context: str) -> dict | None:
 
 
 class NotBackboneForm(ValueError):
-    """Amino-acid skeleton present but not normalizable to the backbone
-    form; the message carries the concrete reason."""
+    pass
 
 
 def _is_carboxyl(carbon) -> bool:
-    """Carbon bearing a C=O (a carboxyl carbon, acid or backbone form)."""
     return any(
         b.GetBondTypeAsDouble() == 2
         and carbon.GetOwningMol().GetAtomWithIdx(
@@ -122,9 +102,6 @@ def _is_carboxyl(carbon) -> bool:
 
 
 def _canonical_fragment(mol) -> str | None:
-    """Normalize any valid free-amino-acid form to the backbone contract:
-    deprotonate/ionize-free the alpha carboxyl, root the SMILES at the
-    backbone amine. Returns None when the skeleton is not an amino acid."""
     mol = Chem.Mol(mol)
     for a in mol.GetAtoms():
         if a.GetFormalCharge() == -1 and a.GetSymbol() == "O":
@@ -184,8 +161,6 @@ def _canonical_fragment(mol) -> str | None:
 
 
 def _validate(defn: dict | None) -> dict | None:
-    """RDKit gate: fragment parses, is an amino-acid skeleton, and is
-    canonicalized to amine-first / carboxyl-last form."""
     if not defn:
         return None
     mol = Chem.MolFromSmiles(defn.get("fragment_smiles", ""))
@@ -203,15 +178,12 @@ def _validate(defn: dict | None) -> dict | None:
 
 
 def normalize_spec(spec: str) -> str:
-    """Strip OCR column noise (trailing digits, spacing) from a name."""
     spec = re.sub(r"\s+", " ", str(spec or "")).strip()
     spec = re.sub(r"\s+\d{1,2}$", "", spec)
     return spec.strip()
 
 
 def define(spec: str, context: str = "", use_cache: bool = True) -> dict | None:
-    """Residue name/code -> validated definition (None when unresolvable).
-    A failed definition retries once with a corrective hint."""
     spec = normalize_spec(spec)
     if not spec:
         return None
@@ -238,7 +210,6 @@ def define(spec: str, context: str = "", use_cache: bool = True) -> dict | None:
 
 def define_batch(specs: list[str], context: str = "",
                  progress=None) -> dict[str, dict]:
-    """Resolve many specs; cached ones cost nothing, misses cost one call."""
     out: dict[str, dict] = {}
     with _LOCK:
         lexicon = _load()

@@ -1,8 +1,3 @@
-"""Grounded measurement evidence shared by page discovery, local reviews and exports.
-
-No document labels or expected result values live here. Geometry belongs to the host;
-models transcribe the selected subject and classify endpoint/unit/provenance.
-"""
 from __future__ import annotations
 
 import json
@@ -561,7 +556,6 @@ def parse_measurement_table(text):
 
 
 def nearby_result_notes(document, page_number):
-    """Bounded source text for printed category legends; never infer thresholds."""
     notes=[]
     for index in range(max(0,page_number-2),min(len(document),page_number)):
         for line in document[index].get_text().splitlines():
@@ -571,8 +565,6 @@ def nearby_result_notes(document, page_number):
 
 
 def _detected_endpoints_instruction(assay_names):
-    """Endpoints detected elsewhere in the document, for the reader to
-    assign its columns to."""
     names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
     if not names:
         return ''
@@ -792,7 +784,6 @@ def assay_source_columns(column, item):
 
 
 def assigned_assay(value) -> str:
-    """The detected endpoint a table read was assigned to, if any."""
     match = value.get('assay_match') if isinstance(value, dict) else None
     if not isinstance(match, dict) or match.get('value_verified_by') != 'read_measurement_table':
         return ''
@@ -827,7 +818,6 @@ def condition_measurement_values(item):
 
 
 def flatten_assay_records(assay_name, values):
-    """Convert rich observations into scientific columns without dropping units."""
     records = {}
     if not is_result_label(assay_name):
         return records
@@ -856,7 +846,6 @@ def flatten_assay_records(assay_name, values):
 
 
 def observation_values(record):
-    """Flatten owned observations without silently discarding repeat-source values."""
     try: observations = json.loads(str(record.get('BIOACTIVITY_OBSERVATIONS') or '[]'))
     except (ValueError, TypeError): return {}
     if not isinstance(observations, list): return {}

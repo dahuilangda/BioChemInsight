@@ -1,11 +1,3 @@
-"""Page-level dataset adapter for fusion training (MG2 page_image + refs).
-
-MG2 ``page_image`` is a pyarrow struct ``{'bytes','path'}`` and must be
-decoded through ``payload['bytes']``; the naive ``np.asarray`` branch drops
-**every** row. Decoding is lazy (row-pointer based): 54k pages × ~3MB never
-all live in memory. ``test-*.parquet`` shards are excluded to avoid leaking
-the official eval split into training.
-"""
 from __future__ import annotations
 
 import io
@@ -60,12 +52,6 @@ class PageSample:
 
 
 class MG2PageDataset(Dataset):
-    """Lazy page-level view over MG2 parquets.
-
-    ``__getitem__`` decodes one page on demand; the index only stores
-    (parquet_path, row_offset, cxsmiles) tuples plus a full-page box.
-    """
-
     def __init__(self, raw_root: str | Path, subset_glob: str = DEFAULT_GLOB,
                  limit: int = 0) -> None:
         import pyarrow.parquet as pq
@@ -97,8 +83,6 @@ class MG2PageDataset(Dataset):
         return len(self.index)
 
     def _payload(self, parquet: str, row: int) -> bytes | None:
-        """Row-group-scoped lazy read (audit P2: whole-column reads were
-        O(rows x file) across a 54k-page training run)."""
         import pyarrow.parquet as pq
 
         file_cache = self._row_group_cache
@@ -163,7 +147,6 @@ class MG2PageDataset(Dataset):
 
 
 def cells_placeholder(cells: Any) -> np.ndarray:
-    """OCR cells are labels, not structure boxes — raising beats pretending."""
     raise NotImplementedError(
         "deriving structure boxes from OCR cells is not implemented; use "
         "full-page boxes for Stage P1 or provide annotated boxes"

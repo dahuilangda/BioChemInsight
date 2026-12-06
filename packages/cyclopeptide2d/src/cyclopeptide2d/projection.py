@@ -8,7 +8,6 @@ import numpy as np
 def project_constraints(
     start, equalities, equality_jacobian, slack, slack_jacobian, *, maxiter=24, deadline=None
 ):
-    """Retract a coordinate chart onto equality and active inequality constraints."""
     values = np.array(start, dtype=float, copy=True)
     for _ in range(maxiter):
         if deadline is not None and time.monotonic() >= deadline:
@@ -39,7 +38,6 @@ def project_constraints(
 
 
 def retract(problem, start, *, maxiter=16, deadline=None):
-    """Restore connection constraints with damped minimum-norm pose steps."""
     x = np.array(start, dtype=float, copy=True)
     for _ in range(maxiter):
         if deadline is not None and time.monotonic() >= deadline:

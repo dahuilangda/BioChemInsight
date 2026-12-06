@@ -1,14 +1,3 @@
-"""Read a document's own monomer/abbreviation definition table into
-(code, chemical name) evidence pairs.
-
-The table pages are the authoritative dictionary a peptide patent ships for
-its own codes. The reader TRANSCRIBES only: printed codes and the chemical
-names printed next to them. It deliberately does not ask the model for
-SMILES — structure inference belongs to name resolution (OPSIN/PubChem)
-plus arbitration, not to transcription. Two independent reads are taken
-and intersected per code; disagreements stay in the audit trail. Pairs
-land in the resolution harness as name evidence (never as fragments).
-"""
 from __future__ import annotations
 
 import json
@@ -67,12 +56,6 @@ _ANNOTATION_RE = re.compile(r"[\n(]")
 
 
 def _code_variants(code: str) -> set[str]:
-    """Printed-code normalization for MATCHING table rows to sequence
-    tokens: the code cell may carry an annotation line under the code
-    ('1Nal' / '(Analog of Trp)'), so variants include the first line plus
-    the parenthesis-stripped form; casefold and the OCR-unstable
-    underscore/whitespace and '1/l' confusion are folded too. Matching
-    only — the harness arbitrates on chemistry."""
     primary = code.split("\n")[0].strip()
     candidates = {code, primary, _ANNOTATION_RE.split(code)[0].strip()}
     out = set()
@@ -85,10 +68,6 @@ def _code_variants(code: str) -> set[str]:
 
 def read_abbreviation_table(image_file: str, reads: int = 2,
                             audit_path: str | None = None) -> dict:
-    """One table page -> transcribed (code, names) pairs with a per-code
-    agreement count across independent reads. A code appears in the output
-    only when at least one read produced a name for it; the audit keeps
-    every read verbatim so disagreements are visible, never averaged away."""
     read_rows, errors = [], []
     for attempt in range(1, max(1, reads) + 1):
         try:
@@ -140,9 +119,6 @@ def read_abbreviation_table(image_file: str, reads: int = 2,
 
 def pairs_from_pages(page_images: list[str], audit_dir: str | None = None,
                      ) -> tuple[list[tuple[str, str]], list[dict]]:
-    """Transcribe several table pages in order. Returns (pairs, page audits);
-    callers feed the pairs into PeptideResolutionHarness.
-    ingest_abbreviation_names."""
     all_pairs: list[tuple[str, str]] = []
     audits = []
     for page in page_images:
@@ -169,10 +145,6 @@ Output a JSON array and nothing else."""
 
 def read_structure_definitions(image_file: str, codes: list[str],
                                audit_path: str | None = None) -> dict:
-    """Structure-only table rows: a model READING of the drawn structure
-    per requested code. Output is candidate evidence (source 'vision') —
-    the resolution harness arbitrates it exactly like every other reading;
-    an unreadable drawing returns empty with its note, never a guess."""
     if not codes:
         return {"pairs": [], "audit": {"image": str(image_file),
                                        "codes": 0, "errors": []}}

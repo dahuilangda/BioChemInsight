@@ -35,8 +35,6 @@ class PDFDocument:
 
 
 class PDFManager:
-    """Stores uploaded PDFs on disk and keeps lightweight metadata."""
-
     def __init__(self, storage_root: Path) -> None:
         self.storage_root = storage_root
         self.storage_root.mkdir(parents=True, exist_ok=True)
@@ -45,7 +43,6 @@ class PDFManager:
         self._load_existing()
 
     def _load_existing(self) -> None:
-        """Restore PDF metadata for files already present on disk."""
         restored: Dict[str, PDFDocument] = {}
         for pdf_dir in self.storage_root.iterdir():
             if not pdf_dir.is_dir():

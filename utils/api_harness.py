@@ -1,12 +1,3 @@
-"""Live client for the deployed structure/harness API (no local model imports).
-
-python -m utils.api_harness --base-url http://localhost:8011 health
-python -m utils.api_harness skills
-python -m utils.api_harness parse-page page.png --query max_structures=4
-python -m utils.api_harness resolve-figure crop.png --field document_id=patent-1
-python -m utils.api_harness invoke variant_sites --json payload.json
-python -m utils.api_harness workflow patent.pdf --report run.json --download results.zip
-"""
 from __future__ import annotations
 
 import argparse
@@ -65,11 +56,6 @@ class APIHarness:
 
 def run_workflow(client, *, pdf, task_id, report_path, wait_seconds, poll_seconds,
                  download_path=None, assay_names=None):
-    """Submit once or resume an existing job; persist its handle before waiting.
-
-    A wait timeout never cancels or resubmits the remote task. The report keeps
-    the last authoritative task status and is usable with --resume.
-    """
     report = {'api_base': client.base_url}
 
     def save():
@@ -157,7 +143,7 @@ def pairs(values):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument('--base-url', default=os.environ.get('HARNESS_API_URL', 'http://127.0.0.1:8011'))
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--output', type=Path, help='Write the actual JSON response to this file')

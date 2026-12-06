@@ -1,9 +1,3 @@
-"""Atomic skill: antibody chain numbering.
-
-Anarcii (OPIG's ANARCI reimplementation) assigns IMGT numbers to a heavy
-or light chain; CDR intervals are read off the numbering directly. A low
-model score flags the chain for review rather than guessing.
-"""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
@@ -49,7 +43,6 @@ def _cdrs(numbering) -> dict:
               "oneOf": [{"required": ["sequence"]}, {"required": ["sequences"]}],
           })
 async def number_chain(payload: dict) -> dict:
-    """One or more chain sequences -> numbering summary per chain."""
     if "sequence" in payload and "sequences" in payload:
         return {"ok": False, "error": "Specify sequence or sequences, not both"}
     seqs = payload.get("sequences", [payload.get("sequence")])

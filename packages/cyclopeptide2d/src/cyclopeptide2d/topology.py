@@ -1,4 +1,3 @@
-"""Resolve intersecting bonds through constrained separating half-planes."""
 
 from __future__ import annotations
 
@@ -28,11 +27,6 @@ def crossing_pairs(bonds, xy):
 
 
 def half_plane_derivatives(xy, planes: HalfPlanes):
-    """Signed-height constraints of `planes` at Cartesian positions `xy`, with the
-    derivative of each with respect to its three atoms.
-
-    Returns (values, rows, atoms, gx, gy): entry e of row rows[e] differentiates
-    with respect to the position of atom atoms[e] by (gx[e], gy[e])."""
     if not len(planes.atoms):
         return np.zeros(0), np.zeros(0, dtype=int), np.zeros(0, dtype=int), np.zeros(0), np.zeros(0)
     ia, ib, ip = planes.atoms.T

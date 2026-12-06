@@ -1,4 +1,3 @@
-"""Peptide monomer definitions, connections, and molecular assembly."""
 
 from .assembly import assemble
 from .biln import from_biln, parse_biln, to_biln

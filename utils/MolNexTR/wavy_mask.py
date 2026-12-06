@@ -1,23 +1,3 @@
-"""Image-level wavy-bond inpainting for fragment OCSR (RGReco-style).
-
-The MolNexTR backbone decoder follows the bond-line convention "every vertex is
-a carbon atom". Our synthetic (and real patent) wavy attachment bonds are drawn
-as triangle-wave zigzags with 5-6 turning points, so the decoder faithfully
-decodes those turning points as spurious "ghost" carbons: ``*CNCCCO`` becomes
-``*C(C)NCCCO``. MolScribe/MolNexTR have no "wavy" bond class, so this is a
-field-wide ambiguity, not a model bug.
-
-The fix (validated against the deployed model on real_wavy_hard, 31 fragments):
-mask the wavy region's image pixels before the encoder sees them and draw a
-single unambiguous attachment marker, so the decoder never encounters the
-vertex-rich zigzag. Detection is deterministic for already-routed fragment
-crops: the wavy sits on the structure's outer edge, and the decoded ghost atom
-lands at the extreme x (or y) of ``atom_sets``. We inpaint the edge band
-containing that extreme atom.
-
-This is a pure inference-time, image-level transform. Complete rows are never
-masked; a single config flag disables it.
-"""
 
 from __future__ import annotations
 
@@ -29,15 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-# Fraction of the structure's in-image span that an edge band covers. Real
-# patent wavy bonds span ~12-22px at 384px input (~3-6% of width), but the ghost
-# atom can sit slightly inside, so the band is sized to cover the whole wavy
-# extent plus a margin. 0.30 matches the detect_wavy_endpoints prototype band.
 EDGE_BAND_FRACTION = 0.30
-# An atom is considered "on the outer edge" (a candidate wavy/ghost location)
-# when its normalized coordinate is within this margin of the image edge.
 EDGE_MARGIN = 0.22
-# Minimum number of decoded atoms required before we trust the geometry.
 MIN_ATOMS = 3
 
 MARKER_X = "x"
@@ -46,12 +19,6 @@ MARKER_DOT = "dot"
 
 @dataclass(frozen=True)
 class WavyMaskResult:
-    """Outcome of a single-image wavy-mask pass.
-
-    ``masked`` is True when the image was modified; the caller re-decodes only
-    in that case. ``side`` records the inpainted edge for diagnostics.
-    """
-
     masked: bool
     image: np.ndarray
     side: str = ""
@@ -76,15 +43,6 @@ def _edge_side_from_atoms(
     bbox: tuple[int, int, int, int],
     image_shape: tuple[int, int],
 ) -> tuple[str, int] | None:
-    """Pick the outer edge that carries the wavy attachment.
-
-    The most reliable locator is the decoder's own ``*`` dummy atom: it is the
-    learned attachment endpoint token and sits at the wavy bond's outer tip. When
-    a dummy is present we map its normalized coordinate to the nearest image
-    edge. When no dummy decoded, we fall back to the most extreme non-dummy atom
-    along the axis of greatest backbone spread (the chain runs away from the
-    attachment, so the tail is the attachment).
-    """
     if len(atom_sets) < MIN_ATOMS:
         return None
 
@@ -94,7 +52,6 @@ def _edge_side_from_atoms(
         if isinstance(atom, dict) and "*" in str(atom.get("atom_symbol") or "")
     ]
     if dummies:
-        # Average dummy position in case of multiple, then map to nearest edge.
         dx = sum(float(a["coords"][0]) for _, a in dummies if a.get("coords")) / len(dummies)
         dy = sum(float(a["coords"][1]) for _, a in dummies if a.get("coords")) / len(dummies)
         candidates = (("left", dx), ("right", 1.0 - dx), ("top", dy), ("bottom", 1.0 - dy))
@@ -144,7 +101,6 @@ def _band_slice(
     bbox: tuple[int, int, int, int],
     side: str,
 ) -> tuple[slice, slice]:
-    """Row/col slices of the edge band on the full image array."""
     x1, y1, x2, y2 = bbox
     width = max(1, x2 - x1)
     height = max(1, y2 - y1)
@@ -167,23 +123,14 @@ def _draw_marker(
     col_slice: slice,
     marker: str,
 ) -> None:
-    """Draw the attachment marker onto the (in-place) masked edge band.
-
-    ``marker`` selects the glyph: ``MARKER_X`` draws an "x" character (RGReco's
-    choice, robust across OCSR tools); ``MARKER_DOT`` draws a filled disk so the
-    decoder reads a single explicit atom vertex instead of a vertex-rich zigzag.
-    The glyph is sized to the bond line width (derived from foreground density).
-    """
     band = image_rgb[row_slice, col_slice]
     if band.size == 0:
         return
     gray = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY)
     ink = (gray < 160).sum()
     ink_frac = ink / float(gray.size)
-    # Estimate bond line width from foreground: thicker strokes -> larger glyph.
     radius = max(3, int(round(2.5 + ink_frac * 14.0)))
     h, w = band.shape[:2]
-    # Marker center: the side wall of the band (where the wavy sat).
     if side == "left":
         cx, cy = max(radius, w // 5), h // 2
     elif side == "right":
@@ -195,7 +142,6 @@ def _draw_marker(
     if marker == MARKER_DOT:
         cv2.circle(band, (cx, cy), radius, (0, 0, 0), thickness=-1, lineType=cv2.LINE_AA)
         return
-    # MARKER_X: draw via PIL for a clean glyph.
     pil = Image.fromarray(band)
     draw = ImageDraw.Draw(pil)
     font_size = max(10, int(round(radius * 2.4)))
@@ -227,12 +173,6 @@ def mask_wavy_attachment(
     expected_type: str = "",
     marker: str = MARKER_X,
 ) -> WavyMaskResult:
-    """Inpaint the wavy attachment region of a fragment crop and draw a marker.
-
-    Returns the (possibly modified) image and whether masking happened. When
-    ``expected_type`` is not fragment/markush, or no decoded atom sits on an
-    outer edge, the image is returned unchanged (``masked=False``).
-    """
     if str(expected_type or "").strip().lower() not in {"fragment", "markush"}:
         return WavyMaskResult(False, image_rgb, reason="not_fragment_or_markush")
     if image_rgb is None or image_rgb.size == 0:
@@ -257,10 +197,8 @@ def mask_wavy_attachment(
 
     out = image_rgb.copy()
     band_region = out[row_slice, col_slice]
-    # Inpaint the foreground ink inside the band so the zigzag pixels vanish.
     band_gray = cv2.cvtColor(band_region, cv2.COLOR_RGB2GRAY)
     ink_mask = ((band_gray < 160).astype(np.uint8)) * 255
-    # Dilate slightly so residual anti-aliased edges are covered.
     ink_mask = cv2.dilate(ink_mask, np.ones((3, 3), np.uint8), iterations=1)
     if int(ink_mask.sum()) > 0:
         inpainted = cv2.inpaint(band_region, ink_mask, 3, cv2.INPAINT_TELEA)

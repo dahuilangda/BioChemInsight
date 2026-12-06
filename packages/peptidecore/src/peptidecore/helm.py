@@ -1,4 +1,3 @@
-"""HELM input and output for explicit peptide and chemical connections."""
 
 from __future__ import annotations
 

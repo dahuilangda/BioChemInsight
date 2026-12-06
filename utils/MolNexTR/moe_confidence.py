@@ -1,16 +1,3 @@
-"""Confidence head for the MolNexTR MoE.
-
-Predicts a distribution over bins of a structural accuracy metric; the
-calibrated confidence is the expected bin value.
-
-  * metric : Tanimoto similarity between predicted and gold molecular graphs
-             (Morgan fingerprints), in [0, 1].
-  * target : the true Tanimoto of a free-running greedy decode vs gold,
-             computed periodically during training.
-  * head   : MLP over [pooled encoder features, gate weights, gold-token
-             mixture-NLL, edge-NLL] -> logits over ``NUM_BINS`` bins.
-  * output : confidence = softmax(logits) . bin_centers, in [0, 1].
-"""
 from __future__ import annotations
 
 import math
@@ -19,7 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-NUM_BINS = 20                      # Tanimoto bins over [0, 1]
+NUM_BINS = 20
 BIN_WIDTH = 1.0 / NUM_BINS
 
 
@@ -28,7 +15,6 @@ def bin_centers(num_bins: int = NUM_BINS) -> torch.Tensor:
 
 
 def value_to_bin(value: float, num_bins: int = NUM_BINS) -> int:
-    """Map a Tanimoto value in [0,1] to a bin index."""
     v = max(0.0, min(1.0, float(value)))
     return min(num_bins - 1, int(v / BIN_WIDTH))
 
@@ -49,7 +35,6 @@ def _safe_morgan(smiles: str, radius: int = 2, nbits: int = 1024):
 
 
 def smi_tanimoto(pred_smiles: str, gold_smiles: str) -> float:
-    """Tanimoto between predicted and gold SMILES (0 if either is invalid)."""
     fp_a = _safe_morgan(pred_smiles)
     fp_b = _safe_morgan(gold_smiles)
     if fp_a is None or fp_b is None:
@@ -123,10 +108,6 @@ def _fragment_attachment_site_smiles(mol) -> str:
 
 
 def fragment_graph_reward(pred_smiles: str, gold_smiles: str) -> dict[str, float | bool]:
-    """Dense deployment-aligned reward: a high score requires both the
-    dummy-stripped backbone and one bonded terminal dummy in a single
-    connected graph; a missing attachment caps the reward at 0.55.
-    """
     pred = _fragment_reward_molecule(pred_smiles)
     gold = _fragment_reward_molecule(gold_smiles)
     valid = pred is not None and gold is not None
@@ -175,17 +156,12 @@ def fragment_graph_reward(pred_smiles: str, gold_smiles: str) -> dict[str, float
 
 
 class ConfidenceHead(nn.Module):
-    """Predicts a distribution over accuracy bins from pooled encoder
-    features plus gate/entropy/NLL/overall-score scalar features.
-    """
-
     def __init__(self, feature_dim: int, num_experts: int, num_bins: int = NUM_BINS,
                  hidden: int = 256, dropout: float = 0.1):
         super().__init__()
         self.num_bins = num_bins
-        # attention pooling over encoder features
         self.attn_pool = nn.Linear(feature_dim, 1)
-        scalar_dim = num_experts + 1 + 1 + 1 + 1 + 1 + 1  # gate + entropy + token_nll + edge_nll + overall + pos_entropy + num_tokens
+        scalar_dim = num_experts + 1 + 1 + 1 + 1 + 1 + 1
         in_dim = feature_dim + scalar_dim
         self.net = nn.Sequential(
             nn.LayerNorm(in_dim),
@@ -196,7 +172,6 @@ class ConfidenceHead(nn.Module):
         self.register_buffer("bin_centers", bin_centers(num_bins), persistent=False)
 
     def attention_pool(self, encoder_features: torch.Tensor) -> torch.Tensor:
-        """Attention-weighted pooling over spatial tokens."""
         weights = F.softmax(self.attn_pool(encoder_features.float()).squeeze(-1), dim=-1)
         return (encoder_features.float() * weights.unsqueeze(-1)).sum(dim=1)
 
@@ -225,21 +200,17 @@ class ConfidenceHead(nn.Module):
         return self.net(x)
 
     def expected_confidence(self, logits: torch.Tensor) -> torch.Tensor:
-        """E[bin value] under softmax -> calibrated confidence in [0,1]."""
         probs = F.softmax(logits.float(), dim=-1)
         centers = self.bin_centers.to(probs.device)
-        return (probs * centers).sum(dim=-1)      # (B,)
+        return (probs * centers).sum(dim=-1)
 
 
 def confidence_loss(logits: torch.Tensor, tanimoto_targets: torch.Tensor,
                     num_bins: int = NUM_BINS) -> torch.Tensor:
-    """Ordinal-smoothed cross-entropy: each continuous Tanimoto target splits
-    its mass between the two adjacent bin centers (ordinal soft-label).
-    """
     targets = tanimoto_targets.float().clamp(0.0, 0.9999)
     lower = (targets / BIN_WIDTH).floor().long().clamp(0, num_bins - 1)
     upper = (lower + 1).clamp(max=num_bins - 1)
-    frac = (targets - lower.float() * BIN_WIDTH) / BIN_WIDTH      # weight on `upper`
+    frac = (targets - lower.float() * BIN_WIDTH) / BIN_WIDTH
     log_probs = F.log_softmax(logits.float(), dim=-1)
     loss = -(1.0 - frac) * log_probs.gather(1, lower.unsqueeze(1)).squeeze(1) \
            - frac * log_probs.gather(1, upper.unsqueeze(1)).squeeze(1)

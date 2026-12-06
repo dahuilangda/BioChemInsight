@@ -33,9 +33,9 @@ from utils.model_harness import (
     parse_validated_json_object, require_decision_contract, require_json_array, run_json_task,
 )
 
-try:  # noqa: SIM105
+try:
     from PIL import Image, ImageDraw, ImageFont
-except ImportError:  # pragma: no cover - dependency is expected in Docker image
+except ImportError:
     Image = None
     ImageDraw = None
 
@@ -44,9 +44,9 @@ sys.stderr = open(os.devnull, 'w')
 import warnings
 warnings.filterwarnings("ignore")
 
-try:  # noqa: SIM105
+try:
     import constants as _constants
-except ImportError:  # pragma: no cover - optional user configuration
+except ImportError:
     _constants = None
 
 STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE = int(os.environ.get('STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE') or getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE', 6)) if _constants else 6
@@ -147,10 +147,6 @@ def reconcile_assay_names(
 
 
 def reconcile_assay_names_lenient(assay_names, **kwargs):
-    """Reconciliation is advisory: absent positive evidence for a merge or
-    exclusion, the upstream candidates stand. Evidence shortfalls and
-    contract/timeout failures keep every candidate instead of aborting
-    the pipeline."""
     from utils.model_harness import ModelHarnessError
 
     try:
@@ -161,9 +157,6 @@ def reconcile_assay_names_lenient(assay_names, **kwargs):
 
 
 def get_total_pages(pdf_file):
-    """
-    获取 PDF 文件的总页数。
-    """
     with open(pdf_file, 'rb') as f:
         pdf_reader = PyPDF2.PdfReader(f)
         return len(pdf_reader.pages)
@@ -472,10 +465,6 @@ _SHEET_ROUNDS = 4
 
 
 def _run_in_rounds(step, items):
-    """Run ``step(item)`` over the items. A model that answers at once takes
-    them one by one. The agent is asked for every item before any answer is
-    waited for; an item that waits is taken up again next round, when the
-    answers it has are cached."""
     from utils import perception_provider
 
     items = list(items)
@@ -1009,11 +998,6 @@ def _parse_assay_page_detection_response(response_text, page_numbers):
 
 
 def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, assay_names=None, page_markdowns=None, progress_callback=None, audit_path=None, *, check_cancel=None, checkpoint_dir=None):
-    """Discover result evidence visually, including raster tables and ADMET.
-
-    The legacy function name is retained for callers. OCR is no longer the
-    admission gate: an empty text layer cannot reject a visible result table.
-    """
     from utils.measurement_evidence import discover_pdf_measurements
     return discover_pdf_measurements(pdf_file, sorted({int(page) for page in page_numbers}),
         audit_path=audit_path, progress_callback=progress_callback, check_cancel=check_cancel,
@@ -1320,7 +1304,6 @@ def _enforce_molnextr_attachment_atom_evidence(candidate, review):
 
 
 def _read_box_payload(record):
-    """Parsed contents of the record's box-coords json ({} when unreadable)."""
     path = str(record.get('BOX_COORDS_FILE') or '').strip()
     if path.startswith('/app/'):
         local_path = os.path.join(os.getcwd(), path[len('/app/'):])
@@ -1483,8 +1466,6 @@ _PAGE_CONTEXT_CHARS = {"model": 1800, "agent": 12000}
 
 
 def _build_markush_page_contexts(page_numbers, page_markdowns=None, candidates=None, max_chars_per_page=None):
-    """Page contexts for the Markush planner: the page's text, the variable
-    assignments read from it, and the candidates drawn on it."""
     from utils import perception_provider
 
     reader = "agent" if not perception_provider.resampling_enabled() else "model"
@@ -1528,14 +1509,6 @@ def _extract_markush_variable_positions(candidate):
 
 
 def _scaffold_authoritative_variables(candidate):
-    """Ground-truth variable labels for a markush scaffold candidate.
-
-    The scaffold molblock's dummy atoms carry the identity MolNexTR decoded
-    (``[n*]`` isotope numbering -> R<n>); a bare unlabeled ``R`` dummy means
-    the drawing shows position identity only in text, so plain ``R`` is the
-    only grounded label.  Returns [] when nothing parses — callers then skip
-    grounding rather than trust planner variables blind.
-    """
     if not isinstance(candidate, dict):
         return []
     labels = []
@@ -1567,17 +1540,6 @@ def _scaffold_authoritative_variables(candidate):
 
 
 def _ground_plan_variables(plan, candidates, enabled=True):
-    """Assembly-audit mechanism 4: ground planner variable lists
-    deterministically against the scaffold molblock, no model call.
-
-    Two corrections, both observed in the corpus audit:
-    * hallucinated positions (R0, duplicated R1) are dropped when the
-      scaffold's own dummy atoms name the real variables;
-    * a single-fragment relationship listing several variables is split into
-      one relationship per variable — every downstream pairing/promotion gate
-      requires exactly one fragment and one variable, so the combined form
-      was dead weight the planner kept emitting.
-    """
     if not enabled:
         return plan
     relationships = [item for item in (plan.get('relationships') or []) if isinstance(item, dict)]
@@ -1655,18 +1617,6 @@ def _ground_plan_variables(plan, candidates, enabled=True):
 
 
 def _complete_referenced_relationships(plan, candidates, enabled=True):
-    """Planner over-caution repair (assembly-audit ).
-
-    38.8% of corpus needs_context relationships carry every deterministic
-    field — resolvable scaffold, fragment refs, variables — and defer only
-    because the context was inherited from prior pages. Complete them to
-    ready so the fragment/pose visual review and the assembled-structure A2
-    review (both still in the loop) decide with evidence instead of the
-    planner's blanket caution. A missing compound id is tolerated when the
-    relationship is the only one for its (scaffold, variable) pair — the
-    ambiguity gate downstream still rejects true collisions (the corpus's
-    2 genuine assemblies carry no compound id).
-    """
     if not enabled:
         return plan
     relationships = [item for item in (plan.get('relationships') or []) if isinstance(item, dict)]
@@ -1759,17 +1709,6 @@ def _complete_referenced_relationships(plan, candidates, enabled=True):
 
 
 def _aggregate_compound_relationships(plan, enabled=True):
-    """Compound-level aggregation (assembly-audit ).
-
-    A patent example is usually planned as one single-variable relationship
-    per substituent row — compound 'Ia' arrives as (Ia, R1), (Ia, R4),
-    (Ia, R5) against the same scaffold. Assembly is per-relationship, so
-    each fragment dies on unassigned_scaffold_variable_sites even though
-    the compound collectively covers its sites. Merge same-compound,
-    same-scaffold relationships into one multi-site relationship before
-    assembly. Requires: distinct variables across members, count-matched
-    fragment refs after the merge, and no compound-less members.
-    """
     if not enabled:
         return plan
     relationships = [item for item in (plan.get('relationships') or []) if isinstance(item, dict)]
@@ -1858,9 +1797,6 @@ _DEFINITION_ROUNDS = 4
 def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                                               markush_candidates, audit_path=None,
                                               enabled=True, max_pages=None):
-    """Read missing Markush definitions from page images. ``max_pages``
-    bounds how many pages a model reads in a group; the agent reads a
-    group's pages in one round and takes them all."""
     if not enabled or not pdf_file or not page_contexts:
         return page_contexts
     candidates_by_page = {}
@@ -1945,7 +1881,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             continue
         processed += 1
         try:
-            import cv2  # noqa: F401  (imwrite below)
+            import cv2
             doc = fitz.open(pdf_file)
             try:
                 image_array = _render_pdf_page_to_array(doc, page - 1, scale=2.0)
@@ -1962,8 +1898,6 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         target.append((context, page, missing_variables, temp_path, definitions_cache_path))
 
     def read(context, page, missing_variables, temp_path, definitions_cache_path):
-        """Read one page's definitions into its context; how many were added.
-        A page that waits for its answer keeps its image for the next pass."""
         try:
             from utils.llm_utils import read_markush_definitions_from_page
             assignments = _vote_markush_definitions(
@@ -2056,10 +1990,6 @@ def _vote_markush_definitions(read, rounds):
 
 
 def _augment_merge_definitions(context, merged, assignments):
-    """Dedupe-merge vision-read assignments into a page context's list.
-
-    Returns the number of entries added; mutates the context in place.
-    """
     seen = {
         (normalize_variable_position(item.get('variable_position') or ''),
          str(item.get('substituent_text') or '').strip(), str(item.get('compound_id') or '').strip())
@@ -2089,17 +2019,6 @@ def _augment_merge_definitions(context, merged, assignments):
 
 
 def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path=None, enabled=True):
-    """Text-default R-groups (assembly-audit ).
-
-    Multi-variable scaffolds define far more positions than any example's
-    fragments cover (E-window: 12 sites, 2-3 filled); the rest live in the
-    patent text as defaults ('R2 is hydrogen'). For ready relationships on
-    labeled scaffolds, fill unassigned sites from the scope's text
-    assignments when the variable's text is scope-consistent (one unique
-    value — per-example variation stays unfilled), then attach via one
-    batched text-model SMILES conversion. The A2 assembled-structure review
-    still gates the result.
-    """
     if not enabled:
         return plan
     relationships = [item for item in (plan.get('relationships') or []) if isinstance(item, dict)]
@@ -2461,8 +2380,6 @@ _MARKUSH_ENUMERATION_COMPLETION_MAX = 24
 
 
 def _slim_markush_candidate(candidate, whole=False):
-    """Keep only planner-relevant fields; drop molblocks/image payloads.
-    ``whole`` keeps a long SMILES, reason or variable list intact."""
     if not isinstance(candidate, dict):
         return None
     ref = candidate.get('ref')
@@ -2490,13 +2407,6 @@ def _slim_markush_candidate(candidate, whole=False):
 
 def compact_markush_planning_inputs(page_contexts, candidates,
                                     max_pages=_MARKUSH_PLAN_MAX_PAGES, group_pages=None):
-    """Select candidate pages (+/-1 halo) and slim payloads for the planner.
-
-    Returns (compact_contexts, compact_candidates); halo is ranked by
-    candidate count when it exceeds max_pages, and always keeps the pages
-    of the group being planned. The bounds keep a model's prompt small;
-    the agent is given the scope whole.
-    """
     from utils import perception_provider
 
     whole = not perception_provider.resampling_enabled()
@@ -2568,10 +2478,6 @@ _ACTIVE_SEARCH_MAX_FRAGMENTS = 8
 
 
 def _build_pairing_composite(scaffold_candidate, fragment_candidates):
-    """Compose [SCAFFOLD (left) | F1..Fn grid (right)] into one labeled PNG.
-
-    Returns a temp file path, or None on any failure.
-    """
     import tempfile
     import cv2
     import numpy as np
@@ -2867,9 +2773,6 @@ def _relationship_needs_markush_visual_review(relationship):
 
 
 def _drop_relationships_of_earlier_pages(plan, group_pages):
-    """Keep only the relationships that cite a page of this group. The pages
-    planned before it are handed to the planner as context, and it repeats
-    their relationships; those are the earlier group's to keep."""
     pages = {_safe_int(page) for page in group_pages or []}
     kept, dropped = [], 0
     for relationship in plan.get('relationships') or []:
@@ -3625,11 +3528,6 @@ def review_assembled_structures(
     audit_path=None,
     max_assemblies=None,
 ):
-    """Post-assembly visual verification (A2).
-
-    Only an explicit consistent=true verdict with a successful model call
-    keeps an assembly; blocking is fail-closed (unverified => excluded).
-    """
     from utils import perception_provider
     from utils.llm_utils import (
         MARKUSH_ASSEMBLY_VISUAL_REVIEW_MAX_ASSEMBLIES,
@@ -3660,12 +3558,6 @@ def review_assembled_structures(
         assembly['blocked_reasons'] = list(dict.fromkeys(reasons))
 
     def _scaffold_backbone_present(assembly, scaffold):
-        """Variant-aware graph check (deterministic, no VLM): the
-        assembled molecule must contain the scaffold candidate's own backbone
-        (dummies opened to loose '*' so the fragment attachment matches any
-        atom; explicit [H]s removed and chirality flattened — the fragment
-        bond and decode round-trip change both). Catches formula-variant
-        mispairing the VLM review is blind to (near-miss FP 100%)."""
         try:
             from rdkit import Chem
             scaffold_smiles = str(scaffold.get('smiles') or '').strip()
@@ -3821,10 +3713,6 @@ def review_assembled_structures(
 
 
 def _build_assembled_review_composite(assembly, scaffold_candidate, fragment_candidates):
-    """Compose [scaffold crop | fragment crop | assembled render] into one PNG.
-
-    Returns the temp file path or None on any failure.
-    """
     import tempfile
     import cv2
 
@@ -3892,10 +3780,6 @@ def _build_assembled_review_composite(assembly, scaffold_candidate, fragment_can
 
 
 def _render_structure_for_confidence_review(molblock):
-    """Render the molblock with its own coordinates (image pose).
-
-    Returns the BGR image, or None when the molblock carries no usable pose.
-    """
     try:
         from utils.pose_preserving_render import render_structure_for_review_panel
         return render_structure_for_review_panel(molblock=molblock)
@@ -3904,10 +3788,6 @@ def _render_structure_for_confidence_review(molblock):
 
 
 def _build_cropped_structure_image(source_image_file, box_coords_file, upscale=4):
-    """Crop the structure from a page image at its bounding box and upscale.
-
-    Returns a temp PNG path, or None on any failure.
-    """
     import cv2 as _cv2
     source = _resolve_app_path(source_image_file)
     if not source or not os.path.exists(source):
@@ -3945,11 +3825,6 @@ def _build_cropped_structure_image(source_image_file, box_coords_file, upscale=4
 
 def _build_confidence_review_composite(source_image_file, rendered_image,
                                        box_coords_file=None, upscale=3):
-    """Compose the labelled [source | parsed] two-panel review image.
-
-    With *box_coords_file* the source panel is cropped from the page image at
-    the structure bounding box and upscaled.  Returns the PNG path or None.
-    """
     import cv2 as _cv2
     source = _resolve_app_path(source_image_file)
     if not source or not os.path.exists(source):
@@ -3992,11 +3867,6 @@ def _build_confidence_review_composite(source_image_file, rendered_image,
 
 def route_structures_by_confidence(structures, audit_path=None, max_reviews=None,
                                    progress_callback=None, total_count=0):
-    """Visually verify each decoded complete compound against its source crop.
-
-    Rendered with the molblock's own pose; records without a usable pose
-    molblock defer to confidence-only instead of being rejected.
-    """
     if not getattr(_constants, 'STRUCTURE_CONFIDENCE_REVIEW_ENABLED', True):
         return structures
     if not structures:
@@ -4173,14 +4043,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
 
 
 def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=None):
-    """Review a same-page buffer of prepared records in ONE vision call.
-
-    Single-item buffers (and any batch failure) fall back to the exact
-    per-record `review_structure_confidence` path, preserving today's
-    behaviour. Verdicts apply per record: verified → re-verify stripped
-    complete compounds; inconsistent → reject with issues; model failure →
-    deferred_confidence_only.
-    """
     if not pending_batch:
         return
 
@@ -4269,11 +4131,6 @@ def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=Non
 
 
 def _reverify_stripped_structure(record, image_file, audit_path):
-    """Re-verify dummy-atom-stripped complete compounds against the source image.
-
-    Stripping happens on the pose molblock so remaining atoms keep image
-    coordinates; on mismatch the original record is kept.
-    """
     if str(record.get('STRUCTURE_TYPE') or '') != 'complete_compound':
         return
     smiles = str(record.get('SMILES') or '')
@@ -4356,10 +4213,6 @@ def _reverify_stripped_structure(record, image_file, audit_path):
 
 
 def _reject_structure(record, reason):
-    """Mark a structure record as rejected by clearing its output fields.
-
-    Pre-rejection SMILES/molblock are kept in REJECTED_ORIG_* audit columns.
-    """
     if record.get('SMILES'):
         record['REJECTED_ORIG_SMILES'] = record['SMILES']
     if record.get('MOLBLOCK'):
@@ -4371,10 +4224,6 @@ def _reject_structure(record, reason):
 
 
 def _assembled_visual_review_status(visual_review):
-    """Map the A2 visual-review payload to an audit status string.
-
-    passed / rejected / model_call_failed (model failure blocks fail-closed).
-    """
     if not isinstance(visual_review, dict):
         return 'unavailable'
     if not visual_review.get('model_call_ok'):
@@ -4852,11 +4701,6 @@ def extract_structures(
     include_table_measurements=True,
     sequence_pages=(),
 ):
-    """
-    从 PDF 文件中提取化学结构并保存为 CSV，支持不连续页面。
-
-    structure_pages 支持单页(int)、页面列表(list)或范围(start, end)。
-    """
     if isinstance(structure_pages, (int, tuple)):
         if isinstance(structure_pages, tuple) and len(structure_pages) == 2:
             start, end = structure_pages
@@ -4867,14 +4711,14 @@ def extract_structures(
         page_list = structure_pages
     else:
         raise ValueError("structure_pages must be int, list, or tuple")
-    
+
     print(f"Extracting structures from pages: {page_list}")
-    
+
     all_structures = []
     all_filtered_structures = []
     all_markush_relationships = []
     failed_structure_pages = set()
-    
+
     def group_consecutive_pages(pages):
         pages = sorted(list(set(pages)))
         if not pages: return []
@@ -4888,11 +4732,11 @@ def extract_structures(
                 current_group = [pages[i]]
         groups.append(current_group)
         return groups
-    
+
     page_groups = group_consecutive_pages(page_list)
     print(f"Page groups for processing: {page_groups}")
     from structure_parser import extract_structures_from_pdf, read_structure_page_warnings
-    
+
     total_pages_in_task = len(page_list)
     pages_completed_so_far = 0
     prior_markush_context_candidates = []
@@ -4904,12 +4748,12 @@ def extract_structures(
             check_cancel()
         start_page = min(group)
         end_page = max(group)
-        
+
         print(f"Processing group {group_idx + 1}: pages {start_page}-{end_page}")
-        
+
         group_output_dir = os.path.join(output_dir, f"structures_group_{group_idx}")
         os.makedirs(group_output_dir, exist_ok=True)
-        
+
         def group_progress_callback(page_idx_in_group, total_pages_in_group, message):
             if progress_callback:
                 global_pages_processed = pages_completed_so_far + page_idx_in_group
@@ -4929,7 +4773,7 @@ def extract_structures(
             audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),
         )
         failed_structure_pages.update(entry['page'] for entry in read_structure_page_warnings(group_output_dir))
-        
+
         pages_completed_so_far += len(group)
 
         if structures:
@@ -4987,7 +4831,7 @@ def extract_structures(
             for structure in structures or []:
                 if str(structure.get('STRUCTURE_TYPE') or '') in {'markush', 'fragment'}:
                     structure.setdefault('ASSEMBLY_STATUS', 'pending')
-    
+
     if all_structures or sequence_pages:
         canonicalize_record_compound_ids(
             all_structures,
@@ -5029,7 +4873,7 @@ def extract_structures(
                 if structure_str not in seen_combinations:
                     seen_combinations.add(structure_str)
                     unique_structures.append(structure)
-        
+
         if unique_structures or sequence_pages:
             from utils.document_harness import DocumentHarness
             harness = DocumentHarness(
@@ -5099,11 +4943,6 @@ def extract_structures(
 
 
 def extract_assay(pdf_file, assay_pages, assay_name, compound_id_list, output_dir, lang=DEFAULT_OCR_LANG, progress_callback=None):
-    """
-    提取指定活性数据并保存为 JSON，支持不连续页面。
-
-    assay_pages 支持单页(int)、页面列表(list)或范围(start, end)。
-    """
     if isinstance(assay_pages, (int, tuple)):
         if isinstance(assay_pages, tuple) and len(assay_pages) == 2:
             start, end = assay_pages
@@ -5114,11 +4953,11 @@ def extract_assay(pdf_file, assay_pages, assay_name, compound_id_list, output_di
         page_list = assay_pages
     else:
         raise ValueError("assay_pages must be int, list, or tuple")
-    
+
     print(f"Extracting assay '{assay_name}' from pages: {page_list}")
-    
+
     all_assay_data = {}
-    
+
     def group_consecutive_pages(pages):
         pages = sorted(list(set(pages)))
         if not pages: return []
@@ -5132,20 +4971,20 @@ def extract_assay(pdf_file, assay_pages, assay_name, compound_id_list, output_di
                 current_group = [pages[i]]
         groups.append(current_group)
         return groups
-    
+
     page_groups = group_consecutive_pages(page_list)
     print(f"Assay page groups for processing: {page_groups}")
     from activity_parser import extract_activity_data
-    
+
     total_pages_in_assay = len(page_list)
     pages_completed_so_far = 0
 
     for group_idx, group in enumerate(page_groups):
         start_page = min(group)
         end_page = max(group)
-        
+
         print(f"Processing assay group {group_idx + 1}: pages {start_page}-{end_page}")
-        
+
         def group_progress_callback(page_idx_in_group, total_pages_in_group, message):
             if progress_callback:
                 global_pages_processed = pages_completed_so_far + page_idx_in_group
@@ -5162,12 +5001,12 @@ def extract_assay(pdf_file, assay_pages, assay_name, compound_id_list, output_di
             lang=lang,
             progress_callback=group_progress_callback if progress_callback else None
         )
-        
+
         pages_completed_so_far += len(group)
 
         if assay_dict:
             all_assay_data.update(assay_dict)
-    
+
     print(f"Assay data extracted for {assay_name}: {len(all_assay_data)} compounds")
 
     assay_name_clean = assay_name.replace(' ', '_').replace('/', '_')
@@ -5176,16 +5015,11 @@ def extract_assay(pdf_file, assay_pages, assay_name, compound_id_list, output_di
     with open(assay_json, 'w', encoding='utf-8') as f:
         json.dump(all_assay_data, f, ensure_ascii=False, indent=2)
     print(f"Assay data saved to {assay_json}")
-    
+
     return all_assay_data
 
 
 def synthesize_series_members_stage(output_dir, structures_df=None, audit_path=None):
-    """Synthesize verified member structures for series-range structure rows.
-
-    Runs after assay extraction (needs the shared OCR page text); members
-    are appended to structures.csv and the updated frame returned.
-    """
     from utils.structure_mode import markush_assembly_enabled
     if not markush_assembly_enabled():
         return structures_df, {'series': [], 'reason': 'Markush assembly disabled'}
@@ -5257,9 +5091,6 @@ def extract_assays(
     *,
     check_cancel=None,
 ):
-    """
-    批量提取多个活性字段，共享同一份 OCR 页面内容与 chunk 解析，减少重复调用。
-    """
     from utils.measurement_evidence import unique_assay_names
 
     assay_names = unique_assay_names(name.strip() for name in normalize_detected_assay_names(assay_names))
@@ -5358,9 +5189,6 @@ def extract_assays(
 
 
 def merge_data(structures_df, assay_data_dicts, output_dir, *, resolve_with_model=True):
-    """
-    将提取的结构和活性数据合并成一个 CSV 文件。
-    """
     structure_records = structures_df.to_dict(orient='records')
     resolver = resolve_compound_id_alias_with_llm if resolve_with_model else None
     canonicalize_record_compound_ids(
@@ -5456,9 +5284,6 @@ def merge_data(structures_df, assay_data_dicts, output_dir, *, resolve_with_mode
 
 
 def load_structures(output_dir):
-    """
-    如果存在 structures.csv，则加载它。
-    """
     structure_csv = os.path.join(output_dir, 'structures.csv')
     if os.path.exists(structure_csv):
         print(f"Loading existing structures from {structure_csv}")
@@ -5469,15 +5294,12 @@ def load_structures(output_dir):
 
 
 def parse_pages_argument(pages_str):
-    """
-    解析页面参数字符串："1-5" 范围、"1,3,5" 列表或 "1-3,5,7-9" 混合格式。
-    """
     if not pages_str:
         return None
-    
+
     pages = []
     parts = pages_str.split(',')
-    
+
     for part in parts:
         part = part.strip()
         if '-' in part and not part.startswith('-'):
@@ -5491,7 +5313,7 @@ def parse_pages_argument(pages_str):
                 pages.append(int(part))
             except ValueError:
                 raise ValueError(f"Invalid page number: {part}")
-    
+
     return sorted(list(set(pages)))
 
 
@@ -5509,11 +5331,11 @@ def main():
     parser.add_argument('--id-batch-size', type=int, help='Concurrent workers for structure ID extraction', default=None)
     parser.add_argument('--output', type=str, help='Output directory', default='output')
     parser.add_argument('--lang', type=str, help='Language for text extraction', default=DEFAULT_OCR_LANG)
-    
+
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
-    
+
     total_pages = get_total_pages(args.pdf_file)
     print(f"PDF has {total_pages} pages total")
 
@@ -5601,7 +5423,7 @@ def main():
 
     if assay_names:
         print(f"Assay names to extract: {assay_names}")
-        
+
         if structures_df is None:
             structures_df = load_structures(args.output)
 

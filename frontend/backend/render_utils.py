@@ -4,7 +4,6 @@ from rdkit import Chem
 
 
 def get_atom_render_label(atom: Chem.Atom) -> str:
-    """Return a human-visible label for RDKit rendering, if one exists."""
     for prop_name in ("molFileAlias", "atomLabel"):
         try:
             if atom.HasProp(prop_name):

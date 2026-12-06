@@ -21,8 +21,6 @@ class Line():
       self.text_ = line['text'].strip('\n')
 
 
-
-
 class Block():
   def __init__(self, block:dict) -> None:
     self.type_ = block['type']
@@ -31,11 +29,11 @@ class Block():
   @property
   def is_paragraph(self):
     return self.type_ != 'figure' and self.type_ != 'table'
-  
+
   @property
   def is_figure(self):
     return self.type_ == 'figure'
-  
+
   @property
   def is_table(self):
     return self.type_ == 'table'
@@ -45,9 +43,7 @@ class Block():
            abs(self.rect_.y0 - block.rect_.y0) <= OVERLAP_ERR and\
            abs(self.rect_.x1 - block.rect_.x1) <= OVERLAP_ERR and\
            abs(self.rect_.y1 - block.rect_.y1) <= OVERLAP_ERR
-    
-  
-  
+
 
 class FigureBlock(Block):
   def __init__(self, block: dict) -> None:
@@ -59,14 +55,8 @@ class FigureBlock(Block):
   @property
   def text(self):
     return '\n'.join([i.text_ for i in self.lines_])
- 
+
   def save_image(self, root_dir:str, index:int) -> str:
-    '''
-    description: save image
-    param {str} root_dir: markdown file dir
-    param {int} index: index of images in document
-    return {str}: image filepath
-    '''
     image_dir = os.path.join(root_dir, IMAGE_FOLDER)
     if not os.path.exists(image_dir):
       os.makedirs(image_dir)
@@ -78,12 +68,6 @@ class FigureBlock(Block):
     return os.path.join('.', IMAGE_FOLDER, basename)
 
   def gen_image_syntax(self, root_dir:str, index:int) -> str:
-    '''
-    description: generate image markdown syntax
-    param {str} root_dir: markdown file dir
-    param {int} index: index of images in document
-    return {str}:image markdown syntax
-    '''
     filename = self.save_image(root_dir, index)
     syntax = Image.new_inline_image(filename, filename) + '\n'
     syntax += purify(self.text) + '\n'
@@ -127,7 +111,7 @@ def update_coordinates(rect1, rect2):
   y1 = max(rect1.y1, rect2.y1)
 
   return Rect(x0, y0, x1, y1)
-  
+
 class TabelBlock(Block):
   def __init__(self, block):
     super().__init__(block)
@@ -143,7 +127,6 @@ class TabelBlock(Block):
       df.fillna('', inplace=True)
       df.columns = ['' if 'Unnamed:' in col else col for col in df.columns]
     return df_list[0].to_markdown(index=False) + '\n'
-  
 
 
 class TextBlock(Block):
@@ -155,13 +138,8 @@ class TextBlock(Block):
   @property
   def text(self):
     return '\n'.join([i.text_ for i in self.lines_])
-  
+
   def gen_paragraph_syntax(self, has_footer:bool) -> str:
-    '''
-    description: generate paragraph markdown syntax
-    param {bool} has_footer: whether to write footer or not
-    return {str}: paragraph markdown syntax
-    '''
     syntax = ''
 
     if self.type_ == 'title':
@@ -170,19 +148,14 @@ class TextBlock(Block):
 
     elif self.type_ == 'footer' and has_footer:
       syntax = self.text
-      
+
     else:
       syntax = purify(self.text) + '\n'
 
     return syntax
-  
+
 
 def purify(text:str) -> str:
-  '''
-  description: substitute special character
-  param {str} text
-  return {str}
-  '''
   text = re.sub(r'([\\`\*_#\|>\-\$\+])', r'\\\1', text)
   text = re.sub(r'(\d+)\.', r'\1\\.', text)
   return text

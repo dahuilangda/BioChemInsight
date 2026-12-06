@@ -1,4 +1,3 @@
-"""Portable review workspaces."""
 
 from __future__ import annotations
 
@@ -150,7 +149,6 @@ class ArchiveWriter:
             if path in self._paths:
                 return self._paths[path]
             suffix = path.suffix.lower()
-            # Page previews are rendered from the source PDF on demand.
             if suffix not in ASSET_TYPES or not path.is_file():
                 return ""
             if not (path.is_relative_to(root) or any(path.is_relative_to(source) for source in self.evidence_roots)):
@@ -245,8 +243,6 @@ def restore_paths(value, evidence: Path, target: Path):
                 or Path(filename).suffix.lower() != Path(name).suffix or "\x00" in filename):
             raise ArchiveError("Invalid or missing workspace evidence reference")
         directory = evidence / name
-        # Use the content address as a directory for the original display name.
-        # Keep the shared payload in the evidence root until references are resolved.
         alias = evidence / "files" / name / filename
         alias.parent.mkdir(parents=True, exist_ok=True)
         if not alias.exists():

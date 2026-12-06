@@ -1,4 +1,3 @@
-"""BILN input and output for peptide chains and explicit connections."""
 
 from __future__ import annotations
 

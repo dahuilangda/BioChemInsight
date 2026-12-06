@@ -1,4 +1,3 @@
-"""model for MolNexTR"""
 
 import argparse
 import gc
@@ -31,9 +30,6 @@ def _markush_config_enabled(config):
     )
 
 def _pad_chartok_for_sep(module, states):
-    """Pad the chartok_coords output_layer + embedding +1 row for the <sep>
-    token when loading a pre-<sep> checkpoint (vocab 229 -> 230). Only pads
-    on an exact 1-row dim-0 shortfall."""
     import torch
     out_layer_keys = (
         "chartok_coords.output_layer.weight",
@@ -52,17 +48,12 @@ def _pad_chartok_for_sep(module, states):
         if st is None or st.dim() < 1:
             continue
         if st.shape[0] == param.shape[0] - 1:
-            # <sep> row = COPY of the EOS row (id 2): zero-init learns far too
-            # slowly, and complete rows mask <sep> at decode (allow_sep=False).
             pad = (st[2:3]).clone()
             states[name] = torch.cat([st, pad], dim=0)
     return states
 
 
 def loading(module, module_states):
-    """Load a state_dict into a module, stripping ``module.`` prefixes and
-    padding pre-<sep> chartok rows where needed.
-    """
     def remove_prefix(state_dict):
         return {k.replace('module.', ''): v for k, v in state_dict.items()}
     states = remove_prefix(module_states)
@@ -186,7 +177,6 @@ def _trim_process_memory():
 
 
 def resize_small_image_to_long_edge(image, target_long_edge=DEFAULT_PREPROCESS_LONG_EDGE):
-    """Upscale small crops before MolNexTR's fixed 384px transform, preserving aspect ratio."""
     if image is None:
         return image
     height, width = image.shape[:2]
@@ -200,12 +190,6 @@ def resize_small_image_to_long_edge(image, target_long_edge=DEFAULT_PREPROCESS_L
 
 
 class molnextr:
-    """
-    Main Interface for MolNexTR to get predictions
-    Args:
-        model_path (str): Path to the saved model file.
-        device (torch.device): Device to run the model on, defaults to CPU if None.
-    """
     def __init__(
         self,
         model_path,
@@ -257,8 +241,6 @@ class molnextr:
         self.markush_train_model = None
         self.moe_config_path = str(moe_config_path) if moe_config_path else None
         self.moe_config = None
-        # OCR conditioning inference support (lazily initialised in the
-        # MoE build; inert without an OCR-trained router bundle).
         self._ocr_service = None
         self._ocr_longest_edge = 1820
         self.moe_decoder = None
@@ -277,11 +259,6 @@ class molnextr:
         )
 
     def _maybe_load_moe_inference(self, model_states):
-        """Build the MoE decoder from ``moe_config_path`` (adapter/expert/
-        router/confidence checkpoints; load base weights into the LoRA buffers
-        first, then adapters, then the router). Without a config this is a
-        no-op and inference stays on the plain ``self.decoder``.
-        """
         if not self.moe_config_path:
             return
         from .moe import MoEDecoder, load_moe_config
@@ -327,8 +304,6 @@ class molnextr:
                     + ", ".join(contract_errors)
                 )
 
-        # The direct graph model may fine-tune the final visual Swin stage;
-        # load that delta before routing/decoding so production matches training.
         encoder_path = config.get("encoder_path")
         if encoder_path:
             encoder_checkpoint = torch.load(encoder_path, map_location="cpu")
@@ -353,9 +328,6 @@ class molnextr:
                     + ", ".join(incompatible.unexpected_keys[:5])
                 )
 
-        # depth/width-grown checkpoints carry their decoder geometry
-        # in moe_config.json — override the base args BEFORE expert
-        # construction so the sidecars are built at the trained shape.
         _base_dnl = int(getattr(self._args, "dec_num_layers", 6) or 6)
         _base_dhs = int(getattr(self._args, "dec_hidden_size", 256) or 256)
         _depth_override = int(config.get("dec_num_layers", 0) or 0)
@@ -464,10 +436,7 @@ class molnextr:
                 config.get("fragment_structured_terminal_edge_enabled", False)
             ),
         )
-        # (1) expert0 = frozen base decoder: 'lora' loads base weights into
-        # the LoRAMoELinear buffers; 'full_mixture' loads the plain Decoder.
         moe_decoder.load_expert0_from_base(model_states["decoder"])
-        # (1b) Unfrozen expert0: overwrite with the TRAINED expert0 checkpoint.
         if config.get("frozen_expert0") is False:
             expert_paths = config.get("expert_paths") or []
             expert0_path = config.get("expert0_path") or (
@@ -480,13 +449,12 @@ class molnextr:
                 )
             e0_states = torch.load(expert0_path, map_location="cpu")
             moe_decoder.load_expert(0, e0_states.get("decoder", e0_states))
-        # (2) trained expert artifact.
         if expert_kind == "lora":
             adapter_path = config.get("adapter_path")
             if adapter_path:
                 adapter_states = torch.load(adapter_path, map_location="cpu")
                 moe_decoder.load_adapter(adapter_states["decoder"])
-        else:  # full_mixture: load trained sidecar decoder(s).
+        else:
             expert_paths = config.get("expert_paths") or []
             expert1_path = config.get("expert1_path") or (
                 expert_paths[1] if len(expert_paths) > 1 else None)
@@ -498,14 +466,9 @@ class molnextr:
             if expert2_path and len(moe_decoder.experts) > 2:
                 e2_states = torch.load(expert2_path, map_location="cpu")
                 moe_decoder.load_expert(2, e2_states.get("decoder", e2_states))
-        # (3) router.
         router_path = config.get("router_path")
         if router_path:
             router_states = torch.load(router_path, map_location="cpu")
-            # a router bundle trained with the OCR conditioning stream
-            # carries the module state — enable it here (before load_router)
-            # with the base model's encoder-feature width, else load_router's
-            # strictness refuses the checkpoint (silent-drop guard).
             if (
                 isinstance(router_states, dict)
                 and router_states.get("ocr_conditioning")
@@ -530,7 +493,6 @@ class molnextr:
                     moe_decoder.fragment_terminal_action_head_enabled
                 ),
             )
-        # (4) optional confidence head.
         confidence_path = config.get("confidence_path")
         if confidence_path and moe_decoder.confidence_head is not None:
             conf_states = torch.load(confidence_path, map_location="cpu")
@@ -540,7 +502,6 @@ class molnextr:
         moe_decoder.to(self.device).eval()
         self.moe_decoder = moe_decoder
         self.moe_config = config
-        # OCR conditioning inference support (lazy service, fail-open).
         self._ocr_service = None
         self._ocr_longest_edge = int(
             os.environ.get(
@@ -548,22 +509,16 @@ class molnextr:
                 str(int(config.get("ocr_longest_edge", 1820) or 1820)),
             )
         )
-        # Interim safety: route fragments to the frozen base. Toggle via config.
         self.moe_decoder.route_fragment_to_base = bool(
             config.get("route_fragment_to_base", False)
         )
-        # Per-bucket decode dispatch: markush (routed_idx 1) -> direct_sidecar;
-        # fragment (routed_idx 2) -> residual_base. Default off; toggle via config.
         self.moe_decoder.per_bucket_decode_dispatch = bool(
             config.get("per_bucket_decode_dispatch", False)
         )
-        # Broken-sidecar replacement is an explicit legacy diagnostic only.
         self.moe_decoder.sidecar_broken_decode_fallback = bool(
             config.get("sidecar_broken_decode_fallback", False)
         )
-        # Phase 2: enable <sep> emission for the trainable fragment sidecar (expert2).
         self.moe_decoder.sep_extension_enabled = sep_extension_enabled
-        # Cardinality dummy-prune graph edit. Default off.
         prune_env = os.environ.get("MOLNEXTR_DUMMY_PRUNE_ENABLED", "").strip().lower()
         if prune_env in ("1", "true", "yes", "on"):
             self.moe_decoder.attachment_set_dummy_prune_enabled = True
@@ -576,12 +531,10 @@ class molnextr:
 
     def _get_args(self, args_states=None):
         parser = argparse.ArgumentParser()
-        # Model: allow encoder architecture override via env var (e.g.
-        # MOLNEXTR_ENCODER_VARIANT=swin_large) for stronger visual features.
         _default_encoder = os.environ.get("MOLNEXTR_ENCODER_VARIANT", "swin_base").strip() or "swin_base"
         parser.add_argument('--encoder', type=str, default=_default_encoder)
         parser.add_argument('--decoder', type=str, default='transformer')
-        parser.add_argument('--trunc_encoder', action='store_true')  # use the hidden states before downsample
+        parser.add_argument('--trunc_encoder', action='store_true')
         parser.add_argument('--no_pretrained', action='store_true')
         parser.add_argument('--use_checkpoint', action='store_true', default=True)
         parser.add_argument('--dropout', type=float, default=0.5)
@@ -597,7 +550,6 @@ class molnextr:
         group.add_argument("--max_relative_positions", help="Max relative positions", type=int, default=0)
         parser.add_argument('--continuous_coords', action='store_true')
         parser.add_argument('--compute_confidence', action='store_true')
-        # Data
         parser.add_argument('--input_size', type=int, default=384)
         parser.add_argument('--vocab_file', type=str, default=None)
         parser.add_argument('--coord_bins', type=int, default=64)
@@ -619,8 +571,6 @@ class molnextr:
         args.encoder_dim = encoder.n_features
         decoder = Decoder(args, tokenizer)
 
-        # A non-default encoder variant (e.g. swin_large, dim=1536) mismatches
-        # the swin_base checkpoint weights; rely on ImageNet pretrain instead.
         _skip_encoder = os.environ.get("MOLNEXTR_ENCODER_VARIANT", "").strip()
         if _skip_encoder and _skip_encoder != "swin_base":
             import warnings
@@ -630,8 +580,6 @@ class molnextr:
             )
         else:
             loading(encoder, states['encoder'])
-        # When encoder variant differs, decoder's enc_transform (Linear(1024→256))
-        # mismatches the new encoder_dim (1536). Filter out incompatible keys.
         if _skip_encoder and _skip_encoder != "swin_base":
             dec_states = {k: v for k, v in states['decoder'].items()
                           if 'enc_trans_layer' not in k}
@@ -655,12 +603,6 @@ class molnextr:
         return encoder, decoder
 
     def _get_ocr_service(self):
-        """Lazy ChemicalOCR service (); None when unusable (fail-open).
-
-        Device policy: follow the model device only when the GPU actually has
-        head-room (the 256M OCR model + activations need ~2.5GB); otherwise
-        fall back to CPU rather than OOM-thrashing a busy GPU.
-        """
         if self._ocr_service is not None:
             return self._ocr_service if self._ocr_service is not False else None
         try:
@@ -688,15 +630,10 @@ class molnextr:
         except Exception as exc:
             print(f"[ocr-conditioning] service unavailable: "
                   f"{type(exc).__name__}: {str(exc)[:120]}", flush=True)
-            self._ocr_service = False  # sentinel: do not retry every batch
+            self._ocr_service = False
         return self._ocr_service or None
 
     def _attach_ocr_memory(self, pil_images) -> None:
-        """Run ChemicalOCR on the batch images and stage gated OCR memory.
-
-        Any failure leaves memory unset: decode() then behaves byte-identically
-        to a model without the conditioning module.
-        """
         moe = self.moe_decoder
         if moe is None or getattr(moe, "ocr_conditioning", None) is None:
             return
@@ -753,9 +690,6 @@ class molnextr:
         expected_structure_types = list(expected_structure_types or [None] * len(input_images))
         if len(expected_structure_types) != len(input_images):
             raise ValueError("expected_structure_types must match input_images length")
-        # Detector priors: per-sample attachment points ({cx, cy, confidence,
-        # class}) consumed inside the attachment_set residual edit; None/short
-        # list is inert.
         attachment_priors = list(attachment_priors or [None] * len(input_images))
         if len(attachment_priors) < len(input_images):
             attachment_priors = attachment_priors + [None] * (len(input_images) - len(attachment_priors))
@@ -773,17 +707,12 @@ class molnextr:
                 images = [self.transform(image=image, keypoints=[])['image'] for image in batch_images]
             images = torch.stack(images, dim=0).to(device)
             with torch.inference_mode():
-                # Expose this batch's detector priors (read by sample index b);
-                # cleared after decode so no state leaks across calls.
                 if self.moe_decoder is not None:
                     self.moe_decoder._attachment_priors_batch = [
                         attachment_priors[idx + j] for j in range(len(batch_images))
                     ]
                 features, hiddens = self.encoder(images)
                 if self.moe_decoder is not None:
-                    # attach this batch's ChemicalOCR cells as gated
-                    # memory tokens. Fail-open: any service error leaves the
-                    # memory unset and the decode proceeds exactly as before.
                     self._attach_ocr_memory(batch_images)
                     batch_predictions = self.moe_decoder.decode(
                         features,
@@ -831,7 +760,6 @@ class molnextr:
                                 if edge_pose is None:
                                     edge_pose = pose_head(hidden, pose_images[image_index], unique=unique_pose_cells)
                                 prediction['_spatial_atom_pose'] = (*atom_order, edge_pose.tolist())
-                # Always clear the per-batch detector priors.
                 if self.moe_decoder is not None:
                     self.moe_decoder._attachment_priors_batch = None
             valid_items = [
@@ -1016,9 +944,6 @@ class molnextr:
                             transaction["backbone_invariant"] = bool(base_ok)
                             pred["attachment_set_transaction"] = transaction
                     molblock_by_index[item_index] = molfile
-                    # Non-fatal notes stay attached to a successful decode so
-                    # quality gates / review see the rescue; a fatal issue
-                    # still suppresses the SMILES exactly as before.
                     quality_issues_by_index[item_index].extend(notes)
                     if issue:
                         quality_issues_by_index[item_index].append(issue)
@@ -1106,7 +1031,6 @@ class molnextr:
                 if return_atoms_bonds:
                     coords = pred['chartok_coords']['coords']
                     symbols = pred['chartok_coords']['symbols']
-                    # get atoms info
                     atom_list = []
                     for i, (symbol, coord) in enumerate(zip(symbols, coords)):
                         atom_dict = {"atom_number":f"{i}", "atom_symbol": symbol, "coords":(round(coord[0],3),round(coord[1],3))}
@@ -1114,7 +1038,6 @@ class molnextr:
                             atom_dict["confidence"] = pred['chartok_coords']['atom_scores'][i]
                         atom_list.append(atom_dict)
                     pred_dict["atom_sets"] = atom_list
-                    # get bonds info
                     bond_list = []
                     num_atoms = len(symbols)
                     for i in range(num_atoms-1):
@@ -1144,9 +1067,6 @@ class molnextr:
 
     def predict_image(self, image, return_atoms_bonds=False, return_confidence=False, *,
                       recover_chartok_stereo: bool = False):
-        """Predict SMILES and molecular structure from a single input image
-        (see :meth:`predict_images` for the shared arguments).
-        """
         return self.predict_images([
             image], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence,
             recover_chartok_stereo=recover_chartok_stereo)[0]
@@ -1165,10 +1085,6 @@ class molnextr:
         recover_chartok_stereo: bool = False,
         unique_pose_cells: bool = False,
     ):
-        """Predict SMILES and molecular structure from a list of image file
-        paths. ``attachment_priors`` optionally supplies per-file detector
-        attachment points ({cx, cy, confidence, class}) for the fusion edit.
-        """
         outputs = []
         expected_structure_types = list(expected_structure_types or [None] * len(image_files))
         if len(expected_structure_types) != len(image_files):
@@ -1202,8 +1118,5 @@ class molnextr:
         return outputs
 
     def predict_final_results(self, image_file: str, return_atoms_bonds=False, return_confidence=False):
-        """Predict SMILES and molecular structure from a single image file
-        path (see :meth:`predict_image_files` for the shared arguments).
-        """
         return self.predict_image_files(
             [image_file], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence)[0]

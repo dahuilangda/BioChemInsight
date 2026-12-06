@@ -1,4 +1,3 @@
-"""Host-owned table windows bound dense visual transcription without guessing cells."""
 from pathlib import Path
 import re
 import unicodedata

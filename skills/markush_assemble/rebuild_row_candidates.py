@@ -1,8 +1,3 @@
-"""Rebuild patent table rows without any mass-driven chemical substitutions.
-
-Compilation is not source review. All candidates retain pending review;
-unsupported notation, unknown monomers and source mass conflicts are separate.
-"""
 from __future__ import annotations
 import argparse
 from collections import Counter
@@ -73,7 +68,7 @@ def rebuild_row(row):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser()
     ap.add_argument('--table',default='/tmp/table1_rows.json')
     ap.add_argument('--out',default='output/row_review/rebuilt_table_candidates.json')
     args=ap.parse_args()

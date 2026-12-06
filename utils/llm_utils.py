@@ -155,11 +155,6 @@ def preview_text(value, limit=LOG_PREVIEW_CHARS):
 
 
 def _tvc(verifier):
-    """Decorate a nested verifier so its failures terminate the outer retry loop.
-
-    The verifier retries internally; re-running the whole extraction on its
-    deterministic failure only multiplies cost.
-    """
     def wrapped(*args, **kwargs):
         try:
             return verifier(*args, **kwargs)
@@ -474,7 +469,6 @@ def parse_review_page_scheme_roles_payload(response_text, box_markers=()):
 
 
 def review_page_scheme_roles(image_file, audit_path=None, metadata=None):
-    """Collectively assign roles to every boxed structure on one page."""
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file for review_page_scheme_roles not found: {image_file}")
     box_markers = (metadata or {}).get('box_markers', ())
@@ -594,7 +588,6 @@ def parse_pair_fragments_with_scaffold_payload(response_text):
 
 def pair_fragments_with_scaffold(image_file, scaffold_candidate, fragment_candidates,
                                   audit_path=None, metadata=None):
-    """Vision-first active pairing: composite panel -> which fragments attach."""
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file for pair_fragments_with_scaffold not found: {image_file}")
     prompt = build_pair_fragments_with_scaffold_prompt(scaffold_candidate, fragment_candidates)
@@ -626,8 +619,6 @@ def pair_fragments_with_scaffold(image_file, scaffold_candidate, fragment_candid
 
 
 def _strip_structure_fields(candidate):
-    """Remove SMILES/molblock fields so the vision model must judge the
-    structure from the image panels only, not from the text JSON."""
     if not isinstance(candidate, dict):
         return candidate
     return {k: v for k, v in candidate.items()
@@ -657,7 +648,6 @@ def parse_read_fragment_smiles_payload(response_text):
 
 
 def read_fragment_smiles(image_file, audit_path=None, metadata=None):
-    """Ask the vision model to read a SMILES directly from a fragment image."""
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file not found: {image_file}")
     prompt = build_read_fragment_smiles_prompt()
@@ -721,7 +711,6 @@ def parse_substituent_smiles_payload(response_text):
 
 
 def substituent_texts_to_smiles(items, audit_path=None, metadata=None):
-    """Batch-convert Markush substituent texts to attachment-marked SMILES."""
     items = [
         item for item in (items or [])
         if str(item.get('variable') or '').strip() and str(item.get('text') or '').strip()
@@ -789,12 +778,6 @@ def parse_read_markush_definitions_payload(response_text):
 
 def read_markush_definitions_from_page(image_file, known_variables=None,
                                        audit_path=None, metadata=None):
-    """Read Markush variable definitions from a full patent page image.
-
-    Backs the image-embedded R-table path: when OCR yields only <img>
-    placeholders where the R-definitions live, the vision model reads them
-    directly off the page.
-    """
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file not found: {image_file}")
     variables = list(known_variables or [])
@@ -849,7 +832,6 @@ def review_structure_confidence(
     audit_path=None,
     metadata=None,
 ):
-    """Visual verification of a decoded structure against its source crop."""
     if not os.path.exists(composite_image_file):
         raise FileNotFoundError(f"Image file for review_structure_confidence not found: {composite_image_file}")
 
@@ -881,7 +863,6 @@ def review_structure_confidence(
 
 
 def build_review_structure_confidence_batch_prompt(items):
-    """Batched prompt: one call reviews N labeled composite sections."""
     lines = [
         "You are reviewing several decoded chemical structures, each against its source crop.",
         "The image contains sections stacked vertically, each introduced by a dark banner reading",
@@ -947,7 +928,6 @@ def parse_structure_confidence_review_batch_payload(response_text, expected_labe
 
 
 def _build_labeled_contact_sheet(items, out_path):
-    """Stack labeled composite sections vertically with banner labels."""
     from PIL import Image, ImageDraw, ImageFont
     target_w = 900
     band = 56
@@ -978,13 +958,6 @@ def _build_labeled_contact_sheet(items, out_path):
 
 
 def review_structure_confidence_batch(items, audit_path=None):
-    """One vision call verifies N decoded-structure composites ().
-
-    ``items``: [{label: 'A'.., composite_image_file, structure}]. Returns
-    ``{label: {consistent, confidence, issues, evidence, model_call_ok}}``.
-    Raises on any model/parse failure — the caller falls back to per-record
-    review_structure_confidence for the whole batch.
-    """
     import tempfile
     for item in items:
         if not os.path.exists(item['composite_image_file']):
@@ -1012,8 +985,6 @@ def review_structure_confidence_batch(items, audit_path=None):
 
 
 def build_review_assay_values_prompt(assay_dicts, review_payload):
-    """The draft is cut down to the requested cells: the review never looks
-    at the rest, and a whole table runs to a hundred thousand characters."""
     draft = {}
     for assay_name, items in (review_payload or {}).items():
         values = (assay_dicts or {}).get(assay_name)
@@ -1164,9 +1135,6 @@ _STRUCTURE_TYPE_SYNONYMS = {
 
 
 def _normalize_structure_type(raw_type, is_complete_compound):
-    """Harness robustness (): models legitimately answer with synonyms
-    ('complete', 'compound'). Normalize instead of rejecting the call — a
-    strict-contract retry loop only converts a right answer into a lost row."""
     text = str(raw_type or '').strip().lower()
     normalized = _STRUCTURE_TYPE_SYNONYMS.get(text, text)
     if normalized not in {'complete_compound', 'markush', 'fragment', 'noise', 'uncertain'}:
@@ -1259,7 +1227,6 @@ def _normalize_assay_match_object(value):
 
 
 def _extract_assay_value_text(value):
-    """Accept legacy string values and rich value/confidence/reason objects."""
     if isinstance(value, dict):
         for key in ('value', 'VALUE', 'assay_value', 'ASSAY_VALUE'):
             if key in value:
@@ -2050,7 +2017,6 @@ def verify_assay_value_assignments(
         return verified
 
 
-
 def _normalize_confidence_text(value, default='medium'):
     normalized = str(value or '').strip().lower()
     if normalized in {'high', 'medium', 'low'}:
@@ -2302,9 +2268,6 @@ def content_to_dict(
     metadata=None,
     timeout_seconds=None,
 ):
-    """
-    Converts Markdown text to a dictionary using the configured OpenAI-compatible model.
-    """
     _require_text_model()
 
     logger.info("Converting content to dict using OpenAI-compatible model.")
@@ -2389,11 +2352,6 @@ def content_to_dict(
 
 
 def identify_assay_visual_review_requests(ocr_context, assay_dicts, parsed_tables=None, retry=2, audit_path=None, metadata=None):
-    """
-    Ask the text model to decide which extracted assay cells need visual reread.
-    The decision is intentionally model-owned and context-based: the model sees
-    the whole OCR chunk, parsed table grids, assay names, and extracted values.
-    """
     if not isinstance(assay_dicts, dict) or not assay_dicts:
         return {}
 
@@ -2449,11 +2407,6 @@ def identify_assay_visual_review_requests(ocr_context, assay_dicts, parsed_table
 
 
 def reconcile_assay_values_with_visual_report(ocr_context, assay_dicts, visual_report, retry=2, audit_path=None, metadata=None):
-    """
-    Let the text model reconcile the original OCR/text extraction with the
-    visual audit report. The vision model reports observations; the text model
-    owns the final structured assay dictionary.
-    """
     if not isinstance(assay_dicts, dict) or not assay_dicts:
         return assay_dicts
     if not isinstance(visual_report, dict) or not visual_report:
@@ -2501,9 +2454,6 @@ def content_to_multi_assay_dict(
     metadata=None,
     timeout_seconds=None,
 ):
-    """
-    Converts Markdown/OCR content into a nested dictionary for multiple requested assay names.
-    """
     _require_text_model()
 
     logger.info("Converting content to multi-assay dict using OpenAI-compatible model.")
@@ -2661,7 +2611,6 @@ def _start_model_transport(label):
 
 
 def _run_bounded_model_call(operation, *, semaphore, timeout_seconds, label, shared_slots=None):
-    """Bound queue and execution time; retain slots until workers exit."""
     started = time.monotonic()
     deadline = started + timeout_seconds
     timing = {"transport_started": False}
@@ -2752,11 +2701,6 @@ def _shared_vision_provider_slots(url):
 def call_visual_model(image_file, prompt, retries=None, *, preserve_response=False,
                       image_files=None, response_schema=None,
                       task_name: str = 'vision', about=None, context=None, max_response_tokens=None):
-    """Call the configured visual model with a hard outer timeout guard and retry.
-
-    SDK-level timeout is unreliable, so the call runs in a daemon thread joined
-    with a slightly larger timeout; failures retry, then re-raise.
-    """
     if perception_provider.provider() == 'agent':
         primary = image_file or (image_files[0] if image_files else None)
         answer_text = perception_provider.visual_call(
@@ -3091,8 +3035,6 @@ def run_text_json_task(
 
 
 def _require_text_model():
-    """The text model must be configured unless the answering agent takes
-    every text question."""
     if perception_provider.provider() == 'agent':
         return
     if not LLM_TEXT_MODEL_KEY or not LLM_TEXT_MODEL_URL or not LLM_TEXT_MODEL_NAME:
@@ -3100,11 +3042,6 @@ def _require_text_model():
 
 
 def ask_agent(ask, reject, parse):
-    """Get the answering agent's reply through the output contract. A reply
-    that breaks the contract is rejected and asked again in place, up to
-    REASK_LIMIT times; the last reply is parsed as is, so a hopeless one
-    fails the call and stays on record instead of lingering as a pending
-    request."""
     for attempt in range(perception_provider.REASK_LIMIT):
         answer = ask()
         if attempt == perception_provider.REASK_LIMIT - 1:
@@ -3116,7 +3053,6 @@ def ask_agent(ask, reject, parse):
 
 
 def _agent_text_json_task(*, task_name, prompt, parser, response_schema, request_factory, about):
-    """One text question for the answering agent, in place of the text model."""
     from utils.perception_provider import reasking_parser, text_call
     question, schema = (prompt, response_schema) if request_factory is None else request_factory()
     if not isinstance(question, str) or not question.strip():
@@ -3144,10 +3080,6 @@ def run_vision_json_task(
     max_response_tokens=None,
     on_retry=None,
 ):
-    """``context`` names what the question refers to besides the image.
-    The answering agent's answers are kept per request, and the prompt's
-    text is not part of a request's identity: a list of names the answer
-    has to fit belongs in ``context``."""
     if image_files is not None and image_file is not None:
         raise ValueError('Specify image_file or image_files, not both')
     paths = image_files if image_files is not None else [image_file]
@@ -3279,10 +3211,6 @@ def coerce_bool(value):
 
 
 def analyze_border_contact(image_file, dark_threshold=245, band_width=4, ratio_threshold=0.035):
-    """
-    Detects whether non-white drawing content strongly touches the image border,
-    which is a useful cue for cropped/partial structures.
-    """
     if PIL is None:
         return {
             'suspicious': False,
@@ -3346,9 +3274,6 @@ def analyze_border_contact(image_file, dark_threshold=245, band_width=4, ratio_t
 
 
 def classify_structure_candidate(image_file, prompt=None, strictness=None, audit_path=None):
-    """
-    Classifies a candidate structure image so that only complete compounds proceed downstream.
-    """
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file for classify_structure_candidate not found: {image_file}")
 
@@ -3540,11 +3465,6 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
 
 
 def structure_to_id(image_file, prompt=None, audit_path=None, metadata=None):
-    """
-    Extracts the compound ID from a chemical structure image using the visual model
-    configured by VISUAL_MODEL_NAME, VISUAL_MODEL_URL, and VISUAL_MODEL_KEY.
-    """
-
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file for structure_to_id not found: {image_file}")
 
@@ -3829,7 +3749,6 @@ def review_assembled_structure(
     audit_path=None,
     metadata=None,
 ):
-    """Post-assembly visual verification (A2)."""
     if not os.path.exists(assembled_image_file):
         raise FileNotFoundError(f"Image file for review_assembled_structure not found: {assembled_image_file}")
 
@@ -3862,10 +3781,6 @@ def review_assembled_structure(
 
 
 def get_compound_id_from_description(description, audit_path=None, metadata=None):
-    """
-    Extracts a compound ID from a description string using an OpenAI-compatible text model.
-    """
-
     prompt = build_description_to_id_prompt(description)
     retry = 3
 
@@ -3891,10 +3806,6 @@ def get_compound_id_from_description(description, audit_path=None, metadata=None
 
 
 def resolve_compound_id_alias(raw_id, compound_id_list, context='', audit_path=None, metadata=None):
-    """
-    Resolve a raw/aliased compound ID to one canonical ID from the provided allowlist.
-    Returns None when resolution is ambiguous or unsupported.
-    """
     prompt = build_resolve_compound_id_alias_prompt(raw_id, compound_id_list, context=context)
     retry = 3
 
@@ -3933,11 +3844,6 @@ def build_translate_compound_name_prompt(compound_name):
 
 
 def translate_compound_name(compound_name, retry=2, audit_path=None, metadata=None, timeout_seconds=None):
-    """
-    Translate a non-English compound name into English for external database
-    lookup. Translation only: never a structure source. Returns '' when the
-    text does not name a definite compound.
-    """
     prompt = build_translate_compound_name_prompt(compound_name)
 
     def _parser(response_text):
@@ -3985,11 +3891,6 @@ def extract_series_member_assignments(
     metadata=None,
     timeout_seconds=None,
 ):
-    """
-    Extract per-member definitions (substituent text, full names) for series
-    compounds directly from page text; evidence-driven, large series queried
-    in member batches.
-    """
     series_records = [item for item in (series_records or []) if isinstance(item, dict)]
     page_contexts = [item for item in (page_contexts or []) if isinstance(item, dict)]
     expected_series_ids = [

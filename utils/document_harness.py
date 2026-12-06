@@ -1,4 +1,3 @@
-"""Document-level evidence and capability coordination."""
 from __future__ import annotations
 
 import csv
@@ -29,10 +28,6 @@ def sequence_structure(sequence: str, cyclic: bool) -> str:
 
 
 class DocumentHarness:
-    """Document-level state shared by every capability. Sequences come from
-    the VLM page read; figure/sequence entities, contradictions and gaps
-    are filed in the per-document DocumentLedger."""
-
     def __init__(self, pdf_file: str, output_dir: str = '',
                  structure_pages: list[int] | None = None, *, sequence_pages=(),
                  check_cancel=None, failed_structure_pages=()):
@@ -54,7 +49,6 @@ class DocumentHarness:
         self._ledger = DocumentLedger(doc_id)
 
     def ensure_sequences(self) -> list:
-        """Sequences come from the VLM page read (ensure_page_entities)."""
         self.ensure_page_entities()
         all_seqs = []
         for records in self.by_id().values():
@@ -62,8 +56,6 @@ class DocumentHarness:
         return all_seqs
 
     def by_id(self) -> dict[str, list]:
-        """Sequence index built from the VLM page-read records. Each record
-        is also filed as a SequenceEntity in the ledger (once)."""
         index: dict[str, list] = {}
         from utils.sequence_parser import SequenceRecord
         from utils.page_extractor import one_letter_sequence
@@ -91,8 +83,6 @@ class DocumentHarness:
         return index
 
     def _file_sequences_in_ledger(self, index: dict[str, list]) -> None:
-        """Register every page-read sequence record as a ledger
-        SequenceEntity so figure gaps can be resolved against it."""
         from services.document_ledger import SequenceEntity
         for key in sorted(index):
             for i, record in enumerate(index[key]):
@@ -317,7 +307,6 @@ class DocumentHarness:
             } | notation_pages.get(ref, set()) | notation_source_pages))
 
     def _link_sequence_entries(self, rows: list[dict]) -> list[dict]:
-        """Link sequence_entries from VLM table reads to structure rows via SEQ ID."""
         entries_by_id: dict[str, list[dict]] = {}
         for entity in self.page_entities:
             for entry in entity.get('sequence_entries', []):
@@ -354,9 +343,6 @@ class DocumentHarness:
         return index
 
     def _file_row_figure(self, row: dict, index: int, page) -> object | None:
-        """File the decoded structure row as a ledger FigureEntity. The
-        entity is registered up front; the reconciliation branches below
-        mutate the same object (gaps, contradictions, resolution)."""
         if self._ledger is None:
             return None
         from services.document_ledger import EvidenceRecord, FigureEntity
@@ -376,13 +362,6 @@ class DocumentHarness:
         return figure
 
     def reconcile_structures(self, rows: list[dict]) -> list[dict]:
-        """Cross-capability error correction over structure rows.
-
-        Rows keep their image-decode truth. Only EMPTY decodes may be filled
-        from the sequence domain, and only when the row is sequence-labeled
-        and the peptide→SMILES construction parses. Every action is recorded
-        in the corrections trail and mirrored in the DocumentLedger.
-        """
         from utils.sequence_parser import sequence_to_smiles
         from rdkit import Chem, DataStructs, RDLogger
         from rdkit.Chem import AllChem
@@ -556,7 +535,6 @@ class DocumentHarness:
         }
 
     def service_report(self) -> dict:
-        """Environment registry: which backends this document can reach."""
         report = {}
         try:
             import constants
@@ -587,7 +565,6 @@ class DocumentHarness:
         return report
 
     def write_outputs(self, rows: list[dict]) -> dict:
-        """Persist sequence records + coverage report next to the CSVs."""
         if not self.output_dir:
             return {}
         os.makedirs(self.output_dir, exist_ok=True)

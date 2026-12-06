@@ -1,4 +1,3 @@
-"""Source-grounded assay decisions."""
 
 from __future__ import annotations
 

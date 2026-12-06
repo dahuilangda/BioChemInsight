@@ -1,7 +1,3 @@
-"""Unified structure detection and recognition entry points: Mask R-CNN
-segmentation plus MolNexTR graph decoding behind one small API so callers
-do not reimplement model lookup, loading, locking, and normalization.
-"""
 
 from __future__ import annotations
 
@@ -22,7 +18,7 @@ import torch
 
 try:
     import constants as project_constants
-except ImportError:  # pragma: no cover
+except ImportError:
     project_constants = None
 
 from utils.markush_labels import is_markush_label
@@ -128,10 +124,6 @@ _ABBREVIATION_TRUNCATION_PREFIXES = None
 
 
 def _abbreviation_truncation_prefixes():
-    """Cached 2-char prefixes of known abbreviations (what MolNexTR stores).
-    Only uppercase-letter-initial alphabetic prefixes are kept, and prefixes
-    colliding with non-supported element symbols are dropped.
-    """
     global _ABBREVIATION_TRUNCATION_PREFIXES
     if _ABBREVIATION_TRUNCATION_PREFIXES is not None:
         return _ABBREVIATION_TRUNCATION_PREFIXES
@@ -190,7 +182,6 @@ _libc = None
 
 
 def trim_process_memory() -> None:
-    """Return freed Python/C-extension heap pages to the OS when glibc supports it."""
     global _libc
     gc.collect()
     if torch.cuda.is_available():
@@ -239,10 +230,6 @@ class StructurePrediction:
 
 
 def _prediction_atom_count(prediction: Any) -> int:
-    """Number of decoded atoms in a raw prediction dict (0 on failure); works
-    on both the raw decode dict (chartok_coords.symbols) and the
-    post-processed dict (atom_sets).
-    """
     if not isinstance(prediction, dict):
         return 0
     cc = prediction.get("chartok_coords")
@@ -280,10 +267,6 @@ def extract_molblock(prediction: Any) -> str:
 
 
 def _calibrate_confidence(raw: float, temperature: float) -> float:
-    """Temperature-scale a probability via the logit/sigmoid transform
-    (``temperature=1.0`` identity, ``<1.0`` sharpens toward {0,1}). Used to
-    push low sidecar confidences past the 0.65 attachment gate.
-    """
     c = float(min(1.0, max(0.0, raw)))
     if c <= 0.0:
         return 0.0
@@ -298,9 +281,6 @@ def _calibrate_confidence(raw: float, temperature: float) -> float:
 
 
 def _molblock_has_dummy_atom_local(molblock: str) -> bool:
-    """True iff the molblock parses and contains an atomic_num==0 atom.
-    Inlined (not imported from pipeline.py) to keep this module layered.
-    """
     text = (molblock or "").strip()
     if not text:
         return False
@@ -315,9 +295,6 @@ def _molblock_has_dummy_atom_local(molblock: str) -> bool:
 
 
 def _strip_molblock_dummy(molblock: str, smiles: str) -> tuple[str, str]:
-    """Remove atomic_num==0 atoms from a molblock, returning the cleaned
-    molblock + canonical SMILES; the input is returned on any failure.
-    """
     from rdkit import Chem
     m = Chem.MolFromMolBlock(molblock or "", sanitize=False, removeHs=False)
     if m is None:
@@ -341,9 +318,6 @@ def _strip_molblock_dummy(molblock: str, smiles: str) -> tuple[str, str]:
 
 
 def _recover_fused_smiles(molblock: str) -> str:
-    """Re-derive a valid SMILES from a grafted molblock when fuse's
-    round-trip failed. Returns smiles or ''.
-    """
     from rdkit import Chem
     try:
         m = Chem.MolFromMolBlock(molblock or "", sanitize=False, removeHs=False)
@@ -362,8 +336,6 @@ def _recover_fused_smiles(molblock: str) -> str:
 
 
 def _accept_grafted_dummy(result: dict, molblock: str, smiles: str, calibrated: float) -> dict:
-    """Synthesize the grafted dummy into atom_sets (so molnextr_quality_issues
-    scores it through the SAME 0.65 path) and overwrite smiles/molblock."""
     dummy_coord = None
     try:
         from rdkit import Chem
@@ -402,11 +374,6 @@ def _apply_fragment_attachment_fusion(
     expected_type: str,
     strip_existing_dummy: bool = False,
 ) -> dict:
-    """Geometrically graft one dummy atom onto a fragment backbone molblock
-    via the FragmentAttachmentExpert's predicted wavy endpoint; the grafted
-    dummy is synthesized into ``atom_sets`` with a calibrated confidence.
-    Only fragment/markush rows; on any failure the base result stands.
-    """
     if str(expected_type or "").strip().lower() not in {"fragment", "markush"}:
         return result
     if not isinstance(result, dict) or not isinstance(endpoint, dict):
@@ -457,7 +424,6 @@ def _apply_fragment_attachment_fusion(
                 return _accept_grafted_dummy(result, fused.molblock, recovered, calibrated)
         return result
     return _accept_grafted_dummy(result, fused.molblock, fused.smiles, calibrated)
-
 
 
 def normalize_atom_symbol(symbol: Any) -> str:
@@ -778,10 +744,6 @@ class StructureRecognizer:
 
     @property
     def fragment_attachment_runtime(self):
-        """Lazily-loaded FragmentAttachmentFusionRuntime, or None if disabled.
-        Loads its second frozen encoder on first use only; any construction
-        failure disables fusion gracefully (base decode flows through).
-        """
         if self._fragment_attachment_runtime is None:
             if self._fragment_attachment_enabled():
                 try:
@@ -805,10 +767,6 @@ class StructureRecognizer:
 
     @property
     def wavy_detector(self):
-        """Lazy Mask R-CNN wavy-bond detector, or None if disabled. Loads on
-        first use with a non-empty checkpoint; any failure disables detection
-        gracefully (base decode flows through unchanged).
-        """
         if self._wavy_detector is None:
             if self.wavy_detect_checkpoint_path:
                 try:
@@ -827,9 +785,6 @@ class StructureRecognizer:
 
     @property
     def attachment_detector(self):
-        """Lazy multi-class attachment detector (wavy/R-group/asterisk/dashed),
-        or None if disabled. Drives the mask-guided graph repair (organic
-        fusion). Loads only on first use; any failure disables gracefully."""
         if self._attachment_detector is None:
             if self.attachment_detect_checkpoint_path:
                 try:
@@ -869,12 +824,6 @@ class StructureRecognizer:
         return StructureDetectionResult(structures=[], masks=None)
 
     def _detect_segments_fusion(self, page_bgr: np.ndarray) -> StructureDetectionResult:
-        """Detection via the fusion cascade head (design config).
-
-        mix head @0.50/0.50 — the simplest validated configuration; crops are
-        taken directly from detected boxes. Failures propagate: fusion is
-        opt-in and experimental, so degrade loudly instead of silently.
-        """
         import torch as _torch
         from utils.fusion.moldet import MolDetDetector
         from utils.fusion.moldet import expand_boxes as _expand
@@ -1245,7 +1194,6 @@ class StructureRecognizer:
         return predictions
 
     def _chemical_ocr_service(self):
-        """Lazy singleton for the ChemicalOCR wrapper (0.64 s load, cached)."""
         if getattr(self, "_chemical_ocr_instance", None) is None:
             from utils.chemical_ocr_service import ChemicalOCRService
             model_path = str(getattr(
@@ -1255,15 +1203,6 @@ class StructureRecognizer:
         return self._chemical_ocr_instance
 
     def _rewrite_markush_labels(self, result, smiles, molblock, segment_file, expected_type):
-        """Offloaded label rewrite for markush decodes ().
-
-        The graph decoder misassigns [n*] isotopes (label identity 37.2%);
-        a dedicated VLM read of the dummy-atom crops reads them at 78%.
-        Rewrites the SMILES isotopes and the matching molblock M-ISO entries
-        in decoded dummy order; any failure returns the original untouched.
-        Validated on the 248 numbering-only failures: 44 exact recoveries,
-        zero losses.
-        """
         if not STRUCTURE_LABEL_REWRITE_ENABLED:
             return smiles, molblock
         try:
@@ -1370,5 +1309,3 @@ class StructureRecognizer:
             return new_smiles, molblock
         except Exception:
             return smiles, molblock
-
-

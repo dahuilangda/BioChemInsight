@@ -38,12 +38,10 @@ def get_transforms(input_size, augment=True, rotate=True, debug=False):
     if augment and rotate:
         trans_list.append(SafeRotate(limit=90, border_mode=cv2.BORDER_CONSTANT, value=(255, 255, 255)))
     trans_list.append(CropWhite(pad=50))
-    #trans_list.append(PadToSquare(p=1))
     trans_list.append(PadToSquare(p=1))
 
     if augment:
         trans_list += [
-            # NormalizedGridDistortion(num_steps=10, distort_limit=0.3),
             A.CropAndPad(percent=[-0.01, 0.00], keep_size=False, p=0.5),
             PadWhite(pad_ratio=0.4, p=0.2),
             A.Downscale(scale_min=0.2, scale_max=0.5, interpolation=3),
@@ -66,7 +64,6 @@ def get_transforms(input_size, augment=True, rotate=True, debug=False):
 def add_functional_group(indigo, mol, debug=False):
     if random.random() > INDIGO_FUNCTIONAL_GROUP_PROB:
         return mol
-    # Delete functional group and add a pseudo atom with its abbrv
     substitutions = [sub for sub in SUBSTITUTIONS]
     random.shuffle(substitutions)
     for sub in substitutions:
@@ -89,7 +86,6 @@ def add_functional_group(indigo, mol, debug=False):
                     for nei in atom.iterateNeighbors():
                         if nei.index() not in atoms_ids:
                             if nei.symbol() == 'H':
-                                # indigo won't match explicit hydrogen, so remove them explicitly
                                 atoms_ids.add(nei.index())
                             else:
                                 superatom.addBond(nei, nei.bond().bondOrder())
@@ -185,7 +181,6 @@ def add_rand_condensed(indigo, mol):
 
 
 def generate_output_smiles(indigo, mol):
-    # TODO: if using mol.canonicalSmiles(), explicit H will be removed
     smiles = mol.smiles()
     mol = indigo.loadMolecule(smiles)
     if '*' in smiles:
@@ -203,7 +198,6 @@ def generate_output_smiles(indigo, mol):
         return mol, output
     else:
         if ' ' in smiles:
-            # special cases with extension
             smiles = smiles.split(' ')[0]
         return mol, smiles
 
@@ -259,7 +253,6 @@ def get_graph(mol, image, shuffle_nodes=False, pseudo_coords=False):
     for bond in mol.iterateBonds():
         s = index_map[bond.source().index()]
         t = index_map[bond.destination().index()]
-        # 1/2/3/4 : single/double/triple/aromatic
         edges[s, t] = bond.bondOrder()
         edges[t, s] = bond.bondOrder()
         if bond.bondStereo() in [5, 6]:
@@ -284,7 +277,7 @@ def generate_indigo_image(smiles, mol_augment=True, default_option=False, shuffl
     indigo.setOption('render-label-mode', 'hetero')
     indigo.setOption('render-font-family', 'Arial')
     if not default_option:
-        thickness = random.uniform(0.5, 2)  # limit the sum of the following two parameters to be smaller than 4
+        thickness = random.uniform(0.5, 2)
         indigo.setOption('render-relative-thickness', thickness)
         indigo.setOption('render-bond-line-width', random.uniform(1, 4 - thickness))
         if random.random() < 0.5:
@@ -317,8 +310,6 @@ def generate_indigo_image(smiles, mol_augment=True, default_option=False, shuffl
         img = cv2.imdecode(np.asarray(bytearray(buf), dtype=np.uint8), 1)
         with open("reaction.png", "wb") as f:
             f.write(img.tostring())
-        # decode buffer to image
-        # img = np.repeat(np.expand_dims(img, 2), 3, axis=2)  # expand to RGB
         graph = get_graph(mol, img, shuffle_nodes, pseudo_coords)
         success = True
     except Exception:

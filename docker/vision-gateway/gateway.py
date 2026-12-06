@@ -1,4 +1,3 @@
-"""Admission gateway for the shared vision model."""
 from __future__ import annotations
 
 import asyncio

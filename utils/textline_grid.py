@@ -1,4 +1,3 @@
-"""Table grid reconstruction from PP-OCR text-line boxes."""
 from __future__ import annotations
 
 import re
@@ -109,7 +108,6 @@ def _nearest_filled(row: list[str], i: int) -> int:
             if d < best_d:
                 best, best_d = j, d
     return best
-
 
 
 def _alnum(ch: str) -> bool:

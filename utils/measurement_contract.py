@@ -1,4 +1,3 @@
-"""Contracts for source-linked compound measurements."""
 
 from __future__ import annotations
 

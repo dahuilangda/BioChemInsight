@@ -1,4 +1,3 @@
-"""Amide-cycle discovery independent of a molecular ring basis."""
 
 from collections import deque
 

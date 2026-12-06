@@ -1,27 +1,3 @@
-"""Agent-mode parsing session: the agent supplies perception, the
-deployment runs deterministic chemistry.
-
-Coexists with the model-driven pipeline (mode A). Neither mode affects
-the other. The deployment never calls a model in agent mode — the agent
-is the model.
-
-Session lifecycle:
-  start(pdf_path, output_dir)
-      -> creates session, returns session_id
-  record_structure_decisions(session_id, decisions)
-      -> store per-page structure decisions from the agent
-  record_measurements(session_id, observations)
-      -> store measurement observations from the agent
-  record_notation_rows(session_id, rows)
-      -> store transcribed notation rows (pages: list of source pages)
-  run_chemistry(session_id)
-      -> acceptance routing + evidence ladder on stored data
-  result(session_id)
-      -> final report and coverage
-
-Session state is persisted to output_dir/session.json; a restart
-reattaches transparently. Sessions expire after _SESSION_TTL seconds.
-"""
 from __future__ import annotations
 
 import json
@@ -103,9 +79,6 @@ def create_session(pdf_path: str, output_dir: str,
 
 def get_session(session_id: str,
                 output_dir_hint: str | None = None) -> dict[str, Any] | None:
-    """Registry first; then the caller-supplied output_dir; then the
-    process-local index. A restarted service reattaches a session as
-    long as anyone can point at where it was created."""
     with _REGISTRY_LOCK:
         session = _sessions.get(session_id)
         if session is not None:
@@ -139,8 +112,6 @@ def _session_files(session_id: str, output_dir_hint: str | None) -> list[str]:
     return candidates
 
 def _sorted_pages(session: dict) -> list:
-    """Decision keys may be strings (JSON round-trip); numeric order beats
-    lexicographic for page lists."""
     pages = session.get("structure_decisions", {})
     return sorted((int(value) if str(value).isdecimal() else value
                    for value in pages),
@@ -272,9 +243,6 @@ def record_notation_rows(session_id: str,
 
 def record_monomer_dictionary(session_id: str, entries: list[dict[str, Any]],
                               output_dir_hint: str | None = None) -> dict:
-    """Document-local monomer codebook: the agent transcribes the
-    patent's own residue definitions (code -> SMILES). Entries stay
-    candidates; mass arbitration still decides."""
     pairs = _validated_dictionary(entries)
 
     def mutate(session: dict[str, Any]) -> dict:
@@ -287,15 +255,6 @@ def record_monomer_dictionary(session_id: str, entries: list[dict[str, Any]],
 
 def run_chemistry(session_id: str,
                   output_dir_hint: str | None = None) -> dict[str, Any]:
-    """Deterministic chemistry with acceptance routed by data type.
-
-    Sequence rows carrying a declared mass face mass arbitration, the
-    same authority as standalone. Massless rows (binding-type patents
-    print no masses) are accepted on dual-source agreement: the same
-    notation with the same seq_id transcribed from distinct pages.
-    Observed ESI m/z with charge state arbitrates as an ion authority.
-    Chart-only readings never count as a second source. Everything else
-    keeps its named gap."""
     session = get_session(session_id, output_dir_hint)
     if session is None:
         return {"error": "unknown session"}
@@ -435,9 +394,6 @@ def _ion_seq_number(*texts) -> int | None:
     return None
 
 def _attach_ion_observations(rows: list, observations: list) -> int:
-    """LC-MS tables print observed m/z at a charge state rather than a
-    neutral mass. Match ESI-MS observations to rows by SEQ ID number and
-    attach them as ion arbitration evidence."""
     ion_by_seq: dict[int, tuple[float, int]] = {}
     for obs in observations:
         endpoint = str(obs.get("endpoint", ""))
@@ -464,9 +420,6 @@ def _attach_ion_observations(rows: list, observations: list) -> int:
     return attached
 
 def _verify_sequence_sources(row_objs, audit) -> dict:
-    """Dual-source agreement for massless rows: the same notation with
-    the same seq_id transcribed across distinct pages, whether the
-    transcriptions live in one row's page list or in separate rows."""
     grouped: dict[tuple, list[int]] = {}
     for index, (row, record) in enumerate(zip(row_objs, audit)):
         if record["ok"] or row.declared_mass is not None:
@@ -501,8 +454,6 @@ def _normalize_value(value) -> str:
     return text.lstrip("~≈")
 
 def _values_agree(values: set) -> bool:
-    """Numeric-looking readings compare within measurement precision;
-    everything else compares as text."""
     if len(values) <= 1:
         return True
     parsed = []
@@ -516,11 +467,6 @@ def _values_agree(values: set) -> bool:
     return len(values) == 1
 
 def _verify_measurements(observations: list) -> dict:
-    """Text- and table-grounded readings with high confidence are
-    primary evidence — the primary observation itself must carry the
-    confidence, and its value must not conflict with other readings.
-    Chart-position readings need a second source; alone they stay
-    unverified with their provenance intact."""
     accepted, unverified = [], []
     grouped: dict[tuple, list] = {}
     for obs in observations:

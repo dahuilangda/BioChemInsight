@@ -71,10 +71,6 @@ def _normalized_atom_positions(mol: Chem.Mol) -> list[tuple[int, float, float]]:
 
 
 def _nearest_atom(mol: Chem.Mol, endpoint_x: float, endpoint_y: float) -> list[tuple[int, float]]:
-    """Candidate anchor atoms nearest to the endpoint first (skipping H), as a
-    sorted list. Returning the ranking lets ``fuse_dummy_attachment`` skip an
-    atom whose valence is already saturated (a graft would exceed it and yield
-    an unparseable fused SMILES) and try the next-nearest valid atom instead."""
     return sorted(
         ((idx, sqrt((x - endpoint_x) ** 2 + (y - endpoint_y) ** 2))
          for idx, x, y in _normalized_atom_positions(mol)
@@ -111,11 +107,6 @@ def fuse_dummy_attachment(
             backbone_smiles, backbone_molblock, False,
             "endpoint_anchor_distance_above_threshold", endpoint,
             int(candidates[0][0]), float(candidates[0][1]))
-    # Valence-aware graft: try anchors nearest-first, keep the first that yields
-    # a chemically valid fused mol. A nearest atom at its valence ceiling (e.g.
-    # quaternary C) produces an unparseable fused SMILES; the next-nearest atom
-    # that can accept the bond is the correct anchor. When the nearest atom is
-    # valid it is used unchanged (no behavior change vs the single-anchor path).
     chosen_smiles = chosen_molblock = ""
     chosen_anchor = -1
     chosen_dist = -1.0
@@ -142,7 +133,6 @@ def fuse_dummy_attachment(
             continue
         if sum(1 for atom in parsed.GetAtoms() if atom.GetAtomicNum() == 0) != 1:
             continue
-        # Valid graft — place the dummy off the anchor in the endpoint's direction
         if cand.GetNumConformers() == 0:
             rdDepictor.Compute2DCoords(cand)
         conf = cand.GetConformer()

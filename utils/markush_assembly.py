@@ -6,12 +6,12 @@ from typing import Any
 
 try:
     from rdkit import Chem
-except ImportError:  # pragma: no cover - RDKit is expected in the runtime image
+except ImportError:
     Chem = None
 
 try:
     import constants as project_constants
-except ImportError:  # pragma: no cover
+except ImportError:
     project_constants = None
 
 from utils.molecule_2d_layout import copy_conformer_with_added_attachment_dummy
@@ -86,7 +86,6 @@ def _dummy_atoms(mol) -> list[int]:
 
 
 def drop_disconnected_dummy_atoms(mol):
-    """Remove degree-0 (disconnected) dummy atoms; keep real attachment sites."""
     if mol is None:
         return mol
     drop = [
@@ -103,11 +102,6 @@ def drop_disconnected_dummy_atoms(mol):
 
 
 def _dummy_variable_label(atom) -> str:
-    """Read the variable identity encoded by MolNexTR/RDKit molblock fields.
-
-    Isotope/atom-map numbers (MolNexTR emits ``[1*]``-style isotopes) take
-    priority; bare ``R``/``R#`` props are RDKit artifacts meaning no identity.
-    """
     if atom is None or atom.GetAtomicNum() != 0:
         return ""
     isotope = int(atom.GetIsotope())
@@ -151,12 +145,6 @@ def _single_attachment_neighbor(mol, dummy_idx: int) -> tuple[int | None, Chem.B
 
 
 def _anchor_parity_inverted(mol, dummy_idx: int) -> bool:
-    """True when removing the dummy bond and appending the graft bond at the
-    end of the anchor's bond list is an odd permutation of the neighbor order.
-
-    RDKit chiral tags are order-relative: an odd permutation silently flips
-    the configuration the tag denotes, so the caller must invert the tag.
-    """
     anchor, _ = _single_attachment_neighbor(mol, dummy_idx)
     if anchor is None:
         return False
@@ -388,14 +376,10 @@ def _combine_at_site(scaffold_mol, scaffold_dummy: int, fragment_mol):
 
 
 def _is_default_attachment_number(fragment_label: str, site_labels) -> bool:
-    """Whether a fragment's label is only the number MolNexTR gives a
-    fragment drawn without a printed label: its first dummy. Such an "R1"
-    names nothing on a scaffold that has no R1 site."""
     return fragment_label == "R1" and "R1" not in site_labels
 
 
 def _combine_labeled_substituents(scaffold_mol, assignments):
-    """Assemble all explicitly labeled variables, including repeated sites."""
     if not assignments:
         return "", "", "missing substituent assignments", []
     site_map, unlabeled_sites = _dummy_sites_by_variable(scaffold_mol)
@@ -459,11 +443,6 @@ def _combine_labeled_substituents(scaffold_mol, assignments):
         notes,
     )
 def _candidate_confidence(candidate) -> float | None:
-    """Calibrated MolNexTR confidence (E[Tanimoto]) of a structure candidate.
-
-    Returns None when no usable confidence value (missing, non-numeric,
-    negative, NaN, or infinite).
-    """
     if not isinstance(candidate, dict):
         return None
     raw = candidate.get("molnextr_confidence")

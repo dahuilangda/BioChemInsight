@@ -66,7 +66,6 @@ _LLM_ALIAS_CACHE_MAX_ENTRIES = 512
 
 
 def _looks_like_concise_identifier_label(value):
-    """Return True for a complete local/row label that should not be truncated."""
     compact_value = re.sub(r'\s+', ' ', str(value or '')).strip()
     if not compact_value or len(compact_value) > 64:
         return False

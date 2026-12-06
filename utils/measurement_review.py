@@ -1,4 +1,3 @@
-"""Evidence-based measurement review and bounded revision."""
 
 from __future__ import annotations
 
@@ -123,8 +122,6 @@ def _review_candidate(request, candidate, context, run, audit_path, revision):
 
 
 class ModelPromptNeeded(ModelHarnessError):
-    """The workflow reached a call that must be answered externally."""
-
     error_type = "model_prompt_needed"
 
     def __init__(self, call: dict):
@@ -133,15 +130,6 @@ class ModelPromptNeeded(ModelHarnessError):
 
 
 class MeasurementReviewSession:
-    """The measurement review workflow with every model answer supplied
-    externally.
-
-    Each ``next_prompt`` runs the workflow on a replay runner: recorded
-    answers are served back, and the first call without a recorded answer
-    raises out as the pending prompt. Submitting an answer advances the
-    replay by one call. The final ``next_prompt`` returns None and the
-    result is available on ``result``."""
-
     def __init__(self, source: str, *, audit_path=None, max_revisions: int = 1):
         self._source = source
         self._audit_path = audit_path

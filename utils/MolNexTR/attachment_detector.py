@@ -1,18 +1,3 @@
-"""Runtime inference for the wavy-bond Mask R-CNN detector (Phase 1/2/3).
-
-A lazy-loaded detector that, given a fragment crop image, returns the detected
-wavy attachment regions (mask + bbox + confidence + edge side). Used by:
-- Phase 2: image inpaint of the wavy edge band before MolNexTR re-decode (kills
-  the ghost carbon). We use the detected BBOX to localize the edge, then inpaint
-  the whole foreground-ink band on that edge (the wavy zigzag + its connector).
-  This is more robust than the raw predicted MASK, whose synthetic->real pixel
-  precision is poor (domain gap).
-- Phase 3: authoritative attachment evidence to synthesize a dummy atom and
-  unblock the assembly pipeline.
-
-Complete rows are never passed through (zero overhead); a single config flag
-disables the detector.
-"""
 from __future__ import annotations
 
 import threading
@@ -32,13 +17,6 @@ _DEFAULT_CHECKPOINT = "experiments/wavy_seg/wavy_maskrcnn_best.pth"
 
 
 def build_wavy_maskrcnn(num_classes: int = 2, pretrained_backbone: bool = True) -> MaskRCNN:
-    """Mask R-CNN for attachment-point detection. resnet50+FPN backbone.
-
-    num_classes=2: legacy wavy-only detector (bg + wavy).
-    num_classes=5: multi-class detector (bg + wavy + rgroup + asterisk + dashed)
-    — the DECIMER+MolNexTR fusion detector. Kept self-contained (no training/
-    import) so it works in the runtime image where training/ is absent.
-    """
     backbone = resnet_fpn_backbone(
         backbone_name="resnet50",
         weights="DEFAULT" if pretrained_backbone else None,
@@ -67,13 +45,13 @@ def build_wavy_maskrcnn(num_classes: int = 2, pretrained_backbone: bool = True) 
 
 @dataclass(frozen=True)
 class AttachmentDetection:
-    mask: np.ndarray          # (H,W) bool, attachment pixels in image coords
-    bbox: tuple[int, int, int, int]  # (x1,y1,x2,y2) in image coords
+    mask: np.ndarray
+    bbox: tuple[int, int, int, int]
     confidence: float
-    side: str                 # "left"|"right"|"top"|"bottom"
-    cx: float                 # normalized center x
-    cy: float                 # normalized center y
-    class_name: str = "wavy"  # "wavy"|"rgroup"|"asterisk"|"dashed" (multi-class)
+    side: str
+    cx: float
+    cy: float
+    class_name: str = "wavy"
 
 
 def _foreground_bbox(gray: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -89,7 +67,6 @@ def _foreground_bbox(gray: np.ndarray) -> tuple[int, int, int, int] | None:
 
 
 def _edge_band_slice(image_shape, bbox, side, band_fraction=0.30):
-    """Row/col slices of an edge band on the image, sized to the structure."""
     x1, y1, x2, y2 = bbox
     width = max(1, x2 - x1)
     height = max(1, y2 - y1)
@@ -106,8 +83,6 @@ def _edge_band_slice(image_shape, bbox, side, band_fraction=0.30):
 
 
 class AttachmentDetector:
-    """Lazy Mask R-CNN wavy-bond detector. Thread-safe singleton per checkpoint."""
-
     _lock = threading.Lock()
 
     def __init__(self, checkpoint_path: str | Path = _DEFAULT_CHECKPOINT, device: torch.device | None = None, num_classes: int = 2):
@@ -133,8 +108,6 @@ class AttachmentDetector:
             self._model = model
 
     def detect(self, image_rgb: np.ndarray, *, score_threshold: float = 0.05) -> list[AttachmentDetection]:
-        """Detect wavy attachment bonds in an RGB image. Returns detections
-        sorted by confidence (highest first). Empty list if none."""
         if image_rgb is None or image_rgb.size == 0:
             return []
         self._ensure_loaded()
@@ -171,21 +144,11 @@ class AttachmentDetector:
 
     @staticmethod
     def _label_to_class(label: int) -> str:
-        # COCO category ids: 1=wavy, 2=rgroup, 3=asterisk, 4=dashed.
-        # Legacy 2-class model only emits label 1 (=wavy).
         return {1: "wavy", 2: "rgroup", 3: "asterisk", 4: "dashed"}.get(label, "wavy")
 
     def inpaint_wavy_edge_band(
         self, image_rgb: np.ndarray, detection: AttachmentDetection, *, band_fraction: float = 0.30
     ) -> np.ndarray:
-        """Inpaint the foreground ink in the detected wavy edge band.
-
-        Uses the detection's edge SIDE (robust from the bbox center) rather than
-        the raw predicted MASK (whose pixel precision is unreliable across the
-        synthetic->real gap). Inpaints all foreground ink in that edge band so
-        the wavy zigzag + its connector vanish before re-decode. Returns a new
-        image; the input is untouched.
-        """
         gray = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY) if image_rgb.ndim == 3 else image_rgb
         bbox = _foreground_bbox(gray)
         if bbox is None:
@@ -214,10 +177,6 @@ class AttachmentDetector:
         *,
         dilate: int = 2,
     ) -> tuple[np.ndarray, bool]:
-        """Erase only the detector's predicted wavy pixels, keeping the connector.
-
-        Returns (out_image, changed); the input is untouched.
-        """
         mask = getattr(detection, "mask", None)
         if not isinstance(mask, np.ndarray) or not mask.any():
             return image_rgb, False
@@ -239,4 +198,3 @@ class AttachmentDetector:
             return image_rgb, False
         out = cv2.inpaint(image_rgb, ink, 3, cv2.INPAINT_TELEA)
         return out, True
-

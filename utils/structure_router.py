@@ -1,10 +1,3 @@
-"""Structure routing: markush-vs-complete judgment and multi-backend
-arbitration.
-
-Non-model elements: declared-type routing (a label) and RDKit chemistry
-facts (a complete molecule carries no dummy atoms; an unparseable candidate
-cannot be rendered). Judgment lives in utils/model_arbiter.py.
-"""
 from __future__ import annotations
 
 import os
@@ -29,8 +22,6 @@ class RouteDecision:
 
 
 def has_dummy_count(smiles: str) -> int:
-    """Number of dummy atoms ('*') in the decode. Complete molecules never
-    carry them; fragments legitimately do."""
     text = str(smiles or "")
     if not text.strip():
         return 0
@@ -48,7 +39,6 @@ def has_dummy_count(smiles: str) -> int:
 
 
 def largest_ring_size(smiles: str) -> int:
-    """Atoms in the decode's largest ring; 0 when it has none or does not parse."""
     try:
         from rdkit import Chem, RDLogger
         RDLogger.DisableLog("rdApp.*")
@@ -78,12 +68,6 @@ def glyph_backend_available():
 
 def judge(structure_type: str, keeper_smiles: str, image_path,
           drawn_largest_ring: int | None = None) -> RouteDecision:
-    """Route decision: declared type + chemistry facts + model judgment.
-
-    ``drawn_largest_ring`` is the reader's count of atoms in the largest ring
-    of the crop, when it reported one. A large ring the decode still carries
-    is intact, and no large ring in the crop leaves nothing to break; only a
-    large drawn ring missing from the decode goes to the model."""
     kind = declared_kind(structure_type)
     dummies = has_dummy_count(keeper_smiles)
     keeper_ok = bool(str(keeper_smiles or "").strip())
@@ -139,8 +123,6 @@ def judge(structure_type: str, keeper_smiles: str, image_path,
 
 
 def arbitrate(keeper_smiles: str, candidate_smiles: str, image_path) -> bool:
-    """Arbitration: the candidate replaces the keeper decode only when the
-    judge confirms it depicts the original crop (a 'yes' verdict)."""
     if not str(candidate_smiles or "").strip():
         return False
     if not image_path or not os.path.exists(str(image_path)):

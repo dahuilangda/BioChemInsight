@@ -1,4 +1,3 @@
-"""Generate a cyclic peptide layout from SMILES or peptide notation."""
 
 import argparse
 import json
@@ -46,7 +45,7 @@ def _write_batch(results: list[LayoutResult], destination: Path, **canvas: int |
 
 def main(argv: Sequence[str] | None = None) -> int:
     formats = {"helm": "HELM", "biln": "BILN", "fasta": "FASTA", "sequence": "sequence"}
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--smiles")
     inputs.add_argument("--smiles-file", help="One SMILES per line, or - for stdin")

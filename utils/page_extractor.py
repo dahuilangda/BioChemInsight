@@ -1,4 +1,3 @@
-"""Page-level molecular and sequence evidence."""
 
 from __future__ import annotations
 
@@ -169,7 +168,6 @@ def _spacing_separates_residues(sequence: str, notation: str, span: int | None, 
         return len("".join(groups)) == declared
     lengths = [len(group) for group in groups]
     return 3 not in lengths and max(lengths) >= 9 and len("".join(groups)) >= 14
-
 
 
 def parse_page_entities(response_text: str, *, final: bool = False) -> dict:

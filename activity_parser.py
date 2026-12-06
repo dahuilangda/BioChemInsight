@@ -863,11 +863,6 @@ def _build_structure_anchors_by_page(structure_records):
 
 
 def _build_assay_planner_page_contexts(content_list, page_numbers, structure_records=None, max_chars_per_page=1800, max_pages=ASSAY_PLANNER_MAX_PAGES):
-    """Per-page planning contexts for the assay context planner.
-
-    Signal-less pages are pre-decided non_assay (matching the planner's own
-    rule) to keep the prompt bounded without changing decision semantics.
-    """
     structure_anchors_by_page = _build_structure_anchors_by_page(structure_records)
     contexts = []
     pre_decided = []
@@ -1536,9 +1531,6 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
 
 
 def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warnings=None):
-    """Result tables of one page as the answering agent read them, shaped
-    {assay: {subject: value}}. None when the page shows no compound-level
-    result table; a failed read also returns None, after recording why."""
     from utils.measurement_evidence import read_measurement_page, visual_measurement_reason
 
     requested = set(assay_names or ())
@@ -1705,11 +1697,6 @@ def build_alias_resolution_context(chunk, assay_name, raw_key, raw_value):
 
 
 def _write_assay_page_contents_snapshot(output_dir, assay_page_start, content_list):
-    """Persist the shared OCR page text so later stages can reuse it.
-
-    The file accumulates page text across assay groups so a document-level
-    view is available regardless of which page ranges were extracted.
-    """
     snapshot_path = os.path.join(output_dir, 'assay_page_contents.json')
     pages = {}
     try:
@@ -1819,7 +1806,7 @@ def load_assay_page_contents(
             try:
                 progress_callback(current, total, message)
             except TypeError:
-                progress_callback(message)  # type: ignore[call-arg]
+                progress_callback(message)
 
     cache_key = None
     if total_pages <= ASSAY_PAGE_TEXT_CACHE_MAX_PAGES:
@@ -1883,7 +1870,7 @@ def load_assay_page_contents(
             if len(page_numbers) == 1 and not str(content_list[0] or '').strip():
                 return content_list
             return content_list
-        except (requests.RequestException, ValueError, OcrJobError, _PaddleOCRBatchError) as exc:  # pragma: no cover - network dependant
+        except (requests.RequestException, ValueError, OcrJobError, _PaddleOCRBatchError) as exc:
             if len(page_numbers) > 1:
                 midpoint = max(1, len(page_numbers) // 2)
                 left_pages = page_numbers[:midpoint]
@@ -1938,8 +1925,6 @@ def load_assay_page_contents(
 
 
 def _from_another_table(previous, value):
-    """Whether a value contradicts the one already held for the subject and
-    comes from a different printed table."""
     if not isinstance(previous, dict) or not isinstance(value, dict):
         return False
     before, after = previous.get('assay_match') or {}, value.get('assay_match') or {}
@@ -1951,7 +1936,6 @@ def _from_another_table(previous, value):
 
 
 def _table_observation(assay_name, value, caption=''):
-    """A table-read value as a cell qualified by its table's caption."""
     match = value.get('assay_match') or {}
     return {
         'column': f'{assay_name} · {caption}' if caption else assay_name,
@@ -2057,7 +2041,7 @@ def extract_activity_data_multi(
             try:
                 progress_callback(current, total, message)
             except TypeError:
-                progress_callback(message)  # type: ignore[call-arg]
+                progress_callback(message)
 
     report_progress(0, total_pages, f"Extracting assays from pages {assay_page_start}-{assay_page_end}")
 
@@ -2146,8 +2130,6 @@ def extract_activity_data_multi(
         total_model_calls = max(1, sum(len(chunks) for chunks in page_content_chunks) * len(assay_names))
 
         def merge_page_assays(page_results, names, page_content, candidate_ids, *, flag_unlinked=False):
-            """Map a page's raw subject keys onto official compound ids and
-            fold the page into the run's assays."""
             for assay_name in names:
                 page_assay_dict = page_results.get(assay_name, {}) or {}
                 if not page_assay_dict:
@@ -2563,10 +2545,6 @@ def extract_activity_data(
     progress_callback=None,
     structure_records=None,
 ):
-    """
-    根据PDF指定页码范围解析数据：上传 PaddleOCR 获取 Markdown，按 pages_per_chunk
-    组合连续页面为 chunk（页码分隔），逐 chunk 调用 multi-assay 提取并保存为 JSON。
-    """
     multi_result = extract_activity_data_multi(
         pdf_file=pdf_file,
         assay_page_start=assay_page_start,

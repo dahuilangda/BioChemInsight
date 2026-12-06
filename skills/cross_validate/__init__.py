@@ -1,1 +1,1 @@
-"""Bidirectional cyclopeptide verification: sequence <-> SMILES."""
+pass

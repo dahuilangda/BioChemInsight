@@ -14,22 +14,12 @@ import traceback
 
 
 def bbox_yxyx_to_xyxy(bbox):
-    """Normalize a detection box to XYXY pixel order.
-
-    MolDetv2 (and every current detector in this pipeline) reports boxes as
-    [x0, y0, x1, y1]. The historical name survives for call-site stability,
-    but the conversion must NOT swap axes: swapping turned every non-square
-    box into a transposed one, drawing review overlays in wrong places.
-    """
     if bbox is None or len(bbox) != 4:
         raise ValueError(f"Invalid bbox: {bbox}")
     x1, y1, x2, y2 = map(int, bbox)
     return x1, y1, x2, y2
 
 def random_colors(N, bright=True):
-    """
-    Generate random colors.
-    """
     brightness = 1.0 if bright else 0.7
     hsv = [(i / N, 1, brightness) for i in range(N)]
     colors = list(map(lambda c: colorsys.hsv_to_rgb(*c), hsv))
@@ -37,9 +27,6 @@ def random_colors(N, bright=True):
     return colors
 
 def apply_mask(image, mask, color, alpha=0.5):
-    """
-    Apply the given mask to the image.
-    """
     for c in range(3):
         image[:, :, c] = np.where(
             mask == 1,
@@ -62,9 +49,6 @@ def display_instances(
     captions=None,
     dpi=300,
 ):
-    """
-    Display instances on the image.
-    """
     try:
         N = boxes.shape[0]
         if not N:
@@ -74,10 +58,10 @@ def display_instances(
             return
 
         assert boxes.shape[0] == masks.shape[-1] == class_ids.shape[0]
-        
+
         height, width = image.shape[:2]
         fig, ax = plt.subplots(1, figsize=(16, 16))
-        
+
         colors = [(1, 0, 0)] * N
 
         ax.set_ylim(height + 10, -10)
@@ -95,7 +79,7 @@ def display_instances(
             x2 = max(0, min(x2, width - 1))
             y1 = max(0, min(y1, height - 1))
             y2 = max(0, min(y2, height - 1))
-            
+
             if show_bbox:
                 p = patches.Rectangle(
                     (x1, y1),
@@ -128,17 +112,14 @@ def display_instances(
         raise
 
 def save_box_image(bboxes, masks, idx, page, output="image_boxed.png"):
-    """
-    Save an image with bounding boxes and masks applied.
-    """
     try:
         mask_count = masks.shape[2] if isinstance(masks, np.ndarray) and len(masks.shape) > 2 else 0
-        
+
         if idx >= len(bboxes):
             raise IndexError(f"Index {idx} is out of range for bboxes array of length {len(bboxes)}")
-            
+
         bbox = bboxes[idx]
-        
+
         height, width = page.shape[:2]
         x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bbox)
         if not (0 <= x1 < width and 0 <= x2 < width and 0 <= y1 < height and 0 <= y2 < height):
@@ -146,7 +127,7 @@ def save_box_image(bboxes, masks, idx, page, output="image_boxed.png"):
             x2 = max(0, min(x2, width - 1))
             y1 = max(0, min(y1, height - 1))
             y2 = max(0, min(y2, height - 1))
-        
+
         page_copy = page.copy()
         cv2.rectangle(page_copy, (x1, y1), (x2, y2), (0, 0, 255), 3, cv2.LINE_AA)
         cv2.imwrite(output, page_copy)

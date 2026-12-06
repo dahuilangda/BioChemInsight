@@ -1,4 +1,3 @@
-"""Cyclic peptide 2D structure generation."""
 
 from .api import (
     LayoutResult,

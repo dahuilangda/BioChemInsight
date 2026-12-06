@@ -1,4 +1,3 @@
-"""Measure layout acceptance and runtime on fixed molecular inputs."""
 
 import argparse
 import hashlib
@@ -18,7 +17,7 @@ from cyclopeptide2d import depict
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("--cases", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=3)

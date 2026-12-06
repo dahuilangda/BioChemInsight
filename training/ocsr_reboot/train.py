@@ -1,9 +1,3 @@
-"""Controlled full recognizer adaptation with explicit diagnostics and provenance.
-
-Native graph-head supervision is chemical-only in this first gate. Image-only
-raw sequence and predicted graph are both saved; complete graph/stereo serving
-acceptance is a separate, still-required gate.
-"""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -49,7 +43,6 @@ def evaluate(model,records,samples,device,precision,max_tokens):
     results=[]
     for record in records:
         started=time.monotonic()
-        # Gold stays outside predict_image; no target counts, coords or refs.
         image=samples[record['record_key']]['image'].unsqueeze(0).to(device)
         error=None;prediction={};text='';terminated=False
         try:
@@ -159,7 +152,6 @@ def main(args):
     started=time.monotonic()
     with (out/'updates.jsonl').open('x') as stream:
         for update in range(start+1,args.updates+1):
-            # Full deterministic cycling makes every gate example receive supervision.
             row=train[args.preflight_record_index if args.preflight else (update-1)%len(train)];sample=samples[row['record_key']]
             model.train();optimizer.zero_grad(set_to_none=True)
             image=sample['image'].unsqueeze(0).to(device)
@@ -191,7 +183,6 @@ def main(args):
                 if any(not names for names in changed_by_group.values()):
                     raise RuntimeError('A trained module did not update parameters')
                 audit['changed_by_group']={group:len(names) for group,names in changed_by_group.items()}
-                # Verify full parameter bytes after strict reload of the saved file.
                 load_checkpoint_strict(checkpoint,model,expected_config=config,expected_provenance=provenance,
                     optimizer=optimizer,scheduler=scheduler,restore_rng=False,expected_step=update)
                 for key,value in model.state_dict().items():
@@ -212,7 +203,7 @@ def main(args):
         'not_completed':['raw-graph-stereo','independent-generalization','actual-service']})
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser()
     parser.add_argument('--manifest',type=Path,required=True);parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--checkpoint',type=Path,default=Path('models/molnextr_best.pth'))
     parser.add_argument('--device',default='cuda:0');parser.add_argument('--input-size',type=int,default=384)

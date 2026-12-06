@@ -1,10 +1,3 @@
-"""Submit perception answers from a directory of <request_id>.json
-files, each holding one answer verbatim in its request's contract
-shape. Writing goes through utils.perception_provider.answer_request,
-the single writer for both API surfaces.
-
-Usage: PERCEPTION_REQUEST_DIR=... python3 -I scripts/submit_perception_answers.py <dir>
-"""
 from __future__ import annotations
 
 import json

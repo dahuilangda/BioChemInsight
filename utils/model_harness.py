@@ -23,8 +23,6 @@ T = TypeVar("T")
 
 
 class ModelHarnessError(Exception):
-    """Base class for model harness failures."""
-
     error_type = "model_error"
 
     def __init__(self, message, *, details=None):
@@ -53,8 +51,6 @@ class ModelOutputLimitError(ModelHarnessError):
 
 
 class ModelEvidenceError(ModelHarnessError):
-    """Source evidence is insufficient; identical-input retries cannot repair it."""
-
     error_type = "evidence_error"
 
 
@@ -67,12 +63,6 @@ class ModelSourceAmbiguityError(ModelEvidenceError):
 
 
 class ModelDownstreamVerificationError(ModelHarnessError):
-    """Extraction succeeded but a nested verifier failed its own retry budget.
-
-    The nested verifier already retried internally; the outer retry loop
-    treats this as terminal (re-running would only multiply cost).
-    """
-
     error_type = "contract_error"
 
 
@@ -85,7 +75,6 @@ _thread_local_timing = threading.local()
 
 
 def _captured_usage(channel):
-    """Return usage captured by the current caller thread."""
     return getattr(_thread_local_usage, "value", None) or {}
 
 
@@ -146,8 +135,6 @@ _TASK_CIRCUIT_LOCK = threading.Lock()
 
 
 class ModelCircuitOpen(ModelHarnessError, RuntimeError):
-    """Raised when a task's circuit is open; no replacement result is returned."""
-
     error_type = "circuit_open"
 
     def __init__(self, task_name: str, remaining_seconds: float):
@@ -159,7 +146,6 @@ class ModelCircuitOpen(ModelHarnessError, RuntimeError):
 
 
 def _circuit_gate(task_name: str) -> bool:
-    """Admit exactly one recovery probe after cooldown, even under concurrency."""
     if not TASK_CIRCUIT_BREAKER_ENABLED:
         return False
     now = time.monotonic()
@@ -175,7 +161,6 @@ def _circuit_gate(task_name: str) -> bool:
 
 
 def _circuit_record(task_name: str, error_type: str, *, is_probe: bool = False) -> None:
-    """Update the failure window or complete a recovery probe."""
     if not TASK_CIRCUIT_BREAKER_ENABLED or (
         error_type == "circuit_open" and not is_probe
     ):
@@ -221,8 +206,6 @@ _NON_RETRYABLE_ERROR_PATTERN = None
 
 
 def _non_retryable_pattern():
-    """Error text patterns for calls that identical-input retries cannot fix:
-    quota/billing exhaustion and context-window overflow are deterministic."""
     global _NON_RETRYABLE_ERROR_PATTERN
     if _NON_RETRYABLE_ERROR_PATTERN is None:
         import re
@@ -584,11 +567,6 @@ def require_decision_contract(
     decision_key: str = "",
     condition_key: str = "keep",
 ) -> None:
-    """Validate a decision object against common decision schema metadata.
-
-    Keys: decision_<type>_keys / decision_non_empty_<type>_keys (nullable
-    variants included), decision_allowed_values, and <condition_key>_{true,false}_*.
-    """
     if not isinstance(decision, Mapping):
         label = f" decision {decision_key!r}" if decision_key else " decision"
         raise ModelContractError(f"{task_name}{label} must be an object")
@@ -715,7 +693,6 @@ def run_json_task(
     deadline: float | None = None,
     repair_contract: bool = False,
 ) -> T:
-    """Run and validate a request within one retry budget."""
     attempts = max(1, int(retry or 1))
     if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
         raise ValueError("deadline must be a finite monotonic timestamp")
@@ -799,7 +776,7 @@ def run_json_task(
                 parsed = parser(response_text)
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ModelTimeoutError(f"{task_name} exceeded its deadline")
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if isinstance(exc, PerceptionPromptNeeded):
                     raise
                 if isinstance(exc, ModelOutputLimitError):

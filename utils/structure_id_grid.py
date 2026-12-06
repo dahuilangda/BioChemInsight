@@ -1,11 +1,3 @@
-"""Grid-merged compound-ID extraction (harness roadmap: VLM batch merge).
-
-Composites N structure crops into one indexed grid and reads every compound
-ID in a single VLM call, replacing N per-structure calls. Falls back to the
-caller's per-structure path on any failure. Accuracy contract: the grid
-prompt carries the same schema rules as structure_to_id; validation compares
-both paths on real pages.
-"""
 from __future__ import annotations
 
 import cv2
@@ -16,12 +8,6 @@ GRID_COLUMNS = 4
 
 
 def build_id_grid(images):
-    """Composite BGR or grayscale crops into one indexed grid.
-
-    Aspect-preserving (white-padded, no squash) with a red border strip as
-    the cell marker (MolGrapher-style; overlay text can collide with the
-    molecule or the identifier being read). Caps at 16 tiles per grid.
-    """
     tiles = []
     for index, image in enumerate(images[:16]):
         if image is None or getattr(image, "size", 0) == 0:

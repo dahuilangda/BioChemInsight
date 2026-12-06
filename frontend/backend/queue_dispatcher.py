@@ -17,7 +17,7 @@ from .work_queue import (
 
 try:
     import constants as project_constants
-except ImportError:  # pragma: no cover
+except ImportError:
     project_constants = None
 
 

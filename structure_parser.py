@@ -55,9 +55,6 @@ predict_lock = threading.Lock()
 
 @contextmanager
 def predict_lock_guard():
-    """Bounded acquire: a page thread killed mid-recognition can leave the
-    lock held; later pages must fail fast instead of hanging for the full
-    per-page timeout and cascading the stall."""
     acquired = predict_lock.acquire(timeout=PREDICT_LOCK_WAIT_SECONDS)
     if not acquired:
         raise TimeoutError(
@@ -113,7 +110,6 @@ STRUCTURE_TTA_VOTE_MIN_WIN = 2
 
 
 def _tta_augmented_views(image):
-    """Six domain-alignment views of one segment crop (identity first)."""
     views = []
     height, width = image.shape[:2]
 
@@ -148,7 +144,6 @@ def _tta_augmented_views(image):
 
 
 def _tta_vote_smiles(candidate_smiles):
-    """Canonical majority vote over candidate SMILES (fallback: first)."""
     try:
         from rdkit import Chem
         votes = {}
@@ -167,9 +162,6 @@ def _tta_vote_smiles(candidate_smiles):
 
 def _tta_second_pass_smiles(recognizer, page_image, segment_bbox,
                             structure_type, idx=None, page_num=None):
-    """conditional TTA second pass: decode six augmented views of the
-    segment crop and return the canonical majority SMILES ('' if no view
-    decodes or the vote cannot reach STRUCTURE_TTA_VOTE_MIN_WIN)."""
     try:
         import os
         import tempfile
@@ -211,7 +203,6 @@ def _tta_second_pass_smiles(recognizer, page_image, segment_bbox,
 
 
 def _molnextr_has_fatal_quality_issue(prediction) -> bool:
-    """True if any quality issue is fatal (should clear smiles/molblock)."""
     issues = tuple(getattr(prediction, 'quality_issues', ()) or ())
     return any(
         not any(issue.startswith(p) for p in _NON_FATAL_QUALITY_ISSUE_PREFIXES)
@@ -220,7 +211,6 @@ def _molnextr_has_fatal_quality_issue(prediction) -> bool:
 
 
 def _molnextr_has_fatal_quality_issue_from_dict(row_data: dict) -> bool:
-    """Check fatal quality issues from a row dict (after structure processing)."""
     issues_str = str(row_data.get('MOLNEXTR_QUALITY_ISSUES', '') or '')
     if not issues_str:
         return False
@@ -284,7 +274,6 @@ _SECONDARY_LOCAL_ID_PATTERN = re.compile(
 
 
 def bbox_yxyx_to_xyxy(bbox):
-    """Identity normalization for XYXY boxes (see utils.image_utils)."""
     if bbox is None or len(bbox) != 4:
         raise ValueError(f"Invalid bbox: {bbox}")
     x1, y1, x2, y2 = [int(v) for v in bbox]
@@ -292,13 +281,6 @@ def bbox_yxyx_to_xyxy(bbox):
 
 
 def padded_segment_retry_crop(page, bbox, page_num, idx, segmented_dir, pad_frac=0.2):
-    """Expanded re-crop of a segment for one recognition retry.
-
-    Substituent crops sit at the end of a wavy bond; detector boxes varying
-    by a few pixels truncate the substituent and MolNexTR decodes nothing.
-    A 20%-padded crop restores the local drawing context. Returns the padded
-    crop path, or None when the bbox is unusable.
-    """
     try:
         x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bbox)
     except (ValueError, TypeError):
@@ -427,7 +409,6 @@ def parse_compound_id_response(raw_value):
 
 
 def parse_structure_id_response(raw_value):
-    """Parse legacy string or structured visual-ID model output."""
     metadata = {
         'compound_id': None,
         'visual_role': '',
@@ -500,7 +481,6 @@ def parse_structure_id_response(raw_value):
 
 
 def is_nonfinal_compound_id(value):
-    """Return True when an extracted ID is not a target/final compound for downstream SAR."""
     compact_value = parse_compound_id_response(value)
     if not compact_value:
         return False
@@ -508,7 +488,6 @@ def is_nonfinal_compound_id(value):
 
 
 def is_usable_final_compound_id(value):
-    """Return True when an extracted ID is usable as a final target compound ID."""
     compact_value = parse_compound_id_response(value)
     if not compact_value:
         return False
@@ -525,18 +504,6 @@ def is_nonfinal_visual_role(value):
 
 
 def role_filter_should_drop(role, compound_id, strictness):
-    """Final-result inclusion policy for recognized complete structures.
-
-    Roles are metadata: every dropped row keeps VISUAL_ROLE/ID_EVIDENCE in
-    filtered_structures.csv, so nothing is destroyed by this decision.
-
-    permissive: keep every recognized complete structure regardless of role.
-    balanced:   drop explicit reaction positions (reactant / intermediate /
-                reagent_or_condition); keep final products, table entries,
-                standalone depictions and unknowns.
-    strict:     additionally require a usable target-compound ID (or a final-
-                product role); drop unidentified or non-target rows.
-    """
     mode = str(strictness or '').strip().lower()
     role = str(role or '').strip().lower()
     if mode == 'permissive':
@@ -561,7 +528,6 @@ def role_filter_should_drop(role, compound_id, strictness):
 
 
 def is_label_only_product_role(id_result):
-    """Return True for product decisions grounded only in a nearby label."""
     if not isinstance(id_result, dict):
         return False
     role = str(id_result.get('visual_role') or '').strip().lower()
@@ -601,7 +567,6 @@ def should_review_primary_structure_id(id_result):
 
 
 def review_label_only_structure_role(image_file, initial_result, audit_path=None):
-    """Second-pass role check for label-only product/final-product decisions."""
     compound_id = str(initial_result.get('compound_id') or '').strip()
     if not compound_id:
         return initial_result
@@ -632,7 +597,6 @@ def review_label_only_structure_role(image_file, initial_result, audit_path=None
 
 
 def verify_structure_id_with_visual_review(image_file, initial_result, audit_path=None):
-    """Second-pass visual verifier for Compound ID attachment and completeness."""
     if not STRUCTURE_ID_VERIFIER_ENABLED:
         return initial_result
     if not isinstance(initial_result, dict):
@@ -687,7 +651,6 @@ def verify_structure_id_with_visual_review(image_file, initial_result, audit_pat
 
 
 def review_primary_structure_id(image_file, initial_result, audit_path=None):
-    """Second-pass review that prefers the primary target ID over local attributes."""
     if not should_review_primary_structure_id(initial_result):
         return initial_result
 
@@ -806,8 +769,6 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
     return results
 
 
-
-
 PAGE_SCHEME_REVIEW_MAX_BOXES = 12
 
 SCHEME_BOX_COLORS = [
@@ -817,11 +778,6 @@ SCHEME_BOX_COLORS = [
 
 
 def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
-    """Collectively assign roles and the record box per page with multiple segments.
-
-    Draws all boxes numbered on the page image and asks the vision model for
-    consistent roles plus the record box; rows with a usable ID stay untouched.
-    """
     from collections import defaultdict
 
     by_page = defaultdict(list)
@@ -939,9 +895,6 @@ def _apply_document_labels(pdf_file, page_number, jobs):
 
 
 def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
-    """
-    使用可变 row 引用流式回填化合物 ID，避免依赖全局 data_idx 累积。
-    """
     if not id_jobs:
         return 0
 
@@ -1071,14 +1024,6 @@ def classify_segment_image(
 
 
 def _box_gate_short_circuit(segment_file, page_num, idx, structure_type='', audit_path=None):
-    """Phase-0 efficiency: skip the VLM box gate for high-trust segments.
-
-    The VLM gate exists to compensate for unreliable detector boxes (partial
-    crops, aggregates, multi-structure boxes). When the segment is far from
-    the crop borders (no clipping => complete by construction) and a detector
-    score at/above the trust threshold is on record, the call is pure latency.
-    Returns (short_circuited: bool, review: dict | None).
-    """
     import json as _json
     try:
         import constants as _constants
@@ -1649,7 +1594,7 @@ def process_page(
 ):
     result_container = [None]
     exception_container = [None]
-    
+
     def run_process_page():
         page = None
         masks = None
@@ -1834,7 +1779,7 @@ def process_page(
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-    
+
     process_thread = threading.Thread(target=run_process_page)
     process_thread.daemon = True
     process_thread.start()

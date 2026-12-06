@@ -1,4 +1,3 @@
-"""Molecular graph decomposition and stereochemistry checks."""
 
 from __future__ import annotations
 
@@ -30,7 +29,6 @@ def _is_carbonyl_carbon(mol: Chem.Mol, idx: int) -> bool:
 
 
 def stereo_roundtrip_ok(mol: Chem.Mol) -> bool:
-    """Check molecular identity and stereochemistry after MOL serialization."""
     try:
         mb = Chem.MolToMolBlock(mol, includeStereo=True)
         back = Chem.MolFromMolBlock(mb, sanitize=True)
@@ -52,14 +50,12 @@ def _is_amide_nitrogen(mol: Chem.Mol, idx: int) -> bool:
 
 
 def peptide_macroring(mol: Chem.Mol) -> list[int] | None:
-    """Resolve the principal amide cycle before consulting the ring basis."""
     from .backbone import amide_cycle
 
     return amide_cycle(mol)
 
 
 def _backbone_carbonyls(mol: Chem.Mol, ring: list[int]) -> int:
-    """Backbone carbonyls: C=O whose amide N is also inside the ring."""
     rset = set(ring)
     count = 0
     for idx in ring:
@@ -81,14 +77,6 @@ def _ordered_cycle(mol: Chem.Mol, atom_ids: list[int]) -> list[int] | None:
 
 
 def find_macroring(mol: Chem.Mol) -> list[int]:
-    """The polypeptide macrocycle of a (possibly bridged) cyclic peptide.
-
-    For monocyclic molecules the single SSSR ring is the answer.  For
-    bridged molecules (cyclomatic number >= 2, e.g. a thioether-bridged
-    head-to-tail macrocycle) the SSSR contains only the two small rings;
-    the principal macrocycle is their symmetric difference, ordered along
-    remaining bonds.  Candidates are ranked by backbone-carbonyl count so
-    the walk biased toward side chains can never win."""
     rings = [sorted(r) for r in mol.GetRingInfo().AtomRings()]
     if not rings:
         raise ValueError("molecule has no ring")
@@ -116,7 +104,6 @@ def find_macroring(mol: Chem.Mol) -> list[int]:
 
 
 def linear_backbone_order(mol: Chem.Mol) -> list[int] | None:
-    """Resolve an unbranched alpha-peptide backbone through directed amide links."""
     residues = {}
     for nitrogen in mol.GetAtoms():
         if nitrogen.GetAtomicNum() != 7:
@@ -177,7 +164,6 @@ def linear_backbone_order(mol: Chem.Mol) -> list[int] | None:
 
 
 def ordered_ring(mol: Chem.Mol, atom_ids: list[int]) -> list[int]:
-    """Return cycle atoms in bond order."""
     n = len(atom_ids)
     aset = set(atom_ids)
     cur, prev = atom_ids[0], None
@@ -198,9 +184,6 @@ def ordered_ring(mol: Chem.Mol, atom_ids: list[int]) -> list[int]:
 def residue_units(
     mol: Chem.Mol, order: list[int], chord_pairs: list[tuple] | None = None
 ) -> list[dict] | None:
-    """Partition an ordered cycle at neutral amide nitrogens.
-
-    Return residue atom indices and cycle positions, or None if segmentation fails."""
     adj = _adjacency(mol)
     pos = {a: k for k, a in enumerate(order)}
     m = len(order)

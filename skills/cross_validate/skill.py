@@ -1,4 +1,3 @@
-"""Peptide graph construction and residue-code comparison."""
 
 from skills.registry import register
 from utils.residue_typer import compare_with_anchor

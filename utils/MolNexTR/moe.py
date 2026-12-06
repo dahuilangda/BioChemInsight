@@ -1,20 +1,3 @@
-"""Mixture-of-experts decoder for MolNexTR.
-
-Extends MolNexTR to recognize Markush structures and attachment-bearing
-fragments while keeping the complete-molecule prediction byte-identical to the
-frozen base decoder.
-
-Architecture
-------------
-- A frozen base decoder (``expert0``) handles complete molecules; its decode
-  path is unmodified, so complete output is identical to single-decoder MolNexTR.
-- Trained sidecar decoders (``expert1`` = markush, ``expert2`` = fragment) add
-  attachment/R-group recognition.
-- A router predicts ``[complete, markush, fragment]``; a confident-complete
-  prediction forces ``expert0`` (the safety floor).
-- An attachment-set head (``residual_base`` decode mode) predicts attachment
-  points and grafts them onto the expert0 graph for markush/fragment outputs.
-"""
 
 from __future__ import annotations
 
@@ -52,16 +35,10 @@ from .abbrs import VALENCES
 from ..markush_labels import is_markush_label, normalize_label
 
 EXPERT_NAMES = ["complete", "markush", "fragment"]
-ATOM_FORMAT = "chartok_coords"  # the only atom-stream format in the shipped checkpoint
+ATOM_FORMAT = "chartok_coords"
 
 
-# ---------------------------------------------------------------------------
-# Valence-aware graph helpers (module-level so they can be unit-tested).
-# Edge codes match _convert_graph_to_smiles: 0=no bond, 1=single, 2=double,
-# 3=triple, 4=aromatic, 5/6=wedge/dash singles.
 def bond_valence_weight(edge_value: int) -> float:
-    # Aromatic bonds count 1.0 toward valence; 1.5 would wrongly flag valid
-    # fused-ring junction atoms.
     v = int(edge_value)
     if v == 2:
         return 2.0
@@ -79,10 +56,6 @@ def used_valence(edges: list[list[int]], atom_index: int) -> float:
 
 
 def max_valence_for_symbol(symbol: Any) -> float:
-    """Max permitted valence for a predicted atom symbol. Lowercase c/n/o/s
-    are aromatic spellings of the same element; '*', '[n*]' and 'Rn' are
-    one-bond wildcards. Unknown symbols get 99.0 (sanitization catches them).
-    """
     text = str(symbol or "").strip()
     if not text:
         return 0.0
@@ -122,14 +95,12 @@ def has_valence_room(
     atom_index: int,
     extra_bond_value: int = 1,
 ) -> bool:
-    # 1e-6 epsilon absorbs the 0.5 rounding introduced by aromatic edges.
     return (
         remaining_valence(symbols, edges, atom_index) + 1e-6
         >= bond_valence_weight(extra_bond_value)
     )
 
 
-# --------------------------------------------------------------------------- config
 def load_moe_config(path: str) -> dict:
     if not path or not os.path.exists(path):
         raise FileNotFoundError(f"MoE config not found: {path}")
@@ -142,8 +113,6 @@ def load_moe_config(path: str) -> dict:
             return raw
         if os.path.isabs(raw):
             return raw
-        # Legacy configs stored repo-relative paths; also try the basename
-        # beside the config before falling back to the process cwd.
         candidates = [
             os.path.join(config_dir, raw),
             os.path.join(config_dir, os.path.basename(raw)),
@@ -174,13 +143,7 @@ def load_moe_config(path: str) -> dict:
     return config
 
 
-# --------------------------------------------------------------------------- repair
 def valence_aware_edge_repair(symbols, edges, edge_scores):
-    """Drop the lowest-priority bonds from atoms RDKit flags as over-valent
-    until the molecule sanitizes; a fully-valid graph is returned unchanged.
-    Drop key: dummy/R-group bonds first, then lowest bond order, then lowest
-    learned ``edge_scores`` (the tiebreak works without ``compute_confidence``).
-    """
     n = len(symbols)
     if n == 0 or edges is None:
         return edges, edge_scores
@@ -225,12 +188,9 @@ def valence_aware_edge_repair(symbols, edges, edge_scores):
             return True
         return text == "*" or text.startswith("R")
 
-    # Bond-order drop preference: lower = remove first. Single/wedge are the most
-    # disposable; aromatic/double/triple are preserved in preference to single.
     bond_drop_rank = {1: 0, 5: 1, 6: 1, 4: 2, 2: 3, 3: 4}
 
     def _drop_key(worst: int, j: int):
-        """Composite key: smaller = drop first. (attachment_to_dummy, bond_rank, score)."""
         a, b = (worst, j) if worst < j else (j, worst)
         code = int(edges[a][b])
         neighbor = j
@@ -273,13 +233,7 @@ def valence_aware_edge_repair(symbols, edges, edge_scores):
     return edges, scores
 
 
-# --------------------------------------------------------------------------- router
 class StructureRouter(nn.Module):
-    """Learned image-level expert router: ``features`` (B, L, C) -> raw
-    logits (B, K); the caller applies softmax. ``mean_mlp`` is the legacy
-    checkpoint-compatible kind.
-    """
-
     def __init__(self, feature_dim: int, num_experts: int = 3,
                  hidden: int = 256, dropout: float = 0.1,
                  kind: str = "mean_mlp"):
@@ -324,15 +278,10 @@ class StructureRouter(nn.Module):
                 [attended, features.mean(dim=1), features.amax(dim=1)],
                 dim=-1,
             )
-        return self.net(pooled)                 # (B, K)
+        return self.net(pooled)
 
 
 class TokenFusionGate(nn.Module):
-    """Per-step gate between frozen expert0 and one sidecar, predicted from
-    decoder context plus gold-free distribution evidence (entropy, margin,
-    Jensen-Shannon disagreement).
-    """
-
     def __init__(self, hidden_size: int, initial_sidecar_weight: float = 0.2):
         super().__init__()
         hidden_size = int(hidden_size)
@@ -435,11 +384,6 @@ class TokenFusionGate(nn.Module):
 
 
 class FragmentTerminalActionHead(nn.Module):
-    """Residual on the EOS-vs-``*`` terminal action, consulted only when the
-    constrained top action is one of that pair. Inputs are detached, so this
-    supervision cannot reshape the encoder or backbone token policy.
-    """
-
     def __init__(self, hidden_size: int, head_hidden_size: int = 128):
         super().__init__()
         hidden_size = int(hidden_size)
@@ -459,7 +403,6 @@ class FragmentTerminalActionHead(nn.Module):
             nn.SiLU(),
             nn.Linear(head_hidden_size, 1),
         )
-        # Zero-init keeps enabling the head behavior-preserving at start.
         nn.init.zeros_(self.net[-1].weight)
         nn.init.zeros_(self.net[-1].bias)
         nn.init.zeros_(self.stop_net[-1].weight)
@@ -534,7 +477,6 @@ class FragmentTerminalActionHead(nn.Module):
         has_attachment: torch.Tensor,
         step_fraction: torch.Tensor,
     ) -> torch.Tensor:
-        """Return differentiable ``[EOS, *]`` logits with a detached base."""
         base_pair = base_pair_logits.detach().float()
         delta = self.residual(
             hidden,
@@ -559,7 +501,6 @@ class FragmentTerminalActionHead(nn.Module):
         has_attachment: torch.Tensor,
         step_fraction: torch.Tensor,
     ) -> torch.Tensor:
-        """Return detached-base ``[continue, stop]`` action logits."""
         base_logits = logits.detach().float()
         eos_token_id = int(eos_token_id)
         non_eos = torch.ones(
@@ -637,7 +578,6 @@ def atom_symbol_scores_from_token_probs(
     indices: list[int],
     token_probs: list[float] | np.ndarray,
 ) -> list[float]:
-    """Match ``Decoder.decode`` atom confidence indexing for mixture decoding."""
     probs = np.asarray(token_probs, dtype=np.float64)
     scores = []
     for symbol, index in zip(symbols, indices):
@@ -651,14 +591,7 @@ def atom_symbol_scores_from_token_probs(
     return scores
 
 
-# --------------------------------------------------------------- LoRA adapter layer
 class LoRAMoELinear(nn.Module):
-    """``nn.Linear`` drop-in: frozen ``W0`` + N gate-weighted LoRA adapters.
-    ``base_weight``/``base_bias`` are persistent buffers so the base is
-    serialized with the module. A zero/absent ``_gate`` short-circuits the
-    residual (bit-identical to ``nn.Linear(weight=W0, bias=b0)``).
-    """
-
     def __init__(self, in_features: int, out_features: int, num_experts: int,
                  rank: int, alpha: float, bias: bool = True,
                  device=None, dtype=None):
@@ -679,7 +612,6 @@ class LoRAMoELinear(nn.Module):
             )
         else:
             self.base_bias = None
-        # Stacked LoRA params: A (N,r,in), B (N,out,r).
         self.A = nn.Parameter(torch.empty(self.num_experts, self.rank, self.in_features))
         self.B = nn.Parameter(torch.empty(self.num_experts, self.out_features, self.rank))
         self.reset_lora_parameters()
@@ -694,8 +626,6 @@ class LoRAMoELinear(nn.Module):
             self._gate = None
             return
         gate = gate.to(device=self.base_weight.device, dtype=self.base_weight.dtype)
-        # Back-compat: drop the leading complete-class column from old
-        # router-class gates passed to a sidecar-only adapter stack.
         if gate.shape[-1] == self.num_experts + 1:
             gate = gate[..., 1:]
         if gate.shape[-1] != self.num_experts:
@@ -708,13 +638,13 @@ class LoRAMoELinear(nn.Module):
         base = F.linear(x, self.base_weight, self.base_bias)
         g = self._gate
         if g is None or g.numel() == 0 or not bool(g.any()):
-            return base                                    # gate inactive fast path
+            return base
         gs = g * self.scaling
-        if g.dim() == 1:                                  # (N,) broadcast over all of x
+        if g.dim() == 1:
             ax = torch.einsum("nri,...i->n...r", self.A, x)
             bax = torch.einsum("nor,n...r->n...o", self.B, ax)
             residual = torch.einsum("n,n...o->...o", gs, bax)
-        else:                                             # (B, N) per-sample gate
+        else:
             B = g.size(0)
             x2 = x.reshape(B, -1, self.in_features)
             ax = torch.einsum("nri,bsi->bnsr", self.A, x2)
@@ -732,7 +662,6 @@ def _parent_and_child(root: nn.Module, dotted: str):
     return parent, parts[-1]
 
 
-# default decoder-side Linear targets (regex on module name within a Decoder)
 _DEFAULT_LORA_TARGETS = [
     r"chartok_coords\.decoder\.transformer_layers\.\d+\.self_attn\.(linear_query|linear_keys|linear_values|final_linear)",
     r"chartok_coords\.decoder\.transformer_layers\.\d+\.context_attn\.(linear_query|linear_keys|linear_values|final_linear)",
@@ -752,10 +681,6 @@ def wrap_decoder_with_lora(
     include_output_layer: bool = True,
     include_edges: bool = False,
 ) -> int:
-    """In-place replace the target ``nn.Linear`` modules of ``decoder`` with
-    :class:`LoRAMoELinear`, copying the frozen ``W0``/bias from the source.
-    Idempotent; returns the count replaced.
-    """
     patterns = list(_DEFAULT_LORA_TARGETS)
     if include_output_layer:
         patterns.append(_OUTPUT_LAYER_TARGET)
@@ -787,16 +712,11 @@ def wrap_decoder_with_lora(
 
 
 def lora_state_dict(module: nn.Module) -> dict:
-    """Adapter-only state: the LoRA ``.A`` / ``.B`` parameters (excludes the
-    frozen ``base_weight``/``base_bias`` buffers and every non-LoRA param)."""
     return {n: p.detach().cpu() for n, p in module.named_parameters()
             if n.endswith(".A") or n.endswith(".B")}
 
 
 def pad_chartok_for_sep(module: nn.Module, states: dict) -> dict:
-    """Pad the chartok_coords output_layer + embedding +1 row for the <sep>
-    token when loading a pre-<sep> checkpoint (vocab 229 -> 230). Only pads
-    on an exact 1-row dim-0 shortfall."""
     out_layer_keys = (
         "chartok_coords.output_layer.weight",
         "chartok_coords.output_layer.bias",
@@ -814,16 +734,12 @@ def pad_chartok_for_sep(module: nn.Module, states: dict) -> dict:
         if st is None or st.dim() < 1:
             continue
         if st.shape[0] == param.shape[0] - 1:
-            # Init <sep> row = copy of EOS row (id 2); see model.py for rationale.
             pad = (st[2:3]).clone()
             states[name] = torch.cat([st, pad], dim=0)
     return states
 
 
 def load_base_weights_into_lora(module: nn.Module, base_states: dict) -> None:
-    """Copy frozen ``nn.Linear`` weights from a vanilla decoder state-dict into
-    every :class:`LoRAMoELinear` buffer (``foo.weight`` -> ``foo.base_weight``).
-    Needed because ``loading()`` uses ``strict=False`` and the keys differ."""
     for name, sub in module.named_modules():
         if isinstance(sub, LoRAMoELinear):
             w = base_states.get(name + ".weight")
@@ -834,13 +750,7 @@ def load_base_weights_into_lora(module: nn.Module, base_states: dict) -> None:
                 sub.base_bias.copy_(b)
 
 
-# --------------------------------------------------------------------------- MoE
 class MoEDecoder(nn.Module):
-    """Frozen-backbone decoder + LoRA adapter experts + a ``StructureRouter``.
-    ``decode(...)`` mirrors ``components.Decoder.decode``'s contract and
-    attaches MoE routing metadata to each prediction dict.
-    """
-
     def __init__(
         self,
         args,
@@ -853,13 +763,11 @@ class MoEDecoder(nn.Module):
         lora_alpha: float = 16.0,
         include_output_layer: bool = True,
         include_edges: bool = False,
-        # router / calibration (used)
         sidecar_confidence_threshold: float = 1.01,
         sidecar_confidence_thresholds: list[float] | dict[str, float] | None = None,
         routing_strategy: str = "soft_mixture",
         router_kind: str = "mean_mlp",
         use_confidence_head: bool = False,
-        # legacy / back-compat kwargs (accepted, ignored)
         complete_confidence_threshold: float = 0.9,
         shared_expert0_weight: float = 0.0,
         frozen_expert0: bool = True,
@@ -876,9 +784,6 @@ class MoEDecoder(nn.Module):
         expected_fragment_star_logit_bias: float = 0.0,
         expected_fragment_star_budget: int = 1,
         expected_fragment_max_atoms: int = 30,
-        # full_mixture: floor on the frozen complete expert's per-step mixture
-        # weight; without it a confident router lets an undertrained
-        # specialist dominate and corrupt structure. Default 0.65.
         mixture_complete_floor: float = 0.65,
         full_mixture_sidecar_mode: str = "collapsed",
         token_fusion_mode: str = "fixed",
@@ -930,10 +835,6 @@ class MoEDecoder(nn.Module):
                 f"or 'full_mixture' (frozen complete decoder + a full-decoder "
                 f"specialist whose logits are mixed per step), got {expert_kind!r}"
             )
-        # LoRA adapters cover only the sidecar classes [markush, fragment];
-        # complete is the frozen base path. full_mixture has no adapter
-        # columns: expert0 is frozen and expert1 (w_specialist = p_markush +
-        # p_fragment) covers both sidecar classes.
         self.num_adapter_experts = (
             max(0, self.num_experts - 1) if self.expert_kind == "lora" else 0
         )
@@ -945,8 +846,6 @@ class MoEDecoder(nn.Module):
         self.routing_strategy = str(routing_strategy or "soft_mixture").lower()
         self.router_kind = str(router_kind or "mean_mlp").lower()
         if self.routing_strategy == "shared_routed_top1":
-            # Frozen W0 is already the always-on shared expert; fall back to
-            # the soft-mixture gate.
             self.routing_strategy = "soft_mixture"
         if self.routing_strategy not in {"soft_mixture", "sparse_top1"}:
             raise ValueError(
@@ -1109,18 +1008,12 @@ class MoEDecoder(nn.Module):
             )
         self.compute_confidence = getattr(args, "compute_confidence", False)
 
-        # --- Decoder experts ---
-        # expert0 = complete decoder (frozen unless frozen_expert0=False);
-        # per-sidecar mode adds expert1=markush, expert2=fragment.
         self.num_replaced = 0
         decoder_count = (
             self.num_experts
             if self.full_mixture_sidecar_mode == "per_sidecar"
             else 2
         )
-        # width pilot: sidecars may be built at a different geometry
-        # than the frozen complete expert (mixed-width MoE — the logit-level
-        # mixture makes expert widths independent).
         _e0_args = args
         if expert0_dec_num_layers or expert0_dec_hidden_size:
             import copy as _copy
@@ -1137,7 +1030,6 @@ class MoEDecoder(nn.Module):
         if not self.unfreeze_expert0:
             for _p in self.experts[0].parameters():
                 _p.requires_grad_(False)
-        # expert1 always trainable.
         self.token_fusion_gates = nn.ModuleList()
         if self.expert_kind == "full_mixture" and self.token_fusion_mode == "adaptive":
             self.token_fusion_gates.extend(
@@ -1148,12 +1040,7 @@ class MoEDecoder(nn.Module):
                 for _ in range(max(0, len(self.experts) - 1))
             )
         self.attachment_set_heads = nn.ModuleList()
-        # OCR conditioning encoder (default None = disabled; set via
-        # enable_ocr_conditioning() to inject the joint OCR token stream).
         self.ocr_conditioning = None
-        # Expert whose decoder consumes the OCR stream at train AND inference
-        # time (the markush sidecar). Frozen expert0 never sees OCR memory, so
-        # complete-molecule behaviour is bit-identical with/without the module.
         self.ocr_conditioning_expert = 1
         self._current_ocr_memory = None
         self._current_ocr_pad_mask = None
@@ -1220,15 +1107,12 @@ class MoEDecoder(nn.Module):
             )
         self.fragment_terminal_action_head = None
         if self.fragment_terminal_action_head_enabled:
-            # Keep RNG state so a new auxiliary module does not perturb the
-            # initialization of existing router/heads.
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(20260717)
                 self.fragment_terminal_action_head = FragmentTerminalActionHead(
                     int(args.dec_hidden_size),
                     self.fragment_terminal_action_head_hidden_dim,
                 )
-        # Router + confidence head + (kept-buf) reference of the dominant route.
         self.router = StructureRouter(
             args.encoder_dim,
             self.num_experts,
@@ -1237,19 +1121,11 @@ class MoEDecoder(nn.Module):
         self.confidence_head = (
             ConfidenceHead(args.encoder_dim, self.num_experts) if use_confidence_head else None
         )
-        # No regime conditioning, no expert0_reference; complete rows short-circuit
-        # to the frozen expert0 (lora: LoRAMoELinear buffers; full_mixture: experts[0]).
         self.regime_conditioning = False
         self.regime_emb = None
         self.expert0_reference = None
 
     def enable_ocr_conditioning(self, out_dim: int) -> nn.Module:
-        """Instantiate the OCR conditioning stream ().
-
-        ``out_dim`` must equal the encoder-feature width the decoders'
-        ``enc_transform`` expects (``args.encoder_dim``) — the memory is
-        concatenated pre-``enc_transform``, mirroring ``decode``.
-        """
         if self.ocr_conditioning is None:
             from .ocr_conditioning import OcrConditioningEncoder
             self.ocr_conditioning = OcrConditioningEncoder(out_dim=int(out_dim))
@@ -1257,12 +1133,6 @@ class MoEDecoder(nn.Module):
 
     def set_ocr_memory(self, memory: torch.Tensor | None,
                        pad_mask: torch.Tensor | None = None) -> None:
-        """Batch-level OCR memory for the next ``decode`` call.
-
-        ``memory``: (B, S, encoder_dim); ``pad_mask``: (B, 1, S), True=masked.
-        Per-sample decode compacts to the valid tokens (exact length, no mask
-        needed downstream).
-        """
         self._current_ocr_memory = memory
         self._current_ocr_pad_mask = pad_mask
 
@@ -1280,14 +1150,6 @@ class MoEDecoder(nn.Module):
         sampling_temp: float = 0.8,
         encoder_hiddens=None,
     ):
-        """Sample one sidecar trajectory; return (prediction, sequence_log_prob).
-
-        MRT/GRPO: the trajectory is the production-identical sidecar
-        decode at ``sampling_temp`` (greedy when ``sample`` is False); the
-        log-prob is the teacher-forced sum over the sampled token sequence
-        under the SAME sidecar — with this MoE's OCR-conditioning memory
-        applied when it is staged (``set_ocr_memory``).
-        """
         from utils.MolNexTR.tokenization import PAD_ID, SOS_ID
 
         atom_format = ATOM_FORMAT
@@ -1302,10 +1164,6 @@ class MoEDecoder(nn.Module):
             sampling_temp=(float(sampling_temp) if sample else 0.0),
         )
         pred = preds[0]
-        # The inference-mode decode cast module weights under the ambient
-        # autocast; those casts are inference tensors in the shared autocast
-        # weight cache and would poison every later training Linear. Clearing
-        # the cache drops them (weights re-cast normally outside inference).
         torch.clear_autocast_cache()
         atom_data = pred.get(atom_format) or {}
         seq = list(atom_data.get("_token_sequence") or [])
@@ -1316,10 +1174,6 @@ class MoEDecoder(nn.Module):
         mem_pair = None
         mem = getattr(self, "_current_ocr_memory", None)
         if mem is not None and self.ocr_conditioning is not None:
-            # clone(): the staged memory may have passed through an
-            # inference-mode region (rollout decode); inference tensors cannot
-            # join the rescore's autograd graph — a clone outside gives a
-            # normal tensor (per PyTorch's own guidance).
             ocr_mem = (
                 mem[:1].to(features.device, features.dtype).clone()
             )
@@ -1339,14 +1193,9 @@ class MoEDecoder(nn.Module):
 
     @property
     def _decoder(self) -> Decoder:
-        """The single LoRA-wrapped base decoder (= ``experts[0]``). Read-only
-        property so the module is registered exactly once."""
         return self.experts[0]
 
     def train(self, mode: bool = True):
-        """Keep expert0 behaviorally frozen during training: ``train()`` would
-        otherwise re-enable its dropout while deployment runs it in eval mode.
-        """
         super().train(mode)
         expert0_is_frozen = (
             self.expert_kind == "lora"
@@ -1364,15 +1213,12 @@ class MoEDecoder(nn.Module):
             }
             and len(self.experts) > 2
         ):
-            # Output/edge heads have no train/eval-dependent layers; eval mode
-            # disables dropout in the frozen core while keeping gradients.
             self.experts[2].eval()
         reference = getattr(self, "expert0_reference", None)
         if reference is not None:
             reference.eval()
         return self
 
-    # -------------------------------------------------- thresholds (kept verbatim)
     def _normalize_sidecar_thresholds(
         self,
         value: list[float] | dict[str, float] | None,
@@ -1397,7 +1243,6 @@ class MoEDecoder(nn.Module):
             thresholds[idx] = float(raw)
         return thresholds
 
-    # -------------------------------------------------- gate plumbing
     def _set_gate_all(self, gate: torch.Tensor | None) -> None:
         for m in self._decoder.modules():
             if isinstance(m, LoRAMoELinear):
@@ -1408,9 +1253,6 @@ class MoEDecoder(nn.Module):
         weights: torch.Tensor,
         structure_labels: torch.Tensor,
     ) -> torch.Tensor:
-        """Build the supervised sidecar gate from the known structure labels:
-        complete rows zero-gated, markush/fragment rows use their adapter.
-        """
         if self.num_adapter_experts <= 0:
             return weights.new_zeros((weights.size(0), 0))
         labels = structure_labels.to(weights.device).long()
@@ -1429,9 +1271,6 @@ class MoEDecoder(nn.Module):
         *,
         structure_labels: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Translate router softmax into the inference LoRA gate. Training rows
-        pass ``structure_labels`` and use the explicit expected gate instead.
-        """
         if structure_labels is not None:
             return self._gate_from_expected_labels(weights, structure_labels)
         if self.num_adapter_experts <= 0:
@@ -1445,24 +1284,16 @@ class MoEDecoder(nn.Module):
             gate = weights[:, 1: 1 + self.num_adapter_experts].clone()
         return gate
 
-    # -------------------------------------------------- loading
     def load_expert0_from_base(self, base_decoder_states: dict) -> None:
-        """Load the frozen base decoder into the LoRA-wrapped decoder. Strips
-        a DDP ``module.`` prefix, uses ``strict=False`` for non-wrapped
-        submodules plus :func:`load_base_weights_into_lora` for the buffers.
-        """
         cleaned = {
             (k[len("module."):] if k.startswith("module.") else k): v
             for k, v in base_decoder_states.items()
         }
-        # Non-default encoder variants (e.g. swin_large, dim=1536) mismatch
-        # enc_trans_layer; skip those keys to keep the fresh Linear.
         if os.environ.get("MOLNEXTR_ENCODER_VARIANT", "").strip() not in ("", "swin_base"):
             cleaned = {k: v for k, v in cleaned.items() if "enc_trans_layer" not in k}
         cleaned = pad_chartok_for_sep(self._decoder, cleaned)
         self._decoder.load_state_dict(cleaned, strict=False)
         load_base_weights_into_lora(self._decoder, cleaned)
-        # Unfrozen expert0 needs a frozen reference copy for the KL anchor.
         if getattr(self, "unfreeze_expert0", False) and self.expert_kind == "full_mixture":
             import copy
             self.expert0_reference = copy.deepcopy(self.experts[0])
@@ -1471,9 +1302,6 @@ class MoEDecoder(nn.Module):
             self.expert0_reference.eval()
 
     def load_adapter(self, adapter_states: dict) -> None:
-        """Load LoRA ``A``/``B`` params. Older experimental checkpoints stored a
-        redundant complete adapter at index 0; slice that column away.
-        """
         converted = {}
         for name, tensor in adapter_states.items():
             if (
@@ -1489,10 +1317,6 @@ class MoEDecoder(nn.Module):
         self._decoder.load_state_dict(converted, strict=False)
 
     def load_expert(self, idx: int, decoder_states: dict) -> None:
-        """Load a per-expert checkpoint. ``full_mixture``: full-decoder state
-        dict into ``experts[idx]``. ``lora``: back-compat shim that loads LoRA
-        A/B keys if present (legacy full-decoder checkpoints are ignored).
-        """
         if self.expert_kind == "full_mixture":
             cleaned = {
                 (k[len("module."):] if k.startswith("module.") else k): v
@@ -1505,16 +1329,12 @@ class MoEDecoder(nn.Module):
             self.load_adapter(decoder_states)
 
     def warm_start_specialist_from_base(self, base_decoder_states: dict) -> None:
-        """``full_mixture`` only: warm-start trainable sidecar decoder(s) from
-        the frozen base so each sidecar only learns its structure-type delta.
-        """
         if self.expert_kind != "full_mixture":
             raise RuntimeError("warm_start_specialist_from_base is full_mixture-only")
         cleaned = {
             (k[len("module."):] if k.startswith("module.") else k): v
             for k, v in base_decoder_states.items()
         }
-        # Skip enc_trans_layer when encoder variant differs (dim mismatch)
         if os.environ.get("MOLNEXTR_ENCODER_VARIANT", "").strip() not in ("", "swin_base"):
             cleaned = {k: v for k, v in cleaned.items() if "enc_trans_layer" not in k}
         if len(self.experts) > 1:
@@ -1523,8 +1343,6 @@ class MoEDecoder(nn.Module):
             self.experts[idx].load_state_dict(cleaned, strict=False)
 
     def warm_start_from_expert0(self, idx: int) -> None:
-        """No-op for LoRA: experts are slices of the shared A/B stack, all
-        initialised with B=0 ⇒ already equal to the frozen base."""
         return None
 
     def load_router(
@@ -1538,10 +1356,6 @@ class MoEDecoder(nn.Module):
         allow_attachment_set_heatmap_upgrade: bool = False,
         allow_direct_graph_upgrade: bool = False,
     ) -> None:
-        """Load router plus optional token-fusion gates, validating checkpoint
-        architecture metadata before loading so mismatched checkpoints fail
-        loudly instead of being misinterpreted.
-        """
         payload = router_states
         pointer_upgrade = False
         heatmap_upgrade = False
@@ -1829,9 +1643,6 @@ class MoEDecoder(nn.Module):
                 "fragment terminal action head is enabled but the router "
                 "checkpoint does not contain its state"
             )
-        # OCR conditioning: restore when the checkpoint carries it AND
-        # the model was built with the module enabled (out_dim must match the
-        # encoder-feature width — validated by load_state_dict strictness).
         ocr_state = payload.get("ocr_conditioning") if isinstance(payload, dict) else None
         if ocr_state is not None and self.ocr_conditioning is not None:
             self.ocr_conditioning.load_state_dict(ocr_state, strict=True)
@@ -1853,18 +1664,13 @@ class MoEDecoder(nn.Module):
         return self.token_fusion_gates[gate_index]
 
     def _dispatch_fusion_alpha(self, alpha: torch.Tensor) -> torch.Tensor:
-        """Convert calibrated gate probabilities into the deployed policy:
-        ``hard`` quantizes so every step is emitted by exactly one expert.
-        """
         if self.token_fusion_dispatch == "hard":
             return alpha.ge(self.token_fusion_hard_threshold).to(dtype=alpha.dtype)
         return alpha
 
-    # -------------------------------------------------- training forward
     def forward(self, features: torch.Tensor, refs: dict,
                 structure_labels: torch.Tensor | None = None,
                 encoder_hiddens: list[torch.Tensor] | tuple[torch.Tensor, ...] | None = None) -> dict:
-        """DDP-compatible training entry point."""
         return self.training_forward(
             features,
             refs,
@@ -1873,10 +1679,6 @@ class MoEDecoder(nn.Module):
         )
 
     def _sidecar_context_labels(self, labels, atom_indices):
-        """Replace y-coordinate label inputs with MASK (the context used by
-        coordinate-free rows and direct inference) while ``token_target``
-        keeps the original labels.
-        """
         if (
             self.attachment_set_decode_mode != "direct_sidecar"
             or self.sidecar_coordinate_context != "mask_y"
@@ -1909,7 +1711,6 @@ class MoEDecoder(nn.Module):
         token_target: torch.Tensor,
         structure_labels: torch.Tensor | None,
     ) -> dict | None:
-        """Build head-only EOS/attachment supervision on canonical prefixes."""
         head = self.fragment_terminal_action_head
         if (
             head is None
@@ -1939,8 +1740,6 @@ class MoEDecoder(nn.Module):
             ],
             dim=-1,
         )
-        # Prediction t conditions on labels through position t; the cumulative
-        # flag separates the first terminal dummy from the EOS after it.
         prefix = labels[:, :token_steps]
         has_attachment = prefix.eq(int(star_id)).cumsum(dim=1).gt(0)
         step_fraction = torch.arange(
@@ -1978,20 +1777,12 @@ class MoEDecoder(nn.Module):
     def training_forward(self, features: torch.Tensor, refs: dict,
                          structure_labels: torch.Tensor | None = None,
                          encoder_hiddens: list[torch.Tensor] | tuple[torch.Tensor, ...] | None = None) -> dict:
-        """Teacher-forced forward. The router emits its class distribution for
-        auxiliary supervision; the decoder gate follows the explicit
-        structure-label contract (the same path expected_structure_types
-        forces at no-fallback inference).
-        """
         atom_format = ATOM_FORMAT
         device = features.device
         labels = refs[atom_format][0].to(device)
         label_lengths = refs[atom_format][1].to(device)
         refs = dict(refs)
         refs[atom_format] = [labels, label_lengths]
-        # OCR conditioning: ChemicalOCR cells → gated memory tokens.
-        # Only the markush sidecar decoder consumes the stream (frozen expert0
-        # never sees it, so complete-row behaviour is untouched).
         ocr_memory = None
         if self.ocr_conditioning is not None:
             cells = refs.get("ocr_cells")
@@ -2027,8 +1818,8 @@ class MoEDecoder(nn.Module):
             refs["atom_indices"] = [ai[0].to(device) if isinstance(ai[0], torch.Tensor) else ai[0],
                                     ai[1] if len(ai) > 1 else None]
 
-        router_logits = self.router(features)               # (B, K)
-        weights = router_logits.softmax(dim=-1)             # (B, K)
+        router_logits = self.router(features)
+        weights = router_logits.softmax(dim=-1)
         token_target = labels[:, 1:]
         sidecar_labels = self._sidecar_context_labels(
             labels,
@@ -2047,7 +1838,7 @@ class MoEDecoder(nn.Module):
             for head in self.attachment_set_heads
         ]
 
-        token_logits_0 = None                                # KL teacher (full_mixture only)
+        token_logits_0 = None
         ref_logits_0 = None
         expert_logits_by_idx = None
         expert_dec_out_by_idx = None
@@ -2055,14 +1846,11 @@ class MoEDecoder(nn.Module):
             if getattr(self, "unfreeze_expert0", False) and self.expert0_reference is not None:
                 token_logits_0, _target0, dec_out_0 = self.experts[0].decoder[atom_format](
                     features, labels, label_lengths, logit_bias=None)
-                # Frozen reference for the KL anchor that preserves complete.
                 with torch.no_grad():
                     ref_logits_0, _, _ = self.expert0_reference.decoder[atom_format](
                         features, labels, label_lengths, logit_bias=None)
                 ref_logits_0 = ref_logits_0.detach()
             else:
-                # Expert0 frozen, but a trainable encoder's complete-row loss must
-                # still propagate through this fixed decoder.
                 if features.requires_grad:
                     token_logits_0, _target0, dec_out_0 = self.experts[0].decoder[atom_format](
                         features, labels, label_lengths, logit_bias=None)
@@ -2076,17 +1864,10 @@ class MoEDecoder(nn.Module):
                 and structure_labels is not None
                 and len(self.experts) >= self.num_experts
             ):
-                # Each sidecar trains only on its regime (1 -> markush,
-                # 2 -> fragment); complete rows use expert0 logits.
                 expert_logits = [token_logits_0]
                 expert_dec_out_by_idx = [dec_out_0]
                 for expert_idx in range(1, self.num_experts):
                     sidecar_input = sidecar_labels
-                    # identity-context masking: randomly mask gold
-                    # identity-char decoder inputs on markush rows to break
-                    # the teacher-forcing copy shortcut. p=0.5 per token;
-                    # masked positions get MASK_ID (the model must read the
-                    # pixel, not copy the previous input token).
                     if (
                         getattr(self, "identity_context_mask_prob", 0.0) > 0
                         and labels_dev.eq(1).any()
@@ -2113,11 +1894,6 @@ class MoEDecoder(nn.Module):
                 expert_logits_by_idx = expert_logits
                 labels_dev = structure_labels.to(device).long().clamp(min=0, max=self.num_experts - 1)
                 token_logits = torch.empty_like(expert_logits[0])
-                # mixed-width MoE: token logits share the vocab so they
-                # always mix; decoder hidden states (dec_out) only mix when
-                # every expert emits the same width. Under a width pilot the
-                # mixed tensor is None and every consumer must use the
-                # per-expert list instead.
                 _dec_widths_uniform = len(
                     {tuple(d.shape) for d in expert_dec_out_by_idx}) == 1
                 dec_out = None
@@ -2134,8 +1910,6 @@ class MoEDecoder(nn.Module):
                 else:
                     edge_head_owner = self.experts[1].decoder["edges"]
             else:
-                # Legacy collapsed mode: one specialist learns both markush and
-                # fragment. Kept for old checkpoint compatibility only.
                 token_logits, _tgt, dec_out = self.experts[1].decoder[atom_format](
                     features, sidecar_labels, label_lengths, logit_bias=None,
                     ocr_memory=ocr_memory)
@@ -2145,7 +1919,7 @@ class MoEDecoder(nn.Module):
             gate = None
         else:
             gate = self._gate_from_weights(
-                weights, structure_labels=structure_labels)  # (B, K-1), complete rows = 0
+                weights, structure_labels=structure_labels)
             self._set_gate_all(gate)
             token_logits, _tgt, dec_out = self._decoder.decoder[atom_format](
                 features, labels, label_lengths, logit_bias=None)
@@ -2236,8 +2010,6 @@ class MoEDecoder(nn.Module):
                 base_hidden = dec_out_0[:, :token_steps]
                 sidecar_hidden = expert_dec_out_by_idx[expert_idx][:, :token_steps]
                 if self.decouple_fusion_policy_optimization:
-                    # Detach so the fusion policy loss cannot reshape decoder
-                    # hidden states merely to ease routing.
                     base_hidden = base_hidden.detach()
                     sidecar_hidden = sidecar_hidden.detach()
                 gate_logits_i = fusion_gate(
@@ -2256,8 +2028,6 @@ class MoEDecoder(nn.Module):
                 dtype=token_logits.dtype)
             task_alpha = self._dispatch_fusion_alpha(token_fusion_alpha.float())
             if self.decouple_fusion_policy_optimization:
-                # Mixture CE trains the specialist under the deployed policy;
-                # the likelihood-ratio objective trains the policy itself.
                 task_alpha = task_alpha.detach()
             log_alpha = torch.log(task_alpha.clamp(min=1e-5)).unsqueeze(-1)
             log_base = torch.log((1.0 - task_alpha).clamp(min=1e-5)).unsqueeze(-1)
@@ -2266,8 +2036,6 @@ class MoEDecoder(nn.Module):
                 dim=0,
             )
 
-        # Edge heads use the same expert pair as token decoding; the fusion
-        # alpha is projected onto atom pairs and trained against the edge mixture.
         edge_logits, edge_target = None, refs.get("edges")
         edge_logits_expert0 = None
         edge_mixed_log_probs = None
@@ -2299,14 +2067,11 @@ class MoEDecoder(nn.Module):
                     edge_logits = torch.where(row_mask, edge_logits_i, edge_logits)
             else:
                 if dec_out is None:
-                    # mixed-width: fall back to each sidecar's own
-                    # hidden (the collapsed edge-head owner path assumes one
-                    # shared width and cannot run under a width pilot).
                     raise RuntimeError(
                         "mixed-width sidecars require per_sidecar edge decode"
                     )
                 edge_pred = edge_head_owner(dec_out, indices=idx)
-                edge_logits = edge_pred["edges"]                # (B, 7, n, n)
+                edge_logits = edge_pred["edges"]
                 if self.expert_kind == "full_mixture" and token_logits_0 is not None:
                     edge_logits_expert0 = self.experts[0].decoder["edges"](
                         dec_out_0,
@@ -2362,7 +2127,6 @@ class MoEDecoder(nn.Module):
                     dim=0,
                 )
 
-        # Per-sample NLL features for the confidence head (fp32, detached grad).
         B = features.size(0)
         tok_v = token_logits.size(-1)
         tok_ce = F.cross_entropy(
@@ -2471,7 +2235,6 @@ class MoEDecoder(nn.Module):
         en = fwd["edge_nll"].clone()
         return self.confidence_head(pf, w, tn, en)
 
-    # -------------------------------------------------- loss weighting (kept verbatim)
     def _token_loss_weights(
         self, target, structure_labels, *, markush_symbol_weight,
         fragment_symbol_weight, aromatic_symbol_weight, unsaturated_symbol_weight,
@@ -2616,10 +2379,6 @@ class MoEDecoder(nn.Module):
         edge_ignore: int = -100,
         reduction: str = "per_sample",
     ) -> torch.Tensor | None:
-        """Differentiable over-valence penalty: penalize the expected used
-        valence (from the edge softmax) in excess of each atom's permitted
-        maximum. Returns None when inputs are unusable; caller skips the term.
-        """
         if edge_logits is None or edge_target is None or not symbols_per_row:
             return None
         B, C, N, _ = edge_logits.shape
@@ -2627,63 +2386,47 @@ class MoEDecoder(nn.Module):
             return None
         device = edge_logits.device
 
-        # Per-class valence weight: [no, single, double, triple, aromatic, wedge, dash]
-        # (matches bond_valence_weight; aromatic = 1.0).
         class_w = torch.tensor(
             [0.0, 1.0, 2.0, 3.0, 1.0, 1.0, 1.0],
             device=device, dtype=torch.float32,
         )
 
-        # Expected valence contribution per pair must condition on a bond
-        # existing: E[contribution | i,j] = P(bond) * E[order | bond], with the
-        # order re-normalized over classes 1..6; otherwise softmax background on
-        # padded pairs leaks spurious valence into every off-diagonal slot.
-        probs = F.softmax(edge_logits.float(), dim=1)              # (B, 7, N, N)
-        p_bond = 1.0 - probs[:, 0]                                 # (B, N, N)
+        probs = F.softmax(edge_logits.float(), dim=1)
+        p_bond = 1.0 - probs[:, 0]
         p_bond_safe = p_bond.clamp(min=1e-6)
-        numerator = (probs * class_w.view(1, 7, 1, 1)).sum(dim=1)  # (B, N, N)
-        cond_order = numerator / p_bond_safe                       # (B, N, N)
+        numerator = (probs * class_w.view(1, 7, 1, 1)).sum(dim=1)
+        cond_order = numerator / p_bond_safe
         per_bond_val = p_bond * cond_order
-        # Zero the diagonal to exclude self-bond phantom valence.
-        eye = torch.eye(N, device=device).unsqueeze(0)  # (1, N, N)
+        eye = torch.eye(N, device=device).unsqueeze(0)
         per_bond_val = per_bond_val * (1.0 - eye)
-        expected_used = per_bond_val.sum(dim=2)                    # (B, N)
+        expected_used = per_bond_val.sum(dim=2)
 
-        # Build the per-atom valence cap from symbol strings.
         cap = torch.zeros(B, N, device=device, dtype=torch.float32)
         valid = torch.zeros(B, N, device=device, dtype=torch.float32)
         for b in range(B):
             syms = symbols_per_row[b]
             for n in range(min(N, len(syms))):
-                # Skip atoms whose edges are entirely padding (no valid targets).
                 row = edge_target[b, n]
                 if bool((row.eq(edge_ignore)).all()):
                     continue
                 cap[b, n] = float(max_valence_for_symbol(syms[n]))
-                # Atoms we deliberately treat as permissive (unknown abbreviation
-                # returns 99.0) get zero weight so they do not dilute the mean.
                 if cap[b, n] >= 90.0:
                     continue
                 valid[b, n] = 1.0
         if float(valid.sum().item()) < 0.5:
             return None
 
-        # Soft hinge: only penalize expected_used > cap.
-        excess = torch.clamp(expected_used - cap, min=0.0)          # (B, N)
-        weighted = excess * valid                                   # (B, N)
+        excess = torch.clamp(expected_used - cap, min=0.0)
+        weighted = excess * valid
         if reduction == "per_sample":
-            # Mean over atoms within each row, then mean over rows that have any
-            # valid atom (matches _masked_loss_mean's per_sample semantics).
             per_row_denom = valid.sum(dim=1).clamp(min=1.0)
-            per_row = weighted.sum(dim=1) / per_row_denom           # (B,)
+            per_row = weighted.sum(dim=1) / per_row_denom
             active_rows = (valid.sum(dim=1) > 0).float()
             denom = active_rows.sum().clamp(min=1.0)
             return (per_row * active_rows).sum() / denom
-        # sum / scalar fallback
         return weighted.sum() / valid.sum().clamp(min=1.0)
 
     def _dummy_symbol_bounds(self, labels_row, y_index: int):
-        """Return inclusive label bounds for a dummy/R-group atom symbol."""
         tokenizer = self.tokenizer[ATOM_FORMAT]
         stoi = getattr(tokenizer, "stoi", {})
         if y_index <= 1 or y_index >= len(labels_row):
@@ -2720,10 +2463,6 @@ class MoEDecoder(nn.Module):
         return symbol_start, symbol_end
 
     def _atom_symbols_from_labels(self, labels, atom_indices):
-        """Recover each atom slot's symbol string from the chartok_coords
-        layout ``[x, y, <symbol_chars...>]`` (``y_idx - 2`` is the last symbol
-        char; ``]`` starts a walk back to the matching ``[``).
-        """
         if labels is None or atom_indices is None:
             return []
         tokenizer = self.tokenizer[ATOM_FORMAT]
@@ -2745,7 +2484,6 @@ class MoEDecoder(nn.Module):
                     last_pos = y_idx - 2
                     last_id = int(row_labels[last_pos])
                     if close_id is not None and last_id == int(close_id):
-                        # Bracketed atom: walk back to matching '['.
                         start = last_pos - 1
                         while start >= 0:
                             if (
@@ -2755,14 +2493,12 @@ class MoEDecoder(nn.Module):
                                 break
                             start -= 1
                         if start < 0:
-                            start = last_pos  # fallback: just the ']'
+                            start = last_pos
                         symbol = "".join(
                             str(itos.get(int(row_labels[p]), ""))
                             for p in range(start, last_pos + 1)
                         )
                     else:
-                        # Non-bracketed: may be multi-char (Cl, Br, Si).
-                        # Walk back while preceding tokens are symbol chars.
                         start = last_pos
                         while start - 1 >= 0:
                             prev_id = int(row_labels[start - 1])
@@ -2780,7 +2516,6 @@ class MoEDecoder(nn.Module):
         return rows
 
     def _dummy_token_span_mask(self, labels, atom_indices, target_length: int | None = None):
-        """Mark symbol and x/y target positions for every dummy/R-group atom."""
         if labels is None or atom_indices is None:
             return None
         if getattr(self.tokenizer[ATOM_FORMAT], "stoi", {}).get("*") is None:
@@ -2799,14 +2534,10 @@ class MoEDecoder(nn.Module):
                 if bounds is None:
                     continue
                 symbol_start, _symbol_end = bounds
-                # labels carry SOS at position 0; shift symbol_start by one into
-                # token_target, with y_index as the exclusive end.
                 target_start = max(0, symbol_start - 1)
                 target_end = min(length, y_index)
                 if target_start < target_end:
                     mask[batch_index, target_start:target_end] = True
-        # Keep the literal attachment char supervised even with incomplete
-        # atom-index metadata.
         star_id = int(self.tokenizer[ATOM_FORMAT].stoi["*"])
         target_tokens = labels[:, 1 : 1 + length]
         mask[:, : target_tokens.size(1)] |= target_tokens.eq(star_id)
@@ -2817,8 +2548,6 @@ class MoEDecoder(nn.Module):
         labels,
         target_length: int | None = None,
     ):
-        """Mark ``<sep>[anchor:*]`` tokens, excluding the trailing EOS."""
-
         if labels is None:
             return None
         sep_id = getattr(self.tokenizer[ATOM_FORMAT], "sep_id", None)
@@ -2854,8 +2583,6 @@ class MoEDecoder(nn.Module):
         labels,
         target_length: int | None = None,
     ):
-        """Mark the anchor-index digits inside a native attachment extension."""
-
         if labels is None:
             return None
         tokenizer = self.tokenizer[ATOM_FORMAT]
@@ -2893,7 +2620,6 @@ class MoEDecoder(nn.Module):
         atom_indices,
         target_length: int | None = None,
     ):
-        """Mask label-identity characters such as ``1`` in ``[1*]``/``R1``."""
         if labels is None or atom_indices is None:
             return None
         tokenizer = self.tokenizer[ATOM_FORMAT]
@@ -2937,7 +2663,6 @@ class MoEDecoder(nn.Module):
                     mask[b, n] = True
         return mask
 
-    # -------------------------------------------------- loss
     def compute_moe_loss(
         self, fwd: dict, structure_labels: torch.Tensor | None = None,
         load_balance_weight: float = 0.05, z_loss_weight: float = 1e-3,
@@ -2961,7 +2686,6 @@ class MoEDecoder(nn.Module):
         sidecar_nonzero_edge_weight: float = 1.0, dummy_edge_weight: float = 1.0,
         multiple_edge_weight: float = 1.0, aromatic_edge_weight: float = 1.0,
         pad_index: int = PAD_ID, edge_ignore: int = -100,
-        # legacy args accepted & ignored (trainer back-compat)
         sidecar_dense_weight: float = 0.0, sidecar_specialist_weight: float = 0.0,
         distill_complete_weight: float = 0.0, anchor_l2_weight: float = 0.0,
         expert0_preserve_weight: float = 0.0, distill_temperature: float = 2.0,
@@ -2982,9 +2706,6 @@ class MoEDecoder(nn.Module):
         edge_valence_loss_weight: float = 0.0,
         loss_reduction: str = "per_sample",
     ) -> dict:
-        """Task token/edge CE plus router auxiliaries (load balance, z-loss,
-        structure CE, margins, optional diversity/distillation terms).
-        """
         weights = fwd["weights"].float()
         router_logits = fwd["router_logits"].float()
         K = weights.size(1)
@@ -3048,8 +2769,6 @@ class MoEDecoder(nn.Module):
             and not getattr(self, "unfreeze_expert0", False)
             and not bool(fwd.get("encoder_features_require_grad", False))
         ):
-            # Complete rows short-circuit to frozen expert0 at inference; mask
-            # them out of task CE so they don't dilute sidecar gradients.
             sidecar_task_rows = (
                 structure_labels.to(fwd["token_target"].device).gt(0)
                 & decoder_task_mask
@@ -3326,11 +3045,7 @@ class MoEDecoder(nn.Module):
             mixture_loss = mixture_loss + edge_loss
             loss = loss + edge_loss
 
-        # Valence penalty on predicted edge probabilities; sidecar rows only.
         edge_valence_loss = None
-        # Gate on structure_labels > 0 directly: sidecar_task_rows is
-        # intentionally None during encoder fine-tuning, and edge_target is
-        # None whenever the edge head is disabled for the batch.
         sidecar_valence_rows = None
         if (structure_labels is not None and decoder_task_mask is not None
                 and fwd.get("edge_target") is not None):
@@ -3422,8 +3137,6 @@ class MoEDecoder(nn.Module):
                 )
                 loss = loss + float(edge_distill_weight) * edge_distill_loss
 
-        # KL anchor: keep the specialist's non-attachment tokens close to the
-        # frozen complete expert; attachment/pad positions stay free.
         token_distill_loss = None
         teacher = fwd.get("token_logits_expert0")
         if teacher is not None and float(distill_complete_weight) > 0.0:
@@ -3436,7 +3149,6 @@ class MoEDecoder(nn.Module):
                 and self.full_mixture_sidecar_mode == "per_sidecar"
                 and structure_labels is not None
             ):
-                # In per-sidecar mode the anchor regularizes sidecar rows only.
                 non_attach = (
                     non_attach
                     & structure_labels.to(target.device).gt(0).view(-1, 1)
@@ -3446,14 +3158,12 @@ class MoEDecoder(nn.Module):
                 T = max(1e-3, float(distill_temperature))
                 student = F.log_softmax(fwd["token_logits"].float() / T, dim=-1)
                 teach = F.softmax(teacher.float().detach() / T, dim=-1)
-                kl = F.kl_div(student, teach, reduction="none").sum(dim=-1)   # (B, L)
+                kl = F.kl_div(student, teach, reduction="none").sum(dim=-1)
                 m = non_attach.float()
                 token_distill_loss = (T * T) * self._masked_loss_mean(
                     kl, m, reduction=loss_reduction)
                 loss = loss + float(distill_complete_weight) * token_distill_loss
 
-        # expert0 preserve loss: KL(expert0 || frozen reference) on complete
-        # rows only, used when expert0 is unfrozen.
         expert0_preserve_loss = None
         ref = fwd.get("token_logits_expert0_ref")
         e0_logits = fwd.get("token_logits_expert0")
@@ -3473,9 +3183,6 @@ class MoEDecoder(nn.Module):
                     kl0, m, reduction=loss_reduction)
                 loss = loss + float(expert0_preserve_weight) * expert0_preserve_loss
 
-        # Mixture token CE: train the actual inference mixture distribution so
-        # the optimized objective matches what decode emits (complete rows have
-        # w_complete=1, i.e. the frozen expert0 under no_grad).
         mixture_token_ce_loss = None
         teacher_logits = fwd.get("token_logits_expert0")
         student_logits = fwd.get("token_logits")
@@ -3488,7 +3195,7 @@ class MoEDecoder(nn.Module):
                     structure_labels=structure_labels
                     if self.full_mixture_sidecar_mode == "per_sidecar"
                     else None,
-                )        # (B, 2) detached, floored
+                )
                 log_w0 = torch.log(w2[:, 0]).clamp(min=-30.0).view(-1, 1, 1)
                 log_w1 = torch.log(w2[:, 1]).clamp(min=-30.0).view(-1, 1, 1)
                 lp0 = F.log_softmax(teacher_logits.float(), dim=-1)
@@ -3539,8 +3246,6 @@ class MoEDecoder(nn.Module):
                 torch.full_like(prior, float(token_fusion_attachment_target)),
                 prior,
             )
-            # Competence-aware oracle: semantic prior plus the gold-token
-            # likelihood ratio moves the target toward the better expert.
             prior = prior.clamp(min=1e-4, max=1.0 - 1e-4)
             soft_target = prior
             teacher_logits = fwd.get("token_logits_expert0")
@@ -3567,9 +3272,6 @@ class MoEDecoder(nn.Module):
                         + (sidecar_gold_lp - base_gold_lp) / oracle_temperature
                     )
                     if self.one_sided_fusion_oracle:
-                        # Likelihood evidence may sharpen the prior direction
-                        # (base for backbone, sidecar for attachment) but never
-                        # reverse it.
                         soft_target = torch.where(
                             high_gate,
                             torch.maximum(soft_target, prior),
@@ -3646,29 +3348,22 @@ class MoEDecoder(nn.Module):
             )
             loss = loss + float(attachment_set_loss_weight) * attachment_set_total_loss
 
-        # Standard Switch/GShard load balance over all experts; excluding
-        # expert0 would reward routing every row to complete.
         with torch.no_grad():
             assignments = weights.argmax(-1)
             f = torch.stack([(assignments == i).float().mean() for i in range(K)])
-        # Stop gradient through the discrete frequencies only; P stays
-        # differentiable or the term never trains the router.
         P = weights.mean(dim=0)
         lb_loss = K * (f * P).sum()
         if load_balance_weight > 0:
             loss = loss + load_balance_weight * lb_loss
 
-        # ST-MoE z-loss squares the log normalizer, not the raw logits.
         z_loss = torch.logsumexp(router_logits, dim=-1).pow(2).mean()
         loss = loss + z_loss_weight * z_loss
 
-        # Structure-type CE.
         struct_loss = None
         if structure_labels is not None:
             struct_loss = F.cross_entropy(router_logits, structure_labels.to(router_logits.device))
             loss = loss + structure_weight * struct_loss
 
-        # Router max-margin (multi-class hinge).
         router_margin_loss = None
         if router_margin_weight > 0 and structure_labels is not None:
             labels_dev = structure_labels.to(router_logits.device).clamp(min=0, max=K - 1)
@@ -3680,14 +3375,12 @@ class MoEDecoder(nn.Module):
                 router_margin - (true_logit - max_competitor), min=0.0).mean()
             loss = loss + router_margin_weight * router_margin_loss
 
-        # Optional expert-diversity (OMoE): cosine penalty between the LoRA
-        # deltas (B_i A_i).
         expert_diversity_loss = None
         if expert_diversity_weight > 0:
             sims = []
             for m in self._decoder.modules():
                 if isinstance(m, LoRAMoELinear) and m.num_experts > 1:
-                    delta = torch.matmul(m.B, m.A).reshape(m.num_experts, -1)  # (N, out*in)
+                    delta = torch.matmul(m.B, m.A).reshape(m.num_experts, -1)
                     norm = delta.norm(dim=1, keepdim=True).clamp(min=1e-6)
                     unit = delta / norm
                     sim = unit @ unit.t()
@@ -3782,29 +3475,21 @@ class MoEDecoder(nn.Module):
                 None if expert_diversity_loss is None else float(expert_diversity_loss.detach())),
         }
 
-    # -------------------------------------------------- routing (inference)
     def _compute_weights(self, features: torch.Tensor):
-        """Per-image routing tensors for inference. A sidecar activates only
-        when it is the argmax AND clears its accept threshold; everything else
-        is ``forced_default`` (zero gate => frozen base).
-        """
-        gate_logits = self.router(features)                 # (B, K)
-        probs = gate_logits.softmax(dim=-1)                 # (B, K)
-        argmax_expert = probs.argmax(dim=-1)                # (B,)
-        top_conf = probs.max(dim=-1).values                 # (B,)
+        gate_logits = self.router(features)
+        probs = gate_logits.softmax(dim=-1)
+        argmax_expert = probs.argmax(dim=-1)
+        top_conf = probs.max(dim=-1).values
         thresholds = torch.tensor(
             self.sidecar_confidence_thresholds, dtype=probs.dtype, device=probs.device)
         required_threshold = thresholds.gather(0, argmax_expert)
         if self.attachment_set_decode_mode == "direct_sidecar" or getattr(
             self, "per_bucket_decode_dispatch", False
         ):
-            # Direct experts own the final graph: confidence is metadata and
-            # never replaces a routed sidecar graph.
             use_sidecar = argmax_expert != 0
         else:
             use_sidecar = (argmax_expert != 0) & (top_conf >= required_threshold)
         forced_default = ~use_sidecar
-        # weights are for the gate / metadata; forced_default rows get gate=0 in decode.
         weights = probs.clone()
         if self.routing_strategy == "sparse_top1":
             onehot = torch.zeros_like(weights)
@@ -3813,10 +3498,6 @@ class MoEDecoder(nn.Module):
         return weights, argmax_expert, top_conf, forced_default, required_threshold, probs
 
     def _compute_expected_weights(self, features: torch.Tensor, expected_structure_types) -> tuple:
-        """Routing with an explicit upstream structure contract: known
-        complete/markush/fragment crops are forced to their expert instead of
-        silently falling back to complete; unknown entries use router confidence.
-        """
         normal = self._compute_weights(features)
         if expected_structure_types is None:
             return normal
@@ -3852,10 +3533,6 @@ class MoEDecoder(nn.Module):
         base_constraints: dict,
         device: torch.device,
     ) -> dict:
-        """Per-sample decode constraints for explicit upstream structure types.
-        Fragment crops get a star budget (and optional bias/atom cap); markush
-        keeps the unconstrained decode.
-        """
         constraints = dict(base_constraints or {})
         name = str(expected_structure_type or "").strip().lower()
         if name != "fragment":
@@ -3891,15 +3568,12 @@ class MoEDecoder(nn.Module):
         constraints[ATOM_FORMAT] = atom_constraints
         return constraints
 
-    # -------------------------------------------------- decode
     def _apply_mixture_floor(self, w_complete: float, w_sidecar: float) -> tuple[float, float]:
         total = float(w_complete) + float(w_sidecar)
         if total <= 0:
             w_complete, w_sidecar = 1.0, 0.0
         else:
             w_complete, w_sidecar = float(w_complete) / total, float(w_sidecar) / total
-        # Optional floor on the complete expert weight (always-on shared
-        # expert); 0.0 disables it.
         floor = float(getattr(self, "mixture_complete_floor", 0.0))
         if floor > 0.0 and w_complete < floor:
             w_complete = floor
@@ -3907,14 +3581,9 @@ class MoEDecoder(nn.Module):
         return w_complete, w_sidecar
 
     def _mixture_weights_2(self, weights_b: torch.Tensor) -> torch.Tensor:
-        """Collapse the K=3 router distribution into the 2-decoder mixture
-        weights ``[w_complete, w_specialist]`` (markush + fragment sum into
-        the single specialist). Normalized by construction.
-        """
         w = weights_b.detach().float()
         n = w.numel()
         w_complete = float(w[0]) if n > 0 else 1.0
-        # markush + fragment both route to the single specialist (expert1).
         if n > 2:
             w_specialist = float(w[1]) + float(w[2])
         elif n > 1:
@@ -3929,9 +3598,6 @@ class MoEDecoder(nn.Module):
         weights_b: torch.Tensor,
         sidecar_expert_idx: int,
     ) -> torch.Tensor:
-        """Per-sidecar full-mixture weights for expert0 + the selected sidecar
-        (class 1 uses expert1 only, class 2 uses expert2 only).
-        """
         w = weights_b.detach().float()
         idx = int(sidecar_expert_idx)
         w_complete = float(w[0]) if w.numel() > 0 else 1.0
@@ -3944,9 +3610,6 @@ class MoEDecoder(nn.Module):
         weights: torch.Tensor,
         structure_labels: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Batched counterpart of :meth:`_mixture_weights_2` with the
-        complete-floor applied, **detached** so mixture-CE trains the experts.
-        ``weights``: (B, K); returns (B, 2)."""
         w = weights.detach().float()
         if structure_labels is not None:
             labels = structure_labels.to(w.device).long().clamp(min=0, max=w.size(1) - 1)
@@ -3974,11 +3637,6 @@ class MoEDecoder(nn.Module):
     @torch.inference_mode()
     def _decode_mixture_single(self, enc_b, w2, sample_constraints, beam_size=1, n_best=1,
                                sidecar_expert_idx: int = 1):
-        """Per-sample (B=1) probability-space mixture of expert0 and the
-        sidecar, decoded in lockstep on a SHARED token sequence: both experts
-        advance on the mixed argmax, hard masks are applied AFTER the mixture,
-        and ``w=[1,0]`` reproduces expert0 greedy exactly (byte-identical).
-        """
         if int(beam_size or 1) != 1:
             import warnings
             warnings.warn("full_mixture decode is greedy-only; clamping beam_size to 1.")
@@ -4003,9 +3661,7 @@ class MoEDecoder(nn.Module):
 
         max_len = int(FORMAT_INFO[ATOM_FORMAT]["max_len"])
         min_length = 1
-        logit_bias = None  # MoE inference passes no per-token logit_bias
-        # Fragment-only guard; markush graphs may legitimately exceed 30
-        # atoms/dummies and must not inherit it.
+        logit_bias = None
         max_fragment_atoms = ac.get("max_decode_atoms")
         max_fragment_atoms = (
             max(1, int(max_fragment_atoms))
@@ -4022,23 +3678,21 @@ class MoEDecoder(nn.Module):
 
         tgt = torch.tensor([SOS_ID], device=device, dtype=torch.long)
         seq = [SOS_ID]
-        pos_prob = [1.0]                 # mixed prob per sequence position (SOS given)
+        pos_prob = [1.0]
         dec_out_0_steps, dec_out_1_steps = [], []
         fusion_alpha_steps = []
         generated_stars = 0
-        generated_atoms = 0  # over-generation guard
+        generated_atoms = 0
         eos_found = False
 
         for step in range(max_len):
             z0, d0 = ar0._step_logits(tgt, mb0, step, logit_bias)
             z1, d1 = ar1._step_logits(tgt, mb1, step, logit_bias)
-            # star_logit_bias applied to BOTH experts' logits BEFORE log_softmax
-            # (mirrors components.py:350-358).
             if (star_token_id is not None and star_bias != 0.0
                     and 0 <= int(star_token_id) < z0.size(-1)):
                 z0[:, int(star_token_id)] += star_bias
                 z1[:, int(star_token_id)] += star_bias
-            lp0 = F.log_softmax(z0, dim=-1)[0]      # (vocab,)
+            lp0 = F.log_softmax(z0, dim=-1)[0]
             lp1 = F.log_softmax(z1, dim=-1)[0]
 
             if adaptive_fusion:
@@ -4066,9 +3720,8 @@ class MoEDecoder(nn.Module):
                 log_w0 = static_log_w0
                 log_w1 = static_log_w1
             fusion_alpha_steps.append(alpha)
-            stacked = torch.stack([lp0 + log_w0, lp1 + log_w1], dim=0)   # (2, vocab)
-            mixed_lp = torch.logsumexp(stacked, dim=0)                    # (vocab,)
-            # HARD constraints applied AFTER the mixture.
+            stacked = torch.stack([lp0 + log_w0, lp1 + log_w1], dim=0)
+            mixed_lp = torch.logsumexp(stacked, dim=0)
             if step < min_length:
                 mixed_lp[EOS_ID] = float("-inf")
             if getattr(tok, "output_constraint", False):
@@ -4078,11 +3731,9 @@ class MoEDecoder(nn.Module):
                     and generated_stars >= star_budget
                     and 0 <= int(star_token_id) < mixed_lp.numel()):
                 mixed_lp[int(star_token_id)] = float("-inf")
-            # Fragment over-generation guard: if we've decoded enough atoms,
-            # force EOS to prevent tiny-fragment -> big-molecule and spurious splits.
             if (max_fragment_atoms is not None and generated_atoms >= max_fragment_atoms
                     and 0 <= EOS_ID < mixed_lp.numel()):
-                mixed_lp[EOS_ID] = float("inf")  # force EOS
+                mixed_lp[EOS_ID] = float("inf")
             next_id = int(torch.argmax(mixed_lp).item())
             pos_prob.append(float(mixed_lp[next_id].exp().item()))
 
@@ -4091,8 +3742,6 @@ class MoEDecoder(nn.Module):
             dec_out_1_steps.append(d1)
             if next_id == star_token_id:
                 generated_stars += 1
-            # Every decoded atom terminates with exactly one y-coordinate token,
-            # so this counts atoms without heuristics for multi-character symbols.
             if max_fragment_atoms is not None and tok.is_y(next_id):
                 generated_atoms += 1
             if next_id == EOS_ID:
@@ -4100,10 +3749,6 @@ class MoEDecoder(nn.Module):
                 break
             tgt = torch.tensor([next_id], device=device, dtype=torch.long)
 
-        # --- post-processing (mirror Decoder.decode, components.py:651-759) ---
-        # Predictions do NOT carry the leading SOS; strip it before
-        # sequence_to_smiles (else atom indices shift +1). Hidden stays
-        # unstripped (SOS-step matches base's dec_out[0]).
         cc = tok.sequence_to_smiles(seq[1:])
         symbols = cc.get("symbols") or []
         coords = cc.get("coords") or []
@@ -4129,9 +3774,6 @@ class MoEDecoder(nn.Module):
 
         quality_issue = pred.get("decode_quality_issue")
         if self.compute_confidence and not quality_issue:
-            # atom_scores: geometric mean of the mixed probs over each atom's
-            # symbol span; pos_prob[0] is the SOS slot, so seq position p maps
-            # to pos_prob[p+1].
             pred[ATOM_FORMAT]["atom_scores"] = atom_symbol_scores_from_token_probs(
                 symbols,
                 indices,
@@ -4144,15 +3786,11 @@ class MoEDecoder(nn.Module):
             pred["token_fusion_sidecar_mean"] = float(
                 np.mean(fusion_alpha_steps) if fusion_alpha_steps else 0.0)
 
-        # --- edges: probability-space mixture of both experts' edge heads ---
         if quality_issue or atom_count == 0 or not dec_out_0_steps:
             pred["edges"] = [[0] * atom_count for _ in range(atom_count)]
         else:
-            hidden0 = torch.cat(dec_out_0_steps, dim=1)   # (1, T, dim)
+            hidden0 = torch.cat(dec_out_0_steps, dim=1)
             hidden1 = torch.cat(dec_out_1_steps, dim=1)
-            # Atom indices are absolute positions; the last can land on the EOS
-            # slot no per-step hidden covers. Pad with the last hidden so the
-            # GraphPredictor gather stays in bounds.
             need = int(max(indices)) + 1
 
             def _pad_to(h):
@@ -4162,8 +3800,8 @@ class MoEDecoder(nn.Module):
 
             hidden0 = _pad_to(hidden0)
             hidden1 = _pad_to(hidden1)
-            idx_t = torch.tensor(indices, dtype=torch.long, device=device).unsqueeze(0)  # (1, k)
-            e0 = self.experts[0].decoder["edges"](hidden0, idx_t)["edges"]   # (1,7,k,k)
+            idx_t = torch.tensor(indices, dtype=torch.long, device=device).unsqueeze(0)
+            e0 = self.experts[0].decoder["edges"](hidden0, idx_t)["edges"]
             e1 = self.experts[sidecar_expert_idx].decoder["edges"](hidden1, idx_t)["edges"]
             prob0 = F.softmax(e0.squeeze(0).permute(1, 2, 0), dim=2).detach().cpu().numpy()
             prob1 = F.softmax(e1.squeeze(0).permute(1, 2, 0), dim=2).detach().cpu().numpy()
@@ -4210,7 +3848,6 @@ class MoEDecoder(nn.Module):
         anchor_pointer_logits: torch.Tensor | None = None,
         dummy_pointer_logits: torch.Tensor | None = None,
     ) -> dict:
-        """Validate a sidecar-owned graph without changing it."""
         cc = pred.get(ATOM_FORMAT)
         if not isinstance(cc, dict):
             return pred
@@ -4233,8 +3870,6 @@ class MoEDecoder(nn.Module):
             min_confidence=self.attachment_set_min_confidence,
             max_count=self.attachment_set_max_count,
         )
-        # Diagnostic only: surface detector attachment points for telemetry;
-        # the residual path is where detector points graft dummies.
         detector_proposals = self._detector_prior_proposals(
             0,
             expected_type=expected_type,
@@ -4313,9 +3948,6 @@ class MoEDecoder(nn.Module):
             and pointer_consistent
             and relation_consistent
         )
-        # Cardinality edit: when decoded dummies exceed the cardinality head's
-        # count, prune the excess (pointer confidence first, detector distance
-        # tiebreak); keep a floor of 1 on fragment/markush rows.
         dummy_pruned: list[int] = []
         if (
             len(dummy_indices) > target_cardinality >= 0
@@ -4376,12 +4008,6 @@ class MoEDecoder(nn.Module):
                             if i not in prune_set
                         ]
                     graph_consistent = False
-        # Under-count repair: when the decode emitted fewer dummies than the
-        # cardinality head predicts (95 measured rows), graft '*' atoms at
-        # the head's unmatched proposal points, single-bonded to the nearest
-        # non-dummy atom with valence room. Symmetric with the over-count
-        # prune; the graph edit surfaces via graph_consistent=False and the
-        # cardinality_head_mismatch quality flag clears when the counts meet.
         dummy_grafted: list[int] = []
         if (
             0 <= len(dummy_indices) < target_cardinality
@@ -4416,7 +4042,6 @@ class MoEDecoder(nn.Module):
                     if any(math.hypot(px - ex, py - ey) < min_distance
                            for ex, ey in existing_points):
                         continue
-                    # nearest non-dummy heavy atom with valence room
                     anchor_index, anchor_best = None, None
                     for index, symbol in enumerate(cc["symbols"]):
                         if "*" in str(symbol):
@@ -4486,13 +4111,6 @@ class MoEDecoder(nn.Module):
         expected_type: str,
         min_confidence: float,
     ) -> list[dict[str, Any]]:
-        """Build full-schema attachment proposals from the detector priors
-        (Mask R-CNN attachment marks) for the sample at ``batch_index``.
-        Returned in the exact ``select_attachment_queries`` schema; empty
-        list when fusion is disabled or no priors are available.
-        """
-        # Read the current sample's priors; batch_index is always 0 here
-        # because the edit runs on sliced single-sample outputs.
         sample_priors = getattr(self, "_current_sample_priors", None)
         if not sample_priors:
             return []
@@ -4506,26 +4124,19 @@ class MoEDecoder(nn.Module):
                 confidence = float(det.get("confidence", 0.0))
             except (TypeError, ValueError):
                 continue
-            # Same confidence gate the learned queries face, so a weak detection
-            # is dropped here rather than surviving to graft a spurious dummy.
             if confidence < float(min_confidence):
                 continue
             proposals.append(
                 {
-                    # Coordinate fields consumed by the unique_proposals loop and
-                    # the continuous-anchor resolution downstream.
                     "x": cx,
                     "y": cy,
                     "anchor_x": cx,
                     "anchor_y": cy,
                     "confidence": confidence,
-                    # A detected attachment mark denotes a bonded single-bond
-                    # attachment point by definition.
                     "bonded": True,
                     "bonded_confidence": confidence,
-                    "bond_type": 1,  # Chem.BondType.SINGLE
+                    "bond_type": 1,
                     "bond_type_confidence": confidence,
-                    # Marker so downstream telemetry/eval can attribute the edit.
                     "query_index": -1,
                     "source": "detector",
                     "point_heatmap_confidence": None,
@@ -4543,7 +4154,6 @@ class MoEDecoder(nn.Module):
         expected_type: str,
         anchor_pointer_logits: torch.Tensor | None = None,
     ) -> dict:
-        """Apply cardinality-bounded, transactional edits to expert0's graph."""
         cc = pred.get(ATOM_FORMAT)
         if not isinstance(cc, dict):
             return pred
@@ -4571,8 +4181,6 @@ class MoEDecoder(nn.Module):
             min_confidence=self.attachment_set_min_confidence,
             max_count=self.attachment_set_max_count,
         )
-        # Append detector proposals; downstream dedup, cardinality cap, and
-        # anchor/bonded validation reject anything unsafe to graft.
         detector_proposals = self._detector_prior_proposals(
             batch_index,
             expected_type=expected_type,
@@ -4637,7 +4245,6 @@ class MoEDecoder(nn.Module):
         def bonded_degree(atom_index: int) -> int:
             return int(sum(int(value) > 0 for value in edges[atom_index]))
 
-        # Valence-aware anchor selection: skip saturated backbone atoms.
         def _has_valence_room(atom_index: int, extra_bond_value: int = 1) -> bool:
             return has_valence_room(symbols, edges, atom_index, extra_bond_value)
 
@@ -4762,8 +4369,6 @@ class MoEDecoder(nn.Module):
             pointer_confidence = None
             pointer_margin = None
             anchor_resolution = None
-            # The anchor must have enough remaining valence for this bond
-            # order, else the graph goes hypervalent and rdkit refuses it.
             proposed_bond_type = int(proposal.get("bond_type") or 1)
             if proposed_bond_type <= 0 or proposed_bond_type > 6:
                 proposed_bond_type = 1
@@ -4797,7 +4402,6 @@ class MoEDecoder(nn.Module):
                 anchor_distance = math.dist(
                     proposal["anchor_point"], coords[anchor_index]
                 )
-                # search_pool is non-empty here, so eligible_exhausted is False.
                 anchor_resolution = "decoder_atom_pointer"
                 if pointer_confidence < self.attachment_set_min_pointer_confidence:
                     rejected.append(
@@ -4821,7 +4425,6 @@ class MoEDecoder(nn.Module):
                 anchor_distance = math.dist(
                     proposal["anchor_point"], coords[anchor_index]
                 )
-                # search_pool is non-empty here, so eligible_exhausted is False.
                 anchor_resolution = "continuous_nearest_atom"
                 if anchor_distance > self.attachment_set_max_anchor_distance:
                     rejected.append(
@@ -4932,9 +4535,6 @@ class MoEDecoder(nn.Module):
         return pred
 
     def _sidecar_decode_is_broken(self, pred: dict) -> bool:
-        """Fallback predicate: True when a sidecar decode is broken/empty or
-        RDKit cannot parse its SMILES (catches assembly-level breaks too).
-        """
         if pred.get("decode_quality_issue"):
             return True
         cc = pred.get(ATOM_FORMAT, {}) or {}
@@ -4976,11 +4576,7 @@ class MoEDecoder(nn.Module):
         predictions: list[dict] = []
         for b in range(features.size(0)):
             self._clear_caches()
-            enc_b = features[b:b + 1]                       # (1, L, C)
-            # /OCR conditioning: prepend this sample's OCR token
-            # memory (compacted to valid cells) — markush-routed samples only.
-            # Frozen expert0 never sees OCR tokens, so complete-molecule
-            # decoding stays bit-identical with the module enabled.
+            enc_b = features[b:b + 1]
             ocr_mem = getattr(self, "_current_ocr_memory", None)
             routed_idx = int(argmax_expert[b].item())
             if (
@@ -4998,14 +4594,10 @@ class MoEDecoder(nn.Module):
                     enc_b = torch.cat(
                         [sample_mem.unsqueeze(0), enc_b], dim=1)
             fc = bool(forced_default[b].item())
-            # Expose this sample's detector priors; the edit below reads them
-            # with batch_index=0 on the sliced single-sample outputs.
             _priors_batch = getattr(self, "_attachment_priors_batch", None)
             self._current_sample_priors = (
                 _priors_batch[b] if _priors_batch and b < len(_priors_batch) else None
             )
-            # Interim safety: route fragments to the frozen base while the
-            # fragment sidecar regresses. Toggle via config.
             if (
                 getattr(self, "route_fragment_to_base", False)
                 and not fc
@@ -5013,8 +4605,6 @@ class MoEDecoder(nn.Module):
             ):
                 fc = True
                 routed_idx = 0
-            # Per-bucket dispatch: markush (1) -> direct_sidecar; fragment (2)
-            # -> residual_base; everything else falls to the global mode.
             if (
                 getattr(self, "per_bucket_decode_dispatch", False)
                 and self.expert_kind == "full_mixture"
@@ -5031,15 +4621,11 @@ class MoEDecoder(nn.Module):
                 features.device,
             )
             if self.expert_kind == "lora":
-                # Forced-default rows get the zero gate (frozen base); sidecar
-                # rows get the routed adapter gate.
                 gate = (torch.zeros(self.num_adapter_experts, device=features.device) if fc
                         else self._gate_from_weights(weights[b:b + 1]).squeeze(0))
-                self._set_gate_all(gate.unsqueeze(0))           # (1, K-1)
+                self._set_gate_all(gate.unsqueeze(0))
 
             if fc:
-                # Byte-identical complete path: expert0's exact standalone
-                # decode (lora: gate=0; full_mixture: experts[0]).
                 pred = self.experts[0].decode(
                     enc_b, hiddens=None, beam_size=beam_size, n_best=n_best,
                     decode_constraints=sample_constraints,
@@ -5071,8 +4657,6 @@ class MoEDecoder(nn.Module):
                     if terminal_action_head is not None
                     else None
                 )
-                # Sidecars emit the final graph directly. No Expert0 logits,
-                # residual atom edits, star bias, or rollback path participates.
                 pred = self.experts[routed_idx].decode(
                     enc_b,
                     hiddens=None,
@@ -5161,8 +4745,6 @@ class MoEDecoder(nn.Module):
                         anchor_pointer_logits=anchor_pointer_logits,
                         dummy_pointer_logits=dummy_pointer_logits,
                     )
-                # Legacy diagnostic fallback only; production never substitutes
-                # an expert0 graph for a sidecar result.
                 if (
                     getattr(self, "sidecar_broken_decode_fallback", False)
                     and self._sidecar_decode_is_broken(pred)
@@ -5185,9 +4767,6 @@ class MoEDecoder(nn.Module):
                 and effective_decode_mode == "residual_base"
                 and 0 < routed_idx <= len(attachment_set_outputs)
             ):
-                # The frozen decoder owns the backbone here: fragment-only
-                # constraints (star budget/bias, atom cap) are omitted;
-                # explicit caller constraints are still honored.
                 base_constraints = dict(decode_constraints or {})
                 pred = self.experts[0].decode(
                     enc_b,
@@ -5260,7 +4839,6 @@ class MoEDecoder(nn.Module):
                 )
                 pred["token_fusion_applied"] = False
             elif self.expert_kind == "full_mixture":
-                # Sidecar path: lockstep probability-space mixture of expert0+expert1.
                 sidecar_idx = int(routed_idx)
                 if self.full_mixture_sidecar_mode == "per_sidecar" and len(self.experts) >= self.num_experts:
                     if sidecar_idx <= 0 or sidecar_idx >= len(self.experts):
@@ -5278,15 +4856,11 @@ class MoEDecoder(nn.Module):
                     sidecar_expert_idx=sidecar_idx,
                 )
             else:
-                # lora sidecar: single LoRA-adapted decode (gate set above).
                 pred = self._decoder.decode(
                     enc_b, hiddens=None, beam_size=beam_size, n_best=n_best,
                     decode_constraints=sample_constraints,
                 )[0]
 
-            # Valence-aware edge repair, sidecar paths only (complete/forced-
-            # default rows never reach here): over-valent edges are repaired in
-            # the graph layer, dropping dummy bonds and lowest bond orders first.
             if (not fc and self.valence_repair_enabled
                     and not pred.get("decode_quality_issue")):
                 cc = pred.get(ATOM_FORMAT) or {}
@@ -5306,7 +4880,7 @@ class MoEDecoder(nn.Module):
             pred["expert_weights"] = w_meta
             pred["routed_expert"] = self.expert_names[0 if fc else routed_idx]
             pred["routing_forced_default"] = fc
-            pred["routing_forced_complete"] = fc           # legacy metadata name
+            pred["routing_forced_complete"] = fc
             pred["routing_strategy"] = self.routing_strategy
             pred["routing_confidence"] = float(top_conf[b].detach().float().cpu())
             pred["routing_required_threshold"] = float(required_threshold[b].detach().float().cpu())
@@ -5335,7 +4909,6 @@ class MoEDecoder(nn.Module):
         if atom_scores:
             token_probs = [max(float(s), 1e-6) for s in atom_scores]
             token_nll = float(np.mean([-math.log(s) for s in token_probs]))
-            # MolScribe overall_score: geometric mean of token probs
             avg_token_score = float(np.prod(token_probs) ** (1.0 / len(token_probs)))
         else:
             token_nll = 5.0
@@ -5348,11 +4921,10 @@ class MoEDecoder(nn.Module):
             edge_nll = 2.0
             edge_geom = 0.0
         overall_score = avg_token_score * (edge_geom ** 0.5) if edge_geom > 0 else avg_token_score
-        # per-position entropy from atom scores (higher = more uncertain)
         if atom_scores:
             pos_entropy = float(np.mean([-s * math.log(max(s, 1e-6)) for s in token_probs]))
         else:
-            pos_entropy = math.log(100)  # max entropy fallback
+            pos_entropy = math.log(100)
         device = enc_b.device
         pooled = self.confidence_head.attention_pool(enc_b.unsqueeze(0) if enc_b.dim() == 2 else enc_b)
         if pooled.dim() == 1:

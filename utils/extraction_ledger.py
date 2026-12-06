@@ -1,13 +1,3 @@
-"""Extraction ledger: document-level state for structure mining runs.
-
-One ledger per extraction task. Every detected segment becomes a unit that
-must reach a terminal state (accepted | filtered | failed), so nothing can
-vanish silently: the coverage report at the end enumerates any unit still
-non-terminal. Corrections (retry strategies) are recorded on the unit.
-
-The ledger is the harness's context carrier: it answers "what did this run
-see, what happened to each thing, what is still missing".
-"""
 from __future__ import annotations
 
 import json
@@ -25,8 +15,6 @@ KNOWN_STATES = {
 
 
 class ExtractionLedger:
-    """Append-friendly, atomically persisted unit ledger for one run."""
-
     def __init__(self, output_dir, goal=None):
         self.output_dir = Path(output_dir)
         self.ledger_path = self.output_dir / 'extraction_ledger.json'
@@ -97,13 +85,6 @@ class ExtractionLedger:
              'ts': time.strftime('%Y-%m-%dT%H:%M:%S')})
 
     def finalize_from_rows(self, accepted_rows, filtered_rows):
-        """Assign terminal states by matching rows back to units.
-
-        Rows carry PAGE_NUM and SEGMENT_FILE; units were opened with
-        (page, segment index, bbox, segment file). Matching is by page and
-        segment file name; rows without a unit (e.g. assembled markush
-        outputs) are recorded as extra accepted units.
-        """
         index = {}
         for unit_id, unit in self.units.items():
             key = (unit.get('page'), os.path.basename(unit.get('segment_file') or ''))

@@ -1,21 +1,3 @@
-"""Differentiable RoI collection: page features -> per-box token grids.
-
-Contract:
-
-* Production ``swin_base`` hiddens are **3D ``(B, L, C)`` flattened grids**
-  (e.g. (1, 9216, 128) / (1, 2304, 256) / (1, 576, 512) / (1, 144, 1024));
-  the 4D branch exists only for encoder names containing ``'patch'``
-  (components.py ``forwards()``). :func:`hidden_to_bchw` accepts both.
-* The production MoE multiscale attachment head consumes **3 levels with
-  channels (256, 512, 1024)** laid out ``(B, L, C)`` with L a perfect
-  square (attachment_set.py ``_project_multiscale_levels``). We therefore
-  sample three scales per box — mid (48×48/256), fine (24×24/512),
-  coarse (12×12/1024) — and hand the decoder ``hiddens`` in the same
-  coarse-to-fine order it sees from the encoder.
-
-Token grids stay 12×12 = 144 to match ``enc_pos_emb = Embedding(144, 1024)``
-and the ``features`` input of ``MoEDecoder.decode``.
-"""
 from __future__ import annotations
 
 import math
@@ -30,11 +12,6 @@ CONTEXT_SIDE = 6
 
 
 def hidden_to_bchw(hidden: torch.Tensor) -> tuple[torch.Tensor, int]:
-    """Normalize an encoder hidden to (B, C, H, W); returns (tensor, side).
-
-    3D input (B, L, C) is unfolded via its perfect-square L; 4D input
-    (B, H, W, C) is permuted. Non-square 4D grids are rejected loudly.
-    """
     if hidden.dim() == 3:
         batch, length, channels = hidden.shape
         side = int(math.isqrt(length))
@@ -50,14 +27,6 @@ def hidden_to_bchw(hidden: torch.Tensor) -> tuple[torch.Tensor, int]:
 
 
 class RoICollector(nn.Module):
-    """Sample per-box token grids + 3-level per-RoI hiddens.
-
-    Recognition signal comes from roi-aligning the fine level at 12×12;
-    context from the coarse level at 6×6 (broadcast onto the grid). The
-    three hiddens scales are re-sampled per box at 12×12 and returned in
-    the decoder's expected coarse→fine order (256, 512, 1024).
-    """
-
     LEVEL_SPECS = (("mid", 256), ("fine", 512), ("coarse", 1024))
 
     def __init__(self, mid_channels: int, fine_channels: int, coarse_channels: int,

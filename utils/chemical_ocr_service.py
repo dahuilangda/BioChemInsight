@@ -1,19 +1,3 @@
-"""ChemicalOCR standalone service (): text + normalized bboxes for
-every label glyph on a structure crop — the SOTA-aligned position+text
-source that replaces the heatmap detector in the label rewrite chain.
-
-Wraps docling-project/ChemicalOCR (Idefics3-256M finetune, apache-2.0) with
-MarkushGrapher's side-loaded transformers 4.46.3 pattern (the llm env ships
-4.43 without idefics3). Validated: load 0.64 s, ~1.45 s/image, deterministic,
-reads R2a/R3/R4 correctly on eval siblings.
-
-Side-load prerequisites (no env pollution):
-  pip install --target /tmp/hf_tf_4463 --no-deps \
-      transformers==4.46.3 tokenizers==0.22.2
-  blank /tmp/hf_tf_4463/transformers/dependency_versions_check.py
-  patch idefics3 resize for max_image_size (copied from MG chemical_ocr.py)
-  sys.path.insert(0, '/tmp/hf_tf_4463') BEFORE importing transformers
-"""
 from __future__ import annotations
 
 import re

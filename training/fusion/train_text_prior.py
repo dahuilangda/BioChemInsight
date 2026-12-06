@@ -1,10 +1,3 @@
-"""Train the VTL text-prior projector on MG2 markush pages (frozen all else).
-
-Two-phase protocol (MarkushGrapher-2): everything frozen except the text
-projector. Teacher forcing via compute_moe_loss on the markush cxsmiles;
-cells = the OCR text+bboxes shipped with MG2. Baseline-vs-trained A/B on a
-held-out split measures the text-prior delta.
-"""
 import sys, json, time, random
 from pathlib import Path
 
@@ -33,14 +26,12 @@ def page_cells(parquet_path: Path, want_row: int):
 
 
 class Mg2TextPriorDataset(torch.utils.data.Dataset):
-    """(production-crop tensor, cells, chartok target) per page."""
-
     def __init__(self, tokenizer, limit=0):
         self.ds = MG2PageDataset(
             ROOT / "training/molnextr_markush/data/raw/markushgrapher2",
             limit=limit)
         self.tokenizer = tokenizer
-        self.samples = []  # (index_in_ds, cells)
+        self.samples = []
         for i in range(len(self.ds)):
             meta = self.ds.index[i]
             cells = page_cells(Path(meta["parquet"]), meta["row"])
@@ -72,7 +63,7 @@ class Mg2TextPriorDataset(torch.utils.data.Dataset):
         from utils.fusion.fusion_model import CascadeStructureRecognizer
         bgr = item["image"][..., ::-1].copy()
         t = CascadeStructureRecognizer.production_crop_transform(bgr)
-        n_stream = len([i for i in indices if i < 480])  # atoms in the target
+        n_stream = len([i for i in indices if i < 480])
         n = max(n_stream, edges.shape[0])
         padded = torch.full((n, n), -100, dtype=torch.long)
         padded[: edges.shape[0], : edges.shape[0]] = edges
@@ -137,8 +128,6 @@ def main():
             with torch.no_grad():
                 features, hiddens = mol.encoder(images)
                 features = features.detach()
-            # encoder frozen -> features are constants; projector adds the
-            # trainable text residual and the loss backprop reaches ONLY it
             features = projector(features, cells[0])
             flat = [h if h.dim() == 3 else h.flatten(1, 2) for h in hiddens]
             fwd = mol.moe_decoder(features, refs, structure_labels=torch.ones(
@@ -151,7 +140,6 @@ def main():
             if not torch.isfinite(loss):
                 step += 1
                 continue
-            # re-enable grads through projector path only
             loss.backward()
             torch.nn.utils.clip_grad_norm_(projector.parameters(), 1.0)
             optimizer.step()

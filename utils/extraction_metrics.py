@@ -1,4 +1,3 @@
-"""Offline extraction scoring against annotated references."""
 
 from __future__ import annotations
 

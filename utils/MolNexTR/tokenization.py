@@ -1,11 +1,9 @@
-"""tokenizer for output sequence"""
 import os
 import json
 import random
 import numpy as np
 from SmilesPE.pretokenizer import atomwise_tokenizer
 
-# Define special token IDs and corresponding strings
 PAD_ID = 0
 SOS_ID = 1
 EOS_ID = 2
@@ -16,23 +14,9 @@ SOS = '<sos>'
 EOS = '<eos>'
 UNK = '<unk>'
 MASK = '<mask>'
-# MolParser-style <sep> suffix token (Phase 2). MolParser's REAL E-SMILES spec:
-# `SMILES<sep>EXTENSION`, EXTENSION = atom-indexed `[idx:label]` records. MolNexTR's
-# chartok char-vocab already has `[`,`]`,`:`,digits (ring closures),letters, so the
-# EXTENSION is emitted with EXISTING chars; only <sep> is a new special token at the
-# TAIL id (after coord bins) so existing char/coord ids are NOT renumbered. The
-# pretrained output_layer/embedding load with a +1 zero-pad row (model.py loading).
-# Byte-identical-complete is enforced at decode time via an allow_sep flag (default
-# False ⇒ <sep> logit -inf for the frozen base/expert0; True only for the trainable
-# markush/fragment decoder).
 SEP = '<sep>'
 
 class Tokenizer(object):
-    """
-    Tokenizer for basic tokenization, supporting saving and loading vocabularies.
-    Converts texts to sequences of IDs and vice versa.
-    """
-
     def __init__(self, path=None):
         self.stoi = {}
         self.itos = {}
@@ -119,14 +103,10 @@ class Tokenizer(object):
 
 
 class NodeTokenizer(Tokenizer):
-    """
-    Tokenizer for handling node-based inputs with optional separate X/Y coordinates.
-    Supports continuous and discrete coordinate mappings.
-    """
     def __init__(self, input_size=100, path=None, sep_xy=False, continuous_coords=False, debug=False):
         super().__init__(path)
-        self.maxx = input_size  # height
-        self.maxy = input_size  # width
+        self.maxx = input_size
+        self.maxy = input_size
         self.sep_xy = sep_xy
         self.special_tokens = [PAD, SOS, EOS, UNK, MASK]
         self.continuous_coords = continuous_coords
@@ -181,12 +161,12 @@ class NodeTokenizer(Tokenizer):
 
     def x_to_id(self, x):
         if x < 0 or x > 1:
-            return PAD_ID  # out-of-range → ignore (symbol-coord decoupling for real crops)
+            return PAD_ID
         return self.offset + round(x * (self.maxx - 1))
 
     def y_to_id(self, y):
         if y < 0 or y > 1:
-            return PAD_ID  # out-of-range → ignore
+            return PAD_ID
         if self.sep_xy:
             return self.offset + self.maxx + round(y * (self.maxy - 1))
         return self.offset + round(y * (self.maxy - 1))
@@ -198,7 +178,7 @@ class NodeTokenizer(Tokenizer):
         if self.sep_xy:
             return (id - self.offset - self.maxx) / (self.maxy - 1)
         return (id - self.offset) / (self.maxy - 1)
-    
+
     def get_output_mask(self, id):
         mask = [False] * len(self)
         if self.continuous_coords:
@@ -253,9 +233,6 @@ class NodeTokenizer(Tokenizer):
         coords, symbols = nodes['coords'], nodes['symbols']
         labels = [SOS_ID]
         for (x, y), symbol in zip(coords, symbols):
-            # Allow [-1,-1] sentinel (symbol-coord decoupling); x_to_id returns PAD_ID.
-            # assert 0 <= x <= 1
-            # assert 0 <= y <= 1
             labels.append(self.x_to_id(x))
             labels.append(self.y_to_id(y))
             labels.append(self.symbol_to_id(symbol))
@@ -302,10 +279,6 @@ class NodeTokenizer(Tokenizer):
                     elif coords is not None:
                         if atom_idx < len(coords):
                             x, y = coords[atom_idx]
-                            # Allow out-of-range coords (e.g. [-1,-1] sentinel for
-                            # symbol-coord decoupling: x_to_id/y_to_id return PAD_ID).
-                            # assert 0 <= x <= 1  # removed for symbol-only training
-                            # assert 0 <= y <= 1
                         else:
                             x = random.random()
                             y = random.random()
@@ -345,26 +318,19 @@ class NodeTokenizer(Tokenizer):
 
 
 class CharTokenizer(NodeTokenizer):
-    """
-    Tokenizer for handling character-based tokenization of atom symbols.
-    Extends NodeTokenizer with character-specific methods.
-    """
     def __init__(self, input_size=100, path=None, sep_xy=False, continuous_coords=False, debug=False):
         super().__init__(input_size, path, sep_xy, continuous_coords, debug)
         self._register_sep_token()
 
-    # --- Phase 2: MolParser-style <sep> suffix token (atom-indexed EXTENSION) ---
     @property
     def sep_id(self):
-        # Tail id (after all coord bins) so the 101 char ids + coord ids are not renumbered.
         return NodeTokenizer.__len__(self)
 
     def _register_sep_token(self):
-        # Register <sep> in itos WITHOUT touching stoi (stoi size ⇒ offset stays 101).
         self.itos[self.sep_id] = SEP
 
     def __len__(self):
-        return self.sep_id + 1  # +1 for the <sep> tail token
+        return self.sep_id + 1
 
     def is_sep(self, id):
         return id == self.sep_id
@@ -424,13 +390,6 @@ class CharTokenizer(NodeTokenizer):
         self._register_sep_token()
 
     def get_output_mask(self, id):
-        ''' TO FIX '''
-        # len(self) includes the <sep> tail token; masks extended by one position so
-        # they match the vocab length. Existing positions (0..228) UNCHANGED. A
-        # molecular atom finishes with its y token, so <sep> must be legal after
-        # y; forbidding it there makes the native extension unreachable. It stays
-        # forbidden after x. Frozen base/expert0 additionally masks <sep> to -inf
-        # at decode time (allow_sep=False), preserving complete decoding exactly.
         mask = [False] * len(self)
         if self.continuous_coords:
             return mask
@@ -444,9 +403,6 @@ class CharTokenizer(NodeTokenizer):
         coords, symbols = nodes['coords'], nodes['symbols']
         labels = [SOS_ID]
         for (x, y), symbol in zip(coords, symbols):
-            # Allow [-1,-1] sentinel (symbol-coord decoupling); x_to_id returns PAD_ID.
-            # assert 0 <= x <= 1
-            # assert 0 <= y <= 1
             labels.append(self.x_to_id(x))
             labels.append(self.y_to_id(y))
             for char in symbol:
@@ -500,10 +456,6 @@ class CharTokenizer(NodeTokenizer):
                     elif coords is not None:
                         if atom_idx < len(coords):
                             x, y = coords[atom_idx]
-                            # Allow out-of-range coords (e.g. [-1,-1] sentinel for
-                            # symbol-coord decoupling: x_to_id/y_to_id return PAD_ID).
-                            # assert 0 <= x <= 1  # removed for symbol-only training
-                            # assert 0 <= y <= 1
                         else:
                             x = random.random()
                             y = random.random()
@@ -531,9 +483,6 @@ class CharTokenizer(NodeTokenizer):
             label = sequence[i]
             if label == EOS_ID or label == PAD_ID:
                 break
-            # Phase 2: <sep> ends the molecular structure; the EXTENSION (attachment
-            # metadata, e.g. [anchor:*]) follows until EOS. Capture it separately so
-            # the structure SMILES stays RDKit-clean.
             if sep is not None and label == sep:
                 ext_chars = []
                 k = i + 1
@@ -596,15 +545,6 @@ class CharTokenizer(NodeTokenizer):
 
 
 def get_tokenizer(args):
-    """
-    Factory function to initialize the appropriate tokenizer(s) based on configuration.
-    
-    Args:
-        args (Namespace): Arguments defining tokenizer options.
-    
-    Returns:
-        dict: Tokenizer(s) corresponding to specified formats.
-    """
     tokenizer = {}
     for format_ in args.formats:
         if format_ == 'atomtok':

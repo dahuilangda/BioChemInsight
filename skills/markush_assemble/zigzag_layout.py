@@ -1,51 +1,3 @@
-"""Zig-zag macroring layout renderer — patent-style cyclic peptide depiction.
-
-Real patents draw cyclopeptide macrorings NOT as a round polygon and NOT
-as a steadily rotating pinwheel of bonds, but as **K long straight runs
-(K = 4-6) joined by visible ~105-140 degree corners**: inside a run the
-backbone atoms hug a straight axis with the standard +/-30 degree sawtooth
-(120 degree bond angles, vertices offset +/-BOND/4 off the axis), and at
-a corner the run axis jumps to the next direction.  The silhouette is an
-irregular oval — long axes on nearly opposite sides, short axes between —
-with a radius variation coefficient of at least 0.15.  Corner vertices
-sit on peptide nitrogens, exactly where draftsmen break their runs.
-CoordGen / rdDepictor are deliberately not used: the conformer is
-constructed vertex by vertex.
-
-Geometry model (all in layout coordinate units, one bond = BOND units):
-
-  corner ring      the K corner vertices lie on a jittered ellipse whose
-         perimeter matches the total run-axis length (0.866 * BOND per
-         backbone bond, K and ellipse aspect seeded); chord directions
-         therefore close the polygon EXACTLY — the corner positions are
-         the closure solution, residual 0 by construction
-  run interior     vertex k of a run: chord axis position step*k with
-         perpendicular offset +/- amp alternating, amp = sqrt(BOND^2 -
-         step^2)/2, so every bond stays exactly BOND long and every
-         interior vertex angle stays 120 deg
-  corner vertices  peptide-N vertices of the macroring, spaced 2-3
-         residues apart so runs span 6-10 bonds
-
-Substituent placement (DFS off the macroring, in ring order):
-
-  carbonyl O   exterior bisector of its backbone vertex (points outward)
-  side chains  exterior bisector off the C alpha, then a strict +/-60 deg
-               zig-zag chain, first lean chosen away from the centroid
-  branches     the mirror direction of the chain continuation (the
-               +/-60 deg pair keeps every vertex angle at 120 deg)
-  N-methyl     exterior bisector off the peptide N vertex
-  small rings  (pyrrolidine, piperidine, indole, phenyl, ...) placed as
-               regular-polygon arcs anchored on already-placed vertices,
-               so fused rings (indole) and rings sharing a path with the
-               macroring (proline homologues) close exactly
-  relaxation   crowded subtrees are rigidly rotated around their
-               attachment vertex (draftsman-style local adjustment)
-
-Rendering goes through skills.markush_assemble.style_calibration with
-the ALIGNED profile (the calibrated patent-style parameter set), so the
-output inherits the serif labels, fixed bond length, print-gray ink and
-tight cropping used across the corpus.
-"""
 from __future__ import annotations
 
 import math
@@ -72,9 +24,7 @@ MIN_RADIUS_CV = 0.15
 CORNER_RANGE = (4, 6)
 
 
-
 def _is_carbonyl_carbon(mol: Chem.Mol, idx: int) -> bool:
-    """True when atom idx is a C carrying a double-bonded O."""
     a = mol.GetAtomWithIdx(idx)
     if a.GetAtomicNum() != 6:
         return False
@@ -87,7 +37,6 @@ def _is_carbonyl_carbon(mol: Chem.Mol, idx: int) -> bool:
 
 
 def _carbonyl_oxygen(mol: Chem.Mol, idx: int) -> int | None:
-    """Index of the double-bonded O of a carbonyl carbon, else None."""
     a = mol.GetAtomWithIdx(idx)
     for b in a.GetBonds():
         other = b.GetOtherAtomIdx(idx)
@@ -98,7 +47,6 @@ def _carbonyl_oxygen(mol: Chem.Mol, idx: int) -> int | None:
 
 
 def _amide_nitrogen(mol: Chem.Mol, idx: int, ring_set: set[int]) -> bool:
-    """Ring nitrogen acylated by a carbonyl carbon inside the same ring."""
     a = mol.GetAtomWithIdx(idx)
     if a.GetAtomicNum() != 7:
         return False
@@ -107,13 +55,6 @@ def _amide_nitrogen(mol: Chem.Mol, idx: int, ring_set: set[int]) -> bool:
 
 
 def find_macroring(mol: Chem.Mol) -> list[int]:
-    """Ordered atom cycle of the macroring.
-
-    The macroring is the molecular cycle carrying the amide carbonyls —
-    it is the ring containing the most C(=O) vertices (proline-type small
-    rings share the N-Calpha path but carry no carbonyl).  The ring tuple
-    from RingInfo is already in traversal order.
-    """
     best, best_score = None, -1
     for ring in mol.GetRingInfo().AtomRings():
         score = sum(1 for i in ring if _is_carbonyl_carbon(mol, i))
@@ -123,7 +64,6 @@ def find_macroring(mol: Chem.Mol) -> list[int]:
         raise ValueError("no macroring found: molecule carries no cycle "
                          "with at least two amide carbonyls")
     return best
-
 
 
 def _rot(vec: tuple[float, float], deg: float) -> tuple[float, float]:
@@ -139,7 +79,6 @@ def _norm(vec: tuple[float, float]) -> tuple[float, float]:
 
 def _seg_cross(p: tuple[float, float], q: tuple[float, float],
                r: tuple[float, float], s: tuple[float, float]) -> bool:
-    """Strict interior intersection of segments p-q and r-s."""
     def orient(u, v, w):
         return ((v[0] - u[0]) * (w[1] - u[1])
                 - (v[1] - u[1]) * (w[0] - u[0]))
@@ -153,16 +92,7 @@ def _unit(deg: float) -> tuple[float, float]:
     return (math.cos(rad), math.sin(rad))
 
 
-
 def _pick_corners(n_pos: list[int], rng: random.Random) -> list[int]:
-    """Corner (run-break) vertices, always peptide nitrogens.
-
-    Real drawings break their straight runs at amide nitrogens spaced 2-3
-    residues apart, which yields runs of 6-10 bonds for 14-15 residue
-    macrorings.  The gap pattern (shuffled 2/3 residues summing to the
-    residue count) is seeded, so corner placement — and with it the whole
-    silhouette — is reproducible per seed.
-    """
     n_res = len(n_pos)
     K = 6 if n_res >= 11 else max(4, min(6, n_res // 3))
     extra_total = n_res - 2 * K
@@ -192,17 +122,6 @@ def _ellipse_point(t: float, a: float, b: float, rot: float
 
 def _straight_run_positions(corners: list[int], V: int, bond: float, rng
                             ) -> list[tuple[float, float]]:
-    """Backbone vertex positions: K straight zig-zag runs between the
-    corner vertices.
-
-    Corners sit on a jittered ellipse whose perimeter matches the total
-    run-axis length (0.866 * BOND per backbone bond), so each run's chord
-    matches its axis budget and the polygon closes exactly — the corner
-    positions ARE the closure solution (residual 0 by construction).
-    Inside a run, vertices alternate +/-amp off the chord axis with
-    amp = sqrt(BOND^2 - step^2)/2, keeping every bond exactly BOND long
-    and every interior vertex angle 120 degrees.
-    """
     K = len(corners)
     ms = [(corners[(s + 1) % K] - corners[s]) % V for s in range(K)]
     aspect = rng.uniform(1.5, 1.7)
@@ -240,10 +159,7 @@ def _straight_run_positions(corners: list[int], V: int, bond: float, rng
     return pos
 
 
-
 class _Layout:
-    """Vertex-by-vertex 2D placement of one molecule around its macroring."""
-
     def __init__(self, mol: Chem.Mol, bond: float):
         self.mol = mol
         self.bond = bond
@@ -261,8 +177,6 @@ class _Layout:
             self.all_bonds.append((i, j))
 
     def _cross_count(self, newpos: dict, new_bonds: list) -> int:
-        """Crossings of candidate bonds (`newpos` positions) against bonds
-        between already-placed atoms."""
         cnt = 0
         for (a, b) in new_bonds:
             pa, pb = newpos[a], newpos[b]
@@ -286,8 +200,6 @@ class _Layout:
 
     def exterior_bisector(self, idx: int, center: tuple[float, float]
                           ) -> tuple[float, float]:
-        """Outward bisector of the already-placed bonds at idx — where a
-        substituent / carbonyl O / N-methyl goes."""
         dirs = []
         for n in self.bonded[idx]:
             if n in self.pos:
@@ -307,15 +219,11 @@ class _Layout:
         return out
 
     def _unplaced_ring(self, idx: int) -> tuple[int, ...] | None:
-        """Smallest unplaced ring through idx (small first, so fused
-        systems like indole build the 5-ring before the 6-ring)."""
         cands = [ring for ring in self.mol.GetRingInfo().AtomRings()
                  if idx in ring and ring not in self.ring_done]
         return min(cands, key=len) if cands else None
 
     def _clearance(self, pos: tuple[float, float], exclude: set[int]) -> float:
-        """Distance from `pos` to the nearest placed atom outside
-        `exclude` — the drawing-clearance a new vertex would keep."""
         best = float("inf")
         for idx, p in self.pos.items():
             if idx in exclude:
@@ -329,13 +237,6 @@ class _Layout:
                    lean_pref: float | None = None, center=None,
                    exclude: set[int] | None = None
                    ) -> tuple[tuple[float, float], float]:
-        """Choose the +/-60 deg continuation direction around `parent`.
-
-        Preference order: the requested lean (zig-zag rhythm), then
-        outwardness from the centroid — overridden when the preferred
-        candidate would crowd already-placed atoms (the small kink
-        draftsmen draw to keep a chain clear).  Returns (direction, sign).
-        """
         p = self.pos[parent]
         center = center or self._atom_center(parent)
         away = _norm((p[0] - center[0], p[1] - center[1]))
@@ -357,16 +258,6 @@ class _Layout:
 
     def place_ring(self, ring: tuple[int, ...], ring_center, entry=None,
                    parent=None) -> None:
-        """Place a small ring as regular-polygon arcs anchored on placed
-        atoms.
-
-        `entry` is the ring member the DFS reached (possibly still
-        unplaced, hanging off `parent`).  With a single anchor the entry
-        vertex is laid as a chain step first and the rest goes in as a
-        regular-polygon walk from the entry bond direction; with several
-        anchors (fused / shared-path rings) the entry is left to its arc,
-        which keeps every ring polygon regular.
-        """
         n = len(ring)
         entry_dir = None
         pre_anchors = [i for i in ring if i in self.pos]
@@ -410,10 +301,6 @@ class _Layout:
 
     def _place_full_ring(self, entry: int, seq: list[int], n: int,
                          ring_center, entry_dir=None) -> None:
-        """Regular n-gon walked from the entry bond direction, opening on
-        the side with more drawing clearance (both candidate orientations
-        are built in full and scored — a ring curling back onto the chain
-        it hangs from is the failure mode)."""
         a = self.pos[entry]
         if entry_dir is None:
             for nb in self.bonded[entry]:
@@ -456,18 +343,6 @@ class _Layout:
         self.local_center[entry] = center
 
     def _place_arc(self, seq: list[int], n: int, ring_center) -> None:
-        """Lay seq[1:-1] (new vertices) between the placed endpoints
-        seq[0] and seq[-1].
-
-        The arc spans len(seq)-1 edges of a regular n-gon: the sweep is
-        edges * 360/n — a MAJOR arc for adjacent anchors (a fused bond),
-        which is exactly how a hexagon fused on an existing bond is drawn.
-        The radius follows the anchored chord so both endpoints match
-        exactly and all ring edges share one length (a few percent off
-        nominal — imperceptible, and how draftsmen absorb ring strain).
-        Of the two valid orientations the one with more drawing clearance
-        and fewer bond crossings wins.
-        """
         a, b = self.pos[seq[0]], self.pos[seq[-1]]
         edges = len(seq) - 1
         chord = math.hypot(b[0] - a[0], b[1] - a[1])
@@ -512,9 +387,6 @@ class _Layout:
 
 
     def _place_branches(self, idx: int) -> None:
-        """Lay every unplaced neighbour of idx: side chains, N-methyls and
-        small rings first, then the carbonyl O (its outward bisector needs
-        both backbone bonds of the vertex already placed)."""
         o = _carbonyl_oxygen(self.mol, idx)
         center = self._atom_center(idx)
         chains = []
@@ -560,18 +432,6 @@ class _Layout:
     def _place_chain(self, atom: int, parent: int, lean: float | None = None,
                      hint: tuple[float, float] | None = None,
                      first_dir: tuple[float, float] | None = None) -> None:
-        """Zig-zag chain DFS: +/-60 deg travel turns, strictly alternating;
-        branch points take the +/-60 pair so every vertex angle stays 120
-        deg.
-
-        The first bond of a chain segment leaves `parent` along its
-        exterior bisector (the patent side-chain direction), along an
-        explicit `first_dir` (fanned multi-branch vertices), or continues
-        the parent's zig-zag by lean*60 deg; later bonds keep alternating.
-        `hint` is the direction of the bond entering the parent.  When the
-        alternating continuation would crowd already-placed atoms, the
-        mirror lean is taken instead (the small kink draftsmen draw).
-        """
         if atom in self.pos:
             return
         p = self.pos[parent]
@@ -617,15 +477,6 @@ class _Layout:
 
 
     def _relax_sidechains(self, cycle: list[int]) -> None:
-        """Rigidly rotate crowded side-chain subtrees around their
-        attachment vertices.
-
-        After the DFS every branch has sane local geometry, but two
-        branches of neighbouring residues can still end up within label
-        width of each other.  A rigid rotation of a whole subtree keeps
-        every bond length and angle inside it intact and only re-aims the
-        attachment bond — exactly the local adjustment a draftsman makes.
-        """
         cycle_set = set(cycle)
         parent: dict[int, int] = {}
         depth: dict[int, int] = {}
@@ -659,9 +510,6 @@ class _Layout:
             return out
 
         def rotation_unit(root: int) -> list[int] | None:
-            """Subtree closed under ring-closure bonds: a rigid rotation
-            preserves every mutual distance only when all molecular bonds
-            of the unit stay inside it (or reach the parent)."""
             unit = set(subtree(root))
             while True:
                 grow = []
@@ -751,16 +599,8 @@ class _Layout:
         return (pivot[0] + dx * c - dy * s, pivot[1] + dx * s + dy * c)
 
 
-
 def layout_macrocycle(mol: Chem.Mol, bond: float = BOND, seed: int = 0
                       ) -> dict:
-    """Assign patent-style zig-zag 2D coordinates to a macroring molecule.
-
-    A conformer is added to `mol` in place.  Returns layout metrics:
-    ring size, closure ratio, overlap/crossing checks and the silhouette
-    shape gates (straight-run coverage, corner count, radius CV — used by
-    the regression tests and the visual acceptance flow).
-    """
     cycle = find_macroring(mol)
     ring_set = set(cycle)
     n_set = {i for i in cycle if _amide_nitrogen(mol, i, ring_set)}
@@ -819,7 +659,6 @@ def layout_macrocycle(mol: Chem.Mol, bond: float = BOND, seed: int = 0
 
 
 def _attach_conformer(mol: Chem.Mol, lay: "_Layout", n_atoms: int) -> None:
-    """Write the winning layout positions into `mol` as its 2D conformer."""
     conf = Chem.Conformer(n_atoms)
     for i in range(n_atoms):
         x, y = lay.pos[i]
@@ -829,10 +668,6 @@ def _attach_conformer(mol: Chem.Mol, lay: "_Layout", n_atoms: int) -> None:
 
 
 def _shape_gates(run_pos: list, V: int) -> dict:
-    """Silhouette gates measured from the laid-out backbone path:
-    straight-run coverage (bonds in >=3-bond collinear runs), corner
-    count, and the coefficient of variation of outline radii.
-    """
     dirs = []
     for k in range(V):
         p, q = run_pos[k], run_pos[(k + 1) % V]
@@ -902,7 +737,6 @@ def _shape_gates(run_pos: list, V: int) -> dict:
 
 def _validate(mol: Chem.Mol, lay: _Layout, cycle: list[int], bond: float
               ) -> dict:
-    """Geometry QA: closure, minimum self-distance, bond crossings."""
     pos = lay.pos
     a, b = pos[cycle[0]], pos[cycle[-1]]
     closure = math.hypot(b[0] - a[0], b[1] - a[1]) / bond
@@ -945,13 +779,6 @@ def _validate(mol: Chem.Mol, lay: _Layout, cycle: list[int], bond: float
 
 def render_smiles(smiles: str, out_png: str, seed: int = 0,
                   bond: float = BOND, rotate: bool = True) -> dict:
-    """Lay out + render `smiles` to a patent-style PNG (ALIGNED profile).
-
-    Returns the layout metrics plus the PNG path.  With rotate=False the
-    uniform rotation of the ALIGNED style pipeline is cancelled so the
-    ring reads upright — convenient for shape review; the default keeps
-    the arbitrary orientation real patent crops carry.
-    """
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         raise ValueError(f"SMILES failed to parse: {smiles[:80]}")
@@ -979,7 +806,7 @@ def render_smiles(smiles: str, out_png: str, seed: int = 0,
     return metrics
 
 
-if __name__ == "__main__":  # pragma: no cover - manual batch renderer
+if __name__ == "__main__":
     import argparse
     import json
 

@@ -7,7 +7,7 @@ from pydantic import BaseModel, BeforeValidator, Field, field_validator, validat
 
 try:
     import constants as project_constants
-except ImportError:  # pragma: no cover
+except ImportError:
     project_constants = None
 
 DEFAULT_OCR_LANG = str(getattr(project_constants, "PADDLEOCR_LANG", "auto") or "auto")

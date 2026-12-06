@@ -1,17 +1,3 @@
-"""Cross-page sequence assembly for patent sequence listings.
-
-Patent listings span pages: an entry's residues continue past a page
-break under a '-continued' banner with no repeated SEQ ID header. The
-assembler walks pages in order, keeps an open container while sequence
-lines keep arriving, and seals it at the next SEQ ID header or a
-declared-length match.
-
-Three checks come from the standard itself:
-  hard: assembled length vs the declared <211> length (ST.25) or
-        moltype length (ST.26) — mismatch marks the row suspect
-  hard: line-end cumulative numbering continuity (ST.25 nucleotide rows)
-  soft: alphabet plausibility per residue class
-"""
 from __future__ import annotations
 
 import re
@@ -26,7 +12,6 @@ _MIN_RUN = 8
 
 
 def _sequence_lines(text: str) -> list[str]:
-    """Lines that are predominantly residue letters (listing bodies)."""
     out = []
     for raw in text.splitlines():
         line = re.sub(r"[^A-Za-z]", "", raw)
@@ -62,7 +47,6 @@ def _declared_length(text: str) -> int | None:
               },
           })
 async def assemble(payload: dict) -> dict:
-    """pages: [{page, text}] in document order -> sealed sequences."""
     pages = payload.get("pages")
     if not isinstance(pages, list) or not pages:
         return {"ok": False, "error": "pages must be a non-empty list"}

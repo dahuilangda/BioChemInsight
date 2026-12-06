@@ -1,4 +1,3 @@
-"""Public depiction and rendering functions."""
 
 import math
 import time
@@ -44,7 +43,6 @@ class LayoutResult:
 
 
 def validate_input(smiles: str) -> Chem.Mol:
-    """Parse a connected molecule without radicals or wildcard atoms."""
     molecule = Chem.MolFromSmiles(smiles)
     if molecule is None:
         raise ValueError("invalid_input_smiles")
@@ -69,7 +67,6 @@ def depict(
     time_budget: float | None = None,
     device: str = "cpu",
 ) -> LayoutResult:
-    """Generate a 2D layout and its validation report."""
     return _depict_molecule(
         validate_input(smiles), seed=seed, maxiter=maxiter, time_budget=time_budget, device=device
     )
@@ -121,7 +118,6 @@ def depict_many(
     report_invalid: bool = False,
     cpu_workers: int = 1,
 ) -> list[LayoutResult]:
-    """Generate ordered layouts, optionally reporting input errors per entry."""
     _validate_cpu_workers(cpu_workers, device)
     inputs, indices = _batch_inputs(smiles, time_budget)
     molecules = []
@@ -369,7 +365,6 @@ def depict_record(
     time_budget: float | None = None,
     device: str = "cpu",
 ) -> LayoutResult:
-    """Draw a peptide from registered monomer and connection boundaries."""
     return _depict_record_molecule(
         record,
         _record_molecule(record),
@@ -420,7 +415,6 @@ def depict_sequence(
     time_budget: float | None = None,
     device: str = "cpu",
 ) -> LayoutResult:
-    """Assemble a sequence and draw its registered connection graph."""
     return depict_record(
         _sequence_reader(input_format)(text, library=library),
         seed=seed,
@@ -504,7 +498,6 @@ def _sequence_reader(input_format: str):
 
 
 def render_svg(result: LayoutResult, *, width: int | None = 1000, height: int | None = 1000) -> str:
-    """Render an accepted layout. Pass two None dimensions for a compact canvas."""
     drawer, _ = _draw_molecule(result, width, height)
     return drawer.GetDrawingText()
 
@@ -517,7 +510,6 @@ def render_png(result: LayoutResult, *, width: int, height: int) -> bytes:
 def render_drawing(
     result: LayoutResult, *, width: int | None = 1000, height: int | None = 1000
 ) -> tuple[str, tuple[tuple[float, float], ...]]:
-    """Return SVG and atom coordinates in the SVG coordinate system."""
     drawer, atom_count = _draw_molecule(result, width, height)
     points = map(drawer.GetDrawCoords, range(atom_count))
     return drawer.GetDrawingText(), tuple((float(point.x), float(point.y)) for point in points)

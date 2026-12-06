@@ -1,4 +1,3 @@
-"""Strict decoding for MolNexTR's native fragment attachment extension."""
 
 from __future__ import annotations
 
@@ -12,8 +11,6 @@ ATTACHMENT_EXTENSION_SCHEMA = "molnextr_single_attachment_extension_v1"
 
 
 class AttachmentExtensionError(ValueError):
-    """A model-emitted attachment extension cannot be decoded as a graph."""
-
     def __init__(self, code: str, detail: str = "") -> None:
         self.code = str(code)
         self.detail = str(detail)
@@ -22,8 +19,6 @@ class AttachmentExtensionError(ValueError):
 
 
 def parse_attachment_extension(extension: str) -> int:
-    """Return the zero-based anchor index from exactly ``[anchor:*]``."""
-
     if not isinstance(extension, str) or not extension:
         raise AttachmentExtensionError("missing")
     match = ATTACHMENT_EXTENSION_RE.fullmatch(extension)
@@ -33,13 +28,6 @@ def parse_attachment_extension(extension: str) -> int:
 
 
 def allowed_extension_token_ids(tokenizer, emitted_sequence: Sequence[int]):
-    """Return the legal next-token ids after ``<sep>``, or ``None`` before it.
-
-    This is a representation grammar, not a repair: the network still decides
-    whether to emit ``<sep>`` and which anchor digits to emit. Once it enters the
-    extension, syntactically impossible continuations are excluded.
-    """
-
     sep_id = getattr(tokenizer, "sep_id", None)
     if sep_id is None:
         return None
@@ -127,8 +115,6 @@ def _validated_edges(edges: Sequence[Sequence[int]], atom_count: int):
 
 
 def _dummy_coordinate(coords, edges, anchor_index: int) -> list[float]:
-    """Place the abstract dummy deterministically for MolBlock serialization."""
-
     anchor = coords[anchor_index]
     neighbor_indices = [
         index
@@ -179,13 +165,6 @@ def materialize_attachment_extension(
     invalid_extension_tokens: bool = False,
     attachment_confidence: float | None = None,
 ):
-    """Decode the extension into one dummy node and one bonded graph edge.
-
-    The operation is atomic: validation finishes before ``atom_data`` is
-    changed. Invalid model output raises ``AttachmentExtensionError`` and must
-    be surfaced as an inference failure by the caller.
-    """
-
     if int(sep_count) != 1:
         raise AttachmentExtensionError("separator_count", str(int(sep_count)))
     if invalid_extension_tokens:

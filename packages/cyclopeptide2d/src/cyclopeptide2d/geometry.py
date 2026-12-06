@@ -1,4 +1,3 @@
-"""Measure bond geometry, contacts, crossings, and ring intersections."""
 
 from __future__ import annotations
 
@@ -28,12 +27,6 @@ def _norm(vec: tuple[float, float]) -> tuple[float, float]:
 def _crossing_pairs(
     starts: np.ndarray, ends: np.ndarray, first: np.ndarray, second: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The bond pairs among (first, second) whose segments cross.
-
-    Segments whose bounding boxes do not overlap cannot cross. An orientation
-    product within rounding of zero counts as zero, as it would in exact
-    arithmetic: bonds that lie on one line without touching are not a crossing,
-    whatever the last bits of their product happen to be."""
     if not len(first):
         return first, second
     low, high = np.minimum(starts, ends), np.maximum(starts, ends)
@@ -48,7 +41,6 @@ def _crossing_pairs(
     a, b, c, d = starts[first], ends[first], starts[second], ends[second]
 
     def positive(origin, direction, point):
-        """whether `point` lies strictly on the left of the line origin + direction"""
         w = point - origin
         product = direction[:, 0] * w[:, 1] - direction[:, 1] * w[:, 0]
         reach = np.sqrt(np.einsum("ij,ij->i", direction, direction) * np.einsum("ij,ij->i", w, w))
@@ -61,7 +53,6 @@ def _crossing_pairs(
 
 
 def crossing_bonds(bonds: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Bond indices (first < second) of every pair of segments that cross."""
     bonds = np.asarray(bonds)
     first, second = np.triu_indices(len(bonds), 1)
     starts, ends = bonds.T
@@ -84,7 +75,6 @@ def _angle_between(u: tuple[float, float], v: tuple[float, float]) -> float:
 
 
 def _points_in_polygon(pts: np.ndarray, poly: np.ndarray) -> np.ndarray:
-    """Classify points with the even-odd rule."""
     x, y = pts[:, 0], pts[:, 1]
     inside = np.zeros(len(pts), dtype=bool)
     x1, y1 = poly[-1]
@@ -98,7 +88,6 @@ def _points_in_polygon(pts: np.ndarray, poly: np.ndarray) -> np.ndarray:
 
 
 def _seg_interior_frac(p: tuple[float, float], q: tuple[float, float], poly: np.ndarray) -> float:
-    """Estimate segment coverage inside a polygon using 63 interior samples."""
     ts = (np.arange(1, 64, dtype=float) / 64.0)[:, None]
     xs = p[0] + (q[0] - p[0]) * ts[:, 0]
     ys = p[1] + (q[1] - p[1]) * ts[:, 0]
@@ -107,7 +96,6 @@ def _seg_interior_frac(p: tuple[float, float], q: tuple[float, float], poly: np.
 
 
 def _segment_distance(point, p, q) -> float:
-    """Distance from a point to the segment p-q."""
     v = q - p
     w = point - p
     t = min(1.0, max(0.0, float(w @ v) / max(float(v @ v), 1e-30)))
@@ -115,8 +103,6 @@ def _segment_distance(point, p, q) -> float:
 
 
 def _ring_static(rings: Sequence[Sequence[int]], bonded) -> list[tuple]:
-    """For every ring: its atoms and the bonds that join two of its atoms
-    without being one of its edges (their chords)."""
     static = []
     for ring in rings:
         if len(ring) < 3:
@@ -139,11 +125,6 @@ def _ring_static(rings: Sequence[Sequence[int]], bonded) -> list[tuple]:
 def _ring_intrusions_xy(
     xy: np.ndarray, static: Sequence[tuple], chord_frac: float = 0.05
 ) -> list[dict]:
-    """Find atoms inside small rings and bonds crossing ring interiors.
-
-    A ring lies inside the circle through its farthest vertices, so atoms and
-    bonds that stay outside that circle are settled without a point-in-polygon
-    test."""
     if not static:
         return []
     polygons = [xy[list(ring)] for ring, _ in static]
@@ -184,7 +165,6 @@ def _ring_intrusions(
     rings: Sequence[Sequence[int]],
     chord_frac: float = 0.05,
 ) -> list[dict]:
-    """Find atoms inside small rings and bonds crossing ring interiors."""
     complete = [ring for ring in rings if len(ring) >= 3 and all(a in pos for a in ring)]
     if not complete:
         return []

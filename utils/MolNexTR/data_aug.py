@@ -1,4 +1,3 @@
-""" data augmentation algriothm"""
 import albumentations as A
 from albumentations.augmentations.geometric.functional import safe_rotate_enlarged_img_size, _maybe_process_in_chunks, \
                                                               keypoint_rotate
@@ -9,19 +8,6 @@ import numpy as np
 
 
 class PatentRealize(A.ImageOnlyTransform):
-    """Narrow the synthetic→real-patent rendering gap.
-
-    Synthetic pose_factory images are fragmented (each bond/atom label is an
-    independent connected component, ~200 vs ~32 for real patents) because CDK
-    renders precise gaps between bonds and atom labels. Real patent scans have
-    fused ink — bonds and labels bleed into each other — producing a handful of
-    large connected components. This transform applies a mild Gaussian blur
-    (kernel 5) that bridges sub-pixel gaps between adjacent bonds/labels so the
-    structural topology matches what the encoder sees on real patents, then
-    re-thresholds to clean binary ink. Measured effect: components 221→35
-    (real ≈31), background noise 4.4→0.0 (real ≈2.0).
-    """
-
     def __init__(self, blur_ksize: int = 5, white_threshold: int = 200, p: float = 1.0):
         super().__init__(p=p)
         self.blur_ksize = int(blur_ksize)
@@ -30,9 +16,7 @@ class PatentRealize(A.ImageOnlyTransform):
     def apply(self, img, **params):
         if img is None:
             return img
-        # Bridge sub-pixel gaps between adjacent bonds/atom-labels.
         blurred = cv2.GaussianBlur(img, (self.blur_ksize, self.blur_ksize), 0)
-        # Re-threshold: force near-white background to pure white (clean binary).
         mask = blurred < self.white_threshold
         out = np.full_like(img, 255)
         out[mask] = blurred[mask]
@@ -49,23 +33,17 @@ def safe_rotate(
     value: int = None,
     border_mode: int = cv2.BORDER_REFLECT_101,
 ):
-
     old_rows, old_cols = img.shape[:2]
 
-    # getRotationMatrix2D needs coordinates in reverse order (width, height) compared to shape
     image_center = (old_cols / 2, old_rows / 2)
 
-    # Rows and columns of the rotated image (not cropped)
     new_rows, new_cols = safe_rotate_enlarged_img_size(angle=angle, rows=old_rows, cols=old_cols)
 
-    # Rotation Matrix
     rotation_mat = cv2.getRotationMatrix2D(image_center, angle, 1.0)
 
-    # Shift the image to create padding
     rotation_mat[0, 2] += new_cols / 2 - image_center[0]
     rotation_mat[1, 2] += new_rows / 2 - image_center[1]
 
-    # CV2 Transformation function
     warp_affine_fn = _maybe_process_in_chunks(
         cv2.warpAffine,
         M=rotation_mat,
@@ -75,7 +53,6 @@ def safe_rotate(
         borderValue=value,
     )
 
-    # rotate image with the new bounds
     rotated_img = warp_affine_fn(img)
 
     return rotated_img
@@ -85,23 +62,19 @@ def keypoint_safe_rotate(keypoint, angle, rows, cols):
     old_rows = rows
     old_cols = cols
 
-    # Rows and columns of the rotated image (not cropped)
     new_rows, new_cols = safe_rotate_enlarged_img_size(angle=angle, rows=old_rows, cols=old_cols)
 
     col_diff = (new_cols - old_cols) / 2
     row_diff = (new_rows - old_rows) / 2
 
-    # Shift keypoint
     shifted_keypoint = (int(keypoint[0] + col_diff), int(keypoint[1] + row_diff), keypoint[2], keypoint[3])
 
-    # Rotate keypoint
     rotated_keypoint = keypoint_rotate(shifted_keypoint, angle, rows=new_rows, cols=new_cols)
 
     return rotated_keypoint
 
 
 class SafeRotate(A.SafeRotate):
-
     def __init__(
         self,
         limit=90,
@@ -130,7 +103,6 @@ class SafeRotate(A.SafeRotate):
 
 
 class CropWhite(A.DualTransform):
-    
     def __init__(self, value=(255, 255, 255), pad=0, p=1.0):
         super(CropWhite, self).__init__(p=p)
         self.value = value
@@ -159,12 +131,6 @@ class CropWhite(A.DualTransform):
         right = width
         while col_sum[right-1] == 0 and right-1 > left:
             right -= 1
-        # crop_top = max(0, top - self.pad)
-        # crop_bottom = max(0, height - bottom - self.pad)
-        # crop_left = max(0, left - self.pad)
-        # crop_right = max(0, width - right - self.pad)
-        # params.update({"crop_top": crop_top, "crop_bottom": crop_bottom,
-        #                "crop_left": crop_left, "crop_right": crop_right})
         params.update({"crop_top": top, "crop_bottom": height - bottom,
                        "crop_left": left, "crop_right": width - right})
         return params
@@ -185,14 +151,6 @@ class CropWhite(A.DualTransform):
 
 
 class LineThicken(A.ImageOnlyTransform):
-    """Dilate ink (dark) regions to thicken lines toward real patent stroke
-    width (~5px vs synthetic RDKit ~2.5px). Line thickness is THE rendering-
-    style gap: the specialist trained on thin synthetic lines emits `*` on only
-    10/31 real fragments, but thinning real lines to synthetic width makes it
-    emit `*` on 31/31 (validated). So thickening synthetic training lines to
-    match real unblocks attachment recognition. Image-only: thickening does not
-    move atom coordinates (no keypoint adjustment needed)."""
-
     def __init__(self, kernel_min=2, kernel_max=4, p=0.9):
         super().__init__(p=p)
         self.kernel_min = int(kernel_min)
@@ -203,10 +161,10 @@ class LineThicken(A.ImageOnlyTransform):
             gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
         else:
             gray = img
-        inv = 255 - gray                       # dark lines -> bright
+        inv = 255 - gray
         k = np.ones((kernel * 2 + 1, kernel * 2 + 1), np.uint8)
-        inv = cv2.dilate(inv, k)               # grow dark (now bright) regions
-        out = 255 - inv                        # back to dark lines on white, thicker
+        inv = cv2.dilate(inv, k)
+        out = 255 - inv
         if img.ndim == 3:
             return cv2.cvtColor(out, cv2.COLOR_GRAY2RGB)
         return out
@@ -219,12 +177,6 @@ class LineThicken(A.ImageOnlyTransform):
 
 
 class TightSegment(A.DualTransform):
-    """Crop to the structure ink bbox + a small margin so the structure fills the
-    frame (ink-bbox fraction ~ target_frac), matching the tight DECIMER
-    segmentation of real patent crops (~82% ink) — synthetic fragments are
-    otherwise rendered loose (~35% ink), a train/test framing mismatch. Keypoints
-    (atom coords) shift with the crop, mirroring CropWhite."""
-
     def __init__(self, target_frac=0.75, value=(255, 255, 255), p=1.0):
         super().__init__(p=p)
         self.target_frac = float(target_frac)
@@ -253,7 +205,6 @@ class TightSegment(A.DualTransform):
             right -= 1
         bw = max(1, right - left)
         bh = max(1, bottom - top)
-        # margin m so (bw+2m)(bh+2m) = bw*bh / target_frac  (4m^2 + 2(bw+bh)m - bw*bh(1/t-1) = 0)
         c = bw * bh * (1.0 / max(1e-6, self.target_frac) - 1.0)
         disc = (4.0 * (bw + bh) ** 2 + 16.0 * c) ** 0.5
         m = max(0.0, (-2.0 * (bw + bh) + disc) / 8.0)
@@ -279,7 +230,6 @@ class TightSegment(A.DualTransform):
 
 
 class PadWhite(A.DualTransform):
-
     def __init__(self, pad_ratio=0.2, p=0.5, value=(255, 255, 255)):
         super(PadWhite, self).__init__(p=p)
         self.pad_ratio = pad_ratio
@@ -316,7 +266,6 @@ class PadWhite(A.DualTransform):
 
 
 class SaltAndPepperNoise(A.DualTransform):
-
     def __init__(self, num_dots, value=(0, 0, 0), p=0.5):
         super().__init__(p)
         self.num_dots = num_dots
@@ -336,9 +285,8 @@ class SaltAndPepperNoise(A.DualTransform):
 
     def get_transform_init_args_names(self):
         return ('value', 'num_dots')
-    
-class ResizePad(A.DualTransform):
 
+class ResizePad(A.DualTransform):
     def __init__(self, height, width, interpolation=cv2.INTER_LINEAR, value=(255, 255, 255)):
         super(ResizePad, self).__init__(always_apply=True)
         self.height = height
@@ -349,9 +297,9 @@ class ResizePad(A.DualTransform):
     def apply(self, img, interpolation=cv2.INTER_LINEAR, **params):
         h, w, _ = img.shape
         img = A.augmentations.geometric.functional.resize(
-            img, 
-            height=min(h, self.height), 
-            width=min(w, self.width), 
+            img,
+            height=min(h, self.height),
+            width=min(w, self.width),
             interpolation=interpolation
         )
         h, w, _ = img.shape
@@ -381,7 +329,6 @@ def normalized_grid_distortion(
 ):
     height, width = img.shape[:2]
 
-    # compensate for smaller last steps in source image.
     x_step = width // num_steps
     last_x_step = min(width, ((num_steps + 1) * x_step)) - (num_steps * x_step)
     xsteps[-1] *= last_x_step / x_step
@@ -390,13 +337,11 @@ def normalized_grid_distortion(
     last_y_step = min(height, ((num_steps + 1) * y_step)) - (num_steps * y_step)
     ysteps[-1] *= last_y_step / y_step
 
-    # now normalize such that distortion never leaves image bounds.
     tx = width / math.floor(width / num_steps)
     ty = height / math.floor(height / num_steps)
     xsteps = np.array(xsteps) * (tx / np.sum(xsteps))
     ysteps = np.array(ysteps) * (ty / np.sum(ysteps))
 
-    # do actual distortion.
     return A.augmentations.functional.grid_distortion(img, num_steps, xsteps, ysteps, *args, **kwargs)
 
 
@@ -408,7 +353,6 @@ class NormalizedGridDistortion(A.augmentations.transforms.GridDistortion):
     def apply_to_mask(self, img, stepsx=(), stepsy=(), **params):
         return normalized_grid_distortion(
             img, self.num_steps, stepsx, stepsy, cv2.INTER_NEAREST, self.border_mode, self.mask_value)
-
 
 
 class PadToSquare(A.DualTransform):
@@ -442,7 +386,6 @@ class PadToSquare(A.DualTransform):
         return ('value',)
 
 class ConditionalPadToSquare(A.DualTransform):
-
     def __init__(self, value=(255, 255, 255), ratio_threshold=1.5, always_apply=False, p=1.0):
         super(ConditionalPadToSquare, self).__init__(always_apply, p)
         self.value = value
@@ -503,10 +446,8 @@ class AddLineNoise(A.ImageOnlyTransform):
                 max(0, min(h-1, position_start[1] + random.randint(-line_length, line_length)))
             )
 
-            # Check if the line crosses any non-white pixels
             x_values, y_values = np.linspace(position_start[0], position_end[0], 100), np.linspace(position_start[1], position_end[1], 100)
             if any(all(image[int(y), int(x)] != 255 for x, y in zip(x_values, y_values))):
-                # If the line crosses non-white pixels, do not draw the line
                 continue
 
             cv2.line(image, position_start, position_end, self.color, self.thickness)
@@ -567,26 +508,10 @@ class DrawBorder(A.ImageOnlyTransform):
             x_max, y_max = coords.max(axis=0)
             cv2.rectangle(image, (y_min, x_min), (y_max, x_max), self.color, self.thickness)
         return image
-    
 
 
 class AddBondNoise(A.ImageOnlyTransform):
-    """Randomly adds bond-like lines to the image to simulate noise in the form of chemical bonds."""
-    
     def __init__(self, num_bonds, color=(0, 0, 0), thickness=2, min_length=20, max_length=50, angle_variance=15, always_apply=False, p=0.5):
-        """
-        Initializes the AddBondNoise transformation.
-
-        Args:
-            num_bonds (int): Number of bond-like lines to add.
-            color (tuple): Color of the bonds, default is black.
-            thickness (int): Thickness of the bond lines.
-            min_length (int): Minimum length of each bond.
-            max_length (int): Maximum length of each bond.
-            angle_variance (int): Angle variance in degrees for each bond, default allows slight angle variation.
-            always_apply (bool): Whether to always apply this transformation.
-            p (float): Probability of applying this transformation.
-        """
         super().__init__(always_apply, p)
         self.num_bonds = num_bonds
         self.color = color
@@ -596,45 +521,24 @@ class AddBondNoise(A.ImageOnlyTransform):
         self.angle_variance = angle_variance
 
     def apply(self, image, **params):
-        """Applies the bond noise by drawing lines on the image."""
         h, w = image.shape[:2]
         for _ in range(self.num_bonds):
-            # Starting point of the bond
             start_x = random.randint(0, w)
             start_y = random.randint(0, h)
-            
-            # Generate random length and angle for the bond
+
             length = random.randint(self.min_length, self.max_length)
             angle = random.uniform(-self.angle_variance, self.angle_variance)
-            
-            # Calculate end point based on the angle and length
+
             end_x = int(start_x + length * math.cos(math.radians(angle)))
             end_y = int(start_y + length * math.sin(math.radians(angle)))
-            
-            # Draw the bond line on the image
+
             cv2.line(image, (start_x, start_y), (end_x, end_y), self.color, self.thickness)
-            
+
         return image
 
 
-
 class AddIncompleteStructuralNoise(A.ImageOnlyTransform):
-    """Adds incomplete structural noise by drawing random incomplete polygonal structures on the image."""
-    
     def __init__(self, num_structures, color=(0, 0, 0), thickness=2, min_size=20, max_size=50, completeness=0.7, always_apply=False, p=0.5):
-        """
-        Initializes the AddIncompleteStructuralNoise transformation.
-
-        Args:
-            num_structures (int): Number of incomplete structures to add.
-            color (tuple): Color of the structures, default is black.
-            thickness (int): Thickness of the structural lines.
-            min_size (int): Minimum size of the structure.
-            max_size (int): Maximum size of the structure.
-            completeness (float): Ratio of structure completion, between 0 and 1.
-            always_apply (bool): Whether to always apply this transformation.
-            p (float): Probability of applying this transformation.
-        """
         super().__init__(always_apply, p)
         self.num_structures = num_structures
         self.color = color
@@ -644,16 +548,13 @@ class AddIncompleteStructuralNoise(A.ImageOnlyTransform):
         self.completeness = completeness
 
     def apply(self, image, **params):
-        """Applies incomplete structural noise by drawing polygonal shapes with missing lines."""
         h, w = image.shape[:2]
         for _ in range(self.num_structures):
-            # Generate random center point, size, and number of sides for the structure
             center_x = random.randint(0, w)
             center_y = random.randint(0, h)
             size = random.randint(self.min_size, self.max_size)
-            num_sides = random.randint(3, 6)  # Random shapes with 3 to 6 sides
-            
-            # Calculate the vertices of the polygon
+            num_sides = random.randint(3, 6)
+
             angle_step = 360 / num_sides
             points = []
             for i in range(num_sides):
@@ -661,16 +562,13 @@ class AddIncompleteStructuralNoise(A.ImageOnlyTransform):
                 point_x = int(center_x + size * math.cos(angle))
                 point_y = int(center_y + size * math.sin(angle))
                 points.append((point_x, point_y))
-            
-            # Randomly skip some connections between points to create an incomplete structure
+
             num_connections = int(num_sides * self.completeness)
             selected_indices = random.sample(range(num_sides), num_connections)
-            
-            # Draw the incomplete structure
+
             for i in selected_indices:
                 start_point = points[i]
                 end_point = points[(i + 1) % num_sides]
                 cv2.line(image, start_point, end_point, self.color, self.thickness)
-        
-        return image
 
+        return image

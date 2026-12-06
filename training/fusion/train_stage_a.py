@@ -1,15 +1,4 @@
 #!/usr/bin/env python
-"""Stage-A training: freeze Swin, train detection head + RoI projection.
-
-Data: MG2 page-level (one structure per page, box ~= full page). This
-bootstraps the fused model's detection branch before any recognition
-fine-tuning (design §5 Stage A; Frozen-DETR memory lesson: frozen backbone
-keeps 2 img/GPU well inside 16GB).
-
-Usage:
-  python training/fusion/train_stage_a.py --epochs 1 --limit 0 \
-      --output experiments/fusion/stage_a
-"""
 from __future__ import annotations
 
 import argparse
@@ -40,13 +29,6 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 class ResizedPages(torch.utils.data.Dataset):
-    """Pages preprocessed exactly like the two-stage crop path.
-
-    get_transforms (dataset.py) does ToGray + ImageNet normalize + Resize;
-    the encoder therefore expects a normalized *grayscale* replicated to
-    three channels, laid out CHW.
-    """
-
     def __init__(self, inner: MG2PageDataset, size: int = 384) -> None:
         self.inner = inner
         self.size = size
@@ -61,9 +43,9 @@ class ResizedPages(torch.utils.data.Dataset):
         item = self.inner[index]
         resized = cv2.resize(item["image"], (self.size, self.size),
                              interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-        gray = resized.mean(axis=2, keepdims=True)          # ToGray
+        gray = resized.mean(axis=2, keepdims=True)
         normalized = (gray - sum(IMAGENET_MEAN) / 3) / (sum(IMAGENET_STD) / 3)
-        chw = np.repeat(normalized, 3, axis=2).transpose(2, 0, 1)  # CHW, 3ch
+        chw = np.repeat(normalized, 3, axis=2).transpose(2, 0, 1)
         return {"image_resized": chw, "boxes": item["boxes"]}
 
 
@@ -79,7 +61,6 @@ def iou_xyxy(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def evaluate_f1(model, loader, device, iou_threshold=0.5, max_batches=50):
-    """Detection precision/recall/F1@IoU vs GT + no-detection (cascade) rate."""
     model.eval()
     tp = fp = fn = 0
     pages = no_detection = 0
@@ -97,7 +78,7 @@ def evaluate_f1(model, loader, device, iou_threshold=0.5, max_batches=50):
                 no_detection += gt.shape[0]
                 fn += gt.shape[0]
                 continue
-            ious = iou_xyxy(gt[:, None, :], pred[None, :, :])  # (G, P)
+            ious = iou_xyxy(gt[:, None, :], pred[None, :, :])
             matched_gt = set()
             for g in range(gt.shape[0]):
                 best = ious[g].argmax()
@@ -146,7 +127,6 @@ def main() -> None:
     model = FusedStructureRecognizer(
         mol.encoder, mol.moe_decoder,
         FusionConfig(stage="a", detection_level=args.detection_level)).to(device)
-    # freeze encoder + decoder; only the detection head + RoI projection train
     for parameter in model.encoder.parameters():
         parameter.requires_grad_(False)
     for parameter in model.decoder.parameters():
@@ -173,8 +153,6 @@ def main() -> None:
         _random.Random(5).shuffle(pool)
 
         class _CropPages(torch.utils.data.Dataset):
-            """USPTO TIF crops treated as single-structure pages (box ~= full)."""
-
             def __init__(self, items, margin=0.04):
                 self.items = items
                 self.margin = margin
@@ -192,7 +170,7 @@ def main() -> None:
                 boxes = _np().array([[self.margin, self.margin,
                                       1 - self.margin, 1 - self.margin]],
                                     dtype=_np().float32)
-                return {"image": img[..., ::-1], "boxes": boxes}  # BGR->RGB
+                return {"image": img[..., ::-1], "boxes": boxes}
 
         def _np():
             import numpy as __np
@@ -201,7 +179,7 @@ def main() -> None:
         if args.data == "crops":
             total = (args.limit + args.holdout) if args.limit else (args.pages + args.holdout)
             full = _CropPages(pool[:total])
-        else:  # mix: half crops, half synth
+        else:
             synth_total = (args.pages + args.holdout) // 2
             from utils.fusion.synth_pages import (
                 SynthPageConfig, SyntheticMultiStructureDataset,
@@ -230,14 +208,13 @@ def main() -> None:
             full = molmole_train
             train_inner = full
             eval_inner = molmole_eval
-            # bypass the generic split logic below
             train_loader = DataLoader(ResizedPages(train_inner), batch_size=args.batch_size,
                                       shuffle=True, num_workers=4, collate_fn=collate)
             eval_loader = DataLoader(ResizedPages(eval_inner), batch_size=args.batch_size,
                                      shuffle=False, num_workers=2, collate_fn=collate)
             print(f"stage A [molmole]: {len(train_inner)} train / {len(eval_inner)} eval pages", flush=True)
             return _train_loop(model, optimizer, trainable, args, device, train_loader, eval_loader, out_dir)
-        else:  # molmole_mix: Patent300 train + synth half
+        else:
             from utils.fusion.synth_pages import SynthPageConfig, SyntheticMultiStructureDataset
 
             synth = SyntheticMultiStructureDataset(
@@ -291,10 +268,6 @@ def _train_loop(model, optimizer, trainable, args, device, train_loader, eval_lo
             images = images.to(device)
             gt_boxes = [b.to(device) for b in gt_boxes]
             optimizer.zero_grad(set_to_none=True)
-            # fp32 end-to-end: bf16 autocast drove the detection head to NaN
-            # by step ~50-100 on full data (fp32 loop verified clean for 60+
-            # steps, loss 0.90 -> 0.21); the frozen-encoder forward is cheap
-            # enough that the precision is worth the speed.
             output = model(images, refs={}, gt_boxes=gt_boxes)
             loss = output["losses"]["loss_det"]
             loss.backward()

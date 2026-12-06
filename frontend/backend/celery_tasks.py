@@ -67,9 +67,6 @@ TASK_RUN_LOCK_ROOT = Path(__file__).resolve().parent / "data" / "tasks" / ".run_
 
 @contextlib.contextmanager
 def _task_run_lock(task_id: str):
-    """Yield True to the one live runner of a task. The kernel drops the
-    lock when its holder dies, so a task whose worker vanished is free at
-    once and a task with a living worker is never run twice."""
     path = TASK_RUN_LOCK_ROOT / f"{task_id}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as handle:
@@ -104,8 +101,6 @@ def _terminate_child(process: subprocess.Popen, grace_seconds: float) -> None:
 
 
 def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
-    """Run the task in its own process and keep its execution lease alive
-    for as long as the child runs."""
     from . import main
 
     payload = dict(job)

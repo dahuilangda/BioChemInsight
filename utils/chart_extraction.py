@@ -1,13 +1,3 @@
-"""Vision reading of figure-only assay data.
-
-When detected assay pages yield no text records and their OCR markdown
-embeds chart crops (<img src="imgs/...">), each crop is read once by the
-visual model under a strict contract: only visibly printed values, no
-curve interpolation, and every series is assigned to one of the
-candidate endpoints extracted from text. Records carry chart
-provenance; anything unreadable lands in chart_extraction_gaps.json
-instead of being dropped.
-"""
 from __future__ import annotations
 
 import glob
@@ -41,15 +31,11 @@ def chart_image_refs(page_content: str) -> list[str]:
 
 
 def embedded_box(ref: str) -> tuple[int, int, int, int] | None:
-    """Pixel box of an embedded image, as the OCR service printed it in the
-    image name; None when the name carries none."""
     match = _BOX_IN_NAME.search(os.path.basename(str(ref or "")))
     return tuple(int(value) for value in match.groups()) if match else None
 
 
 def detected_structure_boxes(output_dir: str) -> dict[int, list[tuple[int, int, int, int]]]:
-    """Structure boxes the detector found on each page, filtered ones
-    included. They share the page raster with the OCR image names."""
     boxes: dict[int, list[tuple[int, int, int, int]]] = {}
     for path in sorted(glob.glob(os.path.join(output_dir, "structures_group_*", "segment", "highlight_*.json"))):
         match = re.fullmatch(r"highlight_(\d+)_\d+\.json", os.path.basename(path))
@@ -66,8 +52,6 @@ def detected_structure_boxes(output_dir: str) -> dict[int, list[tuple[int, int, 
 
 
 def is_structure_drawing(box, structure_boxes) -> bool:
-    """True when detected structures cover most of the box: one structure
-    of about its size, or a group of them filling it together."""
     if not box or not structure_boxes:
         return False
     x0, y0, x1, y1 = box
@@ -191,9 +175,6 @@ def extract_charts_for_assays(
     retries: int = 2,
     structure_boxes: dict[int, list[tuple[int, int, int, int]]] | None = None,
 ) -> tuple[dict[str, dict[str, dict[str, str]]], list[dict[str, str]]]:
-    """Read each chart crop once. An embedded image that sits where a
-    structure was detected is a structure drawing and is not read. Returns
-    ({assay: {label: record}}, gaps)."""
     from utils.llm_utils import run_vision_json_task
 
     per_assay: dict[str, dict[str, dict[str, str]]] = {}

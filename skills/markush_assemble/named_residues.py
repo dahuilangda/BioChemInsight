@@ -1,4 +1,3 @@
-"""Assemble named residues using explicit backbone attachment sites."""
 from __future__ import annotations
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
@@ -93,11 +92,6 @@ CODE_ALIASES = {'trp7c1':'Trp7Cl', 'sbmew70me':'SbMeW7OMe',
 
 def assemble_codes(codes, closure='head_to_tail', terminal=None,
                    seq_id=None, interpretation='sequence'):
-    """Typed-port graph assembly with complete, rigid residue ownership.
-
-    The chemistry is fixed by the notation before checking mass. No topology,
-    ring size, terminal group, positional isomer or stereo is selected by mass.
-    """
     canonical = {k.casefold():k for k in BLOCKS}
     normalized = []
     for code in codes:

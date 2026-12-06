@@ -1,12 +1,3 @@
-"""VLM render-and-compare judge for structure routing.
-
-same_molecule(): forced pairwise verdict of a rendered candidate against
-the original crop.
-macrocycle_check(): checklist-style ring comparison (the judge states the
-original's largest ring, then verifies the candidate against it).
-
-Every call fails open to {"verdict": "unavailable"}.
-"""
 from __future__ import annotations
 
 import base64
@@ -18,7 +9,6 @@ _RENDER_CACHE: dict[str, str] = {}
 
 
 def render_candidate(smiles: str) -> str | None:
-    """RDKit 2D depiction of a candidate decode -> PNG path (cached)."""
     key = smiles
     if key in _RENDER_CACHE and os.path.exists(_RENDER_CACHE[key]):
         return _RENDER_CACHE[key]
@@ -38,8 +28,6 @@ def render_candidate(smiles: str) -> str | None:
 
 
 def _comparison_sheet(crop_path: str, render_path: str) -> str:
-    """Side-by-side sheet so the agent path sees the same two images the
-    VLM path receives: original crop left, candidate decode right."""
     from PIL import Image, ImageDraw
     left = Image.open(crop_path).convert("RGB")
     right = Image.open(render_path).convert("RGB")
@@ -121,8 +109,6 @@ class ModelArbiter:
         return {"verdict": "unavailable", "raw": text[:300]}
 
     def same_molecule(self, crop_path: str, smiles: str) -> dict:
-        """Forced pairwise verdict: does the rendered candidate depict the
-        original crop's molecule?"""
         render_path = render_candidate(smiles)
         if not render_path:
             return {"verdict": "invalid_candidate"}
@@ -140,8 +126,6 @@ class ModelArbiter:
         return self._judge(crop_path, render_path, question)
 
     def macrocycle_check(self, crop_path: str, smiles: str) -> dict:
-        """Checklist probe: does the original image show a large ring that
-        the candidate decode lacks?"""
         render_path = render_candidate(smiles)
         if not render_path:
             return {"verdict": "invalid_candidate"}

@@ -1,34 +1,3 @@
-"""Render-style calibration profiles for the cyclopeptide pipeline.
-
-Encapsulates the two MolDraw2D parameter sets used for real-domain style
-alignment studies:
-
-  baseline  — the stage-11 production parameters (canvas 1400 px, bond
-              line 3.6-4.6 px, font 32-46 px, loose tight-crop margin)
-  aligned   — parameters calibrated against the measured style of the 255
-              verified real patent crops (see style_metrics.py /
-              compare_render_style.py): serif label font, fixed bond
-              length and font size so stroke/label-to-bond ratios match
-              the real distribution, thinner relative strokes, tighter
-              label padding.
-
-`draw_molecule()` is the single render path shared by
-render_style_pairs.py (paired style comparison) and the stage-11 batch
-renderer, so the training corpus and the style study cannot drift.
-
-Calibration notes (measured, round-by-round against the verified crops):
-  - stroke_ratio real 0.176 pooled / ~0.10-0.11 at US-crop scale: the
-    pooled value is inflated by low-res KRAS crops; 2.6 px at L=24
-    reproduces the US/GPC3 scale.
-  - serif (Liberation Serif, Times-metric) labels match the patent font;
-    16 px keeps glyph strokes intact after rasterization.
-  - additionalAtomLabelPadding is a fraction of font size: beyond ~0.2
-    the MolDraw2D bond-truncation logic corrupts the drawing (bonds
-    break into stubs), so the real label clearance (~0.28 x bond length)
-    is only partially reproducible — 0.14 gives ~0.19 measured.
-  - light print-gray (ink_level 0.86 + noise sigma 1.5) matches the mean
-    ink darkness of scanned real crops without blurring geometry.
-"""
 from __future__ import annotations
 
 import io
@@ -75,7 +44,6 @@ ALIGNED = {
 
 def apply_profile(opts: rdMolDraw2D.MolDrawOptions, profile: dict,
                   rng: random.Random) -> None:
-    """Write a calibration profile into MolDrawOptions."""
     lo, hi = profile["bond_line"]
     opts.bondLineWidth = rng.uniform(lo, hi) if hi > lo else float(lo)
     ff = profile.get("fixed_font_size", 0) or 0
@@ -95,9 +63,6 @@ def apply_profile(opts: rdMolDraw2D.MolDrawOptions, profile: dict,
 
 
 def coordgen_coords(mol: Chem.Mol):
-    """Atom-shuffle (depiction randomization, as in render_stage11.py) and
-    compute CoordGen coordinates. Returns the renumbered molecule carrying
-    the coordinates, or None when CoordGen failed (caller skips it)."""
     order = list(range(mol.GetNumAtoms()))
     rng = random.Random(sum(a.GetAtomicNum() for a in mol.GetAtoms())
                         + mol.GetNumBonds() * 17)
@@ -115,13 +80,6 @@ def coordgen_coords(mol: Chem.Mol):
 
 def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,
                   opts_hook=None) -> Image:
-    """Render a molecule (coords must already exist) to a tight-cropped
-    grayscale PIL image in the profile's style. A uniform rotation is
-    applied through the coordinates so labels stay upright, mirroring the
-    arbitrary orientation of real patent crops.  `opts_hook`, when given,
-    is called with the MolDrawOptions after the profile is applied —
-    e.g. render_via_engine applies its patent black-white palette
-    through it."""
     bond_len = profile["fixed_bond_length"]
     if bond_len <= 0:
         bond_len = 40.0

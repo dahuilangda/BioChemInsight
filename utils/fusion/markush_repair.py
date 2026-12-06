@@ -1,21 +1,9 @@
-"""Markush-domain post-decode attachment repair for the cascade path.
-
-Production's markush exact lives in
-P9 (post-hoc dummy grafting when the decoder misses an attachment) + P10
-(excess-dummy pruning) + the attachment Mask R-CNN priors that feed them.
-The cascade returns bare decode dicts with none of this. This module brings
-P9/P10 to the cascade using the SAME attachment detector production uses.
-"""
 from __future__ import annotations
 
 from typing import Any
 
 
 def collect_attachment_priors(recognizer, crop_rgb):
-    """Run the production attachment Mask R-CNN on one crop; normalized dets.
-
-    Returns [] on any failure — grafts are enhancements, never blockers.
-    """
     try:
         detector = recognizer.attachment_detector
         dets = detector.detect(crop_rgb, score_threshold=0.05)
@@ -37,11 +25,6 @@ def collect_attachment_priors(recognizer, crop_rgb):
 
 def graft_missing_dummy(decoded: dict, priors: list[dict],
                          min_confidence: float = 0.3) -> dict:
-    """P9: decoder emitted no dummy but detector found an attachment mark.
-
-    Grafts a `*` onto the backbone via the existing fragment fusion helper,
-    mirroring structure_recognition.py:1172-1212 semantics.
-    """
     if not isinstance(decoded, dict) or not priors:
         return decoded
     atom_sets = decoded.get("atom_sets") or []
@@ -86,11 +69,6 @@ def graft_missing_dummy(decoded: dict, priors: list[dict],
 
 
 def prune_excess_dummies(decoded: dict, priors: list[dict]) -> dict:
-    """P10: decoder emitted more dummies than detector marks — annotate.
-
-    Mirrors structure_recognition.py:1215-1248 (annotation-only; a full graph
-    rewrite would risk corrupting valid backbones).
-    """
     if not isinstance(decoded, dict) or not priors:
         return decoded
     atom_sets = decoded.get("atom_sets") or []
@@ -126,7 +104,6 @@ def prune_excess_dummies(decoded: dict, priors: list[dict]) -> dict:
 
 def apply_markush_attachment_repair(decoded: Any, recognizer, crop_rgb,
                                     min_confidence: float = 0.3) -> Any:
-    """P9+P10 combined for one cascade prediction."""
     if not isinstance(decoded, dict):
         return decoded
     priors = collect_attachment_priors(recognizer, crop_rgb)

@@ -1,4 +1,3 @@
-"""Shared release check for optional Markush and fragment processing."""
 import constants
 import os
 

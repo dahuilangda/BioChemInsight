@@ -1,4 +1,3 @@
-""" chemical rules"""
 import copy
 import importlib.util
 from pathlib import Path
@@ -19,7 +18,7 @@ import re
 
 
 class FunctionalGroupExpansionError(ValueError):
-    """Raised when a predicted Markush/abbreviation atom cannot be expanded exactly."""
+    pass
 
 
 NUMBERED_DUMMY_ALIAS_RE = re.compile(r"^\[(\d+)\*\]$")
@@ -36,23 +35,12 @@ def _load_label_classifier():
 
 _is_variable_label = _load_label_classifier()
 
-# Group-18 atomic numbers (He, Ne, Ar, Kr, Xe, Rn). Noble-gas atoms form no
-# covalent bonds, so a BONDED decoded symbol whose only chemical reading is a
-# noble gas (e.g. 'Me' misread as 'Ne') cannot be an element reading; see
-# _expand_functional_group, where such labels are routed to the existing
-# R-group/attachment semantics and flagged non-fatally.
 NOBLE_GAS_ATOMIC_NUMBERS = frozenset({2, 10, 18, 36, 54, 86})
 
-# Characters that legitimately occur in decoded atom symbols / abbreviation
-# keys (letters, digits, and the SMILES/Markush punctuation used by the vocab
-# and by ABBREVIATIONS/RGROUP_SYMBOLS, e.g. 'R#', 'R'', 't-Bu', 'B(OH)2',
-# '[1*]'). Anything else at a symbol edge is a layout/segmentation artifact.
 _SYMBOL_CORE_CHARS = set(string.ascii_letters + string.digits + "()*+-[]#%@':")
 
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 
-# Edge-only artifact punctuation: printable ASCII outside _SYMBOL_CORE_CHARS.
-# Only stripped at the two ends of a symbol; the interior is never rewritten.
 _SYMBOL_EDGE_ARTIFACTS = "".join(
     ch for ch in (chr(code) for code in range(0x21, 0x7F))
     if ch not in _SYMBOL_CORE_CHARS
@@ -60,19 +48,6 @@ _SYMBOL_EDGE_ARTIFACTS = "".join(
 
 
 def canonicalize_symbol_spelling(symbol):
-    """Map a garbled spelling of a KNOWN symbol onto the known symbol itself.
-
-    Decoded atom symbols are contiguous vocab tokens: they never contain
-    whitespace, and the tables never use edge punctuation outside
-    _SYMBOL_CORE_CHARS. Whitespace runs and foreign edge punctuation can
-    therefore only be recognition/layout artifacts ('M e' for 'Me',
-    'OMe,' for 'OMe', 'EtOH ' for 'EtOH'). A normalized candidate is accepted
-    ONLY on an exact ABBREVIATIONS/RGROUP_SYMBOLS hit (closed world), so this
-    can never invent chemistry — it can only route a garbled spelling of a
-    known symbol through the existing exact-hit paths. Symbols that are exact
-    table hits, that parse as real atoms, or that contain no artifacts are
-    returned unchanged.
-    """
     text = str(symbol or "")
     if not text or text in ABBREVIATIONS or text in RGROUP_SYMBOLS:
         return text
@@ -92,7 +67,6 @@ def canonicalize_symbol_spelling(symbol):
 
 
 def _is_noble_gas_label(symbol) -> bool:
-    """True when the label text reads as a group-18 element symbol."""
     text = str(symbol or "").strip()
     if text.startswith("[") and text.endswith("]"):
         text = text[1:-1].strip()
@@ -105,7 +79,6 @@ def _is_noble_gas_label(symbol) -> bool:
 
 
 def _is_noble_gas_fragment(mol) -> bool:
-    """True when every atom of the expanded fragment is a noble gas."""
     if mol is None:
         return False
     atoms = list(mol.GetAtoms())
@@ -273,7 +246,6 @@ def align_chirality(smiles1, smiles2):
         mol1 = Chem.MolFromSmiles(smiles1)
         mol2 = Chem.MolFromSmiles(smiles2)
 
-        # 1. Find MCS
         res = rdFMCS.FindMCS([mol1, mol2],
                              atomCompare=rdFMCS.AtomCompare.CompareElements,
                              bondCompare=rdFMCS.BondCompare.CompareOrder)
@@ -283,45 +255,31 @@ def align_chirality(smiles1, smiles2):
         if not match1 or not match2:
             print("MCS映射失败，输出原始smiles2")
             return smiles2
-        #print(f"mol1 MCS atoms: {match1}")
-        #print(f"mol2 MCS atoms: {match2}")
 
-        # 2. 2D coords for spatial arrangement comparison
         rdDepictor.Compute2DCoords(mol1)
         rdDepictor.Compute2DCoords(mol2)
         coords1 = [mol1.GetConformer().GetAtomPosition(i) for i in match1]
         coords2 = [mol2.GetConformer().GetAtomPosition(i) for i in match2]
         sign1 = chirality_sign(coords1)
         sign2 = chirality_sign(coords2)
-        #print(f"mol1骨架排列: {sign1}，mol2骨架排列: {sign2}")
         is_mirror = (sign1 != sign2)
 
-        # 3. Find chiral centers
         chiral1 = list(Chem.FindMolChiralCenters(mol1, includeUnassigned=False, includeCIP=True))
         chiral2 = list(Chem.FindMolChiralCenters(mol2, includeUnassigned=False, includeCIP=True))
-        #print(f"mol1 chiral centers: {chiral1}")
-        #print(f"mol2 chiral centers: {chiral2}")
 
         if len(chiral1) == 0:
-            # 没有绝对手性，按SMILES手性符号逐一对齐
             stereo1 = get_smiles_stereo_list(smiles1)
             stereo2 = get_smiles_stereo_list(smiles2)
-            #print("smiles1手性符号顺序:", stereo1)
-            #print("smiles2手性符号顺序:", stereo2)
             flip_indices = []
             for i, (s1, s2) in enumerate(zip(stereo1, stereo2)):
                 target = s1 if not is_mirror else ('@@' if s1 == '@' else '@')
                 if s2 != target:
                     flip_indices.append(i)
-            #print("需要flip的手性符号索引:", flip_indices)
             output_smiles2 = flip_stereo_in_smiles(smiles2, flip_indices)
-            #print("对齐后smiles2:", output_smiles2)
             return output_smiles2
         if len(chiral1) != 0 and len(chiral2) != len(chiral1):
-            #print("mol1,2有多个手性中心单没对齐，直接输出原始smiles2")
             return smiles2
 
-        # 正常对齐手性（绝对R/S对齐）
         mol2_edit = Chem.RWMol(mol2)
         chiral1_dict = dict(chiral1)
         chiral2_dict = dict(chiral2)
@@ -332,7 +290,6 @@ def align_chirality(smiles1, smiles2):
                 if is_mirror:
                     ref_chirality = {'R':'S','S':'R'}.get(ref_chirality, ref_chirality)
                 rs2 = chiral2_dict.get(idx2, None)
-                #print(f"mol1原子{idx1}({ref_chirality}) <-> mol2原子{idx2}({rs2})")
                 if rs2 is None:
                     pass
                 elif ref_chirality == rs2:
@@ -348,18 +305,11 @@ def align_chirality(smiles1, smiles2):
         mol2_new = mol2_edit.GetMol()
         Chem.SanitizeMol(mol2_new)
         smiles2_new = Chem.MolToSmiles(mol2_new, isomericSmiles=True)
-        #print("手性对齐后的smiles2:", smiles2_new)
         return smiles2_new
 
     except Exception as e:
         print(f"发生异常，输出原始smiles2: {e}")
         return smiles2
-    
-
-
-
-
-
 
 
 def is_valid_mol(s, format_='atomtok'):
@@ -432,12 +382,10 @@ def normalize_nodes(nodes, flip_y=True):
 def _verify_chirality(mol, coords, symbols, edges, debug=False):
     try:
         n = mol.GetNumAtoms()
-        
-        # Make a temp mol to find chiral centers
+
         mol_tmp = mol.GetMol()
-        
+
         Chem.SanitizeMol(mol_tmp)
-        #print(f"n: {n}", f"mol_tmp: {mol_tmp}")
 
         chiral_tags = ['[C@]', '[C@@]', '[C@H]', '[C@@H]']
         declared = {i for i, sym in enumerate(symbols) if any(tag in sym for tag in chiral_tags)}
@@ -446,13 +394,11 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
         chiral_center_ids = sorted(declared | potential)
         if debug:
             print(f"chiral_center_ids (from symbols): {chiral_center_ids}")
-        
-        # correction to clear pre-condition violation (for some corner cases)
+
         for bond in mol.GetBonds():
             if bond.GetBondType() == Chem.BondType.SINGLE:
                 bond.SetBondDir(Chem.BondDir.NONE)
 
-        # Create conformer from 2D coordinate
         conf = Chem.Conformer(n)
         conf.Set3D(True)
         for i, (x, y) in enumerate(coords):
@@ -460,8 +406,6 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
         mol.AddConformer(conf)
         Chem.SanitizeMol(mol)
         Chem.AssignStereochemistryFrom3D(mol)
-        # NOTE: seems that only AssignStereochemistryFrom3D can handle double bond E/Z
-        # So we do this first, remove the conformer and add back the 2D conformer for chiral correction
 
         mol.RemoveAllConformers()
         conf = Chem.Conformer(n)
@@ -470,28 +414,23 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
             conf.SetAtomPosition(i, (x, 1 - y, 0))
         mol.AddConformer(conf)
 
-        # Magic, inferring chirality from coordinates and BondDir. DO NOT CHANGE.
         Chem.SanitizeMol(mol)
         Chem.AssignChiralTypesFromBondDirs(mol)
         Chem.AssignStereochemistry(mol, force=True)
 
-        # Second loop to reset any wedge/dash bond to be starting from the chiral center)
         for i in chiral_center_ids:
             for j in range(n):
                 if edges[i][j] == 5:
-                    # assert edges[j][i] == 6
                     mol.RemoveBond(i, j)
                     mol.AddBond(i, j, Chem.BondType.SINGLE)
                     mol.GetBondBetweenAtoms(i, j).SetBondDir(Chem.BondDir.BEGINWEDGE)
                 elif edges[i][j] == 6:
-                    # assert edges[j][i] == 5
                     mol.RemoveBond(i, j)
                     mol.AddBond(i, j, Chem.BondType.SINGLE)
                     mol.GetBondBetweenAtoms(i, j).SetBondDir(Chem.BondDir.BEGINDASH)
             Chem.AssignChiralTypesFromBondDirs(mol)
             Chem.AssignStereochemistry(mol, force=True)
 
-        # reset chiral tags for non-carbon atom
         for atom in mol.GetAtoms():
             if atom.GetSymbol() != "C":
                 atom.SetChiralTag(Chem.rdchem.ChiralType.CHI_UNSPECIFIED)
@@ -505,11 +444,6 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
 
 
 def _parse_tokens(tokens: list):
-    """
-    Parse tokens of condensed formula into list of pairs `(elt, num)`
-    where `num` is the multiplicity of the atom (or nested condensed formula) `elt`
-    Used by `_parse_formula`, which does the same thing but takes a formula in string form as input
-    """
     elements = []
     i = 0
     j = 0
@@ -532,28 +466,15 @@ def _parse_tokens(tokens: list):
 
 
 def _parse_formula(formula: str):
-    """
-    Parse condensed formula into list of pairs `(elt, num)`
-    where `num` is the subscript to the atom (or nested condensed formula) `elt`
-    Example: "C2H4O" -> [('C', 2), ('H', 4), ('O', 1)]
-    """
     tokens = FORMULA_REGEX.findall(formula)
-    # if ''.join(tokens) != formula:
-    #     tokens = FORMULA_REGEX_BACKUP.findall(formula)
     return _parse_tokens(tokens)
 
 
 def _expand_carbon(elements: list):
-    """
-    Given list of pairs `(elt, num)`, output single list of all atoms in order,
-    expanding carbon sequences (CaXb where a > 1 and X is halogen) if necessary
-    Example: [('C', 2), ('H', 4), ('O', 1)] -> ['C', 'H', 'H', 'C', 'H', 'H', 'O'])
-    """
     expanded = []
     i = 0
     while i < len(elements):
         elt, num = elements[i]
-        # expand carbon sequence
         if elt == 'C' and num > 1 and i + 1 < len(elements):
             next_elt, next_num = elements[i + 1]
             quotient, remainder = next_num // num, next_num % num
@@ -564,13 +485,11 @@ def _expand_carbon(elements: list):
             for _ in range(remainder):
                 expanded.append(next_elt)
             i += 2
-        # recurse if `elt` itself is a list (nested formula)
         elif isinstance(elt, list):
             new_elt = _expand_carbon(elt)
             for _ in range(num):
                 expanded.append(new_elt)
             i += 1
-        # simplest case: simply append `elt` `num` times
         else:
             for _ in range(num):
                 expanded.append(elt)
@@ -579,10 +498,6 @@ def _expand_carbon(elements: list):
 
 
 def _expand_abbreviation(abbrev):
-    """
-    Expand abbreviation into its SMILES; also converts [Rn] to [n*]
-    Used in `_condensed_formula_list_to_smiles` when encountering abbrev. in condensed formula
-    """
     if abbrev in ABBREVIATIONS:
         return ABBREVIATIONS[abbrev].smiles
     if abbrev in RGROUP_SYMBOLS or (abbrev[0] == 'R' and abbrev[1:].isdigit()):
@@ -593,10 +508,6 @@ def _expand_abbreviation(abbrev):
 
 
 def _get_bond_symb(bond_num):
-    """
-    Get SMILES symbol for a bond given bond order
-    Used in `_condensed_formula_list_to_smiles` while writing the SMILES string
-    """
     if bond_num == 0:
         return '.'
     if bond_num == 1:
@@ -609,20 +520,6 @@ def _get_bond_symb(bond_num):
 
 
 def _condensed_formula_list_to_smiles(formula_list, start_bond, end_bond=None, direction=None):
-    """
-    Converts condensed formula (in the form of a list of symbols) to smiles
-    Input:
-    `formula_list`: e.g. ['C', 'H', 'H', 'N', ['C', 'H', 'H', 'H'], ['C', 'H', 'H', 'H']] for CH2N(CH3)2
-    `start_bond`: # bonds attached to beginning of formula
-    `end_bond`: # bonds attached to end of formula (deduce automatically if None)
-    `direction` (1, -1, or None): direction in which to process the list (1: left to right; -1: right to left; None: deduce automatically)
-    Returns:
-    `smiles`: smiles corresponding to input condensed formula
-    `bonds_left`: bonds remaining at the end of the formula (for connecting back to main molecule); should equal `end_bond` if specified
-    `num_trials`: number of trials
-    `success` (bool): whether conversion was successful
-    """
-    # `direction` not specified: try left to right; if fails, try right to left
     if direction is None:
         num_trials = 1
         for dir_choice in [1, -1]:
@@ -634,60 +531,42 @@ def _condensed_formula_list_to_smiles(formula_list, start_bond, end_bond=None, d
     assert direction == 1 or direction == -1
 
     def dfs(smiles, bonds_left, cur_idx, add_idx):
-        """
-        `smiles`: SMILES string so far
-        `cur_idx`: index (in list `formula`) of current atom (i.e. atom to which subsequent atoms are being attached)
-        `cur_flat_idx`: index of current atom in list of atom tokens of SMILES so far
-        `bonds_left`: bonds remaining on current atom for subsequent atoms to be attached to
-        `add_idx`: index (in list `formula`) of atom to be attached to current atom
-        `add_flat_idx`: index of atom to be added in list of atom tokens of SMILES so far
-        Note: "atom" could refer to nested condensed formula (e.g. CH3 in CH2N(CH3)2)
-        """
         num_trials = 1
-        # end of formula: return result
         if (direction == 1 and add_idx == len(formula_list)) or (direction == -1 and add_idx == -1):
             if end_bond is not None and end_bond != bonds_left:
                 return smiles, bonds_left, num_trials, False
             return smiles, bonds_left, num_trials, True
 
-        # no more bonds but there are atoms remaining: conversion failed
         if bonds_left <= 0:
             return smiles, bonds_left, num_trials, False
-        to_add = formula_list[add_idx]  # atom to be added to current atom
+        to_add = formula_list[add_idx]
 
-        if isinstance(to_add, list):  # "atom" added is a list (i.e. nested condensed formula): assume valence of 1
+        if isinstance(to_add, list):
             if bonds_left > 1:
-                # "atom" added does not use up remaining bonds of current atom
-                # get smiles of "atom" (which is itself a condensed formula)
                 add_str, val, trials, success = _condensed_formula_list_to_smiles(to_add, 1, None, direction)
                 if val > 0:
                     add_str = _get_bond_symb(val + 1) + add_str
                 num_trials += trials
                 if not success:
                     return smiles, bonds_left, num_trials, False
-                # put smiles of "atom" in parentheses and append to smiles; go to next atom to add to current atom
                 result = dfs(smiles + f'({add_str})', bonds_left - 1, cur_idx, add_idx + direction)
             else:
-                # "atom" added uses up remaining bonds of current atom
-                # get smiles of "atom" and bonds left on it
                 add_str, bonds_left, trials, success = _condensed_formula_list_to_smiles(to_add, 1, None, direction)
                 num_trials += trials
                 if not success:
                     return smiles, bonds_left, num_trials, False
-                # append smiles of "atom" (without parentheses) to smiles; it becomes new current atom
                 result = dfs(smiles + add_str, bonds_left, add_idx, add_idx + direction)
             smiles, bonds_left, trials, success = result
             num_trials += trials
             return smiles, bonds_left, num_trials, success
 
-        # atom added is a single symbol (as opposed to nested condensed formula)
-        for val in VALENCES.get(to_add, [1]):  # try all possible valences of atom added
-            add_str = _expand_abbreviation(to_add)  # expand to smiles if symbol is abbreviation
-            if bonds_left > val:  # atom added does not use up remaining bonds of current atom; go to next atom to add to current atom
+        for val in VALENCES.get(to_add, [1]):
+            add_str = _expand_abbreviation(to_add)
+            if bonds_left > val:
                 if cur_idx >= 0:
                     add_str = _get_bond_symb(val) + add_str
                 result = dfs(smiles + f'({add_str})', bonds_left - val, cur_idx, add_idx + direction)
-            else:  # atom added uses up remaining bonds of current atom; it becomes new current atom
+            else:
                 if cur_idx >= 0:
                     add_str = _get_bond_symb(bonds_left) + add_str
                 result = dfs(smiles + add_str, val - bonds_left, add_idx, add_idx + direction)
@@ -705,10 +584,6 @@ def _condensed_formula_list_to_smiles(formula_list, start_bond, end_bond=None, d
 
 
 def get_smiles_from_symbol(symbol, mol, atom, bonds):
-    """
-    Convert symbol (abbrev. or condensed formula) to smiles
-    If condensed formula, determine parsing direction and num. bonds on each side using coordinates
-    """
     if symbol in ABBREVIATIONS:
         return ABBREVIATIONS[symbol].smiles
     if _formula_tokens(symbol) is None:
@@ -731,10 +606,9 @@ def _replace_functional_group(smiles):
                 smiles = smiles.replace(symbol, f'[{int(r[1:])}*]')
             else:
                 smiles = smiles.replace(symbol, '*')
-    # For unknown tokens (i.e. rdkit cannot parse), replace them with [{isotope}*], where isotope is an identifier.
     tokens = atomwise_tokenizer(smiles)
     new_tokens = []
-    mappings = {}  # isotope : symbol
+    mappings = {}
     isotope = 50
     for token in tokens:
         if token[0] == '[':
@@ -779,7 +653,7 @@ def _num_swaps_to_interconvert(orders):
                 nswaps += 1
     return nswaps
 
-    
+
 def _expand_functional_group(mol, mappings, debug=True):
     notes = []
 
@@ -790,7 +664,6 @@ def _expand_functional_group(mol, mappings, debug=True):
         mol_w = Chem.RWMol(mol)
         num_atoms = mol_w.GetNumAtoms()
 
-        # 重置所有原子的自由基电子
         for atom in mol_w.GetAtoms():
             atom.SetNumRadicalElectrons(0)
 
@@ -801,11 +674,6 @@ def _expand_functional_group(mol, mappings, debug=True):
             if atom.GetSymbol() != '*':
                 continue
 
-            # Expansion is driven by the atom's canonical label when present
-            # (atomLabel, possibly artifact-normalized by
-            # _atom_from_predicted_symbol); the raw molFileAlias glyph is
-            # display/review metadata. Isotope mappings (SMILES decode path)
-            # keep priority, as before.
             symbol = Chem.GetAtomAlias(atom)
             if atom.HasProp('atomLabel') and atom.GetProp('atomLabel'):
                 symbol = atom.GetProp('atomLabel')
@@ -818,10 +686,6 @@ def _expand_functional_group(mol, mappings, debug=True):
             alias = Chem.GetAtomAlias(atom)
             decoded = str(alias).startswith("[") and str(alias).endswith("]")
 
-            # 裸 '*' 是 SMILES 通配符附件点（attachment point，atomic num 0，无缩写别名），
-            # 必须原样保留，不能当成可展开的官能团缩写——否则 get_smiles_from_symbol('*')
-            # 解析失败并抛 functional_group_expansion_failed:*（MoE specialist 的 fragment/
-            # markush 输出正是裸 '*'，这是导致组装产出空 SMILES 的根因）。与 R-group 标记同理。
             if symbol == '*':
                 continue
 
@@ -838,16 +702,7 @@ def _expand_functional_group(mol, mappings, debug=True):
                 continue
             sub_smiles = get_smiles_from_symbol(symbol, mol_w, atom, bonds)
 
-            # 从 SMILES 获得官能团分子
             mol_r = convert_smiles_to_mol(sub_smiles)
-            # A bonded noble-gas label ('Me' misread as 'Ne', 'Kr', 'He', ...)
-            # is chemically impossible as an element: group-18 atoms carry no
-            # valence, so the expansion can never supply the attachment point
-            # the graph asserts. Treat it like an R-group marker — keep the
-            # labeled attachment point instead of discarding the whole
-            # molecule — and flag it so gates/review still see the rescue.
-            # Deliberately placed BEFORE any bond mutation so the `continue`
-            # leaves the graph untouched (mirrors the RGROUP_SYMBOLS skip).
             if atom.GetDegree() > 0 and (
                 _is_noble_gas_label(symbol) or _is_noble_gas_fragment(mol_r)
             ):
@@ -877,7 +732,6 @@ def _expand_functional_group(mol, mappings, debug=True):
                 atom.SetIsotope(0)
                 continue
 
-            # ====== 记录原始键信息 & 可能受影响的手性中心 ======
             bond_infos = []
             chiral_centers_affected = set()
             bonds_list = list(bonds)
@@ -897,8 +751,7 @@ def _expand_functional_group(mol, mappings, debug=True):
             if any(order == 3 and mol_w.GetAtomWithIdx(adj_idx).GetAtomicNum() in (8, 16, 34, 52) for adj_idx, order, _ in bond_infos):
                 raise FunctionalGroupExpansionError(f"functional_group_attachment_over_valent:{symbol}")
 
-            # ====== 类 molzip_like：连接前标记手性中心邻居顺序 ======
-            chiral_mark_dict = {}  # {chiral_idx: mark_name}
+            chiral_mark_dict = {}
             for chiral_idx in chiral_centers_affected:
                 chiral_atom = mol_w.GetAtomWithIdx(chiral_idx)
                 tag = chiral_atom.GetChiralTag()
@@ -931,7 +784,6 @@ def _expand_functional_group(mol, mappings, debug=True):
                 print(f"  bond_infos: {bond_infos}")
                 print(f"  chiral_centers_affected: {chiral_centers_affected}")
 
-            # ====== 断开 * 与主体之间的所有键，并用自由基“记”键阶 ======
             adjacent_indices = [bond.GetOtherAtomIdx(i) for bond in bonds_list]
             for adjacent_idx in adjacent_indices:
                 mol_w.RemoveBond(i, adjacent_idx)
@@ -940,12 +792,11 @@ def _expand_functional_group(mol, mappings, debug=True):
             for adjacent_atom, bond in zip(adjacent_atoms, bonds_list):
                 adjacent_atom.SetNumRadicalElectrons(int(bond.GetBondTypeAsDouble()))
 
-            bonding_atoms_w = adjacent_indices  # 主体侧连接点
+            bonding_atoms_w = adjacent_indices
 
             if debug:
                 print(f"  Main molecule connection points (bonding_atoms_w): {bonding_atoms_w}")
 
-            # ====== 分析 sub_smiles 中的连接点顺序（官能团侧） ======
             sub_smiles_atoms = []
             if sub_smiles:
                 try:
@@ -963,11 +814,9 @@ def _expand_functional_group(mol, mappings, debug=True):
 
             bonding_atoms_r = []
 
-            # 方法 1：按 sub_smiles 中自由基顺序确定连接点
             if sub_smiles and len(sub_smiles_atoms) > 0:
                 base_idx = mol_w.GetNumAtoms()
                 for star_idx in sub_smiles_atoms:
-                    # star_idx 是 mol_r 中的原子 index
                     bonding_atoms_r.append(base_idx + star_idx)
 
             if len(bonding_atoms_r) == 0:
@@ -982,11 +831,9 @@ def _expand_functional_group(mol, mappings, debug=True):
                 print(f"  sub_smiles: {sub_smiles}")
                 print(f"  sub_smiles_atoms: {sub_smiles_atoms}")
 
-            # ====== Combine 主体与官能团 ======
             combo = Chem.CombineMols(mol_w, mol_r)
             mol_w = Chem.RWMol(combo)
 
-            # ====== 决定最终配对的 target_atoms（官能团侧连接点） ======
             target_atoms = []
             if len(bonding_atoms_r) == len(bonding_atoms_w):
                 target_atoms = bonding_atoms_r
@@ -1002,7 +849,6 @@ def _expand_functional_group(mol, mappings, debug=True):
                     f"{symbol}:main={len(bonding_atoms_w)}:group={len(bonding_atoms_r)}"
                 )
 
-            # ====== 加键 + 继承方向 + 传递手性标记 ======
             mol_w.UpdatePropertyCache(strict=False)
             carried = [(mol_w.GetAtomWithIdx(idx).GetTotalNumHs(),
                         mol_w.GetAtomWithIdx(idx).GetNumRadicalElectrons() or int(mol_w.GetAtomWithIdx(idx).GetAtomicNum() == 0))
@@ -1014,7 +860,6 @@ def _expand_functional_group(mol, mappings, debug=True):
                 mol_w.GetAtomWithIdx(adj_idx).SetNumRadicalElectrons(order_val)
                 spent[target_idx] = spent.get(target_idx, 0) + order_val
 
-                # 避免重复加键
                 existing_bond = mol_w.GetBondBetweenAtoms(adj_idx, target_idx)
                 if existing_bond is None:
                     mol_w.AddBond(
@@ -1027,8 +872,6 @@ def _expand_functional_group(mol, mappings, debug=True):
                 if new_bond is not None and bond_dir != Chem.BondDir.NONE:
                     new_bond.SetBondDir(bond_dir)
 
-                # ====== 核心修正：从 dummy(*) 继承手性邻居顺序标记 ======
-                # i 是当前正在展开的 '*' 原子索引
                 dummy_atom = mol_w.GetAtomWithIdx(i)
                 for chiral_idx, mark_name in chiral_mark_dict.items():
                     if dummy_atom.HasProp(mark_name):
@@ -1052,7 +895,6 @@ def _expand_functional_group(mol, mappings, debug=True):
                     target_atom.SetNumExplicitHs(room)
                     target_atom.SetNoImplicit(True)
 
-            # ====== 连接后恢复手性（和 molzip_like 相同思想） ======
             for chiral_idx in chiral_centers_affected:
                 if chiral_idx not in chiral_mark_dict:
                     continue
@@ -1116,36 +958,30 @@ def _expand_functional_group(mol, mappings, debug=True):
                             f"  Chiral center {chiral_idx}: Some neighbors lack marks, cannot determine chirality change (neighbors missing marks: {missing})"
                         )
 
-            # 清除临时自由基
             for atm_idx in bonding_atoms_w:
                 mol_w.GetAtomWithIdx(atm_idx).SetNumRadicalElectrons(0)
             for atm_idx in bonding_atoms_r:
                 if 0 <= atm_idx < mol_w.GetNumAtoms():
                     mol_w.GetAtomWithIdx(atm_idx).SetNumRadicalElectrons(0)
 
-            # 局部 sanitize（不强制重算立体化学）
             try:
                 Chem.SanitizeMol(mol_w)
             except Exception as e:
                 if debug:
                     print(f"Warning: Failed to sanitize after expanding {symbol}: {e}")
 
-            # 记录要删除的 '*' 原子
             atoms_to_remove.append(i)
 
-        # ====== 删除所有 * 原子（从大 index 开始） ======
         atoms_to_remove = sorted(set(atoms_to_remove), reverse=True)
         for idx in atoms_to_remove:
             if idx < mol_w.GetNumAtoms():
                 mol_w.RemoveAtom(idx)
 
-        # 清理临时手性标记属性
         for atom in mol_w.GetAtoms():
             for prop in list(atom.GetPropNames()):
                 if prop.startswith("__expand_chiral_mark"):
                     atom.ClearProp(prop)
 
-        # 最终 sanitize
         try:
             Chem.SanitizeMol(mol_w)
         except Exception as e:
@@ -1159,7 +995,6 @@ def _expand_functional_group(mol, mappings, debug=True):
         mol = mol
 
     return smiles, mol, notes
-
 
 
 def _atom_from_predicted_symbol(symbol):
@@ -1180,11 +1015,6 @@ def _atom_from_predicted_symbol(symbol):
     if parsed_atom is not None:
         parsed_atom.SetChiralTag(Chem.rdchem.ChiralType.CHI_UNSPECIFIED)
         return parsed_atom
-    # Last resort: the symbol is neither an exact table hit nor a parsable
-    # atom. Before falling back to an opaque labeled dummy, tolerate
-    # whitespace/punctuation artifacts for KNOWN symbols only ('M e' -> 'Me');
-    # canonicalize_symbol_spelling returns the input unchanged unless the
-    # cleaned spelling is an exact ABBREVIATIONS/RGROUP_SYMBOLS key.
     canonical = canonicalize_symbol_spelling(normalized)
     if canonical != normalized:
         atom = Chem.Atom("*")
@@ -1215,11 +1045,6 @@ def _set_graph_2d_conformer(mol, coords):
     return mol
 
 
-# Bond-order drop preference: lower = remove first when repairing an over-valent
-# atom. Single/wedge bonds are the most disposable; aromatic/double/triple are
-# preserved in preference. Matches the valence accounting in
-# _max_bond_valence_weight above (aromatic counts 1.0 — chemically correct, so
-# valid fused-ring junction atoms are never wrongly flagged).
 _BOND_DROP_RANK = {1: 0, 5: 1, 6: 1, 4: 2, 2: 3, 3: 4}
 
 
@@ -1235,11 +1060,6 @@ def _max_bond_valence_weight(edge_value: int) -> float:
 
 
 def _extract_element(symbol) -> str:
-    """Extract the periodic-table element name from a predicted atom symbol.
-
-    Handles bracketed ([C@H], [nH], [13*], [SiH2]) and bare (C, c, Cl, Si)
-    forms. Returns the uppercase element name, or "" for wildcards/unknowns.
-    """
     text = str(symbol or "").strip()
     if not text:
         return ""
@@ -1247,11 +1067,9 @@ def _extract_element(symbol) -> str:
         inner = text[1:-1]
         if inner.endswith("*"):
             return ""
-        # Try uppercase first (e.g. [C@H] → C, [SiH2] → Si, [NH+] → N)
         m = re.match(r"([A-Z][a-z]?)", inner)
         if m:
             return m.group(1).upper()
-        # Try lowercase aromatic (e.g. [nH] → N, [o] → O, [s] → S)
         m = re.match(r"([a-z])", inner)
         if m:
             return m.group(1).upper()
@@ -1264,10 +1082,9 @@ def _extract_element(symbol) -> str:
 
 
 def _valence_cap_for_symbol(symbol: str) -> float:
-    """Max permitted valence for a predicted atom symbol."""
     element = _extract_element(symbol)
     if not element:
-        return 1.0  # wildcard/attachment point
+        return 1.0
     allowed = VALENCES.get(element)
     if not allowed:
         return 99.0
@@ -1284,12 +1101,6 @@ def _is_attachment_symbol(symbol) -> bool:
 
 
 def repair_hypervalent_edges(symbols, edges):
-    """Drop bonds from over-valent atoms until the graph sanitizes.
-
-    Valid graphs are returned unchanged. For over-valent graphs, removes
-    the lowest-priority bond (dummy bonds first, then lower bond orders)
-    on each flagged atom until rdkit accepts the molecule.
-    """
     n = len(symbols)
     if n == 0 or edges is None:
         return edges
@@ -1314,17 +1125,12 @@ def repair_hypervalent_edges(symbols, edges):
                     mol.AddBond(i, j, bt)
         return mol
 
-    # Fast path: valid graph returned unchanged.
     try:
         Chem.SanitizeMol(build_mol())
         return edges
     except Exception:
         pass
 
-    # Repair loop: remove the weakest-priority bond from each over-valent atom.
-    # ONLY act on explicit-valence violations ("greater than permitted"); other
-    # sanitize failures (kekulization, aromaticity, radical) are left untouched
-    # so we don't over-repair chemically-different problems.
     edges = [list(row) for row in edges]
     for _ in range(2 * n + 4):
         try:
@@ -1340,8 +1146,6 @@ def repair_hypervalent_edges(symbols, edges):
         worst = int(am.group(1))
         if worst >= n:
             break
-        # Remove the lowest-priority bond (dummy first, then low bond order).
-        # Orphaning a dummy is acceptable — it keeps the SMILES valid.
         best_key, best_drop = None, None
         for j in range(n):
             if j == worst:
@@ -1364,18 +1168,6 @@ def repair_hypervalent_edges(symbols, edges):
 
 
 def re_bond_orphan_dummies(symbols, edges, coords):
-    """Re-attach orphaned dummy atoms (degree 0 after hypervalence repair) to the
-    nearest backbone atom that has remaining valence.
-
-    ``repair_hypervalent_edges`` removes bonds from over-valent atoms, preferring
-    dummy bonds. When a dummy's only bond is removed, it becomes a disconnected
-    component (.[n*]). This function re-bonds each such orphan to the nearest
-    non-dummy atom that still has valence room, restoring graph connectivity.
-
-    No-op when there are no orphans, or when coords are unavailable (returns the
-    edges unchanged). Only adds single bonds (dummy attachment points are single-
-    bond by convention). Never bonds to an atom that would become hypervalent.
-    """
     n = len(symbols)
     if n == 0 or edges is None or coords is None:
         return edges
@@ -1391,9 +1183,8 @@ def re_bond_orphan_dummies(symbols, edges, coords):
         if not _is_attachment_symbol(symbols[i]):
             continue
         if _degree(i) > 0:
-            continue  # already bonded, not an orphan
+            continue
 
-        # Find nearest backbone atom with valence room.
         best_j = -1
         best_dist = float("inf")
         xi, yi = float(coords[i][0]), float(coords[i][1])
@@ -1404,9 +1195,6 @@ def re_bond_orphan_dummies(symbols, edges, coords):
                 continue
             used = sum(_max_bond_valence_weight(v) for v in edges[j])
             cap_j = _valence_cap_for_symbol(symbols[j])
-            # Leave room for implicit H on common elements (rdkit adds H to
-            # unfilled C/N/O/S/P/B/Si). Bracketed spellings ([C@H], [nH], etc.)
-            # are normalized via the same element-extraction as _valence_cap.
             elem_j = _extract_element(symbols[j])
             needs_h_room = elem_j in ("C", "N", "O", "S", "P", "B", "SI")
             room_needed = 2.0 if needs_h_room else 1.0
@@ -1466,7 +1254,6 @@ def _recover_aromatic_hydrogen(molecule: Chem.Mol) -> Chem.RWMol | None:
                 return None
             recovered = proposal
     return recovered
-
 
 
 def _has_aromatic_nitrogen_hydrogen(molecule: Chem.Mol) -> bool:
@@ -1578,13 +1365,10 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
     try:
         coords = _scaled_graph_coords(coords, image=image)
         graph_mol = _set_graph_2d_conformer(mol.GetMol(), coords)
-        # MolBlock is the graph output and must preserve predicted 2D pose,
-        # including Markush dummy/R-group atoms, before later text expansion.
         pred_molblock = _molblock_with_aromatic_hydrogen(graph_mol)
 
         mol = _verify_chirality(mol, coords, symbols, edges, debug)
         smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
-        #print(f"after_chirality_SMILES: {smiles1}")
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug)
         with rdkit.rdBase.BlockLogs():
             if not pred_smiles or Chem.MolFromSmiles(pred_smiles) is None:
@@ -1602,9 +1386,6 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         success = False
         expand_notes = []
 
-    # Non-fatal notes (e.g. 'superatom_label_kept:Ne') travel separately from
-    # quality_issue: quality_issue stays non-empty iff success is False, the
-    # invariant every convert_graph_to_smiles caller relies on.
     if return_notes:
         payload = (pred_smiles, pred_molblock, success, quality_issue, list(expand_notes))
     else:
@@ -1622,9 +1403,6 @@ def convert_graph_to_smiles(coords, symbols, edges, images=None, num_workers=16,
     else:
         args_zip = zip(coords, symbols, edges, images)
 
-    # Default 4-tuple return is preserved for all existing callers; non-fatal
-    # notes are opt-in so multiprocessing workers and training-side callers
-    # are unaffected.
     worker = _convert_graph_to_smiles
     if return_notes:
         worker = functools.partial(_convert_graph_to_smiles, return_notes=True)
@@ -1666,7 +1444,6 @@ def _postprocess_smiles(smiles, coords=None, symbols=None, edges=None, molblock=
             mol = _verify_chirality(mol, coords, symbols, edges, debug)
         else:
             mol = Chem.MolFromSmiles(pred_smiles, sanitize=False)
-        # pred_smiles = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         if molblock:
             pred_molblock = Chem.MolToMolBlock(mol)
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, mappings, debug=debug)

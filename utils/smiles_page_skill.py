@@ -1,20 +1,3 @@
-"""SMILES extraction skill for compound-table pages.
-
-A compound-table page prints each compound's SMILES as text. Two
-extraction routes exist and are A/B measurable:
-
-  paddle   SMILES candidate strings from the page's own OCR markdown
-           cells (route works without any model server)
-  vlm      crop the SMILES row region and transcribe through the vision
-           model (needs a live vision server)
-  llm      paddle candidates repaired through the text model using
-           chemistry constraints (needs a live text server)
-
-Every candidate from every route faces the same arbitration: RDKit parse,
-then declared-mass match (mono or average convention). The route
-comparison is therefore apples-to-apples — a route wins on surviving
-verified rows per page, not on raw candidate count.
-"""
 from __future__ import annotations
 
 import json
@@ -35,10 +18,6 @@ def _clean_candidate(text: str) -> str:
 
 
 def candidates_from_markdown(markdown: str) -> list[str]:
-    """Route 'paddle': SMILES candidate strings from the page's OCR
-    markdown cells. Cell text concatenated per row before candidate
-    splitting (the printed SMILES wraps across lines). Candidates are
-    inert strings — parse and mass arbitration decide their fate."""
     out, seen = [], set()
     for row_match in re.finditer(r"<tr>(.*?)</tr>", markdown, re.S):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row_match.group(1), re.S)
@@ -52,11 +31,6 @@ def candidates_from_markdown(markdown: str) -> list[str]:
 
 
 def candidates_via_llm(candidates: list[str], context: str) -> list[str]:
-    """Route 'llm': repair damaged paddle candidates through the text
-    model under chemistry constraints. Requires a live text server; every
-    repaired string still faces parse + mass arbitration. Skips itself
-    (returns empty) when the server is unavailable — call sites decide
-    whether to retry later."""
     if not candidates:
         return []
     try:
@@ -97,8 +71,6 @@ def _json_block(text: str):
 
 def validate_declared_mass(candidate: str, declared_mass: float | None,
                         tolerance: float = 0.8) -> dict:
-    """The only acceptance decision: RDKit parse + declared-mass match in
-    either convention (patent MW columns print mono or average)."""
     verdict = {"candidate": candidate[:80], "parsed": False, "ok": False,
                "delta": None, "convention": None}
     mol = Chem.MolFromSmiles(candidate)
@@ -124,9 +96,6 @@ def validate_declared_mass(candidate: str, declared_mass: float | None,
 def extract_verified_smiles(markdown: str, declared_masses: list[float],
                             routes: tuple[str, ...] = ("paddle",),
                             llm_context: str = "") -> dict:
-    """Run the enabled routes over one page and arbitrate. Returns the
-    verified mapping {declared_mass: smiles} plus per-route stats — the
-    A/B measurement the route comparison is judged on."""
     stats: dict[str, dict] = {}
     verified: dict[float, str] = {}
     pool: list[str] = []
@@ -156,8 +125,6 @@ def extract_verified_smiles(markdown: str, declared_masses: list[float],
 
 
 def candidates_from_json_rows(rows: list[dict]) -> list[tuple[str, float | None]]:
-    """Rows mined from OCR (compound dicts with smiles_reading/mw) ->
-    (candidate, declared mass) pairs for arbitration."""
     out = []
     for row in rows:
         cand = re.sub(r"\s+", "", str(row.get("smiles_reading", "")))

@@ -1,9 +1,3 @@
-"""Conservative PUG-REST access shared by all local worker processes.
-
-Official policy: https://pubchem.ncbi.nlm.nih.gov/pcfe/docs/markdown/pug-rest.md
-Dynamic feedback: https://pubchem.ncbi.nlm.nih.gov/pcfe/docs/markdown/dynamic-request-throttling.md
-One cross-process lock serializes requests and shares worst-case cooldowns.
-"""
 from __future__ import annotations
 
 import fcntl
@@ -59,7 +53,6 @@ def retry_after_seconds(value, now=None):
 
 
 def throttle_delay(header):
-    """Follow the worst status, including service load, rather than the last host."""
     statuses = set(re.findall(r'\b(Green|Yellow|Red|Black)\b', str(header or ''), re.I))
     levels = {value.lower() for value in statuses}
     return 60.0 if 'black' in levels else 5.0 if 'red' in levels else 2.0 if 'yellow' in levels else 0.0
@@ -202,8 +195,4 @@ def pubchem_lookup_name_details(name, timeout_seconds=None, retries=None):
 
 
 def pubchem_lookup_name(name, timeout_seconds=None, retries=None):
-    """Compatibility API: only an unambiguous record is a hit.
-
-    Transient errors are never persisted as a permanent chemical-name miss.
-    """
     return pubchem_lookup_name_details(name, timeout_seconds, retries).get('record')

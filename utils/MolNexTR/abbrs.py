@@ -1,4 +1,3 @@
-""" Set of common abbreviations in molecular images"""
 from typing import List
 import re
 
@@ -19,7 +18,6 @@ RGROUP_SYMBOLS = ['R', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R1
 PLACEHOLDER_ATOMS = ["Lv", "Lu", "Nd", "Yb", "At", "Fm", "Er"]
 
 class Substitution(object):
-    '''Define common substitutions for chemical shorthand'''
     def __init__(self, abbrvs, smarts, smiles, probability):
         assert type(abbrvs) is list
         self.abbrvs = abbrvs
@@ -37,23 +35,21 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['NHAc'], '[NH1;D2]C(=O)[CH3]', "[NH]C(=O)C", 0.7),
     Substitution(['Ac'], 'C(=O)[CH3]', "[C](=O)C", 0.1),
 
-    Substitution(['OBz'], '[OH0;D2]C(=O)[cH0]1[cH][cH][cH][cH][cH]1', "[O]C(=O)c1ccccc1", 0.7),  # Benzoyl
-    Substitution(['Bz'], 'C(=O)[cH0]1[cH][cH][cH][cH][cH]1', "[C](=O)c1ccccc1", 0.2),  # Benzoyl
+    Substitution(['OBz'], '[OH0;D2]C(=O)[cH0]1[cH][cH][cH][cH][cH]1', "[O]C(=O)c1ccccc1", 0.7),
+    Substitution(['Bz'], 'C(=O)[cH0]1[cH][cH][cH][cH][cH]1', "[C](=O)c1ccccc1", 0.2),
 
-    Substitution(['OBn'], '[OH0;D2][CH2;D2][cH0]1[cH][cH][cH][cH][cH]1', "[O]Cc1ccccc1", 0.7),  # Benzyl
-    Substitution(['Bn'], '[CH2;D2][cH0]1[cH][cH][cH][cH][cH]1', "[CH2]c1ccccc1", 0.2),  # Benzyl
+    Substitution(['OBn'], '[OH0;D2][CH2;D2][cH0]1[cH][cH][cH][cH][cH]1', "[O]Cc1ccccc1", 0.7),
+    Substitution(['Bn'], '[CH2;D2][cH0]1[cH][cH][cH][cH][cH]1', "[CH2]c1ccccc1", 0.2),
 
     Substitution(['NHBoc'], '[NH1;D2]C(=O)OC([CH3])([CH3])[CH3]', "[NH1]C(=O)OC(C)(C)C", 0.6),
     Substitution(['NBoc'], '[NH0;D3]C(=O)OC([CH3])([CH3])[CH3]', "[NH1]C(=O)OC(C)(C)C", 0.6),
     Substitution(['Boc'], 'C(=O)OC([CH3])([CH3])[CH3]', "[C](=O)OC(C)(C)C", 0.2),
 
-    
-
 
     Substitution(['Cbm'], 'C(=O)[NH2;D1]', "[C](=O)N", 0.2),
     Substitution(['Cbz'], 'C(=O)OC[cH]1[cH][cH][cH1][cH][cH]1', "[C](=O)OCc1ccccc1", 0.4),
     Substitution(['Cy'], '[CH1;X3]1[CH2][CH2][CH2][CH2][CH2]1', "[CH1]1CCCCC1", 0.3),
-    Substitution(['OCy'], '[O]C1CCCCC1', "[O]C1CCCCC1", 0.5),  # Phenyl
+    Substitution(['OCy'], '[O]C1CCCCC1', "[O]C1CCCCC1", 0.5),
     Substitution(['Fmoc'], 'C(=O)O[CH2][CH1]1c([cH1][cH1][cH1][cH1]2)c2c3c1[cH1][cH1][cH1][cH1]3',
                  "[C](=O)OCC1c(cccc2)c2c3c1cccc3", 0.6),
     Substitution(['Mes'], '[cH0]1c([CH3])cc([CH3])cc([CH3])1', "[c]1c(C)cc(C)cc(C)1", 0.5),
@@ -71,22 +67,19 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['Tf'], 'S(=O)(=O)C(F)(F)F', "[S](=O)(=O)C(F)(F)F", 0.2),
     Substitution(['TFA'], 'C(=O)C(F)(F)F', "[C](=O)C(F)(F)F", 0.3),
     Substitution(['TMS',"SiR2","SiR23"], '[Si]([CH3])([CH3])[CH3]', "[Si](C)(C)C", 0.5),
-    Substitution(['Ts'], 'S(=O)(=O)c1[cH1][cH1][cH0]([CH3])[cH1][cH1]1', "[S](=O)(=O)c1ccc(C)cc1", 0.6),  # Tos
+    Substitution(['Ts'], 'S(=O)(=O)c1[cH1][cH1][cH0]([CH3])[cH1][cH1]1', "[S](=O)(=O)c1ccc(C)cc1", 0.6),
     Substitution(['OTMS', 'OSiR2', 'OSiR23'], 'O[Si](C)(C)C', '[O][Si](C)(C)C', 0.5),
-    Substitution(['OPO(OEt)2'], '[O]P(=O)(OCC)OCC', "[O]P(=O)(OCC)OCC", 0.2),  # Tos
+    Substitution(['OPO(OEt)2'], '[O]P(=O)(OCC)OCC', "[O]P(=O)(OCC)OCC", 0.2),
     Substitution(['OPO(OMe)2'], '[O]P(=O)(OC)OC', "[O]P(=O)(OC)OC", 0.2),
-    Substitution(['TBDPSO','OTBDPS'], '[O][Si](C(C)(C)C)(c1ccccc1)c1ccccc1', '[O][Si](C(C)(C)C)(c1ccccc1)c1ccccc1', 0.2),  # Tos
+    Substitution(['TBDPSO','OTBDPS'], '[O][Si](C(C)(C)C)(c1ccccc1)c1ccccc1', '[O][Si](C(C)(C)C)(c1ccccc1)c1ccccc1', 0.2),
     Substitution(['SO2Ph'], '[S](=O)(=O)c1ccccc1', '[S](=O)(=O)c1ccccc1', 0.5),
     Substitution(['SO2Me'], '[S](=O)(=O)[CH3]', '[S](=O)(=O)C', 0.5),
     Substitution(['SO2Et'], '[S](=O)(=O)[CH2;D2][CH3]', '[S](=O)(=O)CC', 0.5),
     Substitution(['SO2iPr'], '[S](=O)(=O)[CH1;D3]([CH3])[CH3]', '[S](=O)(=O)C(C)C', 0.5),
     Substitution(['SO2tBu'], '[S](=O)(=O)[CH0]([CH3])([CH3])[CH3]', '[S](=O)(=O)C(C)(C)C', 0.5),
     Substitution(['Piv'], '[C](=O)C(C)(C)C', '[C](=O)C(C)(C)C', 0.5),
-    Substitution(['PivO','OPiv'], '[O]C(=O)C(C)(C)C', "[O]C(=O)C(C)(C)C", 0.5),  # Phenyl
+    Substitution(['PivO','OPiv'], '[O]C(=O)C(C)(C)C', "[O]C(=O)C(C)(C)C", 0.5),
 
-
-
-    # Alkyl chains
 
     Substitution(['OMe', 'MeO'], '[OH0;D2][CH3;D1]', "[O]C", 0.3),
     Substitution(['OAr'], '[O](*)', '[O](*)', 0.5),
@@ -99,7 +92,6 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['Bu', 'nBu', 'n-Bu'], '[CH2;D2][CH2;D2][CH2;D2][CH3]', "[CH2]CCC", 0.3),
     Substitution(['OPh', 'OPh'], '[O]c1ccccc1', "[O]c1ccccc1", 0.2),
 
-    # Branched
     Substitution(['iPr', 'i-Pr'], '[CH1;D3]([CH3])[CH3]', "[CH1](C)C", 0.2),
     Substitution(['iPrO', 'i-PrO','OiPr'], '[OH0;D2][CH1;D3]([CH3])[CH3]', "[O]C(C)C", 0.2),
     Substitution(['iBu', 'i-Bu'], '[CH2;D2][CH1;D3]([CH3])[CH3]', "[CH2]C(C)C", 0.2),
@@ -110,18 +102,16 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['MeO2CO', 'OCO2Me'], '[O]C(=O)OC', "[O]C(=O)OC", 0.3),
     Substitution(['ONa', 'NaO'], '[O-].[Na+]', "[O-].[Na+]", 0.3),
 
-    # Other shorthands (MIGHT NOT WANT ALL OF THESE)
     Substitution(['CF3', 'F3C'], '[CH0;D4](F)(F)F', "[C](F)(F)F", 0.5),
     Substitution(['NCF3', 'F3CN'], '[N;X3][CH0;D4](F)(F)F', "[NH]C(F)(F)F", 0.5),
     Substitution(['OCF3', 'F3CO'], '[OH0;X2][CH0;D4](F)(F)F', "[O]C(F)(F)F", 0.5),
     Substitution(['CCl3'], '[CH0;D4](Cl)(Cl)Cl', "[C](Cl)(Cl)Cl", 0.5),
-    Substitution(['CO2H', 'HO2C', 'COOH'], 'C(=O)[OH]', "[C](=O)O", 0.5),  # COOH
+    Substitution(['CO2H', 'HO2C', 'COOH'], 'C(=O)[OH]', "[C](=O)O", 0.5),
     Substitution(['CN', 'NC'], 'C#[ND1]', "[C]#N", 0.5),
     Substitution(['OCH3', 'H3CO','CH3O'], '[OH0;D2][CH3]', "[O]C", 0.4),
     Substitution(['SO3H', 'HO3S'], 'S(=O)(=O)[OH]', "[S](=O)(=O)O", 0.4),
 
 
-    ###MOLNEXTR
     Substitution(['C5H17', 'C5H11', 'C5H14'], 'CCCCC', '[CH2]CCCC', 0.0),
     Substitution(['C4H9', 'C4H10'], 'CCCC', '[CH2]CCC', 0.0),
     Substitution(['C3H7', 'C3H8'], 'CCC', '[CH2]CC', 0.0),
@@ -133,24 +123,21 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['N3'], 'N=[N+]=[N-]', '[N]=[N+]=[N-]', 0.2),
     Substitution(['N2+'], 'N#[N+]', "N#[N+]", 0),
     Substitution(['N2'], '[N+]=[N-]', "[N+]=[N-]", 0),
-    Substitution(['Tos','Tcs'], 'S(=O)(=O)c1[cH1][cH1][cH0]([CH3])[cH1][cH1]1', "[S](=O)(=O)c1ccc(C)cc1", 0),  # Tos
-    Substitution(['OTBDMS'], '[OH0;D2][Si](C)(C)C(C)(C)C', "[O][Si](C)(C)C(C)(C)C", 0),  # TBDMS
+    Substitution(['Tos','Tcs'], 'S(=O)(=O)c1[cH1][cH1][cH0]([CH3])[cH1][cH1]1', "[S](=O)(=O)c1ccc(C)cc1", 0),
+    Substitution(['OTBDMS'], '[OH0;D2][Si](C)(C)C(C)(C)C', "[O][Si](C)(C)C(C)(C)C", 0),
     Substitution(['CH3O'], '[OH0;D2][CH3]', "[O]C", 0),
     Substitution(['OCN'], 'N=C=O', '[N]=C=O', 0),
     Substitution(['SO2NH2'], 'S(N)(=O)=O', '[S](N)(=O)=O', 0),
     Substitution(['NHCOtBu'], 'NC(=O)C(C)(C)C', '[NH]C(=O)C(C)(C)C', 0),
     Substitution(['SPh'], 'Sc1ccccc1', '[S]c1ccccc1', 0),
     Substitution(['EtOH'], '[CH2;D2][CH3;D1][OH0;D2]', '[O]CC', 0),
-    Substitution(['TBA'], '[CH3;D1][C;D4]([CH3;D1])([CH3;D1])[CH3;D1]', "[CH3]C(C)(C)C", 0),  # Tert-Butyl alcohol
-    Substitution(['DMF'], 'CN(C)C=O', "CN(C)C=O", 0),  # Dimethylformamide
-    Substitution(['DMSO'], 'CS(=O)C', "CS(=O)C", 0),  # Dimethyl sulfoxide
+    Substitution(['TBA'], '[CH3;D1][C;D4]([CH3;D1])([CH3;D1])[CH3;D1]', "[CH3]C(C)(C)C", 0),
+    Substitution(['DMF'], 'CN(C)C=O', "CN(C)C=O", 0),
+    Substitution(['DMSO'], 'CS(=O)C', "CS(=O)C", 0),
     Substitution(['THF'], '[CH;D3]1[CH2][CH2][CH2][OH0;D2]1', "[CH]1CCCO1", 0),
-#Substitution(['C19H15'], 'CC1=CC=CC=C1C2=CC=CC=C2C3=CC=CC=C3', 'CC1=CC=CC=C1C2=CC=CC=C2C3=CC=CC=C3', 0.5),# Trityl
-    ### complex substituents
     Substitution(['-ClO4'], "Cl([O-])(=O)(=O)=O", "Cl([O-])(=O)(=O)=O", 0),  
     Substitution(['-OTf'], "O=S(=O)([O-])C(F)(F)F", "O=S(=O)([O-])C(F)(F)F", 0),  
     Substitution(['-BF4','BF4'], 'F[B-](F)(F)F', "F[B-](F)(F)F", 0),  
-
 
 
     Substitution(['Ac'], 'CC(=O)', '[C](=O)C', 0.2),
@@ -170,7 +157,6 @@ SUBSTITUTIONS: List[Substitution] = [
     Substitution(['C(O)NMe2'], '[C](=O)N(C)C', '[C](=O)N(C)C', 0.2),
     Substitution(['C(O)Et'], '[C](=O)CC', '[C](=O)CC', 0.2),
     Substitution(['CHPh2',"CH(Ph)2"], '[CH](c1ccccc1)c1ccccc1', '[CH](c1ccccc1)c1ccccc1', 0.2),
-
 
 
     Substitution(['4-BrC6H4', 'BrC6H4'], 'c1ccc(Br)cc1', '[c]1ccc(Br)cc1', 0.4),
@@ -200,7 +186,6 @@ SUBSTITUTIONS: List[Substitution] = [
 
     Substitution(['[CF3]2C6H3', '3,5-[CF3]2C6H3','3,5-(CF3)2C6H3'], '[c]1cc(C(F)(F)F)cc(C(F)(F)F)c1', "[c]1cc(C(F)(F)F)cc(C(F)(F)F)c1", 0.4),
 
-   ###NEW
     Substitution(['B(OH)2', 'B(0H)2'], 'B(O)O', '[B](O)O', 0.5),
     Substitution(['CF2H', 'HF2C', 'F2C'], 'C(F)(F)', '[CH](F)F', 0.5),
     Substitution(['SCF3', 'ScF3'], 'SC(F)(F)F', '[S]C(F)(F)F', 0.5),
@@ -363,6 +348,5 @@ COLORS = {
     u'k': '0.0,0.0,0.0', u'r': '1.0,0.0,0.0', u'm': '0.75,0,0.75'
 }
 
-# tokens of condensed formula
 FORMULA_REGEX = re.compile(
     r'(?:' + '|'.join([re.escape(k) for sub in SUBSTITUTIONS for k in sub.abbrvs]) + r'|R[0-9]*|[A-Z][a-z]+|[A-Z]|[0-9]+|\(|\))')

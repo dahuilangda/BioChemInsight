@@ -1,11 +1,3 @@
-"""Pose-preserving rendering for the structure confidence visual review.
-
-The recognized molblock keeps the image-derived 2D pose, so rendering it with
-its own conformer coordinates yields a panel with the same layout as the
-patent crop; the vision review then looks for local disagreements instead of
-comparing across drawing styles.  Entry points return None on any parsing or
-rendering problem.
-"""
 from __future__ import annotations
 
 import os
@@ -35,11 +27,6 @@ def _suppress_rdkit_logs():
 
 
 def mol_from_molblock_tolerant(molblock):
-    """Parse a molblock leniently: no sanitization, then best-effort sanitize.
-
-    Returns the mol — possibly unsanitized, still drawable with raw bond
-    orders — or ``None`` when the block cannot be parsed at all.
-    """
     if not molblock:
         return None
     try:
@@ -69,7 +56,6 @@ def mol_from_molblock_tolerant(molblock):
 
 
 def _conformer_aspect(mol):
-    """Height/width bbox aspect of the first conformer, or ``None``."""
     try:
         import numpy as np
         conf = mol.GetConformer()
@@ -89,8 +75,6 @@ def _conformer_aspect(mol):
 
 
 def _kekulized_copy(mol):
-    """Kekulized copy for patent-style drawing, or ``None`` when the molecule
-    cannot be kekulized (the caller then draws aromatic circles instead)."""
     try:
         from rdkit import Chem
         out = Chem.Mol(mol)
@@ -101,12 +85,6 @@ def _kekulized_copy(mol):
 
 
 def render_mol_own_coords(mol, width=None, height=None):
-    """Render *mol* with its existing conformer coordinates (no re-layout).
-
-    Exactly one of *width* / *height* should be given; the other is derived
-    from the conformer aspect so the depiction is drawn at native size.
-    Returns a BGR ndarray or ``None``.
-    """
     try:
         import cv2
         from rdkit.Chem.Draw import rdMolDraw2D
@@ -152,7 +130,6 @@ def render_mol_own_coords(mol, width=None, height=None):
 
 
 def render_molblock_pose_preserving(molblock, width=REVIEW_RENDER_WIDTH, height=None):
-    """Render a molblock with its own coordinates (pose-preserving)."""
     _suppress_rdkit_logs()
     mol = mol_from_molblock_tolerant(molblock)
     if mol is None or mol.GetNumConformers() == 0:
@@ -161,9 +138,6 @@ def render_molblock_pose_preserving(molblock, width=REVIEW_RENDER_WIDTH, height=
 
 
 def molblock_has_usable_pose(molblock):
-    """True when the molblock parses, carries a conformer, and its
-    coordinates span a non-degenerate finite bbox (so rendering with its own
-    coordinates truly preserves the image pose)."""
     mol = mol_from_molblock_tolerant(molblock) if molblock else None
     return (mol is not None and mol.GetNumConformers() > 0
             and _conformer_aspect(mol) is not None)
@@ -176,12 +150,6 @@ def render_structure_for_review_panel(molblock,
                                       top_band=REVIEW_PANEL_TOP_BAND,
                                       min_width=REVIEW_PANEL_MIN_WIDTH,
                                       max_width=REVIEW_PANEL_MAX_WIDTH):
-    """Render the molblock at the native size of a review panel's content box.
-
-    Drawing directly at the final content height keeps atom labels at full
-    size for the vision model.  Returns None when the molblock carries no
-    usable pose.
-    """
     _suppress_rdkit_logs()
     if not molblock_has_usable_pose(molblock):
         return None
@@ -199,14 +167,6 @@ def build_review_panel(content_img, label,
                        panel_max_width=REVIEW_PANEL_MAX_WIDTH,
                        margin=REVIEW_PANEL_MARGIN,
                        top_band=REVIEW_PANEL_TOP_BAND):
-    """Place a content image on a white panel with margins and a top label.
-
-    The label is drawn inside the top white band so it never covers the
-    structure's ink.  Content is scaled (LANCZOS4) to fill the content area
-    while preserving its aspect ratio; oversized content is scaled down to
-    *panel_max_width* and letterboxed vertically.  Returns a BGR ndarray or
-    ``None``.
-    """
     try:
         import cv2
         import numpy as np
@@ -252,11 +212,6 @@ def compose_review_composite(source_img, rendered_img,
                              panel_min_width=REVIEW_PANEL_MIN_WIDTH,
                              margin=REVIEW_PANEL_MARGIN,
                              top_band=REVIEW_PANEL_TOP_BAND):
-    """Build the [source | parsed] comparison image for the vision review.
-
-    Both panels are equal-height, carry their labels in a white top band,
-    and are separated by a white gap.  Returns a BGR ndarray or ``None``.
-    """
     source_panel = build_review_panel(
         source_img, source_label, panel_height=panel_height,
         panel_min_width=panel_min_width, margin=margin, top_band=top_band)

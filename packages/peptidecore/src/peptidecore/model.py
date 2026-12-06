@@ -1,4 +1,3 @@
-"""Monomer connections and their assembled atomic structure."""
 
 from __future__ import annotations
 

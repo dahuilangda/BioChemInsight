@@ -1,4 +1,3 @@
-"""Registration and discovery of atomic skills."""
 
 from __future__ import annotations
 
@@ -81,12 +80,12 @@ def listing() -> list[dict]:
 
 
 def load_skills() -> None:
-    from skills.activity_tables import skill as _activity  # noqa: F401
-    from skills.antibody_numbering import skill as _numbering  # noqa: F401
-    from skills.cross_validate import skill as _cross_validate  # noqa: F401
-    from skills.markush_assemble import skill as _markush  # noqa: F401
-    from skills.name_resolution import skill as _identity  # noqa: F401
-    from skills.peptide_notation import skill as _peptide  # noqa: F401
-    from skills.seq_id_vision import skill as _sequence_id  # noqa: F401
-    from skills.sequence_assembler import skill as _sequences  # noqa: F401
-    from skills.variant_sites import skill as _variants  # noqa: F401
+    from skills.activity_tables import skill as _activity
+    from skills.antibody_numbering import skill as _numbering
+    from skills.cross_validate import skill as _cross_validate
+    from skills.markush_assemble import skill as _markush
+    from skills.name_resolution import skill as _identity
+    from skills.peptide_notation import skill as _peptide
+    from skills.seq_id_vision import skill as _sequence_id
+    from skills.sequence_assembler import skill as _sequences
+    from skills.variant_sites import skill as _variants
