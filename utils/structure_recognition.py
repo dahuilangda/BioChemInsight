@@ -388,12 +388,9 @@ def _apply_fragment_attachment_fusion(
                 return result
         else:
             return result
-    try:
-        from training.molnextr_markush.tools.fragment_attachment_fusion import (
-            fuse_dummy_attachment,
-        )
-    except Exception:
-        return result
+    from training.molnextr_markush.tools.fragment_attachment_fusion import (
+        fuse_dummy_attachment,
+    )
     fused = fuse_dummy_attachment(
         backbone_smiles=backbone_smiles,
         backbone_molblock=backbone_molblock,
@@ -745,20 +742,17 @@ class StructureRecognizer:
     def fragment_attachment_runtime(self):
         if self._fragment_attachment_runtime is None:
             if self._fragment_attachment_enabled():
-                try:
-                    from training.molnextr_markush.tools.fragment_attachment_fusion import (
-                        FragmentAttachmentFusionRuntime,
-                    )
-                    self._fragment_attachment_runtime = FragmentAttachmentFusionRuntime(
-                        checkpoint_path=self.fragment_attachment_checkpoint_path,
-                        base_checkpoint=self.fragment_attachment_base_checkpoint_path or None,
-                        device=self.device,
-                        batch_size=16,
-                        num_workers=0,
-                        allow_debug_checkpoint=self.fragment_attachment_allow_debug_checkpoint,
-                    )
-                except Exception:
-                    self._fragment_attachment_runtime = False
+                from training.molnextr_markush.tools.fragment_attachment_fusion import (
+                    FragmentAttachmentFusionRuntime,
+                )
+                self._fragment_attachment_runtime = FragmentAttachmentFusionRuntime(
+                    checkpoint_path=self.fragment_attachment_checkpoint_path,
+                    base_checkpoint=self.fragment_attachment_base_checkpoint_path or None,
+                    device=self.device,
+                    batch_size=16,
+                    num_workers=0,
+                    allow_debug_checkpoint=self.fragment_attachment_allow_debug_checkpoint,
+                )
             else:
                 self._fragment_attachment_runtime = False
         runtime = self._fragment_attachment_runtime
