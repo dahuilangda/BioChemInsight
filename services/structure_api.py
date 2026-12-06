@@ -10,7 +10,6 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -30,22 +29,11 @@ from fastapi.responses import JSONResponse
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-@asynccontextmanager
-async def _lifespan(app: FastAPI):
-    try:
-        yield
-    finally:
-        from utils.markushglyph_service import shutdown_markushglyph_service
-
-        await asyncio.to_thread(shutdown_markushglyph_service)
-
-
 app = FastAPI(
     title="BioChemInsight Structure API",
     description="Structure detection, recognition and verification, compound identity, "
                 "document text extraction and sequence interpretation.",
     version="1.1",
-    lifespan=_lifespan,
 )
 
 STRUCTURE_RECOGNITION_URL = os.environ.get("STRUCTURE_RECOGNITION_URL", "")
@@ -53,7 +41,7 @@ OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://localhost:8010")
 PEPTIDE_LAYOUT_DEVICE = os.environ.get("PEPTIDE_LAYOUT_DEVICE", "cpu")
 _OCR_TIMEOUT_SECONDS = 180.0
 
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", os.environ.get("RETIRED_GPU", "0"))
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 _DETECT_LOCK = threading.Lock()
 _DETECTOR_READY = False
@@ -108,35 +96,28 @@ def _crop_payload(page_bgr: np.ndarray, bbox: list[int], include: bool) -> dict:
 def _recognize_file(
     image_path: str, *, include_image_pose: bool = False, unique_pose_cells: bool = False,
 ) -> dict:
-    if STRUCTURE_RECOGNITION_URL:
-        params = {}
-        if include_image_pose:
-            params["include_image_pose"] = "true"
-            if unique_pose_cells:
-                params["unique_pose_cells"] = "true"
-        try:
-            with open(image_path, "rb") as crop:
-                response = requests.post(
-                    STRUCTURE_RECOGNITION_URL,
-                    files={"file": ("structure.png", crop, "image/png")},
-                    timeout=(5, 160),
-                    **({"params": params} if params else {}),
-                )
-            response.raise_for_status()
-            primary = response.json()
-        except requests.RequestException:
-            return {"smiles": "", "ok": False, "error": "recognition_unavailable"}
-        if primary["ok"] and _valid_smiles(primary["smiles"]):
-            return primary
-
-    from utils.retired_service import retired_service
-
-    result = retired_service().predict(image_path)
-    smiles = (result.get("smiles") or "") if result.get("ok") else ""
-    if not _valid_smiles(smiles):
-        smiles = ""
-    return {"smiles": smiles, "ok": bool(smiles),
-            "error": None if smiles else "recognition_failed"}
+    if not STRUCTURE_RECOGNITION_URL:
+        return {"smiles": "", "ok": False, "error": "recognition_unavailable"}
+    params = {}
+    if include_image_pose:
+        params["include_image_pose"] = "true"
+        if unique_pose_cells:
+            params["unique_pose_cells"] = "true"
+    try:
+        with open(image_path, "rb") as crop:
+            response = requests.post(
+                STRUCTURE_RECOGNITION_URL,
+                files={"file": ("structure.png", crop, "image/png")},
+                timeout=(5, 160),
+                **({"params": params} if params else {}),
+            )
+        response.raise_for_status()
+        primary = response.json()
+    except requests.RequestException:
+        return {"smiles": "", "ok": False, "error": "recognition_unavailable"}
+    if primary["ok"] and _valid_smiles(primary["smiles"]):
+        return primary
+    return {"smiles": "", "ok": False, "error": "recognition_failed"}
 
 
 @app.get("/healthz")
@@ -185,46 +166,6 @@ def recognize_structure(
         finally:
             os.unlink(tmp.name)
     return result
-
-
-@app.post("/v1/structures/recognize-markush")
-def recognize_markush(file: UploadFile = File(...)):
-    from utils.markushglyph_service import markushglyph_service
-
-    service = markushglyph_service()
-    if not service.enabled:
-        raise HTTPException(status_code=503, detail="markush_recognition_unavailable")
-    contents = file.file.read()
-    try:
-        _decode_upload(contents)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    with tempfile.NamedTemporaryFile(suffix=".png") as image:
-        image.write(contents)
-        image.flush()
-        return service.predict(image.name)
-
-
-@app.post("/v1/structures/recognize-markush-batch")
-def recognize_markush_batch(files: list[UploadFile] = File(...)):
-    from utils.markushglyph_service import markushglyph_service
-
-    service = markushglyph_service()
-    if not service.enabled:
-        raise HTTPException(status_code=503, detail="markush_recognition_unavailable")
-    with ExitStack() as stack:
-        paths = []
-        for index, file in enumerate(files):
-            contents = file.file.read()
-            try:
-                _decode_upload(contents)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail={"index": index, "error": str(exc)}) from exc
-            image = stack.enter_context(tempfile.NamedTemporaryFile(suffix=".png"))
-            image.write(contents)
-            image.flush()
-            paths.append(image.name)
-        return {"results": service.predict_many(paths)}
 
 
 @app.post("/v1/structures/parse")
@@ -418,33 +359,6 @@ def identify_compound_id(
             entry["ids"].extend(_extract_id_candidates(text))
         results.append(entry)
     return {"count": len(results), "structures": results}
-
-
-@app.post("/v1/structures/route")
-def route_structure(
-    file: UploadFile = File(...),
-    smiles: str = Form(...),
-    structure_type: str = Form(default=""),
-):
-    contents = file.file.read()
-    tmp_path = None
-    try:
-        image = _decode_upload(contents)
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            cv2.imwrite(tmp.name, image)
-            tmp_path = tmp.name
-        from utils.structure_router import judge
-
-        decision = judge(structure_type, smiles, tmp_path)
-        return _route_decision(decision)
-    except ImportError as exc:
-        return JSONResponse(status_code=503,
-                            content={"error": f"routing deps unavailable: {exc}"})
-    except Exception as exc:
-        return JSONResponse(status_code=500, content={"error": str(exc)[:300]})
-    finally:
-        if tmp_path:
-            os.unlink(tmp_path)
 
 
 _harness_lock = threading.Lock()
@@ -1260,7 +1174,6 @@ def harness_parse_page(
                 item["recognize_ok"] = recognition.get("ok")
                 item["smiles_valid"] = bool(
                     recognition.get("smiles") and _valid_smiles(recognition["smiles"]))
-                item["route"] = _route_crop(tmp.name, recognition.get("smiles", ""))
             else:
                 item["smiles"] = ""
                 item["recognize_ok"] = False
@@ -1557,21 +1470,3 @@ def resolve_figure(
     finally:
         if crop_path:
             os.unlink(crop_path)
-
-
-def _route_decision(decision) -> dict:
-    action = {
-        "keeper": "retain_candidate",
-        "glyph": "resolve_variable_structure",
-        "retired": "recognize_complete_structure",
-    }[decision.backend]
-    return {"kind": decision.kind, "action": action,
-            "reason": decision.reason, "signals": decision.signals}
-
-
-def _route_crop(crop_path: str, smiles: str) -> dict:
-    if not smiles:
-        return {"kind": None, "reason": "no SMILES to route"}
-    from utils.structure_router import judge
-
-    return _route_decision(judge("complete", smiles, crop_path))

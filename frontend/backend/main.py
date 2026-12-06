@@ -957,7 +957,6 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
         "REJECTED_ORIG_SMILES",
         "REJECTED_ORIG_MOLBLOCK",
         "MOLNEXTR_RAW_MOLBLOCK",
-        "ROUTER_BACKEND",
     }
     records: List[dict] = []
     for record_index, item in enumerate(records_raw):

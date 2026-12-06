@@ -107,11 +107,11 @@ class FigureFSM:
 
     def _phase_decode(self):
         g = self.goal
-        from utils.retired_service import retired_service
+        from services.structure_api import _recognize_file
         candidates: Dict[str, dict] = {}
         for prep_name, prep_path in self._decode_variants(g.crop_path):
             try:
-                result = retired_service().predict(prep_path)
+                result = _recognize_file(prep_path)
                 smi = result.get("smiles", "") if result.get("ok") else ""
                 g.attempts.append(Attempt(
                     skill=f"recognize[{prep_name}]", input_ref=prep_path,

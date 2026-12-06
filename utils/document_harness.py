@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import importlib.util
 import json
 import os
 import re
@@ -549,19 +548,6 @@ class DocumentHarness:
         except Exception as exc:
             report['llm_endpoint'] = {'ok': False,
                                       'error': f"{type(exc).__name__}: {str(exc)[:80]}"}
-        if importlib.util.find_spec('utils.markush_glyph_service') is not None:
-            try:
-                from utils.markush_glyph_service import markush_glyph_service
-                report['markush_glyph'] = {'enabled': markush_glyph_service().enabled}
-            except Exception as exc:
-                report['markush_glyph'] = {'enabled': False, 'error': str(exc)[:80]}
-        else:
-            report['markush_glyph'] = {'enabled': False}
-        try:
-            from utils.retired_service import retired_service
-            report['retired'] = {'enabled': retired_service().enabled}
-        except Exception as exc:
-            report['retired'] = {'enabled': False, 'error': str(exc)[:80]}
         return report
 
     def write_outputs(self, rows: list[dict]) -> dict:

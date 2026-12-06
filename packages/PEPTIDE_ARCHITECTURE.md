@@ -18,7 +18,7 @@ SMILES decomposition now performs exact monomer matching and a bounded search ov
 
 The fixed review matrix accepts 96/96 layouts, a new-seed synthetic matrix accepts 24/24, and the earlier eight-case long-ring diagnostic now accepts 8/8. The three reviewed patent structures pass at seed 0. These controlled results do not establish general chemical-space coverage or real-image recognition accuracy.
 
-Repository sequence assembly also exists in `utils/sequence_parser.py` and `training/retired_markush/patent_reference.py`. The former contains hand-written side-chain definitions; the latter implements a named monomer set and two closure types for a particular patent family. Neither is a general notation implementation or a suitable source of standard monomer identifiers.
+Repository sequence assembly also exists in `utils/sequence_parser.py`. It contains hand-written side-chain definitions and is neither a general notation implementation nor a suitable source of standard monomer identifiers.
 
 ## Notation
 
@@ -176,7 +176,3 @@ Drawing measurements include bond and angle deviations, atom/label clearance, cr
 | 6 | CPU optimization and optional GPU batch backend | Repeatable throughput and latency improvement at matched chemical and drawing accuracy |
 
 Keep `cyclopeptide2d` installable as the current drawing component. Add a separate chemistry/conversion package when its records and dependency choices are implemented; do not change the existing import paths during this work. New APIs should declare their supported notation features and chemical structures, with explicit outcomes for unresolved inputs.
-
-## Retired training
-
-Generator development and validation precede a synthetic training release, supervised fine-tuning, and reinforcement learning. Preserve complete-molecule recognition while evaluating Markush, attachment-bearing fragments, peptides, and cyclic peptides separately. Audit the existing objectives, data handling, rewards, and evaluation before training. See the [data and training plan](../training/retired_markush/PLAN.md) for release requirements and reproduced trainer defects.

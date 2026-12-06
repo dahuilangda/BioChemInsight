@@ -56,7 +56,6 @@ output
 **/test_*.py
 **/*_test.py
 
-training/retired_runtime
 training/molnextr_markush/data
 training/molnextr_markush/runs
 

@@ -46,22 +46,8 @@ COPY skills /app/skills
 COPY utils /app/utils
 COPY packages /app/packages
 COPY model_skills /app/model_skills
-COPY training/retired_spatial /app/training/retired_spatial
-COPY training/ocsr_reboot /app/training/ocsr_reboot
-COPY training/retired_dense /app/training/retired_dense
-COPY training/retired_visible /app/training/retired_visible
-COPY training/retired_proposals /app/training/retired_proposals
-COPY training/peptide_data/spatial_recovery.py /app/training/peptide_data/spatial_recovery.py
-COPY training/fusion /app/training/fusion
-COPY training/retired_hybrid.py training/retired_multiscale.py /app/training/
 
 ENV PYTHONPATH=/app:/app/packages/peptidecore/src:/app/packages/cyclopeptide2d/src \
-    RETIRED_VENV_PYTHON=/opt/venv/bin/python \
-    RETIRED_GPU=0 \
-    RETIRED_DEVICE=cuda:0 \
-    HF_HOME=/data/LLM_Models/huggingface_cache \
-    HF_HUB_OFFLINE=1 \
-    TRANSFORMERS_OFFLINE=1 \
     OMP_NUM_THREADS=4 \
     MKL_NUM_THREADS=4 \
     OPENBLAS_NUM_THREADS=4

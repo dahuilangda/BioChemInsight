@@ -27,7 +27,6 @@ from utils.structure_recognition import StructureRecognizer, normalize_segment_a
 from utils.structure_mode import markush_assembly_enabled
 from utils import perception_provider
 from utils.perception_provider import PerceptionPromptNeeded
-from utils.structure_router import glyph_backend_available
 import constants as project_constants
 from utils.image_utils import save_box_image
 from utils.pdf_utils import split_pdf_to_images
@@ -1277,44 +1276,6 @@ def process_segment(
                                 and str(prediction.smiles or '').strip()):
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
-                            _route_decision = None
-                            if os.environ.get('STRUCTURE_ROUTE_HARNESS', '1') != '0':
-                                try:
-                                    from utils.structure_router import judge as _route_judge
-                                    _route_decision = _route_judge(
-                                        structure_type, str(prediction.smiles or ''),
-                                        segment_name,
-                                        drawn_largest_ring=classification.get('largest_ring'))
-                                except Exception as _route_exc:
-                                    print(f"Warning: structure router failed on segment {idx}/{i}: {_route_exc}")
-                            if _route_decision is not None:
-                                fragment_molnextr_meta = dict(fragment_molnextr_meta or {})
-                                fragment_molnextr_meta['ROUTER_KIND'] = _route_decision.kind
-                                fragment_molnextr_meta['ROUTER_BACKEND'] = _route_decision.backend
-                                fragment_molnextr_meta['ROUTER_REASON'] = _route_decision.reason
-                            if (structure_type == 'markush'
-                                    and glyph_backend_available()
-                                    and (_route_decision is None
-                                         or _route_decision.backend == 'glyph')):
-                                try:
-                                    from utils.markush_glyph_service import (
-                                        markush_glyph_service,
-                                        numbered_mol_from_cxsmiles,
-                                    )
-                                    from rdkit import Chem as _Chem
-                                    _glyph = markush_glyph_service().predict(segment_name)
-                                    if _glyph.get('ok') and _glyph.get('cxsmiles'):
-                                        _mol = numbered_mol_from_cxsmiles(_glyph['cxsmiles'])
-                                        if _mol is not None:
-                                            fragment_smiles = _Chem.MolToSmiles(_mol)
-                                            from rdkit.Chem import rdDepictor as _rd
-                                            _rd.SetPreferCoordGen(True)
-                                            _rd.Compute2DCoords(_mol)
-                                            fragment_molblock = _Chem.MolToMolBlock(_mol)
-                                            fragment_molnextr_meta = dict(fragment_molnextr_meta or {})
-                                            fragment_molnextr_meta['markushglyph_backend'] = True
-                                except Exception as _glyph_exc:
-                                    print(f"Warning: MarkushGlyph backend failed on segment {idx}/{i}: {_glyph_exc}")
                         elif structure_type == 'markush' and prediction is not None and prediction.smiles:
                             fragment_smiles = prediction.smiles
                             fragment_molblock = prediction.molblock
@@ -1488,58 +1449,6 @@ def process_segment(
                 print(f"Error processing segment {idx} on page {i}: {e}")
                 smiles = ''
                 molblock = ''
-
-        if os.environ.get('STRUCTURE_ROUTE_HARNESS', '1') != '0':
-            _route_decision = None
-            try:
-                from utils.structure_router import (
-                    judge as _route_judge,
-                    arbitrate as _arbitrate,
-                    ROUTE_RETIRED as _ROUTE_RETIRED,
-                )
-                _route_decision = _route_judge(
-                    structure_type, smiles, segment_name,
-                    drawn_largest_ring=classification.get('largest_ring'))
-                if molnextr_meta or _route_decision is not None:
-                    molnextr_meta = dict(molnextr_meta or {})
-                    molnextr_meta['ROUTER_KIND'] = _route_decision.kind
-                    molnextr_meta['ROUTER_BACKEND'] = _route_decision.backend
-                    molnextr_meta['ROUTER_REASON'] = _route_decision.reason
-                if _route_decision.backend == _ROUTE_RETIRED:
-                    from utils.retired_service import retired_service as _retired_service
-                    _ms = _retired_service().predict(segment_name)
-                    _ms_smiles = str(_ms.get('smiles') or '').strip() if _ms.get('ok') else ''
-                    if _ms_smiles:
-                        _take = _arbitrate(smiles, _ms_smiles, segment_name)
-                        if _take:
-                            from rdkit import Chem
-                            from utils.pose_refinement import transfer_source_pose
-                            from utils.pose_preserving_render import mol_from_molblock_tolerant
-                            _source_pose = mol_from_molblock_tolerant(molblock or str(getattr(prediction, 'molblock', '') or ''))
-                            _aligned = transfer_source_pose(_ms_smiles, _source_pose)
-                            smiles = _ms_smiles
-                            molblock = Chem.MolToMolBlock(_aligned) if _aligned is not None else ''
-                            molnextr_meta['STRUCTURE_POSE_SOURCE'] = _aligned.GetProp('_BCIPoseSource') if _aligned is not None else 'source_coordinates_unavailable'
-                            molnextr_meta.update({'STRUCTURE_MODEL': 'retired', 'STRUCTURE_MODEL_BRANCH': str(_ms.get('branch') or ''),
-                                'STRUCTURE_MODEL_POLICY': str(_ms.get('policy') or ''), 'STRUCTURE_MODEL_SHA256': str(_ms.get('model_sha256') or ''),
-                                'STRUCTURE_MODEL_ARTIFACT': str(_ms.get('artifact') or ''), 'STRUCTURE_VISUAL_REVIEW': 'accepted',
-                                'STRUCTURE_IMAGE_DECODED': True, 'STRUCTURE_IMAGE_VERIFIED': False})
-                            structure_filter_reason = (
-                                f"{structure_filter_reason}; retired_route_{_route_decision.reason}"
-                                if structure_filter_reason
-                                else f"retired_route_{_route_decision.reason}"
-                            )
-                            print(
-                                f"Retired route replaced decode for segment {idx} on page {i} "
-                                f"({ _route_decision.reason })"
-                            )
-                        else:
-                            print(
-                                f"Retired route arbitration kept keeper decode for segment {idx} "
-                                f"on page {i} ({ _route_decision.reason })"
-                            )
-            except Exception as _route_exc:
-                print(f"Warning: Retired route failed on segment {idx}/{i}: {_route_exc}")
 
         row_data = {
             'PAGE_NUM': i,
