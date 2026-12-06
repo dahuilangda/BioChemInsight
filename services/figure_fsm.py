@@ -115,7 +115,8 @@ class FigureFSM:
                 smi = result.get("smiles", "") if result.get("ok") else ""
                 g.attempts.append(Attempt(
                     skill=f"recognize[{prep_name}]", input_ref=prep_path,
-                    output_digest=smi[:80], success=bool(smi)))
+                    output_digest=smi[:80], success=bool(smi),
+                    detail=str(result.get("error") or "")[:200]))
                 if smi:
                     key, valid = self._canonical_key(smi)
                     cand = candidates.get(key)
