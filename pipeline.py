@@ -29,7 +29,7 @@ from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
-    ModelContractError, ModelOutputLimitError, PerceptionAnswerLimit, array_shaped, contract_correction,
+    ModelContractError, ModelOutputLimitError, PerceptionAnswerLimitError, array_shaped, contract_correction,
     parse_validated_json_object, require_decision_contract, require_json_array, run_json_task,
 )
 
@@ -472,7 +472,7 @@ def _run_in_rounds(step, items):
         for item in items:
             step(item)
         return
-    with perception_provider.collect_requests() as batch:
+    with perception_provider.CollectRequests() as batch:
         for _ in range(_SHEET_ROUNDS):
             for item in items:
                 try:
@@ -631,7 +631,7 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 decisions_by_page.update(batch_decisions)
             except PerceptionPromptNeeded:
                 raise
-            except PerceptionAnswerLimit as exc:
+            except PerceptionAnswerLimitError as exc:
                 decisions_by_page.update({
                     page: {"status": "unreviewed", "reason": str(exc)} for page in batch_pages
                 })
@@ -1938,7 +1938,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             augmented += read(*item)
     else:
         settled = set()
-        with perception_provider.collect_requests() as batch:
+        with perception_provider.CollectRequests() as batch:
             for _ in range(_DEFINITION_ROUNDS):
                 for index, item in enumerate(work):
                     if index in settled:
@@ -3366,7 +3366,7 @@ def review_markush_relationships_with_visual_evidence(
             _review(relationship)
         return plan
     entered, settled = set(), set()
-    with perception_provider.collect_requests() as batch:
+    with perception_provider.CollectRequests() as batch:
         for _ in range(_MARKUSH_REVIEW_ROUNDS):
             for index, relationship in enumerate(relationships):
                 if index in settled:
@@ -3420,7 +3420,7 @@ def _recover_markush_fragment_relationships(plan, page_contexts, candidates, gro
         review_markush_fragment_candidates(unread, page_contexts, audit_path=audit_path)
     elif unread:
         waiting = []
-        with perception_provider.collect_requests() as batch:
+        with perception_provider.CollectRequests() as batch:
             for candidate in unread[:24]:
                 try:
                     review_markush_fragment_candidates([candidate], page_contexts, audit_path=audit_path)
@@ -3695,7 +3695,7 @@ def review_assembled_structures(
             _review(assembly)
         return plan_payload
     settled = set()
-    with perception_provider.collect_requests() as batch:
+    with perception_provider.CollectRequests() as batch:
         for _ in range(_ASSEMBLY_REVIEW_ROUNDS):
             for index, assembly in enumerate(assemblies):
                 if index in settled:

@@ -110,18 +110,18 @@ class LossMeter(EpochMeter):
             self.subs[k].update(v, n)
 
 
-def asMinutes(s):
+def as_minutes(s):
     m = math.floor(s / 60)
     s -= m * 60
     return '%dm %ds' % (m, s)
 
 
-def timeSince(since, percent):
+def time_since(since, percent):
     now = time.time()
     s = now - since
     es = s / (percent)
     rs = es - s
-    return '%s (remain %s)' % (asMinutes(s), asMinutes(rs))
+    return '%s (remain %s)' % (as_minutes(s), as_minutes(rs))
 
 
 def print_rank_0(message):

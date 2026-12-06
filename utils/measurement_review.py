@@ -121,7 +121,7 @@ def _review_candidate(request, candidate, context, run, audit_path, revision):
     )
 
 
-class ModelPromptNeeded(ModelHarnessError):
+class ModelPromptNeededError(ModelHarnessError):
     error_type = "model_prompt_needed"
 
     def __init__(self, call: dict):
@@ -149,7 +149,7 @@ class MeasurementReviewSession:
                 parser = kwargs.get("parser")
                 raw = answers[index]
                 return parser(raw) if parser else raw
-            raise ModelPromptNeeded(dict(kwargs))
+            raise ModelPromptNeededError(dict(kwargs))
 
         return review_measurements(
             self._source,
@@ -164,7 +164,7 @@ class MeasurementReviewSession:
         self._calls = []
         try:
             self.result = self._invoke()
-        except ModelPromptNeeded as needed:
+        except ModelPromptNeededError as needed:
             return needed.call
         return None
 

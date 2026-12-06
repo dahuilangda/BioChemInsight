@@ -908,7 +908,7 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
         evidence()
         return _resolve_remaining_ids(id_jobs, batch_size, audit_path)
     count = 0
-    with perception_provider.collect_requests() as batch:
+    with perception_provider.CollectRequests() as batch:
         for _ in range(_ID_STAGES * 3):
             evidence()
             if batch.flush():
@@ -1758,7 +1758,7 @@ def process_page(
             if perception_provider.resampling_enabled():
                 result_container[0] = run_segment_jobs()
             else:
-                with perception_provider.collect_requests() as page_requests:
+                with perception_provider.CollectRequests() as page_requests:
                     for _ in range(_PAGE_ROUNDS):
                         result_container[0] = run_segment_jobs()
                         if not page_requests.flush():

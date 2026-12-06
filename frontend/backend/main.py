@@ -87,7 +87,7 @@ from pipeline import (
 )
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure
 from utils.perception_provider import PerceptionPromptNeeded
-from utils.measurement_evidence import MeasurementDiscoveryIncomplete
+from utils.measurement_evidence import MeasurementDiscoveryIncompleteError
 from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
@@ -317,18 +317,18 @@ class RenderSmilesBatchResponse(BaseModel):
     results: List[RenderSmilesBatchResult]
 
 
-class TaskCanceled(Exception):
+class TaskCanceledError(Exception):
     pass
 
 
-class TaskStepTimeout(Exception):
+class TaskStepTimeoutError(Exception):
     pass
 
 
 def _raise_if_task_canceled(task_id: str) -> None:
     task = task_manager.get(task_id)
     if task is not None and task.status == "canceled":
-        raise TaskCanceled()
+        raise TaskCanceledError()
 
 
 def _mark_task_canceled(task_id: str) -> None:
@@ -385,7 +385,7 @@ async def _run_interruptible_step(
             _raise_if_task_canceled(task_id)
             elapsed = time.monotonic() - started
             if timeout > 0 and elapsed >= timeout:
-                raise TaskStepTimeout(f"{label} exceeded {int(timeout)}s")
+                raise TaskStepTimeoutError(f"{label} exceeded {int(timeout)}s")
             if elapsed - last_heartbeat >= heartbeat:
                 task = task_manager.get(task_id)
                 if task is not None and task.status == "running":
@@ -401,13 +401,13 @@ async def _run_interruptible_step(
                     status = "completed"
                     return payload
                 raise payload
-    except (TaskCanceled, asyncio.CancelledError):
+    except (TaskCanceledError, asyncio.CancelledError):
         status = "canceled"
         raise
     except PerceptionPromptNeeded:
         status = "awaiting_perception"
         raise
-    except TaskStepTimeout:
+    except TaskStepTimeoutError:
         status = "timed_out"
         raise
     except Exception as exc:
@@ -1738,9 +1738,9 @@ async def launch_auto_detect_task(
                 params=params,
                 data=[],
             )
-        except TaskCanceled:
+        except TaskCanceledError:
             _mark_task_canceled(task_id)
-        except TaskStepTimeout as exc:
+        except TaskStepTimeoutError as exc:
             task_manager.update(
                 task_id,
                 status="failed",
@@ -1874,9 +1874,9 @@ async def launch_structure_task(
                 data=records,
                 result_path=str(csv_path),
             )
-        except TaskCanceled:
+        except TaskCanceledError:
             _mark_task_canceled(task_id)
-        except TaskStepTimeout as exc:
+        except TaskStepTimeoutError as exc:
             task_manager.update(
                 task_id,
                 status="failed",
@@ -2119,9 +2119,9 @@ async def launch_assay_task(
                 data=records,
                 result_path=str(csv_path),
             )
-        except TaskCanceled:
+        except TaskCanceledError:
             _mark_task_canceled(task_id)
-        except TaskStepTimeout as exc:
+        except TaskStepTimeoutError as exc:
             task_manager.update(
                 task_id,
                 status="failed",
@@ -2280,9 +2280,9 @@ async def launch_merge_task(
                 data=records,
                 result_path=merged_csv_path,
             )
-        except TaskCanceled:
+        except TaskCanceledError:
             _mark_task_canceled(task_id)
-        except TaskStepTimeout as exc:
+        except TaskStepTimeoutError as exc:
             task_manager.update(
                 task_id,
                 status="failed",
@@ -2329,7 +2329,7 @@ async def launch_patent_import(task_id: str, number: str) -> None:
         imported = await _download_patent(number)
         _raise_if_task_canceled(task_id)
         task_manager.update(task_id, status="completed", progress=1, pdf_id=imported.pdf_id, message="Patent imported")
-    except TaskCanceled:
+    except TaskCanceledError:
         _mark_task_canceled(task_id)
     except HTTPException as exc:
         task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Patent import failed")
@@ -2451,7 +2451,7 @@ def get_pdf_search_pages(
 @app.get("/api/pdfs/{pdf_id}/search/pages/{page_num}")
 @limit_request_work(search_capacity)
 def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
-    from .pdf_search import SearchBusy, page_text
+    from .pdf_search import SearchBusyError, page_text
 
     document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
     if not 1 <= page_num <= document.total_pages:
@@ -2464,7 +2464,7 @@ def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
             str(getattr(project_constants, "PADDLEOCR_SERVER_URL", "") or ""),
             DEFAULT_OCR_LANG,
         )
-    except SearchBusy:
+    except SearchBusyError:
         raise HTTPException(
             status_code=429,
             detail="OCR is busy. Retry shortly.",
@@ -2691,7 +2691,7 @@ async def launch_region_extraction(task_id: str, pdf_id: str, operation: str, re
         path = folder / "region.json"
         path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         task_manager.update(task_id, status="completed", progress=1, result_path=str(path), message="Region extracted")
-    except TaskCanceled:
+    except TaskCanceledError:
         _mark_task_canceled(task_id)
     except HTTPException as exc:
         task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Region extraction failed")
@@ -3228,9 +3228,9 @@ async def launch_full_pipeline_task(
                     "failed_assay_pages": failed_assay_pages,
                 },
             )
-        except TaskCanceled:
+        except TaskCanceledError:
             _mark_task_canceled(task_id)
-        except TaskStepTimeout as exc:
+        except TaskStepTimeoutError as exc:
             task_manager.update(
                 task_id,
                 status="failed",
@@ -3242,7 +3242,7 @@ async def launch_full_pipeline_task(
             _mark_awaiting_perception(task_id, exc)
             return
 
-        except MeasurementDiscoveryIncomplete as exc:
+        except MeasurementDiscoveryIncompleteError as exc:
             task = _get_task_or_404(task_id)
             task_manager.update(
                 task_id,
@@ -4241,7 +4241,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 message="Recovery stopped: model planning failed" if blocked else f"Recovery finished: {len(updated)} records, {report['coverage']['open_gaps']} evidence gaps require review")
         except PerceptionPromptNeeded as exc:
             _mark_awaiting_perception(task_id, exc)
-        except TaskCanceled:
+        except TaskCanceledError:
             _mark_task_canceled(task_id)
         except Exception as exc:
             task_manager.update(task_id, status="failed", progress=1, message="SAR recovery failed", error=str(exc))
@@ -4761,7 +4761,7 @@ async def launch_results_export(task_id: str, source_task_id: str) -> None:
         os.link(path, temporary)
         temporary.replace(artifact)
         task_manager.update(task_id, status="completed", progress=1, result_path=str(artifact), message="Export ready")
-    except TaskCanceled:
+    except TaskCanceledError:
         _mark_task_canceled(task_id)
     except HTTPException as exc:
         task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Export failed")

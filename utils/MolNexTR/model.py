@@ -189,7 +189,7 @@ def resize_small_image_to_long_edge(image, target_long_edge=DEFAULT_PREPROCESS_L
     return cv2.resize(image, (resized_width, resized_height), interpolation=cv2.INTER_LINEAR)
 
 
-class molnextr:
+class MolnextrModel:
     def __init__(
         self,
         model_path,

@@ -584,7 +584,7 @@ def _load_molnextr(
         ):
             return _molnextr_model
 
-        from utils.MolNexTR import molnextr
+        from utils.MolNexTR import MolnextrModel
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -592,7 +592,7 @@ def _load_molnextr(
         if resolved_moe:
             print(f"Loading MolNexTR MoE config from: {resolved_moe}")
         def load(target_device):
-            return molnextr(
+            return MolnextrModel(
                 resolved_path,
                 target_device,
                 postprocess_workers=MOLNEXTR_POSTPROCESS_WORKERS,

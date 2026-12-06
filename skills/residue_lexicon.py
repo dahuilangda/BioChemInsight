@@ -89,7 +89,7 @@ def _ask(spec: str, context: str) -> dict | None:
                              f"{exc.msg}") from exc
 
 
-class NotBackboneForm(ValueError):
+class NotBackboneFormError(ValueError):
     pass
 
 
@@ -151,7 +151,7 @@ def _canonical_fragment(mol) -> str | None:
     try:
         Chem.SanitizeMol(out)
     except Chem.MolSanitizeException as exc:
-        raise NotBackboneForm(
+        raise NotBackboneFormError(
             f"canonical form fails sanitization: {str(exc)[:120]}") from exc
     roots = [a.GetIdx() for a in out.GetAtoms()
              if a.HasProp("_backbone_amine")]

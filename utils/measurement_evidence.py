@@ -264,7 +264,7 @@ _CROP_RANK = {2: 0, 1: 1, 0: 2}
 def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
     from PIL import Image, ImageDraw
     import tempfile
-    from utils.model_harness import ModelCapacityError, ModelCircuitOpen
+    from utils.model_harness import ModelCapacityError, ModelCircuitOpenError
     reviewed = 0
     loaded_page = None
     image = None
@@ -325,7 +325,7 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                         raise
                     except Exception as exc:
                         last_error = exc
-                        if isinstance(exc, (ModelCapacityError, ModelCircuitOpen)):
+                        if isinstance(exc, (ModelCapacityError, ModelCircuitOpenError)):
                             break
                         continue
                     attempts.append(reading)
@@ -363,7 +363,7 @@ _DISCOVERY_ATTEMPTS = 2
 _READ_AGAIN = {'timeout', 'provider_error'}
 
 
-class MeasurementDiscoveryIncomplete(RuntimeError):
+class MeasurementDiscoveryIncompleteError(RuntimeError):
     def __init__(self, failures):
         self.failures = failures
         super().__init__(f'Measurement page review incomplete on pages {sorted(failures)}')
@@ -456,7 +456,7 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
         finally:
             executor.shutdown(cancel_futures=True)
     else:
-        with perception_provider.collect_requests() as batch:
+        with perception_provider.CollectRequests() as batch:
             for _ in range(_DISCOVERY_ROUNDS):
                 for number in pages:
                     if check_cancel:
@@ -475,7 +475,7 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
                     break
     incomplete = {page: failures.get(page, 'not_reviewed') for page in pages if page not in decisions}
     if incomplete:
-        raise MeasurementDiscoveryIncomplete(incomplete)
+        raise MeasurementDiscoveryIncompleteError(incomplete)
     selected = sorted(page for page, decision in decisions.items() if decision['has_assay_data'])
     names = [name for page in selected for name in decisions[page]['assay_names']]
     decisions = {page: decisions[page] for page in sorted(decisions)}

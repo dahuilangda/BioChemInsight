@@ -19,7 +19,7 @@ from utils.paddleocr_client import request_pdf_to_markdown
 logger = logging.getLogger(__name__)
 
 
-class SearchBusy(Exception):
+class SearchBusyError(Exception):
     pass
 
 
@@ -133,7 +133,7 @@ def page_text(
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise SearchBusy() from None
+                raise SearchBusyError() from None
             cached = _read(cache)
             if cached is not None:
                 return cached

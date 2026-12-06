@@ -287,7 +287,7 @@ def wait_for_answers(requests) -> None:
         _UNBLOCK_HOOK(current_task_id())
 
 
-_COLLECTORS: dict[int, "collect_requests"] = {}
+_COLLECTORS: dict[int, "CollectRequests"] = {}
 
 
 def _collecting() -> bool:
@@ -310,7 +310,7 @@ def propagate(fn):
     return joined
 
 
-class collect_requests:
+class CollectRequests:
     def __init__(self):
         self._requests: list = []
 
@@ -633,7 +633,7 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
         try:
             return parse(response_text)
         except Exception as exc:
-            from utils.model_harness import ModelEvidenceError, PerceptionAnswerLimit
+            from utils.model_harness import ModelEvidenceError, PerceptionAnswerLimitError
             if isinstance(exc, ModelEvidenceError):
                 raise
             if provider() != 'agent':
@@ -652,7 +652,7 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                     with open(record_path, encoding="utf-8") as handle:
                         record = json.load(handle)
                     if record.get("answer_limit_reached"):
-                        raise PerceptionAnswerLimit(record["rejected_answers"][-1]["error"]) from exc
+                        raise PerceptionAnswerLimitError(record["rejected_answers"][-1]["error"]) from exc
                     rejected = record.get("rejected_answers") or []
                     rejected.append({"error": str(exc)[:300], "answer_preview": str(response_text)[:300]})
                     record["rejected_answers"] = rejected[-5:]
@@ -662,7 +662,7 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                         if count >= max_rejections:
                             record["answer_limit_reached"] = True
                             _write_record(record_path, record)
-                            raise PerceptionAnswerLimit(str(exc)) from exc
+                            raise PerceptionAnswerLimitError(str(exc)) from exc
                     _write_record(record_path, record)
                     Path(answer_path).unlink(missing_ok=True)
             else:

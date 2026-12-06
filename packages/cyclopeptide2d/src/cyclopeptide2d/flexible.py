@@ -12,7 +12,7 @@ from rdkit.Geometry import Point2D
 from scipy.optimize import brentq, minimize
 
 
-class RefinementDeadline(TimeoutError):
+class RefinementDeadlineError(TimeoutError):
     pass
 
 
@@ -428,7 +428,7 @@ class FlexibleGeometry:
 
         def objective(values):
             if deadline is not None and time.monotonic() >= deadline:
-                raise RefinementDeadline
+                raise RefinementDeadlineError
             energy, gradient = self.objective(unpack(values), reference)
             return energy, chart.pullback(gradient, values).ravel()
 
@@ -615,7 +615,7 @@ class FlexibleGeometry:
                 clearance_rounds += 1
                 remember(fit.x)
                 restore(fit.x)
-        except RefinementDeadline:
+        except RefinementDeadlineError:
             expired = True
             if best is None:
                 return None, {"error": "deadline_exceeded", "seconds": time.monotonic() - start}

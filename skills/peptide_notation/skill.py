@@ -10,7 +10,7 @@ from rdkit.Chem import rdMolDescriptors
 
 from skills.registry import register as _register_skill
 from skills.residue_lexicon import (_LOCK, _load, _save, _canonical_fragment,
-                                   lexicon_snapshot, NotBackboneForm)
+                                   lexicon_snapshot, NotBackboneFormError)
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -106,7 +106,7 @@ def _validate_units(parsed: dict) -> tuple[list[dict], list[str]]:
         if frag is None:
             try:
                 frag = _fragment_ok(u.get("fragment_smiles", ""))
-            except NotBackboneForm as exc:
+            except NotBackboneFormError as exc:
                 failures.append(
                     f"unit '{code}': fragment_smiles "
                     f"'{u.get('fragment_smiles', '')[:60]}' rejected: {exc}")

@@ -14,11 +14,11 @@ def tensor_digest(tensor):
 class WarmStartRecognizer(nn.Module):
     def __init__(self, checkpoint, *, input_size=384, activation_checkpointing=True):
         super().__init__()
-        from utils.MolNexTR.model import molnextr, _pad_chartok_for_sep
+        from utils.MolNexTR.model import MolnextrModel, _pad_chartok_for_sep
         from utils.MolNexTR.components import Encoder, Decoder
         from utils.MolNexTR.tokenization import get_tokenizer
         payload=torch.load(checkpoint,map_location='cpu',mmap=True,weights_only=False)
-        self.args=molnextr._get_args(None,payload['args'])
+        self.args=MolnextrModel._get_args(None,payload['args'])
         if self.args.encoder != 'swin_base' or self.args.formats != ['chartok_coords','edges']:
             raise ValueError('Unreviewed pretrained architecture')
         self.args.input_size=input_size

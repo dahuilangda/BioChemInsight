@@ -54,11 +54,11 @@ TASK_CHILD_TERMINATE_GRACE_SECONDS = max(1.0, _float_setting("TASK_CHILD_TERMINA
 TASK_CHILD_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_CHILD_TIMEOUT_SECONDS", 0.0))
 
 
-class ChildProcessStopped(Exception):
+class ChildProcessStoppedError(Exception):
     pass
 
 
-class ExecutionLeaseLost(Exception):
+class ExecutionLeaseLostError(Exception):
     pass
 
 
@@ -143,20 +143,20 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
                 task = main.task_manager.get(task_id)
                 if task is not None and task.status in TERMINAL_STATUSES:
                     return
-                raise ChildProcessStopped(f"Task child process exited with code {return_code}")
+                raise ChildProcessStoppedError(f"Task child process exited with code {return_code}")
 
             if time.monotonic() >= lease_deadline:
-                raise ExecutionLeaseLost()
+                raise ExecutionLeaseLostError()
             renewed_at = time.monotonic()
             try:
                 renewed = renew_execution_lock(task_id, lock_token)
             except OperationalError as exc:
                 print(f"Could not renew the execution lease of {task_id}: {exc}")
                 if time.monotonic() >= lease_deadline:
-                    raise ExecutionLeaseLost() from exc
+                    raise ExecutionLeaseLostError() from exc
             else:
                 if not renewed:
-                    raise ExecutionLeaseLost()
+                    raise ExecutionLeaseLostError()
                 lease_deadline = renewed_at + execution_lease_seconds()
             try:
                 task = main.task_manager.get(task_id)
@@ -170,7 +170,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
             status_read_failures = 0
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
-                raise ChildProcessStopped("Task disappeared while child process was running")
+                raise ChildProcessStoppedError("Task disappeared while child process was running")
             if task.status in {"canceled", "deleted"}:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
                 return
@@ -227,10 +227,10 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
         started = time.monotonic()
         record_queue_event(task_id, "worker_started", claim_id=claim_id)
         _run_job_in_child(task_id, job, lock_token)
-    except ExecutionLeaseLost:
+    except ExecutionLeaseLostError:
         lease_lost = True
         record_queue_event(task_id, "execution_lease_lost", claim_id=claim_id)
-    except ChildProcessStopped as exc:
+    except ChildProcessStoppedError as exc:
         from . import main
 
         task = main.task_manager.get(task_id)

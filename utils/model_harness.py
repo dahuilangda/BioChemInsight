@@ -54,7 +54,7 @@ class ModelEvidenceError(ModelHarnessError):
     error_type = "evidence_error"
 
 
-class PerceptionAnswerLimit(ModelEvidenceError):
+class PerceptionAnswerLimitError(ModelEvidenceError):
     error_type = "perception_answer_limit"
 
 
@@ -134,7 +134,7 @@ _TASK_CIRCUIT_STATE: dict[str, dict[str, Any]] = {}
 _TASK_CIRCUIT_LOCK = threading.Lock()
 
 
-class ModelCircuitOpen(ModelHarnessError, RuntimeError):
+class ModelCircuitOpenError(ModelHarnessError, RuntimeError):
     error_type = "circuit_open"
 
     def __init__(self, task_name: str, remaining_seconds: float):
@@ -155,7 +155,7 @@ def _circuit_gate(task_name: str) -> bool:
             return False
         remaining = TASK_CIRCUIT_COOLDOWN_SECONDS - (now - state["opened_at"])
         if remaining > 0 or state.get("probe_in_flight"):
-            raise ModelCircuitOpen(task_name, max(0.0, remaining))
+            raise ModelCircuitOpenError(task_name, max(0.0, remaining))
         state["probe_in_flight"] = True
         return True
 
@@ -223,7 +223,7 @@ def is_retryable_exception(exc: BaseException | None) -> bool:
     if exc is None:
         return True
     if isinstance(
-        exc, (ModelDownstreamVerificationError, ModelCircuitOpen, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)
+        exc, (ModelDownstreamVerificationError, ModelCircuitOpenError, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)
     ):
         return False
     if isinstance(exc, ModelContractError):
@@ -662,7 +662,7 @@ def contract_correction(prompt: str, error: BaseException | str) -> str:
 def raise_classified_error(
     task_name: str, attempts: int, exc: BaseException | None
 ) -> None:
-    if isinstance(exc, (ModelCircuitOpen, ModelEvidenceError, ModelDownstreamVerificationError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)):
+    if isinstance(exc, (ModelCircuitOpenError, ModelEvidenceError, ModelDownstreamVerificationError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)):
         raise exc
     error_type = classify_exception(exc)
     message = str(exc or "unknown model error")
@@ -751,7 +751,7 @@ def run_json_task(
         circuit_key += ":" + hashlib.sha256(identity.encode()).hexdigest()[:12]
     try:
         is_probe = bool(_circuit_gate(circuit_key))
-    except ModelCircuitOpen as exc:
+    except ModelCircuitOpenError as exc:
         _write_audit(False, 0, "", exc=exc)
         raise
 
