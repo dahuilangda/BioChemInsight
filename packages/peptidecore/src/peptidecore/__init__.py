@@ -1,4 +1,3 @@
-
 from .assembly import assemble
 from .biln import from_biln, parse_biln, to_biln
 from .decomposition import DecompositionResult, UnidentifiedFragment, decompose_smiles

@@ -1,4 +1,3 @@
-
 import asyncio
 
 from skills.registry import register

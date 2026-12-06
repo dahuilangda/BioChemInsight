@@ -1,4 +1,3 @@
-
 from skills.registry import register
 from utils.residue_typer import compare_with_anchor
 from utils.residue_typer import smiles_to_sequence as decode_residue_codes

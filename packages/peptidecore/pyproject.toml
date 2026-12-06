@@ -24,7 +24,6 @@ where = ["src"]
 peptidecore = ["data/*.json"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.ruff]

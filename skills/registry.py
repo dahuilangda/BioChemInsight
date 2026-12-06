@@ -1,10 +1,10 @@
-
 from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
+from importlib import import_module
 
 
 @dataclass
@@ -79,13 +79,19 @@ def listing() -> list[dict]:
     ]
 
 
+_SKILL_MODULES = (
+    "skills.activity_tables.skill",
+    "skills.antibody_numbering.skill",
+    "skills.cross_validate.skill",
+    "skills.markush_assemble.skill",
+    "skills.name_resolution.skill",
+    "skills.peptide_notation.skill",
+    "skills.seq_id_vision.skill",
+    "skills.sequence_assembler.skill",
+    "skills.variant_sites.skill",
+)
+
+
 def load_skills() -> None:
-    from skills.activity_tables import skill as _activity
-    from skills.antibody_numbering import skill as _numbering
-    from skills.cross_validate import skill as _cross_validate
-    from skills.markush_assemble import skill as _markush
-    from skills.name_resolution import skill as _identity
-    from skills.peptide_notation import skill as _peptide
-    from skills.seq_id_vision import skill as _sequence_id
-    from skills.sequence_assembler import skill as _sequences
-    from skills.variant_sites import skill as _variants
+    for module_name in _SKILL_MODULES:
+        import_module(module_name)

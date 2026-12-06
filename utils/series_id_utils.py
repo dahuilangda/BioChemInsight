@@ -1,4 +1,3 @@
-
 import re
 
 from utils.compound_id_utils import parse_compound_id_parts

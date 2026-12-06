@@ -22,7 +22,6 @@ cyclopeptide2d = "cyclopeptide2d.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.ruff]

@@ -633,7 +633,8 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
         try:
             return parse(response_text)
         except Exception as exc:
-            from utils.model_harness import ModelEvidenceError, PerceptionAnswerLimitError
+            from utils.model_harness import (
+                ModelEvidenceError, PerceptionAnswerLimitError)
             if isinstance(exc, ModelEvidenceError):
                 raise
             if provider() != 'agent':
