@@ -94,7 +94,6 @@ class FigureEntity:
     compound_name: Optional[str] = None
     seq_id: Optional[str] = None
     seq_residues: Optional[List[str]] = None
-    route_kind: Optional[str] = None
     verification: Optional[Dict] = None
     activity_links: List[Dict] = field(default_factory=list)
     resolution: Resolution = Resolution.PENDING
@@ -109,7 +108,6 @@ class FigureEntity:
             "smiles": self.smiles, "smiles_valid": self.smiles_valid,
             "compound_id": self.compound_id, "compound_name": self.compound_name,
             "seq_id": self.seq_id, "seq_residues": self.seq_residues,
-            "route_kind": self.route_kind,
             "verification": self.verification,
             "activity_links": self.activity_links,
             "resolution": self.resolution.value if isinstance(self.resolution, Resolution) else self.resolution,
@@ -304,7 +302,7 @@ class DocumentLedger:
             e = FigureEntity(entity_id=fd["entity_id"], page=fd["page"],
                              bbox=fd["bbox"])
             for key in ("smiles", "compound_id", "compound_name", "seq_id",
-                        "route_kind", "reason_code"):
+                        "reason_code"):
                 setattr(e, key, fd.get(key))
             e.smiles_valid = fd.get("smiles_valid", False)
             e.seq_residues = fd.get("seq_residues")

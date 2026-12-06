@@ -65,7 +65,6 @@ class FigureGoal:
     compound_id: Optional[str] = None
     compound_name: Optional[str] = None
     seq_id: Optional[str] = None
-    route_kind: Optional[str] = None
     typed_residues: Optional[List[str]] = None
     verification: Optional[Dict[str, Any]] = None
     source: Optional[str] = None
