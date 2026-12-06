@@ -10,12 +10,10 @@ includes download instructions and SHA-256 checksums. The checkpoint takes a
 structure crop as input. Page detection, cropping and linking results to source
 evidence are handled by the document pipeline.
 
-A candidate checkpoint is validated before it replaces the served file; the
-procedure, the label validation set and the reference scores are documented in
-`experiments/markush_v2/DEPLOYMENT.md` in the checkout. The served weights read
-printed Markush variables and abbreviations as wildcards. A recognizer built
-without a model path falls back to `models/molnextr_best.pth`, the public
-release, not to the served checkpoint.
+A candidate checkpoint is validated before it replaces the served file. The
+served weights read printed Markush variables and abbreviations as wildcards.
+A recognizer built without a model path falls back to `models/molnextr_best.pth`,
+the public release, not to the served checkpoint.
 
 ## Retired artifact
 
@@ -33,7 +31,6 @@ Validation:
 
 ```sh
 docker compose config --quiet
-python -m unittest discover -s frontend/tests -p deployment_test.py
 ```
 
 The API response's `model` field reports the actual model digest, artifact path, recognition branch and input digest. `/healthz` reports process readiness and configured checkpoint location; it does not establish recognition accuracy.

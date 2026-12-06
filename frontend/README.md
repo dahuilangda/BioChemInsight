@@ -158,25 +158,12 @@ python -m utils.api_harness invoke variant_sites --json variant.json
 连接失败和响应中的能力失败均返回非零退出码。模型推理请求不自动重试，避免重复计算。
 若机器设置了代理，本机联调时设置 `NO_PROXY=127.0.0.1,localhost`。
 
-### 本地回归检查
+### 本地构建检查
 
 ```bash
-python -m pytest -q frontend/tests/test_api_harness.py
 cd frontend/ui
 npm run build
 ```
-
-结果页浏览器检查使用独立 API 测试数据，验证 320、375、768、1280、1920 像素宽度、
-卡片活性值展示和第 20 张卡片滚动后的图片加载，不代表模型结果准确率或完整流水线验证。
-启动 Vite 后，在仓库根目录执行：
-
-```bash
-npm install --prefix /tmp/biochem-ui-qa playwright@1.49.1
-NODE_PATH=/tmp/biochem-ui-qa/node_modules node frontend/tests/workbench.browser.cjs
-```
-
-若没有 Chromium，先运行 `/tmp/biochem-ui-qa/node_modules/.bin/playwright install chromium`。
-可用 `WORKBENCH_URL` 指定页面地址，`QA_OUTPUT_DIR` 保存各分辨率截图。
 
 ### 完整 PDF 流程与断点续查
 
@@ -196,17 +183,3 @@ python -m utils.api_harness workflow --resume TASK_ID \
 观察超时不会取消远程任务；任务失败会保留服务端错误并返回非零退出码。
 `--workbench-url` 的默认值为 `WORKBENCH_API_URL` 或 `http://127.0.0.1:8000/api`。
 `--assay IC50` 可重复指定测定名称。报告、PDF 和下载必须使用不同文件路径。
-
-编辑器回归也包含在 `workbench.browser.cjs` 中：加载真实 JSME 静态资源，检查六种视口中的
-弹窗与保存按钮，并检查保存的 Molfile 保留标准三行标题。API 数据仍为测试数据。
-
-保存与取消的浏览器回归（使用异步 API 测试数据）：
-
-```bash
-NODE_PATH=/tmp/biochem-ui-qa/node_modules node frontend/tests/workbench.persistence.browser.cjs
-```
-
-覆盖结构任务与完整流程任务的失败重试、连续编辑请求排序、下载前保存、重新打开任务前保存、
-删除最后一条记录后刷新与导出，旧任务延迟响应隔离、结果加载前禁止保存、重跑时绑定新任务，以及取消失败后的继续轮询和重试。
-后端安装了项目运行依赖后，可运行 `python -m pytest -q frontend/tests/test_workbench_persistence.py`，
-验证实际 FastAPI 保存和 ZIP 导出契约；测试替换任务存储，不需要启动 Redis 或模型。

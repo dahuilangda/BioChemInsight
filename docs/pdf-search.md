@@ -20,12 +20,3 @@ The browser caches at most 300 pages with an estimated 8 MiB budget, in addition
 - `GET /api/pdfs/{id}/search/pages/{number}?ocr=true`: permits OCR for a scanned page.
 
 Coordinates are normalized to the displayed page and rounded to six decimal places. Large images with little embedded text identify scanned pages; this heuristic does not classify every possible mixed image/text layout. OCR recognition accuracy depends on the source scan.
-
-## Validation
-
-- `docker compose exec -T web python < frontend/tests/pdf_search_test.py`
-- `node frontend/tests/pdf_search_test.cjs`
-- `NODE_PATH=/tmp/biochem-ui-qa/node_modules node frontend/tests/workbench.pdf-search.browser.cjs`
-- `python frontend/tests/run_workbench_qa.py`
-
-Tests cover cache recovery, partial failures, OCR locking, rotation, finite coordinates, cancellation, keyboard controls, mobile layout, match correctness against a baseline, and 300,000 words. Live validation uses the retained SR task and a synthetic image-only page through the actual OCR service. Search does not write result rows or edit history.

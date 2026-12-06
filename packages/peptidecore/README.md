@@ -174,12 +174,9 @@ From this directory:
 
 ```bash
 python -m pip install -e '.[dev]'
-python -m pytest
 python -m ruff check .
 python -m ruff format --check .
 ```
-
-Tests check every bundled monomer, independent RDKit assembly comparisons, stereochemistry, isotope and charge preservation, connection ownership, terminal groups, custom linkers, input errors, and export restrictions.
 
 Decomposition tests include all 322 source monomers, new combinations of modified residues, randomized SMILES atom orders, multiple rings and chains, shared external attachment atoms, unknown isotope-bearing residues, ambiguous assignments, and interrupted searches. These are controlled tests rather than a claim of general recognition accuracy.
 

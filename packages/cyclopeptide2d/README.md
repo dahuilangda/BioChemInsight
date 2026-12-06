@@ -14,7 +14,6 @@ For development, run from this directory:
 
 ```bash
 python -m pip install -e '.[dev]'
-python -m pytest
 python -m ruff check .
 python -m ruff format --check .
 ```

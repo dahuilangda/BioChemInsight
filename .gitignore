@@ -20,6 +20,8 @@ constants.py
 .env.*
 !.env.example
 !.env.template
+docker-compose.override.yml
+caddy_auth.conf
 
 # TLS certificates / private keys (deploy/certs holds the cc.biocats.top pair)
 deploy/certs/
@@ -59,9 +61,58 @@ evaluate_*.py
 *_eval.py
 probe_*.py
 benchmark_*.py
-/training/retired_runtime/retired/indigo/lib/
+/scripts/check_measurement_review.py
+/scripts/check_model_harness.py
+val_scores_all.json
 PAPER_STATISTICS.md
 VERIFICATION_REPORT.md
+/docs/*_20??-??-??.md
+/docs/harness_assessment.md
+/docs/frontend-loading-review.md
+/frontend/VALIDATION.md
+
+# Local dataset-construction tools
+skills/gold_aligner.py
+skills/run_gold_batch.py
+skills/seed_lexicon.py
+skills/build_monomer_dictionary.py
+skills/extract_real_crops.py
+skills/extract_real_crops_manifest_sample.json
+skills/patent_gold_review.py
+skills/supervised_define_seq52.py
+skills/verify_pairs_strict.py
+skills/verify_real_crops.py
+skills/verify_synth_data.py
+
+# Training sources that only build data or fit models
+/training/*.py
+!/training/retired_hybrid.py
+!/training/retired_multiscale.py
+/training/molnextr_markush/*
+!/training/molnextr_markush/src/
+/training/molnextr_markush/src/*
+!/training/molnextr_markush/src/config.py
+!/training/molnextr_markush/tools/
+/training/molnextr_markush/tools/*
+!/training/molnextr_markush/tools/calibrate_fragment_attachment_expert.py
+!/training/molnextr_markush/tools/fragment_attachment_fusion.py
+!/training/molnextr_markush/tools/train_fragment_attachment_expert.py
+/training/retired_data/
+/training/retired_multitask/
+/training/retired_runtime/retired/indigo/lib/
+/training/retired_runtime/tests/
+/training/retired_runtime/audit_*.py
+/training/retired_runtime/compare_*.py
+/training/retired_runtime/prepare_*.py
+/training/retired_runtime/score_*.py
+/training/retired_runtime/paired_benchmark.py
+/training/peptide_data/*
+!/training/peptide_data/spatial_recovery.py
+!/training/retired_runtime/retired/benchmark_formats.py
+/training/fusion/train_text_prior_v2.py
+/training/retired_dense/README.md
+/training/retired_spatial/README.md
+!training/retired_runtime/retired/constants.py
 
 # Generated data, reports and runtime state
 data/
@@ -91,10 +142,11 @@ FIGURES/
 *.swo
 log
 
-# Generated comparison images; retain the product logo
+# Generated comparison images; retain the product logo and README views
 /images/*
 !/images/BioChemInsight.png
 !/images/BioChemInsight.jpeg
+!/images/workbench/
 
 # Model downloads and weights
 /models/
@@ -111,35 +163,3 @@ frontend/ui/.tmp_ketcher_sources/
 frontend/ui/constants.py
 DOCKER_PADDLE_OCR/cache/
 DOCKER_PADDLE_OCR/paddle_ocr.tar
-
-# Local dataset-construction tools
-skills/gold_aligner.py
-skills/run_gold_batch.py
-skills/seed_lexicon.py
-training/molnextr_markush/synth/
-
-
-!training/retired_runtime/retired/constants.py
-
-
-docker-compose.override.yml
-
-
-!/evals/
-/evals/*
-!/evals/literature_eval.py
-!/evals/literature_ground_truth.json
-
-
-!/evals/measurement_review_cases.json
-
-!/evals/literature_measurement_cases.json
-
-# markush_v2 experiment artifacts
-experiments/markush_v2/_archive/
-experiments/markush_v2/notes/
-experiments/markush_v2/.pytest_cache/
-experiments/markush_v2/__pycache__/
-experiments/markush_v2/data/
-caddy_auth.conf
-val_scores_all.json
