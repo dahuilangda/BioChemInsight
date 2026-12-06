@@ -94,7 +94,6 @@ const AnnotationWorkspace: React.FC<AnnotationWorkspaceProps> = ({ taskId, onClo
     [visibleItems, currentKey],
   );
 
-  // Fetch the source crop and the parsed render for the current item only.
   const activeKey = currentKeyOrNull(currentItem);
   const correctedMolblock = activeKey ? annotations[activeKey]?.corrected_molblock : undefined;
   const correctedSmiles = activeKey ? annotations[activeKey]?.corrected_smiles : undefined;
@@ -208,9 +207,6 @@ const AnnotationWorkspace: React.FC<AnnotationWorkspaceProps> = ({ taskId, onClo
       const item = editorItem;
       setEditorOpen(false);
       if (!item) return;
-      // the editor molblock is the single source of truth: JSME opened on
-      // the item's molblock so untouched atoms keep their coordinates, and
-      // the server derives the SMILES label from the saved block
       void saveAnnotation(item, 'corrected', {
         corrected_molblock: payload.molblock,
       });
@@ -218,7 +214,6 @@ const AnnotationWorkspace: React.FC<AnnotationWorkspaceProps> = ({ taskId, onClo
     [editorItem, saveAnnotation],
   );
 
-  // Keyboard: 1 confirm, 2 wrong, E edit, Up/Down navigate.
   React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;

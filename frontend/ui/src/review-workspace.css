@@ -317,7 +317,6 @@
 .container--review .review-table .structure-cell-content--assembly .structure-image-btn img { width:100%; max-width:100% !important; height:82px; max-height:82px; object-fit:contain; }
 .pdf-region-box{pointer-events:auto;cursor:move;touch-action:none}.pdf-region-handle{position:absolute;width:9px;height:9px;background:white;border:1.5px solid #15976a;border-radius:2px;box-sizing:border-box}.pdf-region-handle::after{content:'';position:absolute;inset:-7px}.pdf-region-handle--nw{left:-5px;top:-5px;cursor:nwse-resize}.pdf-region-handle--ne{right:-5px;top:-5px;cursor:nesw-resize}.pdf-region-handle--sw{left:-5px;bottom:-5px;cursor:nesw-resize}.pdf-region-handle--se{right:-5px;bottom:-5px;cursor:nwse-resize}.pdf-pane [data-draw-box][aria-pressed='true']{color:#217453;background:#e8f6ef;border-color:#aad1bc}.pdf-region-destination-hint{font-size:11px;color:#527365}.pdf-region-actions [role='alert']{color:#a73d3d}.pdf-region-actions button:focus-visible,.pdf-pane__viewport:focus-visible{outline:2px solid #6b99c1;outline-offset:-2px}@media(pointer:coarse){.pdf-region-handle{width:12px;height:12px}.pdf-region-handle::after{inset:-10px}}
 
-
 .review-example-note {
   display: flex;
   align-items: baseline;

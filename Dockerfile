@@ -108,7 +108,6 @@ RUN mkdir -p /app/models && \
             "$DECIMER_WEIGHTS_URL"; \
     fi
 
-# Download base model + MoE weights from HuggingFace
 RUN mkdir -p /app/models /app/experiments/moe/production && \
     curl --fail --location --retry 3 --retry-delay 5 --show-error \
         -o /app/models/molnextr_best.pth \

@@ -1,4 +1,3 @@
-// Build-time work only: serving assets never spends CPU compressing them.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');

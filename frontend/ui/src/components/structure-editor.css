@@ -125,7 +125,6 @@
   height: 15px;
 }
 
-/* The editor must remain usable on narrow phones and short laptop screens. */
 .floating-panel.floating-panel--structure {
   display: flex;
   flex-direction: column;
@@ -179,8 +178,6 @@
   .floating-panel--structure .floating-panel__handle { padding: 12px; }
 }
 
-/* JSME draws its tools as SVG. Style the tool-cell geometry, leaving the
-   molecular drawing's atom colours, bonds and hit areas untouched. */
 .structure-editor__jsme-mount svg:has(rect[height="690"][width="690"]) rect[height="690"][width="690"] {
   stroke: #e3eaf2;
   stroke-width: 12;
@@ -193,13 +190,11 @@
 .structure-editor__jsme-mount svg:has(rect[height="690"][width="690"]) text {
   font-family: Inter, Arial, sans-serif;
 }
-/* Empty JSME tool strips are frames, not molecular graphics. */
 .structure-editor__jsme-mount svg:not(:has(rect[height="690"][width="690"])) rect[fill="none"][height="1440"],
 .structure-editor__jsme-mount svg rect[fill="none"][height="690"]:not([width="690"]),
 .structure-editor__jsme-mount svg rect[width="30"][fill="rgb(64,64,64)"] { stroke: none; fill: none; }
 .floating-panel--structure .structure-editor__editor-wrapper { border: none; border-radius: 0; }
 .structure-editor__jsme-mount svg rect[fill="none"][height="1440"] { stroke: none; }
-/* The 25px atom toolbar draws five lines around its unused lower strip. */
 .structure-editor__jsme-mount svg[width="25"] line[stroke="rgb(64,64,64)"] { stroke: none; }
 
 .structure-editor__save[title] { cursor: help; }

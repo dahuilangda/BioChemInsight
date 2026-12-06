@@ -63,7 +63,6 @@ import type {
   UploadPDFResponse,
 } from './types';
 import type { PdfTarget } from './components/PdfPane';
-// Keep PDF.js outside the empty workbench bundle; load the reader as soon as a PDF is available.
 const JobExecution = React.lazy(() => import('./components/JobExecution'));
 const ReviewAddDialog = React.lazy(() => import('./components/ReviewAddDialog'));
 const ReviewHistory = React.lazy(() => import('./components/ReviewHistory'));
@@ -592,9 +591,6 @@ function parseTaskActivePages(task: TaskStatus | null): number[] {
 }
 
 function getRecordMergeKey(record: Record<string, unknown>): string {
-  // Sequence is deliberately excluded: extras from an add-on run re-index
-  // from base.length, so including it made dedup between base and extras
-  // impossible even for identical rows.
   return [
     record.COMPOUND_ID ?? '',
     record.PAGE_NUM ?? record.page_num ?? record.page ?? '',
@@ -720,8 +716,6 @@ function withBoundedArtifactCache(
   const visible = entries.filter(([path]) => path === key || visiblePaths.has(path));
   const inactive = entries.filter(([path]) => path !== key && !visiblePaths.has(path));
   const remaining = Math.max(0, ARTIFACT_CACHE_TARGET_ENTRIES - visible.length);
-  // A large screen can show more images than the usual cache target. Keep
-  // every visible image and evict off-screen ones first, avoiding refetch loops.
   return Object.fromEntries([...(remaining ? inactive.slice(-remaining) : []), ...visible]);
 }
 
@@ -828,8 +822,6 @@ const App: React.FC = () => {
     const stored = readStoredJson<string>(REVIEW_VIEW_STORAGE_KEY, 'cards');
     return stored === 'table' || stored === 'pdf' ? 'table' : 'cards';
   });
-  // result table shows a minimal set of columns by default; the rest stays
-  // available through the "Columns" picker in the review toolbar
   const [activeMetadataColumns, setActiveMetadataColumns] = React.useState<Set<string>>(() => {
     const stored = readStoredJson<string[]>(REVIEW_COLUMNS_STORAGE_KEY, []);
     if (Array.isArray(stored) && !readStoredJson(PEPTIDE_SEQUENCE_DEFAULT_STORAGE_KEY, false)) {
@@ -1016,7 +1008,6 @@ const App: React.FC = () => {
   const [reviewPage, setReviewPage] = React.useState(1);
   const reviewPageSize=gridLayout.pageSize;
   const setReviewPageSize=(pageSize:number)=>gridLayout.update({pageSize});
-  // developer mode: activated only via ?debug=1 in the URL, never a visible control
   const [debugAnnotationMode, setDebugAnnotationMode] = React.useState(
     () => new URLSearchParams(window.location.search).get('debug') === '1',
   );
@@ -1063,7 +1054,6 @@ const App: React.FC = () => {
     () => structureDisplayColumns.filter((column) => column !== 'SMILES' && column !== 'COMPOUND_ID'),
     [structureDisplayColumns],
   );
-  // only the columns enabled in the "Columns" picker are rendered in the table
   const activeStructureColumns = React.useMemo(
     () => structureColumnsToRender.filter((column) => activeMetadataColumns.has(column)),
     [structureColumnsToRender, activeMetadataColumns],
@@ -1120,14 +1110,12 @@ const App: React.FC = () => {
         return false;
       }
     };
-    // Serialize PUTs: a slower old request must never finish after a newer edit.
     const pending = structureSaveQueueRef.current.then(save, save);
     structureSaveQueueRef.current = pending;
     return pending;
   }, [editableTaskId]);
 
   const flushPendingEdits = React.useCallback(async () => {
-    // Blur can queue a save before saveStatus updates.
     const scheduled = Boolean(autoSaveTimerRef.current);
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
@@ -1167,9 +1155,6 @@ const App: React.FC = () => {
       editedStructures
         .map((record, index) => ({ record, index }))
         .filter(({ record }) => {
-          // Filter out records that were rejected by visual verification
-          // (FILTERED_OUT=True, SMILES cleared).  These are wrong molecules
-          // that should not appear in the results list.
           const filteredOut = String(record.FILTERED_OUT ?? '').toLowerCase();
           return filteredOut !== 'true';
         })
@@ -1400,7 +1385,6 @@ const App: React.FC = () => {
         artifactLabel,
       };
     });
-    // Don't merge page cells - show each page number individually
     return pageDetails.map((row) => {
       return {
         ...row,
@@ -1617,7 +1601,6 @@ const App: React.FC = () => {
     return () => observer.disconnect();
   }, [currentStep, paginatedRowIndexKey, reviewView, loadedStructureTaskId, collapsedGroups]);
 
-  // ---- review workspace preferences (persisted per browser) ----
   React.useEffect(() => {
     storeJson(REVIEW_VIEW_STORAGE_KEY, reviewView);
   }, [reviewView]);
@@ -1629,15 +1612,12 @@ const App: React.FC = () => {
   React.useEffect(() => { storeJson('bci:review:density', reviewDensity); }, [reviewDensity]);
   React.useEffect(() => { storeJson('bci:review:row-height', rowHeight); }, [rowHeight]);
 
-  // toasts clear themselves so the workspace never keeps stale banners around
   React.useEffect(() => {
     if (!toast) return undefined;
     const timer = window.setTimeout(() => setToast(null), 9000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Jobs is a non-modal tray: close from any stage without stealing focus
-  // from an editor or an image dialog layered above it.
   React.useEffect(() => {
     if (!jobsOpen) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -1660,8 +1640,6 @@ const App: React.FC = () => {
     };
   }, [jobsOpen]);
 
-  // Arrow keys select a record and update its source; editing controls keep
-  // their native key behavior. Escape follows the visible UI layer.
   React.useEffect(() => {
     if (currentStep !== 4) return;
     const handler = (event: KeyboardEvent) => {
@@ -1687,7 +1665,6 @@ const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handler);
   }, [currentStep, filteredReviewRows, activeReviewRowIndex, jobsOpen, reviewFocusMode, reviewStartIndex, reviewEndIndex]);
 
-  // Pointer selection keeps the list position; keyboard navigation reveals it.
   React.useEffect(() => {
     const viewChanged = previousReviewViewRef.current !== reviewView;
     previousReviewViewRef.current = reviewView;
@@ -1720,7 +1697,6 @@ const App: React.FC = () => {
       const scaleX = renderedImage.clientWidth / originalImageSize.width;
       const scaleY = renderedImage.clientHeight / originalImageSize.height;
 
-      // Box json stores XYXY; unpack accordingly.
       const [x1, y1, x2, y2] = modalBox;
 
       setBoxStyle({
@@ -1790,9 +1766,7 @@ const App: React.FC = () => {
     modalEditorDragRef.current = null;
   }, []);
 
-  // Image preview drag handlers
 
-  // Modal image drag handlers
   const handleModalImagePointerDown = React.useCallback((event: React.PointerEvent<HTMLElement>, element: HTMLElement) => {
     event.preventDefault();
     event.stopPropagation();
@@ -3091,7 +3065,6 @@ const App: React.FC = () => {
     if (updated.status !== 'completed') setFullPipelineTask(updated);
     const params = updated.params as Record<string, unknown>;
 
-    // Mirror auto-detect: apply detected pages on every poll so step 2/3 stay in sync
     if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_structure_pages')) {
       applyPlannedStructurePages(params?.detected_structure_pages);
       const pages = parsePageListParam(params?.detected_structure_pages);
@@ -3201,8 +3174,6 @@ const App: React.FC = () => {
       const structurePromise = structureId ? fetchTaskStructures(structureId).catch(error => { if (structureId === updated.task_id) throw error; return null; }) : Promise.resolve(null);
       const assayPromise = completed && ['bioactivity_extraction', 'full_pipeline'].includes(updated.type) ? fetchTaskAssays(updated.task_id) : Promise.resolve(null);
       const linkedTaskPromise = structureId && structureId !== updated.task_id ? fetchTask(structureId).catch(() => null) : Promise.resolve(null);
-      // Keep the current workspace intact until the new job's data can be
-      // committed together. Independent metadata/results requests run in parallel.
       const [info, structuresResult, assaysResult, linkedTask] = await Promise.all([pdfPromise, structurePromise, assayPromise, linkedTaskPromise]);
       if (!isCurrent()) return;
       documentSessionRef.current++;
@@ -3764,7 +3735,6 @@ const App: React.FC = () => {
     setIsAssaySubmitting(false);
     setIsFullPipelineSubmitting(false);
     setIsAssayWaitingForStructures(false);
-    // Failed cancellation requests remain in state so polling and retry continue.
     setFullPipelineTask(applyCancellation);
     setAutoDetectTask(applyCancellation);
     setStructureAddonTask(applyCancellation);
@@ -3799,7 +3769,6 @@ const App: React.FC = () => {
       return next;
     });
 
-    // COMPOUND_ID saves explicitly (Enter/blur), not via debounce
     if (column !== 'COMPOUND_ID') {
       scheduleAutoSave();
     }

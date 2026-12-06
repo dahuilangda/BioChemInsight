@@ -567,7 +567,6 @@ input, textarea, select, button {
   color: #355b7b;
 }
 
-
 .step-nav__text {
   display: flex;
   flex-direction: column;
@@ -765,7 +764,6 @@ button.secondary, a.secondary {
   border-radius: 999px;
 }
 
-
 .table-wrapper {
   --review-row-height: 160px;
   width: 100%;
@@ -865,7 +863,6 @@ button.secondary, a.secondary {
   width: 100%;
 }
 
-
 .table-wrapper table {
   width: 100%;
   min-width: 780px;
@@ -921,7 +918,6 @@ button.secondary, a.secondary {
   color: var(--accent, #47688c);
   font-weight: 700;
 }
-
 
 .review-table__cell {
   background: #ffffff;
@@ -1143,9 +1139,6 @@ button.secondary, a.secondary {
   margin-top: 4px;
 }
 
-/* Keep the th itself a table-cell: a non-cell display value (e.g. flex)
-   makes the browser wrap these headers into a single anonymous cell, which
-   stacks every header vertically and stretches the whole thead. */
 .column-header {
   display: table-cell;
   vertical-align: middle;
@@ -1316,7 +1309,6 @@ button.secondary, a.secondary {
   padding: 16px;
 }
 
-/* Tooltip icon — circle with ? */
 .tip-icon {
   position: relative;
   display: inline-flex;
@@ -1916,7 +1908,6 @@ button.secondary, a.secondary {
   margin-top: 16px;
 }
 
-/* Launch card — simple file info + start button */
 .launch-card {
   display: flex;
   align-items: center;
@@ -1957,8 +1948,6 @@ button.secondary, a.secondary {
   color: #94a3b8;
   font-weight: 500;
 }
-
-
 
 .button--start {
   display: inline-flex;
@@ -2016,7 +2005,6 @@ button.secondary, a.secondary {
   flex: 0 0 auto;
 }
 
-/* Pipeline progress — single clean bar */
 .pipeline-progress {
   padding: 12px 18px;
   border: 1px solid #e2e8f0;
@@ -2262,8 +2250,8 @@ img.segment-preview {
   max-height: 80vh;
   border-radius: 12px;
   box-shadow: 0 18px 42px rgba(15, 23, 42, 0.25);
-  cursor: move; /* 显示可以拖动的光标 */
-  position: relative; /* 为拖动做准备 */
+  cursor: move; 
+  position: relative; 
 }
 
 .modal-content {
@@ -2274,7 +2262,7 @@ img.segment-preview {
   max-height: 90vh;
   overflow: auto;
   padding: 16px;
-  position: relative; /* 为拖动做准备 */
+  position: relative; 
   box-sizing: border-box;
 }
 
@@ -2643,11 +2631,6 @@ body.no-scroll {
   border-color: #f87171;
 }
 
-/* ================================================================ */
-/* Responsive Layout — Phone (≤640px) and Tablet (641–1024px)       */
-/* ================================================================ */
-
-/* ---- Tablet (≤1024px) ---- */
 @media (max-width: 1024px) {
   .container {
     padding: 16px 16px 56px;
@@ -2669,7 +2652,6 @@ body.no-scroll {
   }
 }
 
-/* ---- Phone & small tablet (≤768px) ---- */
 @media (max-width: 768px) {
   .container {
     padding: 12px 12px 48px;
@@ -2689,7 +2671,6 @@ body.no-scroll {
     font-size: 13px;
   }
 
-  /* Step nav: 2×2 grid on narrow screens */
   .step-nav {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -2704,7 +2685,6 @@ body.no-scroll {
     font-size: 12px;
   }
 
-  /* Gallery: smaller cards */
   .gallery-grid {
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
     gap: 10px;
@@ -2713,7 +2693,6 @@ body.no-scroll {
     padding: 8px;
   }
 
-  /* Review toolbar: 2-column grid */
   .review-toolbar__controls {
     grid-template-columns: 1fr 1fr;
     gap: 8px;
@@ -2728,18 +2707,15 @@ body.no-scroll {
     min-width: 120px;
   }
 
-  /* Table: allow horizontal scroll with tighter min-width */
   .table-wrapper {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
   }
 
-  /* Review cards: show on mobile, hide table */
   .review-table {
     display: none;
   }
 
-  /* Modal: full-screen on mobile */
   .modal-content, .modal-content.wide {
     width: 100vw !important;
     max-width: 100vw !important;
@@ -2754,7 +2730,6 @@ body.no-scroll {
     object-fit: contain;
   }
 
-  /* Quick-edit panel: full width on mobile; structure editor sizes itself. */
   .floating-panel:not(.floating-panel--structure) {
     position: fixed !important;
     top: 0 !important;
@@ -2768,7 +2743,6 @@ body.no-scroll {
     border-radius: 0;
   }
 
-  /* Jobs table: tighter */
   .jobs-table {
     min-width: 600px;
   }
@@ -2778,7 +2752,6 @@ body.no-scroll {
   }
 }
 
-/* ---- Phone (≤640px) ---- */
 @media (max-width: 640px) {
   .container {
     padding: 8px 8px 40px;
@@ -2794,11 +2767,6 @@ body.no-scroll {
     grid-template-columns: 1fr;
   }
 }
-
-/* Review cards: hidden on desktop unless Cards view is active; the mobile
-   media query below re-shows them where the table is hidden */
-
-/* --- Annotation workspace (debug mode) --- */
 
 .annot-workspace {
   margin: 12px 0 18px;
@@ -2940,7 +2908,6 @@ button.annot-action--confirm:disabled { background: #a7f3d0; box-shadow: none; }
 .verification__actions button:nth-child(2) { background: #fef2f2; border-color: #fecaca; }
 .verification__decision { margin-left: auto; color: #475569; font-size: 13px; }
 
-/* Review: table / PDF dual-pane */
 .review-toolbar__views {
   display: inline-flex;
   gap: 4px;
@@ -3081,12 +3048,10 @@ button.annot-action--confirm:disabled { background: #a7f3d0; box-shadow: none; }
   border-color: var(--accent, #47688c);
 }
 
-
 .review-row {
   cursor: pointer;
 }
 
-/* Compact workbench: keep source imagery prominent at every viewport size. */
 .container { padding: 18px clamp(12px, 2vw, 32px) 40px; }
 .app-header { align-items: center; margin-bottom: 16px; }
 .app-header h1 { font-size: clamp(1.2rem, 2vw, 1.65rem); letter-spacing: -.035em; }
@@ -3182,7 +3147,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid #d8deea; border-radius: 50%; background: white; color: #334155; box-shadow: 0 2px 12px #0f172a26; z-index: 1210; }
 
-/* In-flight pipeline chip in the header: one glanceable progress line. */
 .pipeline-chip {
   display: inline-flex;
   align-items: center;
@@ -3262,13 +3226,11 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   .pipeline-chip { display: none; }
 }
 
-/* ---- Mobile ergonomics: single-line chrome, data-first split ---- */
 .workbench-document__bar { display: none; }
 
 @media (max-width: 768px) {
   body .workbench-document__bar { display: flex; }
 
-  /* Step 1: compact the source card — drop zone single-row height */
   .upload-controls { padding: 12px; }
   .upload-controls h2 { margin-bottom: 6px; }
   .source-drop { padding: 12px 10px; gap: 5px; }
@@ -3278,24 +3240,19 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   .source-drop > span { font-size: 11px; }
   .source-drop__flow { display: none; }
   .patent-import { margin-bottom: 10px; }
-  /* keep every control on one line */
   .patent-import input { min-width: 0; }
   .stage-run-button, .review-toolbar__button { white-space: nowrap; }
-  /* Navigation stays on one line and scrolls horizontally instead of wrapping */
   .step-nav { flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; gap: 6px; scrollbar-width: none; }
   .step-nav::-webkit-scrollbar { display: none; }
   .step-nav__button { flex: none; padding: 7px 10px; }
   .step-nav__label { white-space: nowrap; }
   .jobs-button { white-space: nowrap; flex: none; }
 
-  /* Buttons and form controls keep a single line */
   body .review-column-rename { flex-wrap: nowrap; padding: 8px 10px; gap: 6px; align-items: center; }
   body .review-column-rename label { font-size: 11px; gap: 3px; }
   body .review-column-rename button { white-space: nowrap; flex: none; padding: 8px 14px; }
   .review-toolbar__button { white-space: nowrap; }
 
-  /* Document pane: collapsed to a slim bar by default, expand on demand.
-     The data pane owns the viewport either way. */
   body .resizable-split.workbench-split { grid-template-rows: auto minmax(0, 1fr); }
   body .workbench-document__bar {
     display: flex;
@@ -3319,13 +3276,9 @@ button.image-dialog__close { position: fixed; top: 12px; right: 12px; display: g
   }
   body .workbench-document__toggle[aria-expanded='true'] { background: #eaf0f6; }
 
-  /* Navigation: keep the trailing item clear of the scroll edge, and the
-     active pill must not paint over the neighbouring label */
   .step-nav { padding-right: 14px; gap: 10px; }
   .step-nav__button.active { box-shadow: none; }
 
-  /* Table chrome: pagination strip stays opaque so rows never bleed through
-     the seam above the sticky header */
   .review-toolbar__pager { background: #ffffff; }
   .review-table thead th { z-index: 9; }
 }

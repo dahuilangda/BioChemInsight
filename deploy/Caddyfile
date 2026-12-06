@@ -7,10 +7,6 @@
 	}
 }
 
-# HTTPS entry for https://cc.biocats.top:6066 (tunneled by frpc from the frps host).
-# Terminate TLS here with the cc.biocats.top certificate, then split traffic:
-#   /api/*  -> FastAPI backend (web service, port 8000)
-#   rest    -> static UI (web service, port 3000)
 :6066 {
 	tls /certs/fullchain.pem /certs/privkey.pem
 

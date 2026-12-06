@@ -54,7 +54,6 @@ body .workbench-document__toggle[aria-expanded='true'] { background: transparent
   body .workbench-document__bar { display: none; }
   body .workbench-document__body[hidden] { display: block; height: 100%; }
 }
-/* Scale cached pages during resize; repaint after the layout settles. */
 .pdf-pane[data-fit='true'] .pdf-pane__paper { width: var(--pdf-fit-width) !important; height: auto !important; aspect-ratio: var(--pdf-page-ratio); }
 .pdf-pane[data-fit='true'] .pdf-pane__paper > canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
 .pdf-pane__viewport { touch-action: pan-x pan-y pinch-zoom; -webkit-overflow-scrolling: touch; }
@@ -92,7 +91,6 @@ body .workbench-document__toggle[aria-expanded='true'] { background: transparent
   .upload-controls .launch-card { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .upload-controls .launch-card > button { width: 100%; min-height: 42px; }
 }
-/* Expand the PDF while drawing on narrow screens. */
 @media (max-width: 599px) {
   body .resizable-split.workbench-split:has(.pdf-pane[data-drawing='true']) { grid-template-rows: minmax(280px, 70%) minmax(0, 1fr); }
   .pdf-region-actions { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;padding:8px 10px; }

@@ -28,15 +28,10 @@ function resolveApiBase(): string {
   if (typeof window !== 'undefined') {
     const { port } = window.location;
 
-    // Same-origin requests: the 3000 static server proxies /api to the
-    // backend and the Vite dev server proxies /api via vite.config.ts. This
-    // avoids requiring the browser to reach port 8000 directly.
     if (!port || port === '3000' || port === '5173') {
       return '/api';
     }
 
-    // Custom origins (e.g. serving the bundle elsewhere) keep the previous
-    // behavior unless VITE_API_PORT overrides it.
     const { protocol, hostname } = window.location;
     const hostPrefix = `${protocol}//${hostname}`;
     const configuredPort = import.meta.env.VITE_API_PORT?.toString().trim();
@@ -86,8 +81,6 @@ api.interceptors.request.use(async (request) => {
   return request;
 });
 
-// Keep the server's actionable error (FastAPI detail / capability error) rather
-// than Axios's generic "Request failed with status code …" throughout the UI.
 api.interceptors.response.use((response) => response, (error: unknown) => {
   if (axios.isAxiosError(error)) {
     const payload = error.response?.data;
@@ -317,9 +310,6 @@ export function fetchArtifact(path: string): Promise<ArtifactResponse> {
   return request;
 }
 
-// Box coordinates belong to immutable completed-task artifacts. Share their
-// requests between crop generation and PDF navigation; keep images in the
-// workspace's separate, bounded image cache instead.
 export function fetchBoxArtifact(path: string): Promise<ArtifactResponse> {
   const existing = boxArtifacts.get(path);
   if (existing) { boxArtifacts.delete(path); boxArtifacts.set(path, existing); return existing; }

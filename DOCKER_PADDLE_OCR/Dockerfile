@@ -31,7 +31,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN update-alternatives --install /usr/bin/python python /usr/bin/python3 1 && \
     update-alternatives --install /usr/bin/pip pip /usr/bin/pip3 1
 
-# Install PaddlePaddle + PaddleOCR runtime dependencies
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --break-system-packages \
         paddlepaddle-gpu -i https://www.paddlepaddle.org.cn/packages/stable/cu129/

@@ -13,7 +13,6 @@
   .resizable-split.workbench-split { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(180px, 42%) minmax(0, 1fr); }
   .resizable-split__divider { display: none; }
 }
-/* A short landscape phone needs columns rather than two unusably short rows. */
 @media (max-width: 900px) and (min-width: 600px) and (max-height: 500px) {
   .resizable-split.workbench-split { grid-template-columns: minmax(280px, min(var(--pdf-pane-share, 55%), calc(100% - 318px))) 8px minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr); }
   .resizable-split__divider { display: block; }

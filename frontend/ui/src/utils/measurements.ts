@@ -29,8 +29,6 @@ export function measurementEdits(record: StructureRecord): Record<string, string
   return parseObject(record.USER_MEASUREMENT_EDITS);
 }
 
-/** Only exact points or point ± uncertainty support a plain numeric comparison.
- * Censored values and categorical bins remain text instead of invented points. */
 export function comparableMeasurement(value: string): number | null {
   const match = value.trim().replace(/,/g, '').match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*±\s*\d+(?:\.\d*)?)?$/i);
   if (!match) return null;

@@ -1,4 +1,3 @@
-/* Grid commands share one size system; labels determine width, never height. */
 .container--review .review-toolbar { padding:8px 10px; background:#fff; border-top:0; border-bottom:1px solid #e5e9ef; }
 .container--review .review-toolbar__controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
 .container--review .review-toolbar__controls > button,
@@ -69,7 +68,6 @@
   .container--review .review-toolbar__downloads > button,
   .container--review .review-toolbar__downloads > details > summary { width:32px; padding:0; }
 }
-/* Anchor menus to the results pane, so narrow split panes never clip them. */
 .container--review .review-toolbar__controls > .columns-picker,
 .container--review .review-manage-menu { position:static; }
 .container--review .review-toolbar__controls > .columns-picker > .columns-picker__panel {

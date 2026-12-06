@@ -43,7 +43,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .launch-card__file { flex-wrap: wrap; gap: 6px 10px; }
 .launch-card .button--start, .launch-card .button--cancel { min-height: 34px; padding: 7px 14px; font-size: 12px; }
 
-/* Upload, selection and review share one compact viewport shell. */
 .container--workspace { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px 20px; height: 100dvh; min-height: 320px; padding: 10px 14px; overflow: hidden; }
 .container--workspace .app-header { grid-column: 1; grid-row: 1; gap: 16px; margin: 0; align-items: center; }
 .container--workspace .app-header h1 { font-size: 15px; margin: 0; white-space: nowrap; }
@@ -154,7 +153,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 
-/* Secondary information remains readable against white surfaces. */
 .stage-workspace__document, .stage-workspace__selection,
 .jobs-panel__header p, .page-card__label { color: #64748b; }
 .jobs-panel__title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -188,7 +186,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .container--upload .content-stack { overflow: auto; padding-bottom: 12px; }
 .container--upload .content-stack > section { width: min(100%, 1080px); margin: 0 auto; }
 
-/* A document-first import workspace, consistent with the review layout. */
 .container--upload .content-stack { overflow: hidden; padding: 0; }
 .upload-workspace { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(340px, 1fr); height: 100%; min-height: 0; gap: 12px; }
 .upload-document { min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: #e9edf2; }
@@ -217,7 +214,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .source-import--loaded[open] > summary svg:last-child { transform: rotate(180deg); }
 .source-import > summary:focus-visible { outline: 2px solid #5f86a7; outline-offset: 3px; border-radius: 3px; }
 .page-card__body { position: relative; }
-/* Stable card geometry: status and actions never add a row or change padding. */
 .page-card, .page-card.structure-selected, .page-card.assay-selected, .page-card.structure-selected.assay-selected { min-width: 0; padding: 0; border-width: 1px; border-style: solid; }
 .page-card.structure-selected.assay-selected .page-card__inner { background: white; }
 .page-card__footer { display: flex; align-items: center; justify-content: flex-start; gap: 7px; height: 36px; min-height: 36px; padding: 3px 6px; }
@@ -236,7 +232,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .upload-controls .source-drop { min-height: 160px; }
 }
 
-/* The job trigger and its right-hand drawer share one visual anchor. */
 .container--workspace { position: relative; }
 .container--workspace > .jobs-button { position: absolute; top: 10px; right: 14px; width: 80px; z-index: 40; }
 .container--workspace .step-nav { padding-right: 90px; }
@@ -250,7 +245,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .app-header h1 { display: flex; align-items: center; gap: 8px; }
 .brand-logo { display: block; flex-shrink: 0; }
 
-/* Page selection: one command bar, visual gallery, optional live PDF. */
 .stage-workspace { position: relative; }
 .stage-workspace__heading { flex-shrink: 0; padding: 7px 10px; gap: 8px; min-height: 45px; }
 .stage-heading-icon { width: 18px; height: 18px; color: #6f89a4; flex-shrink: 0; }
@@ -285,7 +279,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   .stage-options-toggle, .stage-results-button { width: 32px; height: 32px; }
 }
 
-/* Center the page number independently of action and selection badges. */
 .page-card__footer { position: relative; }
 .page-card__footer .page-card__label { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: calc(100% - 74px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-card__footer > .flex-gap { flex: 0 0 46px; justify-content: flex-end; gap: 3px; }
@@ -297,8 +290,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .stage-workspace .selector-layout { overflow: hidden; }
 @media (max-width: 900px) { .stage-data .stage-workspace__heading { flex-basis: 43px; } }
 
-
-/* Keep task actions and pagination in view when the tray first opens. */
 .container > .jobs-panel {
   display: flex; flex-direction: column; box-sizing: border-box;
   height: min(720px, calc(100dvh - 76px)); max-height: calc(100dvh - 76px);

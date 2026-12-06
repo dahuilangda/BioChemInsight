@@ -92,11 +92,8 @@ services:
       - ./packages:/app/packages:ro
       - ./experiments:/app/experiments:ro
       - ./frontend/backend/data:/app/frontend/backend/data
-      # Serve scripts live in docker/ and must not go stale inside the image:
-      # the web entrypoint runs /app/static-server.py and /app/start-web.sh.
       - ./docker/static-server.py:/app/static-server.py:ro
       - ./docker/start-web.sh:/app/start-web.sh:ro
-      # Structure detector weights (path referenced in utils/page_detector.py)
       - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
     networks:
       biocheminsight_net:
@@ -144,7 +141,6 @@ services:
       - ./packages:/app/packages:ro
       - ./experiments:/app/experiments:ro
       - ./frontend/backend/data:/app/frontend/backend/data
-      # Structure detector weights (path referenced in utils/page_detector.py)
       - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
     networks:
       biocheminsight_net:
@@ -199,7 +195,6 @@ services:
       HF_HOME: /data/LLM_Models/huggingface_cache
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
-      # device_ids below exposes one physical GPU -> it is index 0 in-container
       RETIRED_GPU: "0"
       VISION_MODEL_SLOT_DIR: /app/output/.vision-slots
       PERCEPTION_PROVIDER: "${PERCEPTION_PROVIDER:-deployment}"
@@ -217,11 +212,8 @@ services:
       - ./output/${PERCEPTION_DIR:-.perception}:/app/output/${PERCEPTION_DIR:-.perception}
       - ${RETIRED_MODEL_DIR:-./models/retired}:/models/retired:ro
       - ./training:/app/training:ro
-      # HF cache for offline encoder/transformer loads
       - /data/LLM_Models/huggingface_cache:/data/LLM_Models/huggingface_cache:ro
-      # Structure detector weights (path referenced in utils/page_detector.py)
       - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
-      # Shared repo data dir (residue lexicon persistence + datasets)
       - ./data:/data/BioChemInsight/data
       - ./data:/app/data
     networks:

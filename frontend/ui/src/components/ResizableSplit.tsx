@@ -8,7 +8,6 @@ interface Props {
   busy?: boolean;
 }
 
-/** Resize with DOM updates during dragging; commit React state only on release. */
 export default function ResizableSplit({ children, className = '', storageKey, enabled = true, busy = false }: Props) {
   const clamp = (value: number) => Math.min(72, Math.max(38, value));
   const [share, setShare] = React.useState(() => {

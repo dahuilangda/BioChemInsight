@@ -54,7 +54,6 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
       if (canceled) return;
       const raster = window.document.createElement('canvas');
       try {
-        // Recheck the cache after waiting for a render slot.
         const existing = cache.get(key);
         if (existing) { paint(existing); return; }
         let rect = { x: 0, y: 0, w: 1, h: 1 };
@@ -88,7 +87,6 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
     }).catch(async () => {
       if (canceled) return;
       setState('error');
-      // Fetch legacy images only after PDF preview failure.
       if (!fallback && fallbackPath) {
         try {
           const artifact = await fetchArtifact(fallbackPath);
