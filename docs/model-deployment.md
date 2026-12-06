@@ -15,6 +15,13 @@ served weights read printed Markush variables and abbreviations as wildcards.
 A recognizer built without a model path falls back to `models/molnextr_best.pth`,
 the public release, not to the served checkpoint.
 
+The fragment attachment expert stays off until
+`MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT` names a checkpoint. Its runtime is
+loaded from `training/molnextr_markush/tools`, which neither image contains and
+the Compose services do not mount, so the expert cannot be enabled in the
+Compose deployment as it stands. A configured expert that cannot be loaded
+fails the page instead of being skipped.
+
 ## Structure API
 
 The `harness-api` service runs `services/structure_api.py` from the image built
