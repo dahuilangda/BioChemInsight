@@ -37,6 +37,9 @@ _is_variable_label = _load_label_classifier()
 
 NOBLE_GAS_ATOMIC_NUMBERS = frozenset({2, 10, 18, 36, 54, 86})
 
+MAX_FORMAL_CHARGE = 8
+MAX_EXPLICIT_HYDROGENS = 9
+
 _SYMBOL_CORE_CHARS = set(string.ascii_letters + string.digits + "()*+-[]#%@':")
 
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
@@ -1012,7 +1015,11 @@ def _atom_from_predicted_symbol(symbol):
         parsed_atom = Chem.AtomFromSmiles(symbol)
     except Exception:
         parsed_atom = None
-    if parsed_atom is not None:
+    if (
+        parsed_atom is not None
+        and abs(parsed_atom.GetFormalCharge()) <= MAX_FORMAL_CHARGE
+        and parsed_atom.GetNumExplicitHs() <= MAX_EXPLICIT_HYDROGENS
+    ):
         parsed_atom.SetChiralTag(Chem.rdchem.ChiralType.CHI_UNSPECIFIED)
         return parsed_atom
     canonical = canonicalize_symbol_spelling(normalized)
