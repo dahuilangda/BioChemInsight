@@ -25,12 +25,17 @@ def sample_with_temperature(logits, sampling_temp, keep_topk):
 
 class GreedySearch(DecodeStrategy):
     def __init__(self, pad, bos, eos, batch_size, min_length, max_length,
-                 return_attention=False, return_hidden=False, sampling_temp=1, keep_topk=1):
+                 return_attention=False, return_hidden=False, sampling_temp=1, keep_topk=1,
+                 return_step_stats=False):
         super().__init__(
             pad, bos, eos, batch_size, 1, min_length, max_length, return_attention, return_hidden)
         self.sampling_temp = sampling_temp
         self.keep_topk = keep_topk
         self.topk_scores = None
+        self.return_step_stats = return_step_stats
+        self.second_scores = [[] for _ in range(batch_size)]
+        self.entropy_scores = [[] for _ in range(batch_size)]
+        self.alive_step_stats = None
 
     def initialize(self, memory_bank, device=None):
         fn_map_state = None
@@ -62,6 +67,12 @@ class GreedySearch(DecodeStrategy):
         return topk_ids, topk_scores
 
     def advance(self, log_probs, attn=None, hidden=None, label=None):
+        if self.return_step_stats:
+            second = log_probs.topk(2, dim=-1).values[:, 1:].clamp(min=-30).exp()
+            entropy = -(log_probs.exp() * log_probs.clamp(min=-1e4)).sum(dim=-1, keepdim=True)
+            stats = torch.cat((second, entropy), dim=-1).unsqueeze(1)
+            self.alive_step_stats = stats if self.alive_step_stats is None else torch.cat(
+                [self.alive_step_stats, stats], 1)
         self.ensure_min_length(log_probs)
         topk_ids, self.topk_scores = self._pick(log_probs)
         self.is_finished = topk_ids.eq(self.eos)
@@ -90,6 +101,9 @@ class GreedySearch(DecodeStrategy):
             self.scores[b_orig].append(torch.exp(torch.mean(self.alive_log_token_scores[b])).item())
             self.token_scores[b_orig].append(torch.exp(self.alive_log_token_scores[b]).tolist())
             self.predictions[b_orig].append(self.alive_seq[b, 1:])
+            if self.alive_step_stats is not None:
+                self.second_scores[b_orig].append(self.alive_step_stats[b, :, 0].tolist())
+                self.entropy_scores[b_orig].append(self.alive_step_stats[b, :, 1].tolist())
             self.attention[b_orig].append(
                 self.alive_attn[b, :, :self.memory_length] if self.alive_attn is not None else [])
             self.hidden[b_orig].append(
@@ -104,5 +118,7 @@ class GreedySearch(DecodeStrategy):
             self.alive_attn = self.alive_attn[is_alive]
         if self.alive_hidden is not None:
             self.alive_hidden = self.alive_hidden[is_alive]
+        if self.alive_step_stats is not None:
+            self.alive_step_stats = self.alive_step_stats[is_alive]
         self.select_indices = is_alive.nonzero().view(-1)
         self.original_batch_idx = self.original_batch_idx[is_alive]

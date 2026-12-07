@@ -310,6 +310,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         allow_sep: bool = False,
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
+        return_step_stats: bool = False,
     ):
         if int(beam_size) != 1:
             import warnings
@@ -326,7 +327,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         decode_strategy = GreedySearch(
             sampling_temp=float(sampling_temp), keep_topk=int(keep_topk), batch_size=batch_size, min_length=min_length, max_length=max_length,
             pad=PAD_ID, bos=SOS_ID, eos=EOS_ID,
-            return_attention=False, return_hidden=True)
+            return_attention=False, return_hidden=True, return_step_stats=return_step_stats)
 
         results = {
             "predictions": None,
@@ -581,7 +582,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 pred = pred[:len(label)]
                 results["predictions"][i][0] = pred * mask + label * (1 - mask)
 
-        return results["predictions"], results['scores'], results["token_scores"], results["hidden"]
+        return (results["predictions"], results['scores'], results["token_scores"], results["hidden"],
+                decode_strategy.second_scores, decode_strategy.entropy_scores)
 
     def map_state(self, fn):
         def _recursive_map(struct, batch_dim=0):
@@ -980,7 +982,9 @@ class Decoder(nn.Module):
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
         unique_pose_cells: bool = False,
+        compute_confidence: bool | None = None,
     ):
+        compute = self.compute_confidence if compute_confidence is None else compute_confidence
         results = {}
         predictions = []
         logit_biases = logit_biases or {}
@@ -1009,8 +1013,9 @@ class Decoder(nn.Module):
                     allow_sep=(allow_sep if format_ == 'chartok_coords' else False),
                     sampling_temp=float(sampling_temp),
                     keep_topk=int(keep_topk),
+                    return_step_stats=bool(compute),
                 )
-                outputs, scores, token_scores, *_ = results[format_]
+                outputs, scores, token_scores, _, second_scores, entropy_scores = results[format_]
                 beam_preds = [[self.tokenizer[format_].sequence_to_smiles(x.tolist()) for x in pred]
                               for pred in outputs]
                 predictions = []
@@ -1039,7 +1044,7 @@ class Decoder(nn.Module):
                             pred['decode_quality_issue'] = (
                                 'molnextr_decode_invalid_symbols:' + ','.join(bad_symbols[:3])
                             )
-                if self.compute_confidence:
+                if compute:
                     for i in range(len(predictions)):
                         sequence = (
                             outputs[i][0].tolist()
@@ -1067,6 +1072,9 @@ class Decoder(nn.Module):
                             atom_scores = np.array(token_scores[i][0])[indices].tolist()
                         predictions[i][format_]['atom_scores'] = atom_scores
                         predictions[i][format_]['average_token_score'] = scores[i][0]
+                        predictions[i][format_]['token_scores'] = list(token_scores[i][0])
+                        predictions[i][format_]['second_scores'] = second_scores[i][0]
+                        predictions[i][format_]['entropy_scores'] = entropy_scores[i][0]
                         if allow_sep and getattr(self.tokenizer[format_], 'sep_id', None) in sequence:
                             sep_position = sequence.index(
                                 self.tokenizer[format_].sep_id
@@ -1118,7 +1126,7 @@ class Decoder(nn.Module):
                             predictions[i]['decode_quality_issue'] = 'molnextr_decode_missing_eos'
                         atom_count = len(predictions[i][atom_format].get('symbols') or [])
                         predictions[i]['edges'] = [[0] * atom_count for _ in range(atom_count)]
-                        if self.compute_confidence:
+                        if compute:
                             predictions[i]['edge_scores'] = {}
                             predictions[i][atom_format].pop('average_token_score', None)
                         continue
@@ -1169,13 +1177,13 @@ class Decoder(nn.Module):
                         )
                         atom_count = len(predictions[i][atom_format].get('symbols') or [])
                         predictions[i]['edges'] = [[0] * atom_count for _ in range(atom_count)]
-                        if self.compute_confidence:
+                        if compute:
                             predictions[i]['edge_scores'] = {}
                             predictions[i][atom_format].pop('average_token_score', None)
                         del hidden, indices, pred, prob, edge_score, edge_pred
                         continue
                     predictions[i]['edges'] = edge_pred
-                    if self.compute_confidence:
+                    if compute:
                         predictions[i]['edge_scores'] = edge_score
                         edge_score_values = list(edge_score.values())
                         predictions[i]['edge_score_product'] = (
@@ -1225,7 +1233,7 @@ class Decoder(nn.Module):
                         prediction['decode_atom_count'] = len(
                             atom_data.get('symbols') or []
                         )
-                        if self.compute_confidence:
+                        if compute:
                             anchor_index = extension_metadata[
                                 'anchor_atom_index'
                             ]
