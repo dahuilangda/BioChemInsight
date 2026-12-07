@@ -22,6 +22,33 @@ the Compose services do not mount, so the expert cannot be enabled in the
 Compose deployment as it stands. A configured expert that cannot be loaded
 fails the page instead of being skipped.
 
+## Decode confidence
+
+`STRUCTURE_RECOGNITION_CONFIDENCE_HEAD` names a confidence head for the served
+checkpoint. The head is a small JSON model bound to the checkpoint by SHA-256,
+so a head fitted for another checkpoint fails the load instead of scoring
+against it. It needs the base graph decoder and is not available with a Markush
+or MoE decoder.
+
+With a head loaded, each prediction carries `confidence`, the estimated
+probability that the decoded structure is exactly right. The estimate is read
+from the token and graph statistics of the decode. A decode that keeps a printed
+label, a Markush variable or an abbreviation, is scored by its own network: a
+label read with confidence is far more often wrong than an atom read with
+confidence. Under the head's review threshold the page is decoded again from a
+rotated copy per view angle, and the readings are combined: readings that agree
+with the page raise the estimate, readings that disagree lower it. A structure
+that fails to decode gets `confidence` 0. Without a head, `confidence` stays
+the smaller of the mean atom score and the mean bond score.
+
+Each rotated reading costs one more decode of a reviewed page. A head is fitted
+with `training/molnextr_markush/tools/train_decode_confidence.py`, from
+recordings of pages the checkpoint was not trained on. The tool records and
+fits in separate steps, so a fit can be repeated without decoding again. Pages
+are recorded one per decoder call, as the served decoder reads them: pages that
+share a call are not read exactly as they are alone, and the fit refuses such
+recordings.
+
 ## Structure API
 
 The `harness-api` service runs `services/structure_api.py` from the image built
