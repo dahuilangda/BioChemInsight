@@ -15,6 +15,7 @@ from rdkit import Chem
 
 from .dataset import get_transforms
 from .components import Encoder, Decoder
+from .confidence import DecodeConfidence, decode_statistics, rotate_page, same_structure
 from .chemical import convert_graph_to_smiles
 from .tokenization import get_tokenizer
 from .image_pose import project_atoms, transform_with_pose
@@ -199,6 +200,7 @@ class MolnextrModel:
         markush_config_path=None,
         moe_config_path=None,
         stereo_head_path=None,
+        confidence_path=None,
     ):
         model_states = torch.load(model_path, map_location=torch.device('cpu'))
         args = self._get_args(model_states['args'])
@@ -251,6 +253,11 @@ class MolnextrModel:
             if self.markush_config_path or self.moe_config_path:
                 raise ValueError('Stereo head requires the base graph decoder')
             self.stereo_head = load_stereo_head(stereo_head_path, model_path, self.decoder.decoder['edges'])
+        self.confidence = None
+        if confidence_path:
+            if self.markush_config_path or self.moe_config_path:
+                raise ValueError('Confidence head requires the base graph decoder')
+            self.confidence = DecodeConfidence.load(confidence_path, model_path)
         self._maybe_load_moe_inference(model_states)
         self.transform = get_transforms(
             args.input_size, args.input_size, augment=False,
@@ -669,10 +676,17 @@ class MolnextrModel:
         return_image_pose=False,
         recover_chartok_stereo: bool = False,
         unique_pose_cells: bool = False,
+        return_statistics: bool = False,
+        *,
+        review: bool = True,
     ):
         device = self.device
         outputs = []
-        self.decoder.compute_confidence = return_confidence
+        if return_statistics and (self.moe_decoder is not None or self.markush_train_model is not None):
+            raise ValueError("Decode statistics require the base graph decoder")
+        compute = return_confidence or return_statistics
+        self.decoder.compute_confidence = compute
+        scored = self.confidence is not None and return_confidence
         if self.moe_decoder is not None:
             self.moe_decoder.compute_confidence = return_confidence
             for _expert in self.moe_decoder.experts:
@@ -682,6 +696,7 @@ class MolnextrModel:
             (image.shape[:2], hashlib.sha256(np.ascontiguousarray(image)).hexdigest())
             for image in input_images
         ] if return_image_pose else []
+        original_images = list(input_images)
         input_images = [
             resize_small_image_to_long_edge(image, self.preprocess_long_edge)
             for image in input_images
@@ -735,7 +750,7 @@ class MolnextrModel:
                     return_hidden = any(head is not None for head in (self.stereo_head, pose_head, position_head))
                     batch_predictions = self.decoder.decode(
                         features, hiddens, return_atom_hidden=return_hidden,
-                        unique_pose_cells=unique_pose_cells,
+                        unique_pose_cells=unique_pose_cells, compute_confidence=compute,
                     )
                     if return_hidden:
                         pose_images = (
@@ -948,6 +963,11 @@ class MolnextrModel:
                         quality_issues_by_index[item_index].append(issue)
                     else:
                         smiles_by_index[item_index] = smiles
+            confidences = [None] * len(batch_predictions)
+            if scored or return_statistics:
+                confidences = self._confidences(
+                    batch_predictions, smiles_by_index, quality_issues_by_index,
+                    original_images[idx:idx + internal_batch_size], review=review and return_confidence)
             for item_index, pred in enumerate(batch_predictions):
                 smiles = smiles_by_index[item_index]
                 molfile = molblock_by_index[item_index]
@@ -989,6 +1009,8 @@ class MolnextrModel:
                 if pred.get("decode_quality_issue"):
                     pred_dict["quality_issues"] = [pred["decode_quality_issue"]]
                     pred_dict["decode_atom_count"] = pred.get("decode_atom_count")
+                    if scored:
+                        pred_dict["confidence"] = 0.0
                     outputs.append(pred_dict)
                     continue
                 if return_image_pose:
@@ -1049,6 +1071,10 @@ class MolnextrModel:
                                     bond_dict["confidence"] = pred["edge_scores"].get((i, j))
                                 bond_list.append(bond_dict)
                     pred_dict["bond_sets"] = bond_list
+                if scored:
+                    pred_dict["confidence"] = confidences[item_index][0]
+                if return_statistics and confidences[item_index][1] is not None:
+                    pred_dict["decode_statistics"] = confidences[item_index][1]
                 outputs.append(pred_dict)
             del batch_images, images, features, hiddens
             if self.moe_decoder is not None:
@@ -1063,6 +1089,30 @@ class MolnextrModel:
         del input_images
         _trim_process_memory()
         return outputs
+
+    def _confidences(self, predictions, smiles, issues, images, review=True):
+        head, tokenizer = self.confidence, self.tokenizer["chartok_coords"]
+        results = []
+        for item_index, prediction in enumerate(predictions):
+            if prediction.get("decode_quality_issue") or not prediction["chartok_coords"].get("symbols"):
+                results.append((0.0, None))
+                continue
+            smiles_, issues_ = smiles[item_index], issues[item_index]
+            statistics = decode_statistics(prediction, smiles_, issues_, tokenizer)
+            score = head.score(statistics) if head is not None else 0.0
+            if head is not None and review and head.reviews(score):
+                page_type = head.page_type(statistics)
+                views = []
+                for angle in head.view_angles:
+                    reading = self.predict_images(
+                        [rotate_page(images[item_index], angle)], return_confidence=True,
+                        return_statistics=True, review=False)[0]
+                    views.append((head.score(reading["decode_statistics"], page_type)
+                                  if "decode_statistics" in reading else 0.0,
+                                  same_structure(smiles_, reading.get("predicted_smiles") or "")))
+                score = head.rescore(score, views, page_type)
+            results.append((score, statistics))
+        return results
 
     def predict_image(self, image, return_atoms_bonds=False, return_confidence=False, *,
                       recover_chartok_stereo: bool = False):
