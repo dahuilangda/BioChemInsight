@@ -383,7 +383,7 @@ def _normalized_atom_positions(mol: Chem.Mol) -> list[tuple[int, float, float]]:
     max_y = max(y for _, _, y in points)
     span_x = max(1e-6, max_x - min_x)
     span_y = max(1e-6, max_y - min_y)
-    return [(idx, (x - min_x) / span_x, (y - min_y) / span_y) for idx, x, y in points]
+    return [(idx, (x - min_x) / span_x, (max_y - y) / span_y) for idx, x, y in points]
 
 
 def _nearest_atom(mol: Chem.Mol, endpoint_x: float, endpoint_y: float) -> list[tuple[int, float]]:
