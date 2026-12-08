@@ -24,6 +24,7 @@ from utils.MolNexTR.confidence import STATISTICS, logit, rotate_page, same_struc
 ORIGINAL = "original"
 PAGE_TYPES = ("complete", "labelled")
 THRESHOLDS = (0.9, 0.92, 0.95, 0.98)
+REPLACEMENT_EDGES = (0.3, 0.5, 0.7)
 EDGES = (0.0, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 1.0001)
 BONDS = {"single": 1, "double": 2, "triple": 3, "aromatic": 4, "solid wedge": 5, "dashed wedge": 6}
 
@@ -191,6 +192,34 @@ def reviewable(page, angles):
     return origin is not None and origin["decoded"] and all(angle in page["views"] for angle in angles)
 
 
+def views_overrule(page, angles):
+    origin, first = page["views"][ORIGINAL], page["views"][angles[0]]
+    return bool(origin["decoded"] and first["decoded"] and first["smiles"]) and not same_structure(
+        origin["smiles"], first["smiles"]) and all(
+        page["views"][angle]["decoded"] and same_structure(first["smiles"], page["views"][angle]["smiles"])
+        for angle in angles[1:])
+
+
+def overridden(pages, score, reviewed, angles, below):
+    return [index for index, page in enumerate(pages)
+            if reviewed[index] and score[index] < below and views_overrule(page, angles)]
+
+
+def replacement_rule(candidates, view_below):
+    gains = {}
+    for edge in (edge for edge in REPLACEMENT_EDGES if edge <= view_below):
+        chosen = [(original, view) for value, original, view in candidates if value < edge]
+        original, view = sum(right for right, _ in chosen), sum(right for _, right in chosen)
+        gains[edge] = (view - original, len(chosen), view)
+        print(json.dumps({"replacement_edge": edge, "replaced": len(chosen), "original_right": original,
+                          "views_right": view, "net_gain": view - original}), flush=True)
+    edge = max(gains, key=lambda value: gains[value][0]) if gains else None
+    net, count, view = gains[edge] if gains else (0, 0, 0)
+    rule = {"below": edge, "confidence": round(view / count, 4)} if net > 0 else None
+    print(json.dumps({"replacement_rule": rule}), flush=True)
+    return rule
+
+
 def cascade(pages, scores, two, angles, below):
     first = np.array([scores.get((page["path"], ORIGINAL), 0.0) for page in pages])
     reviewed = np.array([two is not None and reviewable(page, angles) and first[index] < below
@@ -224,8 +253,11 @@ def auc(score, target):
     return float((ranks[target].sum() - target.sum() * (target.sum() + 1) / 2) / (target.sum() * (~target).sum()))
 
 
-def operating(name, pages, score, reviewed):
+def operating(name, pages, score, reviewed, angles=(), rule=None):
     target = np.array([page["views"].get(ORIGINAL, {}).get("right", False) for page in pages], dtype=bool)
+    chosen = overridden(pages, score, reviewed, angles, rule["below"]) if rule else []
+    before = int(target[chosen].sum())
+    after = int(sum(pages[index]["views"][angles[0]]["right"] for index in chosen))
     generator = np.random.default_rng(0)
     boots = [value for pick in (generator.integers(0, len(target), len(target)) for _ in range(200))
              if not math.isnan(value := auc(score[pick], target[pick]))]
@@ -236,6 +268,9 @@ def operating(name, pages, score, reviewed):
     line["kept"] = {str(threshold): [int((score >= threshold).sum()),
                                      round(float(target[score >= threshold].mean()), 4) if (score >= threshold).any() else None,
                                      int((~target & (score >= threshold)).sum())] for threshold in THRESHOLDS}
+    if rule:
+        line["replaced"] = [len(chosen), before, after]
+        line["exact_after_replacement"] = round(float(target.mean()) + (after - before) / max(len(target), 1), 4)
     line["reliability"] = [
         [EDGES[index], EDGES[index + 1], int(((score >= EDGES[index]) & (score < EDGES[index + 1])).sum()),
          round(float(score[(score >= EDGES[index]) & (score < EDGES[index + 1])].mean()), 3),
@@ -266,7 +301,12 @@ def fit_pages(pages, angles, kind, seed, below, name):
     print(json.dumps({"page_type": name, "pages": len(pages), "reviewed_pages": len(reviewed),
                       "stage_two_coef": two.steps[1][1].coef_.round(4).tolist(),
                       "stage_two_intercept": float(two.steps[1][1].intercept_[0])}), flush=True)
-    return model, two
+    scores = {**folds, **{(page["path"], ORIGINAL): value for (page, _), value in zip(reviewed, out)}}
+    cascade_scores = np.array([scores.get((page["path"], ORIGINAL), 0.0) for page in pages])
+    reviewed_pages = np.array([page["path"] in {page_["path"] for page_, _ in reviewed} for page in pages])
+    candidates = [(cascade_scores[index], pages[index]["views"][ORIGINAL]["right"], pages[index]["views"][angles[0]]["right"])
+                  for index in overridden(pages, cascade_scores, reviewed_pages, angles, 1.0)]
+    return model, two, candidates
 
 
 def routed(pages, heads, angles, below):
@@ -288,22 +328,28 @@ def fit(args):
     train = load_pages(args.records, args.checkpoint, (ORIGINAL, *angles))
     if not train:
         raise ValueError("the training recordings hold no pages")
-    heads = {}
+    heads, candidates = {}, []
     for name in PAGE_TYPES:
         part = [page for page in train if page_type(page) == name]
         if not part:
             raise ValueError(f"the training recordings hold no {name} pages")
-        heads[name] = fit_pages(part, angles, args.kind, args.seed, args.view_below, name)
+        model, two, found = fit_pages(part, angles, args.kind, args.seed, args.view_below, name)
+        heads[name] = (model, two)
+        candidates += found
+    rule = replacement_rule(candidates, args.view_below)
     print(json.dumps({"train_pages": len(train), "train_decoded_rows": len(decoded(train)),
                       "train_row_exact": round(float(np.mean([row["right"] for row in decoded(train)])), 4)}), flush=True)
     for name, paths in args.eval:
         pages = load_pages(paths, args.checkpoint, (ORIGINAL, *angles))
         operating(f"{name} stage one", pages, *routed(pages, {key: (model, None) for key, (model, _) in heads.items()},
-                                                      angles, args.view_below))
-        operating(f"{name} cascade", pages, *routed(pages, heads, angles, args.view_below))
+                                                      angles, args.view_below), angles=angles)
+        operating(f"{name} cascade", pages, *routed(pages, heads, angles, args.view_below), angles=angles,
+                  rule=rule)
     head = {"base_checkpoint_sha256": file_digest(args.checkpoint), "features": list(STATISTICS),
             "view_angles": [float(angle) for angle in angles], "view_below": args.view_below,
             **{name: export(model, two) for name, (model, two) in heads.items()}}
+    if rule:
+        head["view_replacement"] = rule
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(head))
 

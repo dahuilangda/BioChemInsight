@@ -38,11 +38,26 @@ decoder.
 With a head loaded, each prediction carries `confidence`, the estimated
 probability that the decoded structure is exactly right. The estimate is read
 from the token and graph statistics of the decode. A decode that keeps a printed
-label, a Markush variable or an abbreviation is scored by its own network.
-Below the head's review threshold the crop is decoded again at each view angle,
-and the estimate also weighs whether each reading matches the first. A
+label, a Markush variable or an abbreviation is scored by its own network. A
 structure that fails to decode gets `confidence` 0. Without a head,
 `confidence` stays the smaller of the mean atom score and the mean bond score.
+
+Below the head's review threshold the crop is decoded again at each view angle,
+and the estimate also weighs whether each reading matches the first. When the
+rotated readings agree with each other and not with the crop, and the
+confidence after that weighing is under the head's replacement threshold, the
+first rotated reading replaces the crop's reading: its atoms are rotated back
+into the crop's orientation and its graph is converted again. The prediction
+then carries `view_replacement` with the view angle and `converted`, and
+`confidence` is the head's replacement confidence, the share of replaced
+readings that were right on the recordings the head was fitted on. When the
+second conversion fails or reads differently, the rotated reading's own SMILES
+and molfile are kept, in the rotated orientation, and `converted` is false. The rule is stored in the head as
+`view_replacement`; a head fitted without it replaces nothing. The atoms of a
+replaced reading are placed approximately: the decoder positions atoms in a
+box of their own, so rotating that box back only roughly follows the crop.
+`decode_statistics`, `atom_sets` and `predicted_molfile` describe the replaced
+reading.
 
 Each rotated reading costs one more decode of a reviewed crop. A head is fitted
 with `training/molnextr_markush/tools/train_decode_confidence.py`, from
@@ -50,7 +65,8 @@ recordings of crops the checkpoint was not trained on. The tool records and
 fits in separate steps, so a fit can be repeated without decoding again. Crops
 are recorded one per decoder call, as the served decoder reads them: crops that
 share a call are not read exactly as they are alone, and the fit refuses such
-recordings.
+recordings. The fit takes the replacement threshold from a fixed set by the net
+gain on the training recordings and stores no rule when no threshold gains.
 
 ## Structure API
 

@@ -15,7 +15,16 @@ from rdkit import Chem
 
 from .dataset import get_transforms
 from .components import Encoder, Decoder
-from .confidence import DecodeConfidence, decode_statistics, rotate_page, same_structure
+from .confidence import (
+    DecodeConfidence,
+    decode_statistics,
+    pose_matrix,
+    view_to_page,
+    rotate_page,
+    rotation_matrix,
+    same_structure,
+    to_atom_box,
+)
 from .chemical import convert_graph_to_smiles
 from .tokenization import get_tokenizer
 from .image_pose import project_atoms, transform_with_pose
@@ -677,6 +686,7 @@ class MolnextrModel:
         recover_chartok_stereo: bool = False,
         unique_pose_cells: bool = False,
         return_statistics: bool = False,
+        return_graph: bool = False,
         *,
         review: bool = True,
     ):
@@ -835,42 +845,8 @@ class MolnextrModel:
                         ),
                     }
             if valid_items:
-                node_coords = [pred['chartok_coords']['coords'] for _, pred in valid_items]
-                node_symbols = [pred['chartok_coords']['symbols'] for _, pred in valid_items]
-                edges = [pred['edges'] for _, pred in valid_items]
-                valid_images = [batch_images[item_index] for item_index, _ in valid_items]
-                (smiles_list, molblock_list, r_success, graph_quality_issues,
-                 graph_quality_notes) = convert_graph_to_smiles(
-                    node_coords,
-                    node_symbols,
-                    edges,
-                    images=valid_images,
-                    num_workers=self.postprocess_workers,
-                    return_notes=True,
-                )
-                revision_indices = [index for index, (_, pred) in enumerate(valid_items)
-                                    if '_stereo_proposal' in pred and not graph_quality_issues[index]]
-                if revision_indices:
-                    revised, revised_blocks, _, issues, revised_notes = convert_graph_to_smiles(
-                        [node_coords[index] for index in revision_indices],
-                        [node_symbols[index] for index in revision_indices],
-                        [valid_items[index][1]['_stereo_proposal'][0] for index in revision_indices],
-                        images=[valid_images[index] for index in revision_indices],
-                        num_workers=self.postprocess_workers,
-                        return_notes=True,
-                    )
-                    smiles_list, molblock_list = list(smiles_list), list(molblock_list)
-                    graph_quality_notes = list(graph_quality_notes)
-                    for index, smiles, block, issue, notes in zip(
-                        revision_indices, revised, revised_blocks, issues, revised_notes, strict=True,
-                    ):
-                        if not issue and block and accepts_stereo_extension(smiles_list[index], smiles):
-                            smiles_list[index], molblock_list[index] = smiles, block
-                            graph_quality_notes[index] = list(dict.fromkeys((*graph_quality_notes[index], *notes)))
-                            pred = valid_items[index][1]
-                            pred['edges'], scores = pred['_stereo_proposal']
-                            if return_confidence:
-                                pred['edge_scores'].update(scores)
+                smiles_list, molblock_list, graph_quality_issues, graph_quality_notes = self._graph_results(
+                    valid_items, batch_images, return_confidence)
                 for (item_index, _), smiles, molfile, issue, notes in zip(
                     valid_items, smiles_list, molblock_list, graph_quality_issues,
                     graph_quality_notes,
@@ -967,7 +943,11 @@ class MolnextrModel:
             if scored or return_statistics:
                 confidences = self._confidences(
                     batch_predictions, smiles_by_index, quality_issues_by_index,
-                    original_images[idx:idx + internal_batch_size], review=review and return_confidence)
+                    original_images[idx:idx + internal_batch_size], batch_images,
+                    poses if return_image_pose else None, review=review and return_confidence)
+                self._apply_view_replacements(
+                    confidences, batch_predictions, smiles_by_index, molblock_by_index,
+                    quality_issues_by_index, batch_images)
             for item_index, pred in enumerate(batch_predictions):
                 smiles = smiles_by_index[item_index]
                 molfile = molblock_by_index[item_index]
@@ -1071,10 +1051,15 @@ class MolnextrModel:
                                     bond_dict["confidence"] = pred["edge_scores"].get((i, j))
                                 bond_list.append(bond_dict)
                     pred_dict["bond_sets"] = bond_list
+                if return_graph:
+                    pred_dict["decoded_graph"] = pred
                 if scored:
                     pred_dict["confidence"] = confidences[item_index][0]
                 if return_statistics and confidences[item_index][1] is not None:
                     pred_dict["decode_statistics"] = confidences[item_index][1]
+                if confidences[item_index] and confidences[item_index][2] is not None:
+                    pred_dict["view_replacement"] = {"angle": confidences[item_index][2]["angle"],
+                                                     "converted": confidences[item_index][2]["converted"]}
                 outputs.append(pred_dict)
             del batch_images, images, features, hiddens
             if self.moe_decoder is not None:
@@ -1090,28 +1075,119 @@ class MolnextrModel:
         _trim_process_memory()
         return outputs
 
-    def _confidences(self, predictions, smiles, issues, images, review=True):
+    def _graph_results(self, items, batch_images, return_confidence):
+        node_coords = [pred['chartok_coords']['coords'] for _, pred in items]
+        node_symbols = [pred['chartok_coords']['symbols'] for _, pred in items]
+        edges = [pred['edges'] for _, pred in items]
+        images = [batch_images[item_index] for item_index, _ in items]
+        smiles_list, molblock_list, _, issues, notes = convert_graph_to_smiles(
+            node_coords,
+            node_symbols,
+            edges,
+            images=images,
+            num_workers=self.postprocess_workers,
+            return_notes=True,
+        )
+        revision = [index for index, (_, pred) in enumerate(items)
+                    if '_stereo_proposal' in pred and not issues[index]]
+        if revision:
+            revised, revised_blocks, _, revised_issues, revised_notes = convert_graph_to_smiles(
+                [node_coords[index] for index in revision],
+                [node_symbols[index] for index in revision],
+                [items[index][1]['_stereo_proposal'][0] for index in revision],
+                images=[images[index] for index in revision],
+                num_workers=self.postprocess_workers,
+                return_notes=True,
+            )
+            smiles_list, molblock_list, notes = list(smiles_list), list(molblock_list), list(notes)
+            for index, smiles, block, issue, block_notes in zip(
+                    revision, revised, revised_blocks, revised_issues, revised_notes, strict=True,
+            ):
+                if not issue and block and accepts_stereo_extension(smiles_list[index], smiles):
+                    smiles_list[index], molblock_list[index] = smiles, block
+                    notes[index] = list(dict.fromkeys((*notes[index], *block_notes)))
+                    pred = items[index][1]
+                    pred['edges'], scores = pred['_stereo_proposal']
+                    if return_confidence:
+                        pred['edge_scores'].update(scores)
+        return smiles_list, molblock_list, issues, notes
+
+    def _view_replacement(self, reading, angle, image, batch_image, pose):
+        graph = reading.get("decoded_graph")
+        if graph is None:
+            return None
+        if pose is None:
+            _, pose = transform_with_pose(self.transform, batch_image, image.shape[:2])
+        rotation = rotation_matrix(image.shape, angle)
+        frame = (pose_matrix(pose), pose_matrix(reading["input_pixel_projection"]))
+        chartok = graph["chartok_coords"]
+        coords = to_atom_box(view_to_page(chartok["coords"], *frame, rotation)).tolist()
+        order = (tuple(chartok["symbols"]), tuple(map(tuple, coords)))
+        graph = {**graph, "chartok_coords": {**chartok, "coords": coords}}
+        spatial = graph.get("_spatial_atom_pose")
+        if spatial is not None:
+            graph["_spatial_atom_pose"] = (*order, view_to_page(spatial[2], *frame, rotation).tolist())
+        positions = graph.get("_markush_positions")
+        if positions is not None:
+            graph["_markush_positions"] = (order, positions[1])
+        return {"angle": angle, "graph": graph, "smiles": reading.get("predicted_smiles") or "",
+                "molblock": reading.get("predicted_molfile") or "", "issues": list(reading.get("quality_issues") or [])}
+
+    def _apply_view_replacements(self, confidences, predictions, smiles, molblocks, issues, batch_images):
+        items = [(index, replacement["graph"]) for index, (_, _, replacement) in enumerate(confidences)
+                 if replacement is not None]
+        if not items:
+            return
+        for index, graph in items:
+            predictions[index] = graph
+        fixed_smiles, fixed_blocks, fixed_issues, fixed_notes = self._graph_results(items, batch_images, True)
+        tokenizer = self.tokenizer["chartok_coords"]
+        for (index, graph), replacement, smiles_, block, issue, notes in zip(
+                items, (confidences[index][2] for index, _ in items), fixed_smiles, fixed_blocks, fixed_issues,
+                fixed_notes, strict=True,
+        ):
+            if issue or not same_structure(smiles_, replacement["smiles"]):
+                issues[index], smiles[index], molblocks[index] = replacement["issues"], replacement["smiles"], replacement["molblock"]
+                replacement["converted"] = False
+            else:
+                issues[index] = [*notes, *([issue] if issue else [])]
+                smiles[index], molblocks[index] = smiles_, block
+                replacement["converted"] = True
+            confidences[index] = (
+                self.confidence.view_replacement[1], decode_statistics(graph, smiles[index], issues[index], tokenizer),
+                replacement)
+
+    def _confidences(self, predictions, smiles, issues, images, batch_images, poses=None, review=True):
         head, tokenizer = self.confidence, self.tokenizer["chartok_coords"]
         results = []
         for item_index, prediction in enumerate(predictions):
             if prediction.get("decode_quality_issue") or not prediction["chartok_coords"].get("symbols"):
-                results.append((0.0, None))
+                results.append((0.0, None, None))
                 continue
             smiles_, issues_ = smiles[item_index], issues[item_index]
             statistics = decode_statistics(prediction, smiles_, issues_, tokenizer)
             score = head.score(statistics) if head is not None else 0.0
+            replacement = None
             if head is not None and review and head.reviews(score):
                 page_type = head.page_type(statistics)
-                views = []
-                for angle in head.view_angles:
-                    reading = self.predict_images(
-                        [rotate_page(images[item_index], angle)], return_confidence=True,
-                        return_statistics=True, review=False)[0]
-                    views.append((head.score(reading["decode_statistics"], page_type)
-                                  if "decode_statistics" in reading else 0.0,
-                                  same_structure(smiles_, reading.get("predicted_smiles") or "")))
+                readings = [
+                    self.predict_images(
+                        [rotate_page(images[item_index], angle)], return_confidence=True, return_statistics=True,
+                        return_image_pose=True, return_graph=True, review=False)[0]
+                    for angle in head.view_angles
+                ]
+                views = [(head.score(reading["decode_statistics"], page_type)
+                          if "decode_statistics" in reading else 0.0,
+                          same_structure(smiles_, reading.get("predicted_smiles") or "")) for reading in readings]
                 score = head.rescore(score, views, page_type)
-            results.append((score, statistics))
+                if head.replaces(score, [smiles_, *(reading.get("predicted_smiles") or "" for reading in readings)]):
+                    for angle, reading in zip(head.view_angles, readings, strict=True):
+                        replacement = self._view_replacement(
+                            reading, angle, images[item_index], batch_images[item_index],
+                            None if poses is None else poses[item_index])
+                        if replacement is not None:
+                            break
+            results.append((score, statistics, replacement))
         return results
 
     def predict_image(self, image, return_atoms_bonds=False, return_confidence=False, *,

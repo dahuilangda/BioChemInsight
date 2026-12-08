@@ -121,13 +121,37 @@ def decode_statistics(prediction: dict, smiles: str, issues, tokenizer) -> dict[
     return stats
 
 
-def rotate_page(image, angle: float):
-    height, width = image.shape[:2]
+def rotation_matrix(shape, angle: float) -> np.ndarray:
+    height, width = shape[:2]
     side = int(math.ceil(math.hypot(height, width)))
     matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1.0)
     matrix[0, 2] += (side - width) / 2
     matrix[1, 2] += (side - height) / 2
+    return matrix
+
+
+def rotate_page(image, angle: float):
+    matrix = rotation_matrix(image.shape, angle)
+    side = int(math.ceil(math.hypot(*image.shape[:2])))
     return cv2.warpAffine(image, matrix, (side, side), flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
+
+
+def pose_matrix(pose: dict) -> np.ndarray:
+    return np.vstack((np.asarray(pose["normalized_to_pixels"], dtype=np.float64), [0.0, 0.0, 1.0]))
+
+
+def view_to_page(points, page: np.ndarray, view: np.ndarray, rotation: np.ndarray) -> np.ndarray:
+    back = np.vstack((cv2.invertAffineTransform(np.asarray(rotation, dtype=np.float64)), [0.0, 0.0, 1.0]))
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    homogeneous = np.concatenate((points, np.ones((len(points), 1))), axis=1)
+    transform = np.linalg.inv(np.asarray(page, dtype=np.float64)) @ back @ np.asarray(view, dtype=np.float64)
+    return homogeneous @ transform[:2, :].T
+
+
+def to_atom_box(points: np.ndarray) -> np.ndarray:
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    low, span = points.min(axis=0), np.ptp(points, axis=0)
+    return (points - low) / np.where(span > 0, span, 1.0)
 
 
 def same_structure(first: str, second: str) -> bool:
@@ -199,6 +223,17 @@ class DecodeConfidence:
         if not 0 < self.view_below <= 1 or not all(math.isfinite(angle) for angle in self.view_angles):
             raise ValueError("Confidence head is malformed")
         self.networks = {name: self._networks(spec) for name, spec in zip(PAGE_TYPES, specs, strict=True)}
+        replacement = payload.get("view_replacement")
+        if replacement is not None:
+            try:
+                self.view_replacement = float(replacement["below"]), float(replacement["confidence"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("Confidence head is malformed") from None
+            if (not all(math.isfinite(value) and 0 <= value <= 1 for value in self.view_replacement)
+                    or not self.view_angles or self.view_replacement[0] > self.view_below):
+                raise ValueError("Confidence head is malformed")
+        else:
+            self.view_replacement = None
 
     def _networks(self, spec: dict) -> tuple[Network, Network | None]:
         page = Network(spec, "", len(self.features))
@@ -234,6 +269,13 @@ class DecodeConfidence:
 
     def reviews(self, score: float) -> bool:
         return bool(self.view_angles) and score < self.view_below
+
+    def replaces(self, score: float, readings: list[str]) -> bool:
+        rule = self.view_replacement
+        if rule is None or score >= rule[0] or not readings[1]:
+            return False
+        return (all(same_structure(readings[1], other) for other in readings[2:])
+                and not same_structure(readings[1], readings[0]))
 
     def score(self, stats: dict[str, float], page_type: str | None = None) -> float:
         network = self.networks[page_type or self.page_type(stats)][0]
