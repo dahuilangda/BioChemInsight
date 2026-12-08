@@ -10,42 +10,44 @@ includes download instructions and SHA-256 checksums. The checkpoint takes a
 structure crop as input. Page detection, cropping and linking results to source
 evidence are handled by the document pipeline.
 
-A candidate checkpoint is validated before it replaces the served file. The
-served weights read printed Markush variables and abbreviations as wildcards.
-A recognizer built without a model path falls back to `models/molnextr_best.pth`,
-the public release, not to the served checkpoint.
+The served weights read printed Markush variables and abbreviations as wildcards.
+Without `STRUCTURE_RECOGNITION_CHECKPOINT`, the recognizer loads
+`models/molnextr_best.pth`, the public release.
 
 The fragment attachment expert stays off until
 `MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT` names a checkpoint. Its runtime is
 loaded from `training/molnextr_markush/tools`, which neither image contains and
 the Compose services do not mount, so the expert cannot be enabled in the
 Compose deployment as it stands. A configured expert that cannot be loaded
-fails the page instead of being skipped.
+fails the decode of every segment that needs it, instead of being skipped.
 
 ## Decode confidence
 
 `STRUCTURE_RECOGNITION_CONFIDENCE_HEAD` names a confidence head for the served
-checkpoint. The head is a small JSON model bound to the checkpoint by SHA-256,
-so a head fitted for another checkpoint fails the load instead of scoring
-against it. It needs the base graph decoder and is not available with a Markush
-or MoE decoder.
+checkpoint. Compose takes the value from `.env`. The path is read inside the
+container, for example `/app/data/models/decode-confidence.json`. The
+variable is fixed when the containers are created, so a change takes effect
+after `web` and `worker` are both recreated.
+
+The head is a small JSON model bound to the checkpoint by SHA-256, so a head
+fitted for another checkpoint fails the load instead of scoring against it. It
+needs the base graph decoder and is not available with a Markush or MoE
+decoder.
 
 With a head loaded, each prediction carries `confidence`, the estimated
 probability that the decoded structure is exactly right. The estimate is read
 from the token and graph statistics of the decode. A decode that keeps a printed
-label, a Markush variable or an abbreviation, is scored by its own network: a
-label read with confidence is far more often wrong than an atom read with
-confidence. Under the head's review threshold the page is decoded again from a
-rotated copy per view angle, and the readings are combined: readings that agree
-with the page raise the estimate, readings that disagree lower it. A structure
-that fails to decode gets `confidence` 0. Without a head, `confidence` stays
-the smaller of the mean atom score and the mean bond score.
+label, a Markush variable or an abbreviation is scored by its own network.
+Below the head's review threshold the crop is decoded again at each view angle,
+and the estimate also weighs whether each reading matches the first. A
+structure that fails to decode gets `confidence` 0. Without a head,
+`confidence` stays the smaller of the mean atom score and the mean bond score.
 
-Each rotated reading costs one more decode of a reviewed page. A head is fitted
+Each rotated reading costs one more decode of a reviewed crop. A head is fitted
 with `training/molnextr_markush/tools/train_decode_confidence.py`, from
-recordings of pages the checkpoint was not trained on. The tool records and
-fits in separate steps, so a fit can be repeated without decoding again. Pages
-are recorded one per decoder call, as the served decoder reads them: pages that
+recordings of crops the checkpoint was not trained on. The tool records and
+fits in separate steps, so a fit can be repeated without decoding again. Crops
+are recorded one per decoder call, as the served decoder reads them: crops that
 share a call are not read exactly as they are alone, and the fit refuses such
 recordings.
 
@@ -53,8 +55,8 @@ recordings.
 
 The `harness-api` service runs `services/structure_api.py` from the image built
 by `Dockerfile.harness`. It detects structures with MolDetv2 and sends each crop
-to the web service at `STRUCTURE_RECOGNITION_URL`, so the document worker and the
-API share one recognizer. Without that URL the API reports
+to the web service at `STRUCTURE_RECOGNITION_URL`, which recognizes it with the
+configured checkpoint. Without that URL the API reports
 `recognition_unavailable`.
 
 `docker-compose.override.yml` and `.env` are local deployment configuration and
