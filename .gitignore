@@ -87,13 +87,9 @@ skills/verify_synth_data.py
 # Training sources that only build data or fit models
 /training/*.py
 /training/molnextr_markush/*
-!/training/molnextr_markush/src/
-/training/molnextr_markush/src/*
-!/training/molnextr_markush/src/config.py
 !/training/molnextr_markush/tools/
 /training/molnextr_markush/tools/*
 !/training/molnextr_markush/tools/calibrate_fragment_attachment_expert.py
-!/training/molnextr_markush/tools/fragment_attachment_fusion.py
 !/training/molnextr_markush/tools/train_fragment_attachment_expert.py
 !/training/molnextr_markush/tools/train_decode_confidence.py
 /training/peptide_data/*

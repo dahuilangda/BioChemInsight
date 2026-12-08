@@ -16,10 +16,11 @@ Without `STRUCTURE_RECOGNITION_CHECKPOINT`, the recognizer loads
 
 The fragment attachment expert stays off until
 `MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT` names a checkpoint. Its runtime is
-loaded from `training/molnextr_markush/tools`, which neither image contains and
-the Compose services do not mount, so the expert cannot be enabled in the
-Compose deployment as it stands. A configured expert that cannot be loaded
-fails the decode of every segment that needs it, instead of being skipped.
+`utils/MolNexTR/fragment_attachment.py`, which the web image contains. The
+checkpoint names the frozen encoder it was trained with, and
+`MOLNEXTR_FRAGMENT_ATTACHMENT_BASE_CHECKPOINT` overrides that path. A
+configured expert that cannot be loaded fails the decode of every segment that
+needs it, instead of being skipped.
 
 ## Decode confidence
 

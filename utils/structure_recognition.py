@@ -390,9 +390,7 @@ def _apply_fragment_attachment_fusion(
                 return result
         else:
             return result
-    from training.molnextr_markush.tools.fragment_attachment_fusion import (
-        fuse_dummy_attachment,
-    )
+    from utils.MolNexTR.fragment_attachment import fuse_dummy_attachment
     fused = fuse_dummy_attachment(
         backbone_smiles=backbone_smiles,
         backbone_molblock=backbone_molblock,
@@ -754,9 +752,7 @@ class StructureRecognizer:
     def fragment_attachment_runtime(self):
         if self._fragment_attachment_runtime is None:
             if self._fragment_attachment_enabled():
-                from training.molnextr_markush.tools.fragment_attachment_fusion import (
-                    FragmentAttachmentFusionRuntime,
-                )
+                from utils.MolNexTR.fragment_attachment import FragmentAttachmentFusionRuntime
                 self._fragment_attachment_runtime = FragmentAttachmentFusionRuntime(
                     checkpoint_path=self.fragment_attachment_checkpoint_path,
                     base_checkpoint=self.fragment_attachment_base_checkpoint_path or None,
