@@ -142,10 +142,24 @@ class Encoder(nn.Module):
             self.cnn.global_pool = nn.Identity()
             self.cnn.fc = nn.Identity()
         elif model_name.startswith('convnext'):
+            from torchvision.models import (
+                ConvNeXt_Base_Weights,
+                ConvNeXt_Large_Weights,
+                convnext_base,
+                convnext_large,
+            )
             self.model_type = 'convnext'
-            self.cnn = timm.create_model(model_name, pretrained=pretrained)
-            self.n_features = 1024
-            self.cnn.fc = nn.Identity()
+            builders = {
+                'convnext_base': (convnext_base, ConvNeXt_Base_Weights.IMAGENET1K_V1),
+                'convnext_large': (convnext_large, ConvNeXt_Large_Weights.IMAGENET1K_V1),
+            }
+            if model_name not in builders:
+                raise ValueError(f"Unsupported ConvNeXt encoder: {model_name}")
+            builder, default_weights = builders[model_name]
+            model = builder(weights=default_weights if pretrained else None)
+            self.cnn = model.features
+            self.norm = model.classifier[0]
+            self.n_features = int(model.classifier[2].in_features)
         elif model_name.startswith('swin'):
             self.model_type = 'vision_transformer'
             self.transformer = timm.create_model(model_name, pretrained=pretrained, pretrained_strict=False,
@@ -186,9 +200,12 @@ class Encoder(nn.Module):
         return x, hiddens
 
     def forward(self, x, refs=None):
-        if self.model_type in ['resnet', 'efficientnet', 'convnext']:
+        if self.model_type in ['resnet', 'efficientnet']:
             features = self.cnn(x)
             features = features.permute(0, 2, 3, 1)
+            hiddens = []
+        elif self.model_type == 'convnext':
+            features = self.norm(self.cnn(x)).permute(0, 2, 3, 1).reshape(x.shape[0], -1, self.n_features)
             hiddens = []
         elif self.model_type == 'vision_transformer':
             if 'patch' in self.model_name:

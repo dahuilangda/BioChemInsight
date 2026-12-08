@@ -240,6 +240,12 @@ class MolnextrModel:
             or not args.encoder.startswith("swin")
         ):
             raise ValueError("Local image-conditioned bonds require Swin and discrete atom coordinates")
+        if (
+            getattr(args, "atom_pose_head", False)
+            and getattr(args, "atom_pose_mode", "") in ("spatial", "spatial_offset")
+            and not args.encoder.startswith("swin")
+        ):
+            raise ValueError("Spatial atom pose requires a Swin encoder")
         if device is None:
             device = torch.device('cpu')
         self.device = device
@@ -546,8 +552,7 @@ class MolnextrModel:
 
     def _get_args(self, args_states=None):
         parser = argparse.ArgumentParser()
-        _default_encoder = os.environ.get("MOLNEXTR_ENCODER_VARIANT", "swin_base").strip() or "swin_base"
-        parser.add_argument('--encoder', type=str, default=_default_encoder)
+        parser.add_argument('--encoder', type=str, default='swin_base')
         parser.add_argument('--decoder', type=str, default='transformer')
         parser.add_argument('--trunc_encoder', action='store_true')
         parser.add_argument('--no_pretrained', action='store_true')
@@ -586,21 +591,10 @@ class MolnextrModel:
         args.encoder_dim = encoder.n_features
         decoder = Decoder(args, tokenizer)
 
-        _skip_encoder = os.environ.get("MOLNEXTR_ENCODER_VARIANT", "").strip()
-        if _skip_encoder and _skip_encoder != "swin_base":
-            import warnings
-            warnings.warn(
-                f"encoder={_skip_encoder}: skipping base checkpoint encoder "
-                f"weights (dim mismatch), using ImageNet pretrained"
-            )
-        else:
-            loading(encoder, states['encoder'])
-        if _skip_encoder and _skip_encoder != "swin_base":
-            dec_states = {k: v for k, v in states['decoder'].items()
-                          if 'enc_trans_layer' not in k}
-            missing, unexpected = decoder.load_state_dict(dec_states, strict=False)
-        else:
-            missing = loading(decoder, states['decoder'])
+        missing_encoder = loading(encoder, states['encoder'])
+        if missing_encoder:
+            raise ValueError('Incomplete encoder weights: ' + ', '.join(missing_encoder[:5]))
+        missing = loading(decoder, states['decoder'])
         if any(key.startswith('decoder.edges.local_image.') for key in missing):
             raise ValueError('Incomplete local image bond weights')
         if any(key.startswith('decoder.edges.segment_head.') for key in missing):
