@@ -25,6 +25,9 @@ from utils.MolNexTR.chemical import EMBEDDED_VARIABLE_RE
 from utils.MolNexTR.components import invalid_decode_symbol
 
 
+logger = logging.getLogger(__name__)
+
+
 MOLNEXTR_MODEL_FILE = "molnextr_best.pth"
 MOLNEXTR_MODEL_PATH = (
     os.environ.get("STRUCTURE_RECOGNITION_CHECKPOINT")
