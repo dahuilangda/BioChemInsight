@@ -53,7 +53,7 @@ docker compose up --build -d web worker dispatcher
 
 ### 结构识别权重
 
-结构识别使用微调后的 MolNexTR。解析流程先在 PDF 页面中定位并裁出结构图，再由 MolNexTR 从裁图预测原子、坐标和化学键。[Hugging Face 发布页](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)提供推理权重和来源信息。容器中的默认路径为 `/app/data/models/structure-recognition.pth`。更换权重时，设置 `STRUCTURE_RECOGNITION_CHECKPOINT` 并重建相应服务。已发布的权重把页面上印刷的 Markush 变量和缩写识别为通配符：预测结果保留它们的位置，不保留文字。预测的 `confidence` 取原子平均分与化学键平均分中较小的一个。
+结构识别使用微调后的 MolNexTR。解析流程先在 PDF 页面中定位并裁出结构图，再由 MolNexTR 从裁图预测原子、坐标和化学键。[Hugging Face 发布页](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)提供推理权重和来源信息。容器中的默认路径为 `/app/data/models/structure-recognition.pth`。更换权重时，设置 `STRUCTURE_RECOGNITION_CHECKPOINT` 并重建相应服务。已发布的权重把页面上印刷的 Markush 变量和缩写识别为通配符：预测结果保留它们的位置，不保留文字。预测的 `confidence` 取原子平均分与化学键平均分中较小的一个；配置解码置信度头后取其估计值，详见[模型部署](docs/model-deployment.md)。
 
 工作台使用 [cyclopeptide2d](packages/cyclopeptide2d) 绘制结构，使用 [peptidecore](packages/peptidecore) 处理多肽残基图和 HELM。
 
