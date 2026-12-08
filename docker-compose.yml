@@ -74,6 +74,7 @@ services:
       https_proxy: ${https_proxy:-}
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
       STRUCTURE_RECOGNITION_CHECKPOINT: ${STRUCTURE_RECOGNITION_CHECKPOINT:-/app/data/models/structure-recognition.pth}
+      STRUCTURE_RECOGNITION_CONFIDENCE_HEAD: ${STRUCTURE_RECOGNITION_CONFIDENCE_HEAD:-}
       NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,redis,biocheminsight-redis}
       no_proxy: ${no_proxy:-localhost,127.0.0.1,redis,biocheminsight-redis}
     volumes:
