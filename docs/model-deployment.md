@@ -10,7 +10,12 @@ includes download instructions and SHA-256 checksums. The checkpoint takes a
 structure crop as input. Page detection, cropping and linking results to source
 evidence are handled by the document pipeline.
 
-The served weights read printed Markush variables and abbreviations as wildcards.
+The served weights read printed labels as drawn: a Markush variable or R group
+stays a labelled attachment point with its position and its text, a fixed
+abbreviation is expanded by the inference code, and an attachment mark without
+text becomes an anonymous attachment point. A single letter that is also an
+element symbol, such as W or V, is read as a variable inside an organic
+framework and as the element when it carries a charge or ligands of its own.
 Without `STRUCTURE_RECOGNITION_CHECKPOINT`, the recognizer loads
 `models/molnextr_best.pth`, the public release.
 
@@ -28,7 +33,8 @@ needs it, instead of being skipped.
 checkpoint. Compose takes the value from `.env`. The path is read inside the
 container, for example `/app/data/models/decode-confidence.json`. The
 variable is fixed when the containers are created, so a change takes effect
-after `web` and `worker` are both recreated.
+after `web` and `worker` are both recreated. The inference release carries the
+head fitted for the released checkpoint as `decode-confidence.json`.
 
 The head is a small JSON model bound to the checkpoint by SHA-256, so a head
 fitted for another checkpoint fails the load instead of scoring against it. It

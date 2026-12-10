@@ -43,7 +43,7 @@ git clone https://github.com/dahuilangda/BioChemInsight.git
 cd BioChemInsight
 cp constants_example.py constants.py
 mkdir -p data/models output frontend/backend/data
-hf download dahuilangda/BioChemInsight-MolNexTR structure-recognition.pth --local-dir data/models
+hf download dahuilangda/BioChemInsight-MolNexTR structure-recognition.pth decode-confidence.json --local-dir data/models
 npm --prefix frontend/ui ci
 npm --prefix frontend/ui run build
 docker compose up --build -d web worker dispatcher
@@ -53,7 +53,7 @@ The Compose services listen internally on ports 3000 (UI) and 8000 (API). Route 
 
 ### Structure recognition weights
 
-BioChemInsight uses a fine-tuned MolNexTR checkpoint for optical chemical structure recognition. The pipeline detects and crops drawings on PDF pages. MolNexTR predicts atom identities, positions and bonds from those crops. The [Hugging Face release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR) contains the inference weights and provenance. The default container path is `/app/data/models/structure-recognition.pth`. To use a different checkpoint, set `STRUCTURE_RECOGNITION_CHECKPOINT` and recreate the relevant services. The released weights resolve printed Markush variables and abbreviations as wildcards: a prediction keeps their positions, not their text. Its `confidence` is the smaller of the mean atom score and the mean bond score; with a decode confidence head configured it is the head's estimate, see [model deployment](docs/model-deployment.md).
+BioChemInsight uses a fine-tuned MolNexTR checkpoint for optical chemical structure recognition. The pipeline detects and crops drawings on PDF pages. MolNexTR predicts atom identities, positions and bonds from those crops. The [Hugging Face release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR) contains the inference weights and provenance. The default container path is `/app/data/models/structure-recognition.pth`. To use a different checkpoint, set `STRUCTURE_RECOGNITION_CHECKPOINT` and recreate the relevant services. The released weights read printed labels as drawn: a Markush variable or R group stays a labelled attachment point with its position and its text, a fixed abbreviation is expanded, and an attachment mark without text becomes an anonymous attachment point. Its `confidence` is the smaller of the mean atom score and the mean bond score; with a decode confidence head configured it is the head's estimate, see [model deployment](docs/model-deployment.md).
 
 The workbench uses [cyclopeptide2d](packages/cyclopeptide2d) for molecular depiction and [peptidecore](packages/peptidecore) for peptide graphs and HELM.
 
