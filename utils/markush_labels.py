@@ -41,8 +41,13 @@ GENERIC_WORD_LABELS = {
 SINGLE_LETTER_LABELS = {"A", "D", "E", "G", "J", "K", "L", "M", "Q", "T", "U", "V", "W", "X", "Y", "Z"}
 ELEMENT_SYMBOL_MARKUSH_LABEL_EXCEPTIONS = {
     "Ar",
+    "K",
+    "U",
+    "V",
+    "W",
     "Y",
 }
+TERMINAL_ELEMENT_SYMBOL_MARKUSH_LABELS = {"B"}
 
 
 def _load_molnextr_symbols() -> tuple[set[str], set[str]]:
@@ -58,11 +63,13 @@ def _load_molnextr_symbols() -> tuple[set[str], set[str]]:
 ABBREVIATIONS, RGROUP_SYMBOLS = _load_molnextr_symbols()
 
 
-def markush_label_category(label: str) -> str:
+def markush_label_category(label: str, bonds: int | None = None) -> str:
     text = normalize_label(label)
     if not text:
         return "empty"
     if is_generic_markush_class_label(text):
+        return "markush_variable_label"
+    if text in TERMINAL_ELEMENT_SYMBOL_MARKUSH_LABELS and bonds == 1:
         return "markush_variable_label"
     if text in CHEMICAL_SYMBOLS and text not in ELEMENT_SYMBOL_MARKUSH_LABEL_EXCEPTIONS:
         return "element_symbol_or_nonvariable"
@@ -92,8 +99,8 @@ def normalize_label(label: str) -> str:
     return text
 
 
-def is_markush_label(label: str) -> bool:
-    return markush_label_category(label) == "markush_variable_label"
+def is_markush_label(label: str, bonds: int | None = None) -> bool:
+    return markush_label_category(label, bonds) == "markush_variable_label"
 
 
 def is_fixed_substituent_label(label: str) -> bool:

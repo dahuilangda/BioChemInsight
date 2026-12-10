@@ -443,13 +443,27 @@ def normalize_atom_symbol(symbol: Any) -> str:
     return text
 
 
-def is_markush_atom_symbol(symbol: Any) -> bool:
+def is_markush_atom_symbol(symbol: Any, bonds: int | None = None) -> bool:
     text = str(symbol or "").strip()
     if text.startswith("[") and text.endswith("]"):
         text = text[1:-1]
     if text in {"*", ""} or text.endswith("*"):
         return text == "*" or bool(text)
-    return is_markush_label(text) or bool(EMBEDDED_VARIABLE_RE.search(text))
+    return is_markush_label(text, bonds) or bool(EMBEDDED_VARIABLE_RE.search(text))
+
+
+def _bonded_atom_counts(prediction: Any) -> dict[int, int]:
+    counts = {}
+    for bond in prediction.get("bond_sets") or []:
+        if not isinstance(bond, dict):
+            continue
+        for endpoint in bond.get("endpoints") or ():
+            try:
+                index = int(endpoint)
+            except (TypeError, ValueError):
+                continue
+            counts[index] = counts.get(index, 0) + 1
+    return counts
 
 
 def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
@@ -485,12 +499,13 @@ def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
         if str(issue).startswith("superatom_label_kept:")
     }
     unsupported = []
-    for atom in prediction.get("atom_sets") or []:
+    bonds = _bonded_atom_counts(prediction)
+    for index, atom in enumerate(prediction.get("atom_sets") or []):
         if not isinstance(atom, dict):
             continue
         raw_symbol = atom.get("atom_symbol")
         text = str(raw_symbol or "").strip()
-        is_markush = is_markush_atom_symbol(raw_symbol)
+        is_markush = is_markush_atom_symbol(raw_symbol, bonds.get(index))
         symbol = normalize_atom_symbol(raw_symbol)
         printed = text.startswith("[") and invalid_decode_symbol(text) == ""
         if (symbol and symbol not in SUPPORTED_MOLNEXTR_ATOMS
@@ -517,8 +532,9 @@ def molnextr_expected_structure_issues(prediction: Any, expected_structure_type:
     if expected not in {"markush", "fragment"} or not isinstance(prediction, dict):
         return ()
     has_attachment = False
-    for atom in prediction.get("atom_sets") or []:
-        if isinstance(atom, dict) and is_markush_atom_symbol(atom.get("atom_symbol")):
+    bonds = _bonded_atom_counts(prediction)
+    for index, atom in enumerate(prediction.get("atom_sets") or []):
+        if isinstance(atom, dict) and is_markush_atom_symbol(atom.get("atom_symbol"), bonds.get(index)):
             has_attachment = True
             break
     if has_attachment:

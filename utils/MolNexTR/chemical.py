@@ -92,6 +92,18 @@ def _is_noble_gas_fragment(mol) -> bool:
 
 MARKUSH_LETTERS = frozenset({"B", "K", "U", "V", "W", "Y"})
 R_LETTER_RE = re.compile(r"R[a-z]")
+HALOGEN_SYMBOLS = frozenset({"F", "Cl", "Br", "I"})
+CHALCOGEN_SYMBOLS = frozenset({"O", "S"})
+CARBON_NEIGHBORS = frozenset({"*", "C"})
+NITROGEN_NEIGHBORS = frozenset({"*", "C", "N"})
+VARIABLE_LETTER_RULES = {
+    "B": (1, CARBON_NEIGHBORS),
+    "K": (3, NITROGEN_NEIGHBORS),
+    "U": (3, None),
+    "V": (3, None),
+    "W": (3, None),
+    "Y": (3, None),
+}
 R_GROUP_IN_LABEL_RE = re.compile(r"R\d")
 FORMULA_ELEMENTS = frozenset({
     "H", "B", "C", "N", "O", "F", "Na", "Mg", "Al", "Si", "P", "S", "Cl", "K", "Ca", "Ti", "Fe", "Ni", "Cu",
@@ -109,13 +121,18 @@ def _has_attachment_point(mol) -> bool:
     return any(a.GetAtomicNum() == 0 or a.GetNumRadicalElectrons() > 0 for a in mol.GetAtoms())
 
 
-def _variable_letter_text(symbol) -> bool:
-    if str(symbol).startswith("["):
-        return False
+def _plain_letter(symbol) -> str:
     text = _bare_label(symbol)
-    if _is_noble_gas_label(text):
+    if text in MARKUSH_LETTERS or R_LETTER_RE.fullmatch(text):
+        return text
+    return ""
+
+
+def _variable_letter_text(symbol) -> bool:
+    text = str(symbol)
+    if text.startswith("[") or _is_noble_gas_label(text):
         return False
-    return text in MARKUSH_LETTERS or bool(R_LETTER_RE.fullmatch(text))
+    return bool(_plain_letter(text))
 
 
 def _labelled_atom(symbol) -> Chem.Atom:
@@ -124,28 +141,30 @@ def _labelled_atom(symbol) -> Chem.Atom:
     return atom
 
 
-def _closes_ring(edges, atom: int, first: int, second: int) -> bool:
-    seen = {first}
-    frontier = [first]
-    while frontier:
-        current = frontier.pop()
-        for other in range(len(edges)):
-            if other in seen or other == atom or not edges[current][other]:
-                continue
-            if other == second:
-                return True
-            seen.add(other)
-            frontier.append(other)
-    return False
+def _atom_marks(symbols) -> list[str]:
+    marks = []
+    for symbol in symbols:
+        mark = _atom_from_predicted_symbol(symbol).GetSymbol()
+        marks.append("*" if mark == "*" or _plain_letter(symbol) else mark)
+    return marks
+
+
+def _blocks_variable_letter(edges, marks, atom, neighbor, allowed) -> bool:
+    mark = marks[neighbor]
+    if allowed is not None:
+        return mark not in allowed
+    return mark in HALOGEN_SYMBOLS or (
+        edges[atom][neighbor] in (2, 3) and mark in CHALCOGEN_SYMBOLS
+    )
 
 
 def _variable_letter_atoms(symbols, edges) -> set:
+    if edges is None:
+        return set()
     table = Chem.GetPeriodicTable()
+    marks = _atom_marks(symbols)
     chosen = set()
     for i, symbol in enumerate(symbols):
-        symbol = str(symbol)
-        if not (symbol.startswith("[") and symbol.endswith("]")):
-            continue
         text = _bare_label(symbol)
         try:
             number = table.GetAtomicNumber(text)
@@ -155,18 +174,17 @@ def _variable_letter_atoms(symbols, edges) -> set:
         if number in NOBLE_GAS_ATOMIC_NUMBERS and bonds:
             chosen.add(i)
             continue
-        if not 0 < len(bonds) <= 2:
+        if text in VARIABLE_LETTER_RULES:
+            limit, allowed = VARIABLE_LETTER_RULES[text]
+        elif R_LETTER_RE.fullmatch(text):
+            limit, allowed = 1, None
+        else:
             continue
-        if text not in MARKUSH_LETTERS and not R_LETTER_RE.fullmatch(text):
+        if not 0 < len(bonds) <= limit:
             continue
-        if text == "B" and len(bonds) != 1:
+        if any(_blocks_variable_letter(edges, marks, i, j, allowed) for j in bonds):
             continue
-        if len(bonds) == 2 and _closes_ring(edges, i, *bonds):
-            continue
-        if all(edges[i][j] in (1, 5, 6)
-               and _atom_from_predicted_symbol(symbols[j]).GetSymbol() == "C"
-               for j in bonds):
-            chosen.add(i)
+        chosen.add(i)
     return chosen
 
 
