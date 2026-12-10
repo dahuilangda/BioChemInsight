@@ -46,6 +46,9 @@ ELEMENT_SYMBOL_MARKUSH_LABEL_EXCEPTIONS = {
     "V",
     "W",
     "Y",
+    "Ra",
+    "Rb",
+    "Rf",
 }
 TERMINAL_ELEMENT_SYMBOL_MARKUSH_LABELS = {"B"}
 
