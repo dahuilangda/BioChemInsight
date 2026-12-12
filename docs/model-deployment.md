@@ -5,10 +5,12 @@
 The document worker reads the fine-tuned MolNexTR checkpoint from
 `STRUCTURE_RECOGNITION_CHECKPOINT`. The Compose default is
 `/app/data/models/structure-recognition.pth`, mapped from `data/models` in the checkout.
-The [inference release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
-includes download instructions and SHA-256 checksums. The checkpoint takes a
-structure crop as input. Page detection, cropping and linking results to source
-evidence are handled by the document pipeline.
+The [release](https://huggingface.co/dahuilangda/BioChemInsight-MolNexTR)
+includes download instructions and SHA-256 checksums. The released checkpoint is
+the file as saved by the trainer; the recognizer uses only the model arguments,
+the encoder and the decoder from it. The checkpoint takes a structure crop as
+input. Page detection, cropping and linking results to source evidence are
+handled by the document pipeline.
 
 The served weights read printed labels as drawn: a Markush variable or R group
 stays a labelled attachment point with its position and its text, a fixed
@@ -33,8 +35,8 @@ needs it, instead of being skipped.
 checkpoint. Compose takes the value from `.env`. The path is read inside the
 container, for example `/app/data/models/decode-confidence.json`. The
 variable is fixed when the containers are created, so a change takes effect
-after `web` and `worker` are both recreated. The inference release carries the
-head fitted for the released checkpoint as `decode-confidence.json`.
+after `web` and `worker` are both recreated. The release carries the head
+fitted for the released checkpoint as `decode-confidence.json`.
 
 The head is a small JSON model bound to the checkpoint by SHA-256, so a head
 fitted for another checkpoint fails the load instead of scoring against it. It
