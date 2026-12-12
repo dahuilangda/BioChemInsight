@@ -17,7 +17,8 @@ stays a labelled attachment point with its position and its text, a fixed
 abbreviation is expanded by the inference code, and an attachment mark without
 text becomes an anonymous attachment point. A single letter that is also an
 element symbol, such as W or V, is read as a variable inside an organic
-framework and as the element when it carries a charge or ligands of its own.
+framework and as the element when it carries a charge, a halogen, a double
+bond to oxygen or sulfur, or more than three bonds.
 Without `STRUCTURE_RECOGNITION_CHECKPOINT`, the recognizer loads
 `models/molnextr_best.pth`, the public release.
 
