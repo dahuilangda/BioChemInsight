@@ -89,7 +89,7 @@ STRUCTURE_ID_VERIFIER_SCHEME_SOURCES = set(getattr(
 STRUCTURE_PRIMARY_ID_REVIEW_ENABLED = bool(getattr(project_constants, 'STRUCTURE_PRIMARY_ID_REVIEW_ENABLED', True))
 
 
-class PageProcessingStopped(BaseException):
+class PageProcessingStopped(perception_provider._ControlFlow):
     pass
 
 
