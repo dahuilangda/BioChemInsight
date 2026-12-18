@@ -1493,6 +1493,44 @@ def process_segment(
             torch.cuda.empty_cache()
 
 
+def _segment_index(row):
+    name = _FsPath(str(row.get('SEGMENT_FILE') or '')).stem
+    return int(name.rsplit('_', 1)[1]) if name.rsplit('_', 1)[-1].isdigit() else None
+
+
+def _done_segments(rows, filtered, segmented_dir, page_num):
+    done = {}
+    for row in [*rows, *filtered]:
+        idx = _segment_index(row)
+        if idx is None:
+            continue
+        path = _FsPath(segmented_dir) / f'highlight_{page_num}_{idx}.json'
+        try:
+            done[idx] = json.loads(path.read_text()).get('box')
+        except (OSError, ValueError):
+            done[idx] = None
+    return done
+
+
+def _carry_finished_structures(page_result, page_num, carried_rows, carried_filtered):
+    page_data, filtered_page_data, image_files, segment_info = page_result
+    if page_num not in carried_rows:
+        return page_result
+    present = {_segment_index(row) for row in [*page_data, *filtered_page_data]}
+    present.discard(None)
+    page_data, filtered_page_data, image_files, segment_info = list(page_data), list(filtered_page_data), list(image_files), list(segment_info)
+    for row in carried_rows[page_num]:
+        if _segment_index(row) in present:
+            continue
+        segment_info.append((len(page_data), page_num, _segment_index(row)))
+        image_files.append(row.get('IMAGE_FILE') or '')
+        page_data.append(row)
+    for row in carried_filtered[page_num]:
+        if _segment_index(row) not in present:
+            filtered_page_data.append(row)
+    return page_data, filtered_page_data, image_files, segment_info
+
+
 def process_page(
     recognizer,
     i,
@@ -1506,6 +1544,7 @@ def process_page(
     audit_path=None,
     timeout_page_log=None,
     ledger=None,
+    done_segments=None,
 ):
     result_container = [None]
     exception_container = [None]
@@ -1548,6 +1587,11 @@ def process_page(
                 id_image_name = os.path.join(segmented_dir, f'id_highlight_{i}_{idx}.png')
                 segment_name = os.path.join(segmented_dir, f'segment_{i}_{idx}.png')
                 box_coords_path = os.path.join(segmented_dir, f'highlight_{i}_{idx}.json')
+                already_done = (
+                    done_segments is not None
+                    and idx in done_segments
+                    and [int(v) for v in bboxes[idx]] == [int(v) for v in done_segments[idx]]
+                )
                 try:
                     cv2.imwrite(segment_name, segment)
                     candidate_source = segment_sources[idx] if idx < len(segment_sources) else 'detector'
@@ -1585,6 +1629,9 @@ def process_page(
                 except Exception as e:
                     print(f"Warning: Failed to save boxed image or coords for segment {idx} on page {i}: {e}")
 
+                segments[idx] = None
+                if already_done:
+                    continue
                 segment_jobs.append({
                     'idx': idx,
                     'segment_name': segment_name,
@@ -1595,7 +1642,6 @@ def process_page(
                     'page_image': page,
                     'segment_bbox': bboxes[idx] if bboxes is not None and idx < len(bboxes) else None,
                 })
-                segments[idx] = None
             segment_count[0] = len(segment_jobs)
 
             try:
@@ -1786,6 +1832,7 @@ def extract_structures_from_pdf(
 
     resumed_rows = {}
     resumed_filtered = {}
+    partial_pages = {}
     if os.path.exists(checkpoint_path):
         try:
             with open(checkpoint_path, 'r', encoding='utf-8') as fh:
@@ -1798,9 +1845,11 @@ def extract_structures_from_pdf(
                     if page_number:
                         resumed_rows[page_number] = entry.get('rows') or []
                         resumed_filtered[page_number] = entry.get('filtered') or []
+                        if entry.get('partial'):
+                            partial_pages[page_number] = True
             print(f"Resuming structure extraction from checkpoint: {len(resumed_rows)} pages already done")
         except OSError:
-            resumed_rows, resumed_filtered = {}, {}
+            resumed_rows, resumed_filtered, partial_pages = {}, {}, {}
     if resumed_rows:
         create_directory(segmented_dir)
     else:
@@ -1855,6 +1904,8 @@ def extract_structures_from_pdf(
 
         def merge_page_result(page_result, current_offset):
             nonlocal pending_id_jobs
+            page_result = _carry_finished_structures(
+                page_result, getattr(merge_page_result, '_last_page_hint', None), carried_rows, carried_filtered)
             page_data, filtered_page_data, image_files, segment_info = page_result
             adjusted_segment_info = []
             for local_data_idx, p_num, segment_idx in segment_info:
@@ -1901,9 +1952,12 @@ def extract_structures_from_pdf(
         pages_to_process = []
         resumed_page_rows = []
         resumed_page_filtered = []
+        carried_rows = {}
+        carried_filtered = {}
+        done_segments_of = {}
         failed_pages: dict[int, dict] = {}
         for page_idx, i in enumerate(range(page_start, page_end + 1)):
-            if i in resumed_rows:
+            if i in resumed_rows and i not in partial_pages:
                 _apply_document_labels(pdf_file, i, [
                     {'row': row, 'box_json_path': row['BOX_COORDS_FILE']}
                     for row in resumed_rows[i] if row.get('BOX_COORDS_FILE')
@@ -1911,6 +1965,10 @@ def extract_structures_from_pdf(
                 resumed_page_rows.extend(resumed_rows[i])
                 resumed_page_filtered.extend(resumed_filtered.get(i) or [])
                 continue
+            if i in partial_pages:
+                carried_rows[i] = resumed_rows[i]
+                carried_filtered[i] = resumed_filtered.get(i) or []
+                done_segments_of[i] = _done_segments(resumed_rows[i], resumed_filtered.get(i) or [], segmented_dir, i)
             scanned_page_file_path = os.path.join(images_dir, f'page_{i}.png')
             if os.path.exists(scanned_page_file_path):
                 pages_to_process.append((i, page_idx, scanned_page_file_path))
@@ -1942,7 +2000,8 @@ def extract_structures_from_pdf(
                 process_page,
                 recognizer, page_num, scanned_page_file_path,
                 segmented_dir, images_dir, progress_callback, total_pages, page_idx, structure_filter_strictness,
-                audit_path, failed_pages, ledger
+                audit_path, failed_pages, ledger,
+                done_segments=done_segments_of.get(page_num),
             )
             pending_futures[future] = (page_num, page_idx)
             submit_cursor += 1
@@ -2001,6 +2060,10 @@ def extract_structures_from_pdf(
 
     try:
         failed_page_numbers = {entry['page'] for entry in failed_pages.values()}
+        partial_page_numbers = {
+            entry['page'] for entry in failed_pages.values()
+            if entry.get('error_type') == 'page_processing_timeout'
+        }
         checkpoint_pages = {
             page: {'rows': [], 'filtered': []}
             for page in range(page_start, page_end + 1) if page not in failed_page_numbers
@@ -2022,13 +2085,16 @@ def extract_structures_from_pdf(
         if checkpoint_pages:
             with open(checkpoint_path, 'w', encoding='utf-8') as ckpt:
                 for page_number in sorted(checkpoint_pages):
-                    if page_number in failed_page_numbers:
+                    if page_number in failed_page_numbers and page_number not in partial_page_numbers:
                         continue
-                    ckpt.write(json.dumps({
+                    entry = {
                         'page': page_number,
                         'rows': checkpoint_pages[page_number]['rows'],
                         'filtered': checkpoint_pages[page_number]['filtered'],
-                    }, ensure_ascii=False) + '\n')
+                    }
+                    if page_number in partial_page_numbers:
+                        entry['partial'] = True
+                    ckpt.write(json.dumps(entry, ensure_ascii=False) + '\n')
     except OSError as exc:
         print(f"Warning: checkpoint rewrite failed: {exc}")
 
