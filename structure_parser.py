@@ -66,6 +66,8 @@ def predict_lock_guard():
 
 MODEL_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_MODEL_TIMEOUT_SECONDS', 180))
 PAGE_PROCESSING_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_PAGE_PROCESSING_TIMEOUT_SECONDS', 240))
+PAGE_PER_SEGMENT_TIMEOUT = int(getattr(project_constants, 'STRUCTURE_PAGE_PER_SEGMENT_TIMEOUT_SECONDS', 15))
+PAGE_PROCESSING_TIMEOUT_MAX = int(getattr(project_constants, 'STRUCTURE_PAGE_PROCESSING_TIMEOUT_MAX_SECONDS', 1800))
 PREDICT_LOCK_WAIT_SECONDS = int(
     getattr(project_constants, 'STRUCTURE_PREDICT_LOCK_WAIT_SECONDS', 0)
 ) or PAGE_PROCESSING_TIMEOUT
@@ -85,6 +87,10 @@ STRUCTURE_ID_VERIFIER_SCHEME_SOURCES = set(getattr(
     ('heading', 'cross_page_heading', 'row_label'),
 ) or ())
 STRUCTURE_PRIMARY_ID_REVIEW_ENABLED = bool(getattr(project_constants, 'STRUCTURE_PRIMARY_ID_REVIEW_ENABLED', True))
+
+
+class PageProcessingStopped(BaseException):
+    pass
 
 
 def _molnextr_issue_reason(prediction):
@@ -1476,7 +1482,7 @@ def process_segment(
                 row_data['SOURCE_MOLBLOCK'] = molblock
             row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
-    except (ModelCapacityError, PerceptionPromptNeeded, perception_provider._Deferred):
+    except (ModelCapacityError, PerceptionPromptNeeded, PageProcessingStopped, perception_provider._Deferred):
         raise
     except Exception as e:
         print(f"Error processing segment {idx} on page {i}: {e}")
@@ -1503,6 +1509,8 @@ def process_page(
 ):
     result_container = [None]
     exception_container = [None]
+    progress_container = [None]
+    segment_count = [0]
 
     def run_process_page():
         page = None
@@ -1588,6 +1596,7 @@ def process_page(
                     'segment_bbox': bboxes[idx] if bboxes is not None and idx < len(bboxes) else None,
                 })
                 segments[idx] = None
+            segment_count[0] = len(segment_jobs)
 
             try:
                 del page, masks, segments, bboxes, detected_structures
@@ -1662,6 +1671,7 @@ def process_page(
                             id_image_file = job.get('id_image_name') or ''
                             image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
                             segment_info.append((len(page_data_list) - 1, i, job['idx']))
+                    progress_container[0] = (list(page_data_list), list(filtered_page_data_list), list(image_files), list(segment_info))
                 return page_data_list, filtered_page_data_list, image_files, segment_info
 
             if perception_provider.resampling_enabled():
@@ -1676,6 +1686,8 @@ def process_page(
         except PerceptionPromptNeeded as e:
             exception_container[0] = e
             result_container[0] = ([], [], [], [])
+        except PageProcessingStopped:
+            print(f"Page {i} stopped by its processing timeout")
         except Exception as e:
             print(f"Error processing page {i}: {e}")
             exception_container[0] = e
@@ -1695,7 +1707,8 @@ def process_page(
     started = time.monotonic()
     while process_thread.is_alive():
         waited = perception_provider.waited_seconds(process_thread.ident)
-        remaining = PAGE_PROCESSING_TIMEOUT - (time.monotonic() - started - waited)
+        budget = min(PAGE_PROCESSING_TIMEOUT_MAX, PAGE_PROCESSING_TIMEOUT + PAGE_PER_SEGMENT_TIMEOUT * segment_count[0])
+        remaining = budget - (time.monotonic() - started - waited)
         if remaining <= 0:
             break
         process_thread.join(timeout=1.0 if waited else remaining)
@@ -1703,18 +1716,25 @@ def process_page(
 
     if process_thread.is_alive():
         print(f"Timeout processing page {i}, terminating...")
-        if isinstance(timeout_page_log, dict):
-            timeout_page_log[page_idx if page_idx is not None else i] = {
-                'page': i, 'error_type': 'page_processing_timeout',
-            }
         try:
             ctypes.pythonapi.PyThreadState_SetAsyncExc(
                 ctypes.c_ulong(process_thread.ident),
-                ctypes.py_object(TimeoutError),
+                ctypes.py_object(PageProcessingStopped),
             )
         except Exception:
             pass
-        return [], [], [], []
+        process_thread.join(timeout=30.0)
+        kept = progress_container[0] or ([], [], [], [])
+        done = len(kept[0]) + len(kept[1])
+        print(f"Timeout processing page {i}: keeping {done} of {segment_count[0]} structures")
+        if isinstance(timeout_page_log, dict):
+            timeout_page_log[page_idx if page_idx is not None else i] = {
+                'page': i, 'error_type': 'page_processing_timeout',
+                'structures_kept': done,
+                'structures_unreached': max(0, segment_count[0] - done),
+            }
+        exception_container[0] = None
+        return kept
     elif exception_container[0]:
         raise exception_container[0]
     else:
