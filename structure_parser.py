@@ -1941,6 +1941,10 @@ def extract_structures_from_pdf(
                     for queued in pending_futures:
                         queued.cancel()
                     raise
+                except (ImportError, AttributeError, NameError) as e:
+                    for queued in pending_futures:
+                        queued.cancel()
+                    raise RuntimeError(f"Structure extraction cannot run: {type(e).__name__}: {e}") from e
                 except TimeoutError:
                     print(f"Timeout collecting results for page {page_num}")
                     failed_pages[page_idx] = {'page': page_num, 'error_type': 'collect_timeout'}
