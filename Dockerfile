@@ -93,6 +93,18 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         py2opsin && \
     python -c "import numpy, qudida, cv2; assert numpy.__version__ == '1.26.4', numpy.__version__; assert cv2.__version__.startswith('4.'), cv2.__version__"
 
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        ultralytics==8.4.199 \
+        ultralytics-platform==0.1.145 \
+        ultralytics-thop==2.2.6 \
+        nvidia-ml-py==13.620.70 \
+        polars==2.2.0 \
+        polars-runtime-32==2.2.0 \
+        httpcore2==2.18.0 \
+        httpx2==2.18.0 && \
+    python -c "import httpcore2, httpx2, numpy, torch, torchvision, cv2; assert torch.__version__ == '2.11.0+cu128', torch.__version__; assert torchvision.__version__ == '0.26.0+cu128', torchvision.__version__; assert numpy.__version__ == '1.26.4', numpy.__version__; assert cv2.__version__ == '4.13.0', cv2.__version__; assert httpcore2.__version__ == '2.18.0', httpcore2.__version__; assert httpx2.__version__ == '2.18.0', httpx2.__version__"
+
 RUN mkdir -p /app/models /app/experiments/moe/production && \
     curl --fail --location --retry 3 --retry-delay 5 --show-error \
         -o /app/models/molnextr_best.pth \
@@ -109,7 +121,9 @@ COPY activity_parser.py /app/activity_parser.py
 COPY constants.py /app/constants.py
 COPY utils /app/utils
 COPY model_skills /app/model_skills
-RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')"
+RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')" && \
+    YOLO_OFFLINE=1 python -c "import ultralytics; print('detector runtime import ok', ultralytics.__version__)" && \
+    YOLO_OFFLINE=1 python -c "import numpy as np; from ultralytics import YOLO; model = YOLO('yolo11n.yaml'); model.predict(np.full((64, 64, 3), 255, np.uint8), imgsz=64, verbose=False); print('detector runtime predicts ok')"
 
 COPY packages/cyclopeptide2d/src /app/packages/cyclopeptide2d/src
 COPY frontend/backend /app/frontend/backend
