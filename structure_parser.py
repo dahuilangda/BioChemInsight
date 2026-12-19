@@ -207,6 +207,30 @@ def _tta_second_pass_smiles(recognizer, page_image, segment_bbox,
         return ''
 
 
+FRAGMENT_OVERRULED = 'fragment verdict overruled: recognition found no attachment'
+GATE_OVERRULED = 'box gate overruled: recognition read a complete molecule in the box'
+
+
+def _recognize_segment(recognizer, segment_name, expected_type, idx, page_num):
+    with predict_lock_guard():
+        try:
+            return recognizer.predict_segment_files(
+                [segment_name],
+                batch_size=1,
+                return_confidence=True,
+                expected_structure_types=[expected_type],
+            )[0]
+        except Exception as e:
+            print(f"Warning: structure recognition failed for segment {idx} on page {page_num}: {e}")
+            return None
+
+
+def _recognized_without_attachment(prediction) -> bool:
+    issues = tuple(getattr(prediction, 'quality_issues', ()) or ())
+    return bool(str(getattr(prediction, 'smiles', '') or '').strip()) and (
+        'missing_expected_fragment_attachment_evidence' in issues)
+
+
 def _molnextr_has_fatal_quality_issue(prediction) -> bool:
     issues = tuple(getattr(prediction, 'quality_issues', ()) or ())
     return any(
@@ -1202,10 +1226,24 @@ def process_segment(
                 'BOX_REVIEW_EVIDENCE': '',
                 'BOX_REVIEW_RAW_RESPONSE': '',
             }
+        overruled = False
         if not is_complete_compound:
             fragment_smiles = ''
             fragment_molblock = ''
             fragment_molnextr_meta = {}
+            prediction = None
+            if structure_type == 'fragment':
+                prediction = _recognize_segment(recognizer, segment_name, structure_type, idx, i)
+                fragment_molnextr_meta = _molnextr_metadata_fields(prediction)
+                if _recognized_without_attachment(prediction):
+                    structure_type = 'complete_compound'
+                    is_complete_compound = True
+                    overruled = True
+                    structure_filter_reason = (
+                        f"{structure_filter_reason}; {FRAGMENT_OVERRULED}" if structure_filter_reason else FRAGMENT_OVERRULED)
+                    if unit_id and ledger is not None:
+                        ledger.note_correction(unit_id, 'fragment_verdict', 'overruled', detail=FRAGMENT_OVERRULED)
+                    print(f"Segment {idx} on page {i} is a complete molecule: fragment verdict overruled")
             if structure_type in {'markush', 'fragment'}:
                 box_allowed, box_review = review_segment_box_before_molnextr(
                     output_name,
@@ -1242,18 +1280,10 @@ def process_segment(
                         'BOX_REVIEW_EVIDENCE': box_review.get('evidence', ''),
                         'BOX_REVIEW_RAW_RESPONSE': box_review.get('raw_response', ''),
                     }
+                if structure_type == 'markush':
+                    prediction = _recognize_segment(recognizer, segment_name, structure_type, idx, i)
+                    fragment_molnextr_meta = _molnextr_metadata_fields(prediction)
                 with predict_lock_guard():
-                    try:
-                        prediction = recognizer.predict_segment_files(
-                            [segment_name],
-                            batch_size=1,
-                            return_confidence=True,
-                            expected_structure_types=[structure_type],
-                        )[0]
-                        fragment_molnextr_meta = _molnextr_metadata_fields(prediction)
-                    except Exception as e:
-                        print(f"Warning: fragment recognition failed for segment {idx} on page {i}: {e}")
-                        prediction = None
                     if (prediction is not None
                             and structure_type in ('fragment', 'markush')
                             and not str(prediction.smiles or '').strip()):
@@ -1299,35 +1329,36 @@ def process_segment(
                             f"Structure fragment recognition finished segment {idx} on page {i} in "
                             f"{prediction.elapsed_seconds:.2f}s"
                         )
-            print(f"Skipping segment {idx} on page {i} because it is classified as {structure_type}")
-            row_data = {
-                'PAGE_NUM': i,
-                'SMILES': fragment_smiles,
-                'IMAGE_FILE': output_name,
-                'SEGMENT_FILE': segment_name,
-                'STRUCTURE_TYPE': structure_type,
-                'IS_COMPLETE_COMPOUND': False,
-                'STRUCTURE_FILTER_REASON': structure_filter_reason,
-                'STRUCTURE_FILTER_RAW_RESPONSE': structure_filter_raw_response,
-                'STRUCTURE_FILTER_BORDER_SIDES': border_contact_sides,
-                'STRUCTURE_FILTER_STRICTNESS': structure_filter_strictness,
-                'FILTERED_OUT': True,
-            }
-            if structure_type in {'markush', 'fragment'}:
-                row_data.update({
-                    'BOX_REVIEW_STATUS': box_review.get('box_status', ''),
-                    'BOX_REVIEW_CONFIDENCE': box_review.get('confidence', ''),
-                    'BOX_REVIEW_EVIDENCE': box_review.get('evidence', ''),
-                    'BOX_REVIEW_RAW_RESPONSE': box_review.get('raw_response', ''),
-                })
-            if fragment_molblock:
-                row_data['MOLBLOCK'] = fragment_molblock
-                row_data['MOLNEXTR_RAW_MOLBLOCK'] = fragment_molblock
-            if fragment_smiles:
-                row_data['FRAGMENT_SMILES'] = fragment_smiles
-            if fragment_molnextr_meta:
-                row_data.update(fragment_molnextr_meta)
-            return row_data
+            if not is_complete_compound:
+                print(f"Skipping segment {idx} on page {i} because it is classified as {structure_type}")
+                row_data = {
+                    'PAGE_NUM': i,
+                    'SMILES': fragment_smiles,
+                    'IMAGE_FILE': output_name,
+                    'SEGMENT_FILE': segment_name,
+                    'STRUCTURE_TYPE': structure_type,
+                    'IS_COMPLETE_COMPOUND': False,
+                    'STRUCTURE_FILTER_REASON': structure_filter_reason,
+                    'STRUCTURE_FILTER_RAW_RESPONSE': structure_filter_raw_response,
+                    'STRUCTURE_FILTER_BORDER_SIDES': border_contact_sides,
+                    'STRUCTURE_FILTER_STRICTNESS': structure_filter_strictness,
+                    'FILTERED_OUT': True,
+                }
+                if structure_type in {'markush', 'fragment'}:
+                    row_data.update({
+                        'BOX_REVIEW_STATUS': box_review.get('box_status', ''),
+                        'BOX_REVIEW_CONFIDENCE': box_review.get('confidence', ''),
+                        'BOX_REVIEW_EVIDENCE': box_review.get('evidence', ''),
+                        'BOX_REVIEW_RAW_RESPONSE': box_review.get('raw_response', ''),
+                    })
+                if fragment_molblock:
+                    row_data['MOLBLOCK'] = fragment_molblock
+                    row_data['MOLNEXTR_RAW_MOLBLOCK'] = fragment_molblock
+                if fragment_smiles:
+                    row_data['FRAGMENT_SMILES'] = fragment_smiles
+                if fragment_molnextr_meta:
+                    row_data.update(fragment_molnextr_meta)
+                return row_data
 
         smiles = ''
         molblock = ''
@@ -1350,6 +1381,12 @@ def process_segment(
                 f"{structure_filter_reason}; box gate uncertain - allowed in "
                 f"{structure_filter_strictness} mode" if structure_filter_reason
                 else f"box gate uncertain - allowed in {structure_filter_strictness} mode")
+        if overruled and not box_allowed and gate_status == 'partial_or_truncated':
+            box_allowed = True
+            structure_filter_reason = (
+                f"{structure_filter_reason}; {GATE_OVERRULED}" if structure_filter_reason else GATE_OVERRULED)
+            if unit_id and ledger is not None:
+                ledger.note_correction(unit_id, 'box_gate', 'overruled', detail=GATE_OVERRULED)
         padded_gate_retry_used = False
         if (not box_allowed
                 and gate_status == 'partial_or_truncated'
