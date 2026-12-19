@@ -844,23 +844,23 @@ def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
                 row = job.get('row') or {}
                 verdict = boxes.get(order_str) or {}
                 role = str(verdict.get('role') or '').strip()
-                if role:
+                if role and row.get('LOCAL_EVIDENCE_STATUS') != 'verified':
                     row['VISUAL_ROLE'] = role
                     if row.get('ID_SOURCE') != 'document_text':
                         row['ID_EVIDENCE'] = (
                             f"Page scheme review: {str(verdict.get('evidence') or '')[:120]}")
                 local_id = str(verdict.get('compound_id') or '').strip()
-                if complete_compound_label(local_id):
-                    if not complete_compound_label(row.get('COMPOUND_ID')):
-                        row['COMPOUND_ID'] = local_id
-                        row['ID_SOURCE'] = 'local_label'
-                        row['ID_CONFIDENCE'] = str(verdict.get('confidence')
-                                                   or review.get('confidence') or 'low')
-                        row['ID_EVIDENCE'] = (
-                            'Page scheme review: local identifier transcribed next to the box')
+                if (complete_compound_label(local_id) and row.get('LOCAL_EVIDENCE_STATUS') != 'verified'
+                        and not complete_compound_label(row.get('COMPOUND_ID'))):
+                    row['COMPOUND_ID'] = local_id
+                    row['ID_SOURCE'] = 'local_label'
+                    row['ID_CONFIDENCE'] = str(verdict.get('confidence')
+                                               or review.get('confidence') or 'low')
+                    row['ID_EVIDENCE'] = (
+                        'Page scheme review: local identifier transcribed next to the box')
                     print(f"Page {page_num} scheme review transcribed local id '{local_id}' for box {order_str}")
                 annotation_text = str(verdict.get('annotation_text') or '').strip()
-                if annotation_text:
+                if annotation_text and row.get('LOCAL_EVIDENCE_STATUS') != 'verified':
                     existing = str(row.get('ANNOTATION_TEXT') or '').strip()
                     row['ANNOTATION_TEXT'] = (
                         f"{existing}; {annotation_text}" if existing else annotation_text)
@@ -964,7 +964,13 @@ def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
             if i < len(id_results) and id_results[i] is not None:
                 id_result = id_results[i] if isinstance(id_results[i], dict) else parse_structure_id_response(id_results[i])
                 cpd_id = id_result.get('compound_id')
-                row['VISUAL_ROLE'] = id_result.get('visual_role', '')
+                if id_result.get('sequence_ref'):
+                    row['SEQUENCE_REF'] = id_result['sequence_ref']
+                reviewed = bool(row.get('LOCAL_EVIDENCE_STATUS'))
+                if not reviewed or not row.get('VISUAL_ROLE'):
+                    row['VISUAL_ROLE'] = id_result.get('visual_role', '')
+                if reviewed:
+                    continue
                 row['ID_SOURCE'] = id_result.get('id_source', '')
                 row['ID_EVIDENCE'] = id_result.get('evidence', '')
                 row['ID_CONFIDENCE'] = id_result.get('confidence', '')
@@ -973,8 +979,6 @@ def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
                 row['INITIAL_ID_EVIDENCE'] = id_result.get('initial_id_evidence', '')
                 row['INITIAL_ID_CONFIDENCE'] = id_result.get('initial_id_confidence', '')
                 row['INITIAL_ID_RAW_RESPONSE'] = id_result.get('initial_raw_response', '')
-                if id_result.get('sequence_ref'):
-                    row['SEQUENCE_REF'] = id_result['sequence_ref']
                 if complete_compound_label(cpd_id):
                     row['COMPOUND_ID'] = cpd_id
                     print(f"Assigning compound ID '{cpd_id}' to streamed row (page {page_num}, segment {segment_idx}) from image {image_file}")

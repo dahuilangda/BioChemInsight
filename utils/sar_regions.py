@@ -158,7 +158,9 @@ def locate_structure_regions(
         page = document[page_number - 1]
         bounds = page.rect
         pixmap = page.get_pixmap(dpi=180, alpha=False)
-    page_image = folder / 'source_page.png'; pixmap.save(page_image)
+        if page_number > 1:
+            document[page_number - 2].get_pixmap(dpi=180, alpha=False).save(folder / f'page_{page_number - 1}.png')
+    page_image = folder / f'page_{page_number}.png'; pixmap.save(page_image)
     if subjects:
         detected = _inventory_boxes(page_image, subjects, pixmap.width, pixmap.height, audit_path)
     else:

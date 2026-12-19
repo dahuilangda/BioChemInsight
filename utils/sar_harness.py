@@ -13,7 +13,7 @@ from pathlib import Path
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'high_resolution_source_graph'
 PEPTIDE_VALIDATION_REVISION = 'protected_residue_library'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
-REGION_EVIDENCE_REVISION = 'marked_source_page'
+REGION_EVIDENCE_REVISION = 'whole_page_with_preceding_page'
 SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
 
 OPERATIONS = {
@@ -21,7 +21,7 @@ OPERATIONS = {
     'verify_name_candidate': {'purpose': 'Check a graph parsed from a printed name against the source drawing and trace its coordinates', 'cost': 'vision'},
     'discover_measurements': {'purpose': 'Inspect unaccounted document pages for biological, ADME, safety and property result records', 'cost': 'vision'},
     'locate_boxes': {'purpose': 'Acquire missing geometry before image decoding', 'cost': 'detector'},
-    'read_region_evidence': {'purpose': 'Resolve local subject and measurement ownership using tight/expanded evidence', 'cost': 'vision'},
+    'read_region_evidence': {'purpose': 'Resolve local subject and measurement ownership from the page and the page before it', 'cost': 'vision'},
     'recognize_smiles': {'purpose': 'Decode a grounded crop and independently verify the graph', 'cost': 'inference'},
     'verify_source_graph': {'purpose': 'Adjudicate a proposed name-derived graph against the source drawing and extracted graph', 'cost': 'vision'},
     'opsin_resolve': {'purpose': 'Parse a source-supported full name or attachment fragment locally', 'cost': 'local'},
@@ -100,6 +100,7 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
             'recognition_allowed': not row.get('EXPECTED_COMPOUND_ID') or (
                 local_status == 'verified' and identifier == row['EXPECTED_COMPOUND_ID']
             ),
+            'identifier_reviewed': local_status == 'verified',
             'name': str(row.get('COMPOUND_NAME') or ''), 'has_name_candidate': bool(row.get('NAME_STRUCTURE_CANDIDATE')), 'user_owned': user_owned, 'locked_fields': locked_fields,
             'observation_count': len(observations), 'manual_measurement_count': len(edits), 'gaps': []}
         def gap(field, reason):
@@ -374,7 +375,7 @@ def plan_recovery(report, max_actions=8):
             region_reviewed = any(
                 item.get('operation') == 'read_region_evidence' and item.get('region_revision') == REGION_EVIDENCE_REVISION
                 for item in previous
-            )
+            ) or (field == 'compound_id' and unit.get('identifier_reviewed'))
             operation = 'human_review' if region_reviewed else ('read_region_evidence' if unit.get('source_crop') or unit.get('source_box') else 'locate_boxes')
         elif field == 'smiles':
             tried = {
@@ -914,7 +915,8 @@ def reconcile_reviewed_template_regions(records):
             and not any(row.get(field) for field in ('COMPOUND_ID', 'SMILES', 'STRUCTURE_REVIEW_SOURCE', 'NAME_STRUCTURE_CANDIDATE'))
             and not any(_json(row.get(field), []) for field in ('BIOACTIVITY_OBSERVATIONS', 'USER_LOCKED_FIELDS', 'USER_MEASUREMENT_EDITS'))
             and evidence.get('confidence') == 'high' and not evidence.get('compound_id')
-            and evidence.get('gap') and not evidence.get('observations')
+            and (evidence.get('gap') or evidence.get('identifier_source') == 'none')
+            and not evidence.get('observations')
         )
         if reviewed_region and (bounds := source_region_bounds(row)):
             candidates = [
@@ -974,7 +976,8 @@ def reconcile_inventoried_structure_regions(records, page_entities):
             and 'COMPOUND_ID' not in _json(row.get('USER_LOCKED_FIELDS'), [])
         ):
             reading = _json(row.get('LOCAL_EVIDENCE_JSON'), {})
-            if reading.get('compound_id') == expected and reading.get('confidence') == 'high' and not reading.get('gap'):
+            if (reading.get('compound_id') == expected and reading.get('confidence') == 'high'
+                    and reading.get('identifier_source') in {'drawing', 'heading'}):
                 row.update(COMPOUND_ID=expected, ID_SOURCE='local_region_evidence', ID_CONFIDENCE='high')
                 label = expected
         if (

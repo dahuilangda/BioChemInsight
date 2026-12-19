@@ -13,6 +13,12 @@ from utils import perception_provider
 from utils.compound_labels import complete_compound_label
 
 KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
+IDENTIFIER_SOURCES = ('drawing', 'heading', 'none', 'unresolved')
+IDENTIFIER_EVIDENCE = {
+    'drawing': 'Whole page reading: identifier printed with the drawing',
+    'heading': 'Whole page reading: identifier from the record heading',
+    'none': 'Whole page reading: no identifier printed for the drawing',
+}
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
 
 
@@ -133,9 +139,11 @@ def parse_local_evidence(text):
     if content is None:
         raise ValueError('Local evidence returned no JSON object')
     payload = json.loads(content)
-    for key in ('compound_id', 'annotation_text', 'confidence', 'gap'):
+    for key in ('compound_id', 'identifier_source', 'name', 'annotation_text', 'confidence', 'gap'):
         if not isinstance(payload.get(key), str):
             raise ValueError(f'Local evidence missing {key}')
+    if payload['identifier_source'] not in IDENTIFIER_SOURCES:
+        raise ValueError('Unknown identifier source')
     if payload['confidence'] not in {'high', 'medium', 'low'} or not isinstance(payload.get('observations'), list):
         raise ValueError('Invalid local evidence contract')
     subject = payload['compound_id'].strip()
@@ -194,12 +202,16 @@ def parse_page_evidence(text):
     return payload
 
 
-def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding_text='', preceding_image=None, marked_page=None):
+def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding_text='', preceding_image=None, view=''):
     from utils.llm_utils import run_vision_json_task
     from utils.skill_prompt_loader import render_skill_reference
     local = task == 'local_structure_evidence'
+    if local and not view:
+        raise ValueError('A structure reading needs the view shown to the model')
     reference = 'local_structure_evidence_prompt.md' if local else 'discover_measurement_page_prompt.md'
-    prompt = render_skill_reference('biocheminsight-vision-models', f'references/{reference}', {})
+    prompt = render_skill_reference(
+        'biocheminsight-vision-models', f'references/{reference}',
+        {'STRUCTURE_VIEW': view} if local else {})
     if task == 'discover_measurement_page':
         prompt = render_skill_reference(
             'biocheminsight-vision-models', 'references/review_measurement_scope.md',
@@ -208,27 +220,75 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
     if preceding_text:
         prompt += '\n' + continuation_context(preceding_text)
     images = source_images(image_file, preceding_image)
-    if preceding_image:
+    if preceding_image and not local:
         prompt += '\nPanel 2 is the preceding page; read result rows only from panel 1.'
-    if marked_page:
-        images = {'image_files': [str(image_file), str(marked_page)]}
-        prompt += '\nPanel 1 shows the selected drawing. Panel 2 shows the same drawing outlined on the full page. Use the full page to verify label placement and column boundaries.'
     return run_vision_json_task(task_name=task, **images, prompt=prompt,
         parser=parse_local_evidence if local else parse_page_evidence, audit_path=audit_path, metadata=metadata,
         context={'contract': 'source_result_columns' if local else 'measurement_page_review'})
 
 
+def identifier_verdict(evidence, record):
+    source = evidence['identifier_source']
+    subject = evidence['compound_id'].strip() if source in {'drawing', 'heading'} else ''
+    if subject and subject.casefold() == evidence['name'].strip().casefold():
+        subject = ''
+    verified = (evidence['confidence'] == 'high' and source != 'unresolved'
+                and (not subject or complete_compound_label(subject)))
+    printed = str(record.get('COMPOUND_ID') or '') if record.get('ID_SOURCE') == 'document_text' else ''
+    if printed and printed.casefold().split() != subject.casefold().split():
+        verified = False
+    return subject, verified
+
+
+def reading_for_role(evidence, owns_record):
+    if evidence['identifier_source'] == 'heading' and not owns_record:
+        return dict(evidence, compound_id='', name='', identifier_source='none')
+    return evidence
+
+
+def _locked(record, field):
+    value = record.get('USER_LOCKED_FIELDS')
+    try:
+        fields = json.loads(value) if isinstance(value, str) else []
+    except (TypeError, ValueError):
+        fields = []
+    return isinstance(fields, list) and field in fields
+
+
+def _drop_page_review_label(record):
+    if record.get('ID_SOURCE') == 'local_label' and not _locked(record, 'COMPOUND_ID'):
+        record.pop('COMPOUND_ID', None)
+        record.pop('ID_CONFIDENCE', None)
+        record.pop('ID_EVIDENCE', None)
+        record['ID_SOURCE'] = 'none'
+
+
+def _clear_measurements(record):
+    try:
+        current = json.loads(str(structure_result_fields(record).get('BIOACTIVITY_OBSERVATIONS') or '[]'))
+    except (ValueError, TypeError):
+        current = []
+    for item in current if isinstance(current, list) else []:
+        record.pop(item['column'], None)
+        record.pop(f"{item['column']}__source_kind", None)
+    record['BIOACTIVITY_OBSERVATIONS'] = '[]'
+    record.update(user_measurement_edits(record))
+
+
 def apply_local_evidence(record, evidence):
     previous = str(record.get('COMPOUND_ID') or '')
-    subject = evidence['compound_id'].strip()
-    verified = evidence['confidence'] == 'high' and not evidence['gap'] and complete_compound_label(subject)
-    document_label = record.get('ID_SOURCE') == 'document_text'
-    if document_label and previous.casefold().split() != subject.casefold().split():
-        verified = False
-    record['LOCAL_EVIDENCE_STATUS'] = 'verified' if verified else 'needs_review'
+    subject, verified = identifier_verdict(evidence, record)
     record['LOCAL_EVIDENCE_JSON'] = json.dumps(evidence, ensure_ascii=False)
+    if _locked(record, 'COMPOUND_ID'):
+        if verified and subject == previous:
+            record['LOCAL_EVIDENCE_STATUS'] = 'verified'
+        return
+    record['LOCAL_EVIDENCE_STATUS'] = 'verified' if verified else 'needs_review'
     record['PREVIOUS_ANNOTATION_TEXT'] = record.get('ANNOTATION_TEXT', '')
     record['ANNOTATION_TEXT'] = evidence['annotation_text'] if verified else ''
+    if not verified:
+        _drop_page_review_label(record)
+        previous = str(record.get('COMPOUND_ID') or '')
 
     try:
         current = json.loads(str(structure_result_fields(record).get('BIOACTIVITY_OBSERVATIONS') or '[]'))
@@ -247,10 +307,15 @@ def apply_local_evidence(record, evidence):
         if previous and previous != subject:
             record['PREVIOUS_COMPOUND_ID'] = previous
             record['OWNERSHIP_CORRECTION'] = 'local region evidence conflicts with previous assignment'
-        if not document_label:
+        if record.get('ID_SOURCE') != 'document_text':
             record['COMPOUND_ID'] = subject
-            record['ID_SOURCE'] = 'local_region_evidence'
+            record['ID_SOURCE'] = 'local_region_evidence' if subject else 'none'
             record['ID_CONFIDENCE'] = evidence['confidence']
+            record['ID_EVIDENCE'] = IDENTIFIER_EVIDENCE.get(
+                evidence['identifier_source'] if subject else 'none', IDENTIFIER_EVIDENCE['none'])
+        if (evidence['name'].strip() and not str(record.get('COMPOUND_NAME') or '').strip()
+                and not _locked(record, 'COMPOUND_NAME')):
+            record['COMPOUND_NAME'] = evidence['name'].strip()
         observations.extend(evidence['observations'])
         for item in evidence['observations']:
             record[f"{item['column']}__source_kind"] = item['source_kind']
@@ -258,11 +323,63 @@ def apply_local_evidence(record, evidence):
     record.update(observation_values(record))
 
 
-_CROP_RANK = {2: 0, 1: 1, 0: 2}
+PAGE_VIEW = (
+    'The image is one whole page of the document. A red rectangle marks the subject drawing; '
+    'only that drawing is the subject.')
+SPREAD_VIEW = (
+    'Panel 1 is one whole page of the document and panel 2 is the page before it. A red rectangle on '
+    'panel 1 marks the subject drawing; only that drawing is the subject. The heading of the subject is '
+    'the nearest record heading printed above it on panel 1. When the subject lies above the first record '
+    'heading of panel 1, its heading is the last record heading printed on panel 2, even when that heading '
+    'continues at the top of panel 1; no other heading on panel 2 labels the subject. A table row that '
+    'continues from panel 2 keeps the identifier printed where the row starts, and a label elsewhere on '
+    'panel 1 that belongs to another drawing is not the identifier of the subject.')
+PRODUCT_VIEW = 'The subject is the product of a reaction scheme.'
+RECORDLESS_ROLE_VIEWS = {
+    'reactant': 'The subject is a reactant of a reaction scheme',
+    'reagent_or_condition': 'The subject is a reagent or a condition of a reaction scheme',
+    'intermediate': 'The subject is an intermediate of a multi-step scheme',
+}
+
+
+def _role_view(role):
+    if role in RECORDLESS_ROLE_VIEWS:
+        return (f'{RECORDLESS_ROLE_VIEWS[role]}; the heading of the scheme names its product, not the '
+                'subject, and only a label printed with the subject itself is its identifier.')
+    return PRODUCT_VIEW if role in {'product', 'final_product'} else ''
+
+
+def _marked_page(image, core, path):
+    from PIL import ImageDraw
+    marked = image.copy()
+    ImageDraw.Draw(marked).rectangle(core, outline='#e64a3d', width=max(3, image.width // 200))
+    marked.save(path)
+    return path
+
+
+def _preceding_page(image_path):
+    match = re.fullmatch(r'(.*page_)(\d+)(\.\w+)', str(image_path))
+    if match is None or int(match.group(2)) < 2:
+        return None
+    path = Path(f'{match.group(1)}{int(match.group(2)) - 1}{match.group(3)}')
+    return path if path.is_file() else None
+
+
+def _page_views(temporary, image, image_path, core, role):
+    role = str(role or '').strip().lower()
+    page = _marked_page(image, core, Path(temporary) / 'page.png')
+    subject = _role_view(role)
+    owns_record = role not in RECORDLESS_ROLE_VIEWS
+    views = [{'image_file': page, 'view': f'{PAGE_VIEW} {subject}'.strip(), 'owns_record': owns_record}]
+    previous = _preceding_page(image_path)
+    if owns_record and previous:
+        views.append({'image_file': page, 'preceding_image': previous,
+                      'view': f'{SPREAD_VIEW} {subject}'.strip(), 'owns_record': True})
+    return views
 
 
 def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
-    from PIL import Image, ImageDraw
+    from PIL import Image
     import tempfile
     from utils.model_harness import ModelCapacityError, ModelCircuitOpenError
     reviewed = 0
@@ -270,7 +387,8 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
     image = None
     for job in jobs:
         row = job.get('row')
-        if row is None or row.get('ID_SOURCE') == 'manual':
+        if (row is None or row.get('ID_SOURCE') == 'manual'
+                or row.get('LOCAL_EVIDENCE_STATUS') == 'verified'):
             continue
         try:
             box_path = job.get('box_json_path') or row.get('BOX_COORDS_FILE')
@@ -288,39 +406,15 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
             if core[2] - core[0] < 2 or core[3] - core[1] < 2:
                 raise ValueError('Empty evidence crop')
             attempts = []
-            evidence = None
-            evidence_rank = None
             last_error = None
             with tempfile.TemporaryDirectory(prefix='bci-local-evidence-') as temporary:
-                marked_page = None
-                if require_answers:
-                    marked_page = Path(temporary) / 'marked-page.png'
-                    overlay = image.copy()
-                    ImageDraw.Draw(overlay).rectangle(core, outline='#e64a3d', width=max(3, image.width // 350))
-                    overlay.thumbnail((1700, 2100))
-                    overlay.save(marked_page)
-                for attempt in ((2,) if require_answers else (2, 1) if not perception_provider.resampling_enabled() else (1, 2, 0)):
-                    padding = 0 if attempt == 0 else max(36, int(max(core[2]-core[0], core[3]-core[1]) * .25))
-                    region = (max(0, core[0]-padding), max(0, core[1]-padding), min(image.width, core[2]+padding), min(image.height, core[3]+padding))
-                    if attempt == 2:
-                        above = max(16, int((core[3] - core[1]) * .35))
-                        below = max(24, int((core[3] - core[1]) * .45))
-                        side = int((core[2] - core[0]) * .8)
-                        region = (max(0, core[0] - side), max(0, core[1] - above),
-                                  min(image.width, core[2] + side), min(image.height, core[3] + below))
-                    crop = image.crop(region)
-                    if attempt:
-                        ImageDraw.Draw(crop).rectangle((core[0]-region[0], core[1]-region[1], core[2]-region[0]-1, core[3]-region[1]-1), outline='#e64a3d', width=2)
-                    if crop.width < 900:
-                        crop = crop.resize((900, max(1, round(crop.height * 900 / crop.width))))
-                    path = Path(temporary) / f'region_{attempt}.png'; crop.save(path)
+                for attempt, view in enumerate(_page_views(temporary, image, image_path, core, row.get('VISUAL_ROLE')), 1):
                     try:
                         reading = read_evidence(
-                            path, 'local_structure_evidence', audit_path=audit_path,
-                            **({'marked_page': marked_page} if marked_page else {}),
+                            view['image_file'], 'local_structure_evidence', audit_path=audit_path,
+                            preceding_image=view.get('preceding_image'), view=view['view'],
                             metadata={'page': job.get('page_num'), 'box_file': str(box_path),
-                                      'scope': 'local_ownership', 'attempt': attempt, 'context_padding': padding},
-                        )
+                                      'scope': 'local_ownership', 'attempt': attempt})
                     except perception_provider._Deferred:
                         raise
                     except Exception as exc:
@@ -328,23 +422,19 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                         if isinstance(exc, (ModelCapacityError, ModelCircuitOpenError)):
                             break
                         continue
+                    reading = reading_for_role(reading, view['owns_record'])
                     attempts.append(reading)
-                    subject = reading['compound_id'].strip()
-                    document_label = row.get('COMPOUND_ID') if row.get('ID_SOURCE') == 'document_text' else ''
-                    matches_document = not document_label or document_label.casefold().split() == subject.casefold().split()
-                    if (reading['confidence'] == 'high' and not reading['gap'] and matches_document
-                            and (not subject or complete_compound_label(subject))):
-                        evidence = reading
+                    subject, verified = identifier_verdict(reading, row)
+                    if verified and (subject or reading['name'].strip()):
                         break
-                    if evidence_rank is None or _CROP_RANK[attempt] < evidence_rank:
-                        evidence, evidence_rank = reading, _CROP_RANK[attempt]
-            if evidence is None:
+            if not attempts:
                 raise last_error
             if last_error is not None:
                 row['LOCAL_EVIDENCE_ERROR'] = f'{type(last_error).__name__}: {str(last_error)[:180]}'
             else:
                 row.pop('LOCAL_EVIDENCE_ERROR', None)
-            apply_local_evidence(row, evidence)
+            settled = [item for item in attempts if identifier_verdict(item, row)[1]]
+            apply_local_evidence(row, settled[-1] if settled else attempts[-1])
             row['LOCAL_EVIDENCE_ATTEMPTS'] = json.dumps(attempts, ensure_ascii=False)
             reviewed += 1
         except perception_provider._Deferred:
@@ -354,7 +444,8 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
         except Exception as exc:
             row['LOCAL_EVIDENCE_STATUS'] = 'failed'
             row['LOCAL_EVIDENCE_ERROR'] = f'{type(exc).__name__}: {str(exc)[:180]}'
-            row['BIOACTIVITY_OBSERVATIONS'] = '[]'
+            _clear_measurements(row)
+            _drop_page_review_label(row)
     return reviewed
 
 
