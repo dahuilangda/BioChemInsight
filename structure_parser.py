@@ -957,12 +957,14 @@ def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
             row['COMPOUND_ID'] = existing_id
             continue
         row.pop('COMPOUND_ID', None)
+        if row.get('LOCAL_EVIDENCE_STATUS'):
+            continue
         image_file = job.get('image_file')
         if image_file:
             pending_jobs.append(job)
 
     if not pending_jobs:
-        print("All compound IDs in streamed jobs were already resolved.")
+        print("All streamed structures already have an identifier or a page reading.")
         return 0
 
     print(f"Processing {len(pending_jobs)} streamed images for compound IDs...")
@@ -990,11 +992,7 @@ def _resolve_remaining_ids(id_jobs, batch_size, audit_path):
                 cpd_id = id_result.get('compound_id')
                 if id_result.get('sequence_ref'):
                     row['SEQUENCE_REF'] = id_result['sequence_ref']
-                reviewed = bool(row.get('LOCAL_EVIDENCE_STATUS'))
-                if not reviewed or not row.get('VISUAL_ROLE'):
-                    row['VISUAL_ROLE'] = id_result.get('visual_role', '')
-                if reviewed:
-                    continue
+                row['VISUAL_ROLE'] = id_result.get('visual_role', '')
                 row['ID_SOURCE'] = id_result.get('id_source', '')
                 row['ID_EVIDENCE'] = id_result.get('evidence', '')
                 row['ID_CONFIDENCE'] = id_result.get('confidence', '')
