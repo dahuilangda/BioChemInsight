@@ -24,6 +24,8 @@ def _strip_frontmatter(text: str) -> str:
 
 
 _TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
+_INCLUDE_RE = re.compile(r"\{\{> ([a-z0-9_/]+)\}\}")
+_INCLUDE_START = re.compile(r"\{\{\s*>")
 
 
 @lru_cache(maxsize=None)
@@ -35,12 +37,29 @@ def load_skill_body(skill_name: str) -> str:
 
 
 @lru_cache(maxsize=None)
-def load_skill_reference(skill_name: str, relative_path: str) -> str:
-    skill_root = MODEL_SKILLS_ROOT / skill_name
-    reference_path = skill_root / relative_path
+def _reference_text(skill_name: str, relative_path: str) -> str:
+    reference_path = MODEL_SKILLS_ROOT / skill_name / relative_path
     if not reference_path.exists():
         raise FileNotFoundError(f"Skill reference not found: {reference_path}")
     return _strip_frontmatter(reference_path.read_text(encoding="utf-8")).strip()
+
+
+@lru_cache(maxsize=None)
+def load_skill_reference(skill_name: str, relative_path: str) -> str:
+    return _expand_includes(skill_name, _reference_text(skill_name, relative_path), (relative_path,))
+
+
+def _expand_includes(skill_name: str, text: str, chain: tuple[str, ...]) -> str:
+    def expand(match: re.Match) -> str:
+        relative_path = f"references/{match.group(1)}.md"
+        if relative_path in chain:
+            raise ValueError(f"Skill reference {skill_name}/{relative_path} is included again: {' -> '.join(chain)}")
+        return _expand_includes(skill_name, _reference_text(skill_name, relative_path), (*chain, relative_path))
+
+    expanded = _INCLUDE_RE.sub(expand, text)
+    if _INCLUDE_START.search(expanded):
+        raise ValueError(f"Skill reference {skill_name}/{chain[-1]} has a malformed include")
+    return expanded
 
 
 def render_skill_reference(
