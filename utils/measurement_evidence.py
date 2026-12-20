@@ -10,13 +10,16 @@ from pathlib import Path
 
 import constants
 from utils import perception_provider
-from utils.compound_id_utils import RECORDLESS_ROLES
+from utils.compound_id_utils import RECORDLESS_ROLES, is_nonfinal_label
 from utils.compound_labels import complete_compound_label
 
 KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 IDENTIFIER_SOURCES = ('drawing', 'heading', 'none', 'unresolved')
 PRINTED_SOURCES = frozenset({'drawing', 'heading'})
 STRUCTURE_VIEWS = ('page', 'spread')
+STRUCTURE_ROLES = frozenset({'final_product', 'product', 'intermediate', 'reactant', 'reagent_or_condition',
+                             'table_entry', 'standalone_compound', 'unknown'})
+SHARED_PAGE_BOXES = range(2, 13)
 GENERIC_TYPE = 'markush'
 IDENTIFIER_EVIDENCE = {
     'drawing': 'Whole page reading: identifier printed with the drawing',
@@ -238,6 +241,28 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
         context={'contract': 'source_result_columns' if local else 'measurement_page_review'})
 
 
+def parse_structure_role(text):
+    from utils.model_harness import extract_json_content
+    content = extract_json_content(text)
+    if content is None:
+        raise ValueError('Role reading returned no JSON object')
+    payload = json.loads(content)
+    if (not isinstance(payload, dict) or payload.get('role') not in STRUCTURE_ROLES
+            or not isinstance(payload.get('evidence'), str)):
+        raise ValueError('Invalid role contract')
+    return {'role': payload['role'], 'evidence': payload['evidence']}
+
+
+def read_role(image_file, *, audit_path=None, metadata=None):
+    from utils.llm_utils import run_vision_json_task
+    from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
+    prompt = render_skill_reference(
+        'biocheminsight-vision-models', 'references/structure_role_prompt.md',
+        {'STRUCTURE_VIEW': load_skill_reference('biocheminsight-vision-models', 'references/views/page.md')})
+    return run_vision_json_task(task_name='structure_role', image_file=image_file, prompt=prompt,
+        parser=parse_structure_role, audit_path=audit_path, metadata=metadata)
+
+
 def settled_name(evidence):
     return evidence['name'].strip() if evidence['name_source'] in PRINTED_SOURCES else ''
 
@@ -265,6 +290,12 @@ def reading_for_role(evidence, role):
     return evidence
 
 
+def role_for_label(role, subject):
+    if role == 'intermediate' and subject and not is_nonfinal_label(subject):
+        return 'product'
+    return role
+
+
 def _locked(record, field):
     value = record.get('USER_LOCKED_FIELDS')
     try:
@@ -274,7 +305,7 @@ def _locked(record, field):
     return isinstance(fields, list) and field in fields
 
 
-def _drop_page_review_label(record):
+def _drop_local_label(record):
     if record.get('ID_SOURCE') == 'local_label' and not _locked(record, 'COMPOUND_ID'):
         record.pop('COMPOUND_ID', None)
         record.pop('ID_CONFIDENCE', None)
@@ -306,7 +337,7 @@ def apply_local_evidence(record, evidence):
     record['PREVIOUS_ANNOTATION_TEXT'] = record.get('ANNOTATION_TEXT', '')
     record['ANNOTATION_TEXT'] = evidence['annotation_text'] if verified else ''
     if not verified:
-        _drop_page_review_label(record)
+        _drop_local_label(record)
         previous = str(record.get('COMPOUND_ID') or '')
 
     try:
@@ -395,10 +426,25 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                 raise ValueError('Empty evidence crop')
             attempts = []
             last_error = None
-            role = str(row.get('VISUAL_ROLE') or '').strip().lower()
+            waiting = False
             generic = str(row.get('STRUCTURE_TYPE') or '').strip().lower() == GENERIC_TYPE
             with tempfile.TemporaryDirectory(prefix='bci-local-evidence-') as temporary:
                 page = _marked_page(image, core, Path(temporary) / 'page.png')
+                if job.get('page_structures') in SHARED_PAGE_BOXES and not row.get('ROLE_EVIDENCE'):
+                    try:
+                        reading = read_role(page, audit_path=audit_path, metadata={
+                            'page': job.get('page_num'), 'box_file': str(box_path), 'scope': 'structure_role'})
+                    except perception_provider._Deferred:
+                        if require_answers:
+                            raise
+                        waiting = True
+                    except Exception as exc:
+                        if isinstance(exc, (ModelCapacityError, ModelCircuitOpenError)):
+                            raise
+                        print(f"Warning: structure role reading failed for page {job.get('page_num')}: {exc}")
+                    else:
+                        row.update(VISUAL_ROLE=reading['role'], ROLE_EVIDENCE=reading['evidence'])
+                role = str(row.get('VISUAL_ROLE') or '').strip().lower()
                 for attempt, view in enumerate(_page_views(image_path, role), 1):
                     try:
                         reading = read_evidence(
@@ -413,19 +459,27 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                         if isinstance(exc, (ModelCapacityError, ModelCircuitOpenError)):
                             break
                         continue
+                    if waiting:
+                        break
                     reading = reading_for_role(reading, role)
                     attempts.append(reading)
                     subject, verified = identifier_verdict(reading, row)
                     if verified and (subject or settled_name(reading)):
                         break
+            if waiting:
+                continue
             if not attempts:
                 raise last_error
             if last_error is not None:
                 row['LOCAL_EVIDENCE_ERROR'] = f'{type(last_error).__name__}: {str(last_error)[:180]}'
             else:
                 row.pop('LOCAL_EVIDENCE_ERROR', None)
-            settled = [item for item in attempts if identifier_verdict(item, row)[1]]
-            apply_local_evidence(row, settled[-1] if settled else attempts[-1])
+            verdicts = [(item, identifier_verdict(item, row)) for item in attempts]
+            verified = [(item, verdict) for item, verdict in verdicts if verdict[1]]
+            final, (subject, _) = verified[-1] if verified else (attempts[-1], ('', False))
+            apply_local_evidence(row, final)
+            if verified and row.get('ROLE_EVIDENCE'):
+                row['VISUAL_ROLE'] = role_for_label(role, subject)
             row['LOCAL_EVIDENCE_ATTEMPTS'] = json.dumps(attempts, ensure_ascii=False)
             reviewed += 1
         except perception_provider._Deferred:
@@ -436,7 +490,7 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
             row['LOCAL_EVIDENCE_STATUS'] = 'failed'
             row['LOCAL_EVIDENCE_ERROR'] = f'{type(exc).__name__}: {str(exc)[:180]}'
             _clear_measurements(row)
-            _drop_page_review_label(row)
+            _drop_local_label(row)
     return reviewed
 
 

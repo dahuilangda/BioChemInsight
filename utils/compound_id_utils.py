@@ -517,6 +517,11 @@ _NON_ASSAY_STRUCTURE_LABEL = re.compile(
 
 
 RECORDLESS_ROLES = frozenset({"intermediate", "reactant", "reagent_or_condition"})
+_NONFINAL_LABEL = re.compile(r"^\s*(intermediate|int\.?|preparation|embodiment)\b", re.IGNORECASE)
+
+
+def is_nonfinal_label(value):
+    return bool(_NONFINAL_LABEL.match(str(value or "")))
 
 
 def is_assay_subject_structure(record):

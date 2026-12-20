@@ -19,7 +19,6 @@ import threading
 from contextlib import contextmanager
 import ctypes
 import time
-import tempfile
 
 import torch
 from utils.structure_recognition import StructureRecognizer, normalize_segment_array
@@ -30,7 +29,7 @@ from utils.perception_provider import PerceptionPromptNeeded
 import constants as project_constants
 from utils.image_utils import save_box_image
 from utils.pdf_utils import split_pdf_to_images
-from utils.compound_id_utils import RECORDLESS_ROLES
+from utils.compound_id_utils import RECORDLESS_ROLES, is_nonfinal_label
 from utils.compound_labels import complete_compound_label, resolve_compound_labels
 from utils.file_utils import create_directory
 from utils.model_harness import ModelCapacityError
@@ -512,9 +511,7 @@ def parse_structure_id_response(raw_value):
 
 def is_nonfinal_compound_id(value):
     compact_value = parse_compound_id_response(value)
-    if not compact_value:
-        return False
-    return bool(re.match(r'^\s*(intermediate|int\.?|preparation|embodiment)\b', compact_value, flags=re.IGNORECASE))
+    return bool(compact_value) and is_nonfinal_label(compact_value)
 
 
 def is_usable_final_compound_id(value):
@@ -798,103 +795,6 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
     return results
 
 
-PAGE_SCHEME_REVIEW_MAX_BOXES = 12
-
-SCHEME_BOX_COLORS = [
-    (255, 0, 0), (0, 140, 255), (0, 200, 0),
-    (200, 0, 255), (0, 0, 0), (255, 140, 0),
-]
-
-
-def _apply_page_scheme_reviews(pending_jobs, audit_path=None):
-    from collections import defaultdict
-
-    by_page = defaultdict(list)
-    for job in pending_jobs:
-        page_image = job.get('page_image_path')
-        box_json = job.get('box_json_path')
-        if page_image and box_json and os.path.exists(page_image) and os.path.exists(box_json):
-            by_page[(job.get('page_num'), page_image)].append(job)
-
-    multi_pages = {
-        k: v for k, v in by_page.items()
-        if 2 <= len(v) <= PAGE_SCHEME_REVIEW_MAX_BOXES
-    }
-    if not multi_pages:
-        return
-
-    from utils.llm_utils import review_page_scheme_roles
-
-    for (page_num, page_image), jobs in sorted(multi_pages.items(), key=lambda kv: kv[0][0]):
-        try:
-            page = cv2.imread(page_image)
-            if page is None:
-                continue
-            numbered = {}
-            for order, job in enumerate(sorted(jobs, key=lambda j: j.get('segment_idx') or 0)):
-                try:
-                    with open(job['box_json_path']) as fh:
-                        box = json.load(fh).get('box')
-                except (OSError, ValueError):
-                    box = None
-                if not box or len(box) != 4:
-                    continue
-                x1, y1, x2, y2 = box
-                color = SCHEME_BOX_COLORS[order % len(SCHEME_BOX_COLORS)]
-                cv2.rectangle(page, (x1, y1), (x2, y2), color, 4, cv2.LINE_AA)
-                marker = f"BOX-{order}"
-                cv2.putText(page, marker, (max(0, x1 - 6), max(20, y1 - 10)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.4, color, 4, cv2.LINE_AA)
-                numbered[marker] = job
-            if len(numbered) < 2:
-                continue
-            numbered_path = os.path.join(
-                tempfile.gettempdir(), f'scheme_page_{page_num}_{int(time.time() * 1000) % 100000}.png')
-            cv2.imwrite(numbered_path, page)
-            try:
-                review = review_page_scheme_roles(
-                    numbered_path,
-                    audit_path=audit_path,
-                    metadata={'scope': 'page_scheme_roles', 'page': page_num,
-                              'box_count': len(numbered), 'box_markers': list(numbered)},
-                )
-            finally:
-                try:
-                    os.remove(numbered_path)
-                except OSError:
-                    pass
-            boxes = review.get('boxes') or {}
-            for order_str, job in numbered.items():
-                row = job.get('row') or {}
-                verdict = boxes.get(order_str) or {}
-                role = str(verdict.get('role') or '').strip()
-                if role and row.get('LOCAL_EVIDENCE_STATUS') != 'verified':
-                    row['VISUAL_ROLE'] = role
-                    if row.get('ID_SOURCE') != 'document_text':
-                        row['ID_EVIDENCE'] = (
-                            f"Page scheme review: {str(verdict.get('evidence') or '')[:120]}")
-                local_id = str(verdict.get('compound_id') or '').strip()
-                if (complete_compound_label(local_id) and row.get('LOCAL_EVIDENCE_STATUS') != 'verified'
-                        and not complete_compound_label(row.get('COMPOUND_ID'))):
-                    row['COMPOUND_ID'] = local_id
-                    row['ID_SOURCE'] = 'local_label'
-                    row['ID_CONFIDENCE'] = str(verdict.get('confidence')
-                                               or review.get('confidence') or 'low')
-                    row['ID_EVIDENCE'] = (
-                        'Page scheme review: local identifier transcribed next to the box')
-                    print(f"Page {page_num} scheme review transcribed local id '{local_id}' for box {order_str}")
-                annotation_text = str(verdict.get('annotation_text') or '').strip()
-                if annotation_text and row.get('LOCAL_EVIDENCE_STATUS') != 'verified':
-                    existing = str(row.get('ANNOTATION_TEXT') or '').strip()
-                    row['ANNOTATION_TEXT'] = (
-                        f"{existing}; {annotation_text}" if existing else annotation_text)
-            print(f"Page {page_num} scheme review: boxes={sorted(boxes)}")
-        except perception_provider._Deferred:
-            continue
-        except Exception as exc:
-            print(f"Warning: page scheme review failed for page {page_num}: {exc}")
-
-
 def _apply_document_labels(pdf_file, page_number, jobs):
     import fitz
 
@@ -930,7 +830,6 @@ def resolve_structure_id_jobs(id_jobs, batch_size=4, audit_path=None):
     from utils.measurement_evidence import review_structure_regions
 
     def evidence():
-        _apply_page_scheme_reviews(id_jobs, audit_path=audit_path)
         review_structure_regions(id_jobs, audit_path=audit_path)
 
     if perception_provider.resampling_enabled():
@@ -1970,6 +1869,8 @@ def extract_structures_from_pdf(
                 })
             if page_jobs:
                 _apply_document_labels(pdf_file, page_jobs[0]['page_num'], page_jobs)
+                for job in page_jobs:
+                    job['page_structures'] = len(page_jobs)
                 pending_id_jobs.extend(page_jobs)
             flush_pending_id_jobs(flush_all=False)
             checkpoint_page = next((p for _, p, _ in adjusted_segment_info), None)

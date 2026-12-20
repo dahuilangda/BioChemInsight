@@ -41,7 +41,8 @@ Run settings are in `references/runtime.json`. Output shapes are in `references/
 - Markush assembly evidence is layered: text assignment, visual attachment and graph evidence are distinct.
 - A structure without an identifier is reported without one, in the form its contract names; from a structure image that is `COMPOUND_ID="None"` with `ID_SOURCE="none"`.
 - `identifier_source` and `name_source` of a structure reading name where each was read: "drawing" for what is printed with the drawing or in its table row, "heading" for what is read from the heading of its record, "none" when nothing is printed, "unresolved" when the reading is in doubt.
-- A structure is read without being told its role. Whether a record heading may name it is settled by the code that calls the task, by the view it shows and by the role the page review assigned: a reactant, a reagent or an intermediate keeps only what is printed with its own drawing.
+- A structure is read without being told its role. Whether a record heading may name it is settled by the code that calls the task, by the view it shows and by the role read from its page when the page holds several drawings: a reactant, a reagent or an intermediate keeps only what is printed with its own drawing.
+- A drawing between two arrows is read as an intermediate. Whether it is a compound of the document is settled by the code that calls the task with the label printed for it: the label of a compound makes it a product; a label that names an intermediate, a preparation or an embodiment does not.
 
 ## Rule modules and views
 
@@ -51,6 +52,7 @@ Run settings are in `references/runtime.json`. Output shapes are in `references/
 - `rules/record.md`: the heading under which a page reading takes up records and schemes; it carries no rule text. The rule is stated by the view: the spread view carries the rule of a record that continues from the page before, and the page view leaves the section empty.
 - `rules/name.md`: where a chemical name is read from, how it is transcribed and the source it is reported from.
 - `rules/observation.md`: what a measured result reports.
+- `rules/role.md`: the role of a drawing in what its page draws around it.
 - `views/page.md`: one page with the subject drawing marked.
 - `views/spread.md`: a page with the page before it, and the rule for a record that continues from it.
 - `views/generic.md`: added when the classifier typed the subject as a generic structure.
@@ -73,7 +75,7 @@ Recognition of a drawing
 
 Identifier, name and role
 - `local_structure_evidence_prompt.md`: identifier, name, attached text and measured results of one structure, read from its whole page. Rules: ownership, page_identifier, record, name, observation. Views: page, spread; generic for a structure typed as a generic structure.
-- `review_page_scheme_roles_prompt.md`: role and printed identifier of every boxed structure of a page. Rules: ownership, identifier.
+- `structure_role_prompt.md`: the role of one structure, read from its whole page. Rules: role.
 - `structure_to_id_prompt.md`: identifier and role from a structure image. Rules: identifier.
 - `review_structure_id_prompt.md`, `review_structure_primary_id_prompt.md`, `review_label_only_structure_role_prompt.md`: second readings built on the structure image contract.
 

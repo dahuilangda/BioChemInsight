@@ -435,55 +435,6 @@ def build_border_review_prompt(border_sides_text, strictness='strict'):
     return f"{base_prompt}\n\n{build_strictness_instruction(strictness)}".strip()
 
 
-def build_review_page_scheme_roles_prompt(box_markers=()):
-    return render_skill_reference(
-        'biocheminsight-vision-models',
-        'references/review_page_scheme_roles_prompt.md',
-        {'BOX_MARKERS': json.dumps(list(box_markers))},
-    )
-
-
-def parse_review_page_scheme_roles_payload(response_text, box_markers=()):
-    task_name = 'review_page_scheme_roles'
-    schema = VISION_MODEL_OUTPUT_SCHEMAS.get(task_name, {})
-    payload = parse_validated_json_object(response_text, schema, task_name)
-    boxes = payload.get('boxes')
-    if not isinstance(boxes, dict) or not boxes:
-        raise ModelContractError('review_page_scheme_roles payload missing boxes')
-    if box_markers and set(boxes) != set(box_markers):
-        raise ModelContractError('Return one decision for each supplied box marker')
-    markers = {marker.casefold() for marker in box_markers}
-    for box_number, verdict in boxes.items():
-        if not isinstance(verdict, dict) or not str(verdict.get('role') or '').strip():
-            raise ModelContractError(
-                'review_page_scheme_roles box %r missing role' % (box_number,))
-        if 'compound_id' not in verdict:
-            raise ModelContractError(
-                'review_page_scheme_roles box %r missing compound_id' % (box_number,))
-        if str(verdict['compound_id'] or '').strip().casefold() in markers:
-            raise ModelContractError('Compound identifiers must come from the source, not the overlay')
-    return {
-        'boxes': boxes,
-        'confidence': str(payload.get('confidence') or 'low'),
-    }
-
-
-def review_page_scheme_roles(image_file, audit_path=None, metadata=None):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for review_page_scheme_roles not found: {image_file}")
-    box_markers = (metadata or {}).get('box_markers', ())
-    payload = run_vision_json_task(
-        task_name='review_page_scheme_roles',
-        image_file=image_file,
-        prompt=build_review_page_scheme_roles_prompt(box_markers),
-        parser=lambda reply: parse_review_page_scheme_roles_payload(reply, box_markers),
-        audit_path=audit_path,
-        metadata=metadata,
-    )
-    payload['model_call_ok'] = True
-    return payload
-
-
 def build_structure_to_id_prompt():
     return render_skill_reference(
         'biocheminsight-vision-models',
