@@ -1,5 +1,7 @@
 Task
-Return an auditable Compound ID and visual role for the red-boxed structure.
+Return an auditable Compound ID and visual role for the red-boxed structure. The
+red-boxed structure is the subject of the rules below, and the Compound ID is its
+identifier.
 Use only visible visual evidence. Do not guess an ID from chemical intuition,
 number shape, or neighboring records. Use the page's own record labels.
 
@@ -39,17 +41,14 @@ ID evidence priority
    intermediate position the heading does not attach: output COMPOUND_ID="None" with
    ID_SOURCE="none" unless a same-molecule local ID is visible.
 
+{{> rules/identifier}}
+
 ID rules
-1) Return the complete visible ID, preserving prefixes, suffixes, hyphens, parentheses, and Roman numerals.
-2) Preserve every visible character of the label: prefixes, hyphens, parentheses,
-   Roman numerals, letter suffixes, and qualifying words are all part of it. Never
-   reduce a label to a single digit or suffix.
-3) A local label only proves which molecule it is; it does not automatically prove `final_product`.
-4) Continuation-table context may only identify which column is the ID column. The current-row ID value must be visible.
-5) If no reliable ID belongs to the red-boxed molecule, output `COMPOUND_ID="None"` and `ID_SOURCE="none"`.
-6) A caption naming a general formula (Formula I, Formula (II), Structure A) is the
-   record label of the scaffold it captions: return it verbatim with `ID_SOURCE="local_label"`.
-   Figure, table, scheme and chart numbers are not compound IDs.
+1) A local label only proves which molecule it is; it does not automatically prove `final_product`.
+2) Continuation-table context may only identify which column is the ID column. The current-row ID value must be visible.
+3) If no reliable ID belongs to the red-boxed molecule, output `COMPOUND_ID="None"` and `ID_SOURCE="none"`.
+4) A caption that labels a generic structure is the record label of the scaffold it
+   captions: return it verbatim with `ID_SOURCE="local_label"`.
 
 Invalid ID sources
 - Paragraph numbers, page numbers, line numbers, table/figure/scheme numbers, footnotes

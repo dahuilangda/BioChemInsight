@@ -13,7 +13,7 @@ from pathlib import Path
 PEPTIDE_SOURCE_RECOGNITION_REVISION = 'high_resolution_source_graph'
 PEPTIDE_VALIDATION_REVISION = 'protected_residue_library'
 MARKUSH_ASSEMBLY_REVISION = 'reconcile_verified_table_assignments'
-REGION_EVIDENCE_REVISION = 'whole_page_with_preceding_page'
+REGION_EVIDENCE_REVISION = 'page_view_with_skill_rules'
 SOURCE_POSE_REVISION = 'printed_abbreviation_coordinates'
 
 OPERATIONS = {

@@ -516,12 +516,13 @@ _NON_ASSAY_STRUCTURE_LABEL = re.compile(
 )
 
 
+RECORDLESS_ROLES = frozenset({"intermediate", "reactant", "reagent_or_condition"})
+
+
 def is_assay_subject_structure(record):
     kind = str(record.get("STRUCTURE_TYPE") or "").strip().lower()
     role = str(record.get("VISUAL_ROLE") or "").strip().lower()
-    if kind in {"markush", "fragment", "noise"} or role in {
-        "intermediate", "reactant", "reagent_or_condition",
-    }:
+    if kind in {"markush", "fragment", "noise"} or role in RECORDLESS_ROLES:
         return False
     return not any(
         _NON_ASSAY_STRUCTURE_LABEL.fullmatch(str(record.get(key) or "").strip())

@@ -1,38 +1,91 @@
 ---
 name: biocheminsight-vision-models
-description: Use when a BioChemInsight vision model needs to classify candidate structure images, reject Markush or fragment noise, or extract a compound ID from a highlighted structure image.
+description: Use when a BioChemInsight vision model reads a document page or a structure image, to find the pages that hold structures, sequences or measured results, to classify structure candidates, to read the identifier, name and measured results of a structure from its page, to review Markush evidence, or to audit assay cells.
 ---
 
 # BioChemInsight Vision Models
 
-Use this skill for runtime vision-model tasks.
+Model-facing reading tasks of BioChemInsight. Each call sends the model one text: the contract of the task with the rule modules that contract includes. The model loads nothing itself.
 
-This skill inherits shared runtime conventions from `biocheminsight-model-common` and only overrides vision-task-specific behavior.
+This skill inherits the shared conventions of `biocheminsight-model-common` and adds the vision tasks.
+
+## Levels
+
+1. This file: scope, the rules of the tasks, the rule modules and views, and the catalogue of tasks.
+2. `references/<task>_prompt.md`: what one task reads, in which order, and the object it returns. A context fragment (`review_measurement_scope.md`, `sequence_page_text_context.md`) is wrapped around or appended to a contract by the code that calls the task.
+3. `references/rules/` and `references/views/`: rules and view descriptions, written once for every task that needs them. A contract includes a rule module with `{{> rules/<name>}}`; the code that calls a task names the view it shows.
+
+Run settings are in `references/runtime.json`. Output shapes are in `references/output_schemas.json`; a contract that states its own object carries it in its text.
 
 ## Scope
-- Structure candidate filtering before OCR/SMILES/ID extraction
-- Conservative complete-compound gating
-- Compound-ID extraction from highlighted structure images
-- Visual audit of requested assay cells, including visible units and symbol/grade descriptions
 
-## Runtime rules
-1. Use visible evidence only; do not complete structures, IDs, values, or roles from chemistry intuition.
-2. Cropped or ambiguous candidates must not pass as complete compounds.
-3. Explicit variable placeholders or variable bonds are Markush, not complete compounds.
-4. Text, arrows, legends, tables, or multiple unrelated objects are not single complete structures.
-5. Respect repository strictness policy: `strict`, `balanced`, or `permissive`.
-6. For assay-cell audit, verify only requested cells and report visible `value`, `unit`, and symbol/grade `description`.
-7. For page detection, emit exactly one `decisions` item per provided page.
-8. For structure ID extraction, `COMPOUND_ID="None"` must use `ID_SOURCE="none"` and visible evidence.
-9. Markush assembly evidence is layered: text assignment, visual attachment, and MolNexTR graph evidence are distinct.
+- Pages that hold structures, sequences or measured results
+- Structure candidates, their boundaries and their recognition
+- Identifier, name, role and measured results of a structure
+- Markush scaffolds, fragments, substituent cells and their assembly
+- Peptide and residue sequences
 
-## Runtime references
-- `references/classify_structure_candidate_prompt.md`
-- `references/classify_structure_crop_check_prompt.md`
-- `references/classify_structure_border_review_prompt.md`
-- `references/detect_structure_pages_prompt.md`
-- `references/review_structure_pages_prompt.md`
-- `references/structure_to_id_prompt.md`
-- `references/review_structure_primary_id_prompt.md`
-- `references/runtime.json`
-- `references/output_schemas.json`
+## Rules shared by every task
+
+1. Visible evidence only: nothing is completed from chemistry, document order, earlier answers or neighboring records.
+2. Printed text is transcribed as printed, never normalized, interpreted or completed.
+3. What belongs to another drawing, record, row or cell is never read for the subject.
+4. What the image does not settle is reported as unsettled, with its reason and a lowered confidence, never as a guess.
+5. The returned object carries exactly the fields of the task contract.
+
+## Rules of particular tasks
+
+- A cropped or ambiguous candidate is not a complete compound; an explicit variable placeholder or variable bond is Markush.
+- Page detection returns one decision for every page supplied.
+- An assay-cell audit reports only the requested cells, with the value, unit and symbol visible in each.
+- Markush assembly evidence is layered: text assignment, visual attachment and graph evidence are distinct.
+- A structure without an identifier is reported without one, in the form its contract names; from a structure image that is `COMPOUND_ID="None"` with `ID_SOURCE="none"`.
+- `identifier_source` and `name_source` of a structure reading name where each was read: "drawing" for what is printed with the drawing or in its table row, "heading" for what is read from the heading of its record, "none" when nothing is printed, "unresolved" when the reading is in doubt.
+- A structure is read without being told its role. Whether a record heading may name it is settled by the code that calls the task, by the view it shows and by the role the page review assigned: a reactant, a reagent or an intermediate keeps only what is printed with its own drawing.
+
+## Rule modules and views
+
+- `rules/ownership.md`: which printed text belongs to a drawing.
+- `rules/identifier.md`: what an identifier is, how it is transcribed and what is never one.
+- `rules/page_identifier.md`: the identifier of a drawing read from its page: where it is printed and the source it is reported from.
+- `rules/record.md`: the heading under which a page reading takes up records and schemes; it carries no rule text. The rule is stated by the view: the spread view carries the rule of a record that continues from the page before, and the page view leaves the section empty.
+- `rules/name.md`: where a chemical name is read from, how it is transcribed and the source it is reported from.
+- `rules/observation.md`: what a measured result reports.
+- `views/page.md`: one page with the subject drawing marked.
+- `views/spread.md`: a page with the page before it, and the rule for a record that continues from it.
+- `views/generic.md`: added when the classifier typed the subject as a generic structure.
+
+## Catalogue
+
+Pages and candidates
+- `detect_structure_pages_prompt.md`: pages that show structure drawings, from a contact sheet.
+- `review_structure_pages_prompt.md`: second reading of candidate structure pages.
+- `detect_sequence_pages_prompt.md`: pages that show printed residue sequences.
+- `extract_page_entities_prompt.md`, `sequence_page_text_context.md`: structures, their identifiers and names, variable sites and sequences of one page, for the SAR harness, with the text layer of that page as a second view.
+- `classify_structure_candidate_prompt.md`: type of a candidate image.
+- `classify_structure_crop_check_prompt.md`, `classify_structure_border_review_prompt.md`: whether a candidate is cut by its boundary.
+- `review_structure_box_completeness_prompt.md`: whether a box holds exactly one complete structure for recognition.
+
+Recognition of a drawing
+- `read_structure_pose_prompt.md`, `trace_markush_scaffold_prompt.md`, `read_fragment_smiles_prompt.md`: structure, scaffold or fragment of a crop with the position of every atom.
+- `read_peptide_source_graph_prompt.md`: molecular graph of a peptide drawing with the position of every atom.
+- `review_structure_confidence_pose_prompt.md`: whether two depictions of a structure agree atom by atom.
+
+Identifier, name and role
+- `local_structure_evidence_prompt.md`: identifier, name, attached text and measured results of one structure, read from its whole page. Rules: ownership, page_identifier, record, name, observation. Views: page, spread; generic for a structure typed as a generic structure.
+- `review_page_scheme_roles_prompt.md`: role and printed identifier of every boxed structure of a page. Rules: ownership, identifier.
+- `structure_to_id_prompt.md`: identifier and role from a structure image. Rules: identifier.
+- `review_structure_id_prompt.md`, `review_structure_primary_id_prompt.md`, `review_label_only_structure_role_prompt.md`: second readings built on the structure image contract.
+
+Markush structures
+- `review_markush_fragment_candidate_prompt.md`, `review_markush_fragment_pose_prompt.md`, `review_markush_substituent_cell_prompt.md`: visual evidence of a fragment, its attachment and a substituent cell.
+- `pair_fragments_with_scaffold_prompt.md`, `review_assembled_structure_prompt.md`: pairing of fragments with a scaffold and verification of an assembly.
+- `locate_inventory_structures_prompt.md`, `match_compound_captions_prompt.md`, `review_template_scope_prompt.md`: drawings, captions and template scope of a page in the SAR harness.
+
+Sequences
+- `extract_sequence_table_prompt.md`: sequence table of a page.
+
+Measured results
+- `discover_measurement_page_prompt.md`, `review_measurement_scope.md`: whether a page holds measured results and which endpoints.
+- `read_measurement_table_prompt.md`: result records of a page.
+- `review_assay_values_prompt.md`: audit of requested cells of an assay table.

@@ -30,6 +30,7 @@ from utils.perception_provider import PerceptionPromptNeeded
 import constants as project_constants
 from utils.image_utils import save_box_image
 from utils.pdf_utils import split_pdf_to_images
+from utils.compound_id_utils import RECORDLESS_ROLES
 from utils.compound_labels import complete_compound_label, resolve_compound_labels
 from utils.file_utils import create_directory
 from utils.model_harness import ModelCapacityError
@@ -528,8 +529,7 @@ def is_usable_final_compound_id(value):
 
 
 def is_nonfinal_visual_role(value):
-    role = str(value or '').strip().lower()
-    return role in {'reactant', 'intermediate', 'reagent_or_condition'}
+    return str(value or '').strip().lower() in RECORDLESS_ROLES
 
 
 def role_filter_should_drop(role, compound_id, strictness):

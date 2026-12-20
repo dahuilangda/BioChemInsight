@@ -43,21 +43,20 @@ Return only JSON:
 }
 ```
 
+{{> rules/ownership}}
+
+{{> rules/identifier}}
+
 Rules
-- compound_id per box: ignore the overlay marker and transcribe verbatim the identifier that belongs to
-  the boxed structure itself — whatever its printed form. An identifier belongs to the
-  box when it is visually bound to that drawing (same panel, same row or cell, or
-  directly attached to it); it does not belong to the box when it only names the page,
-  figure, table, scheme, or a different structure. Use "None" only when no such
-  identifier is visible for that box. Report it even when the page has no governing
-  heading.
+- Every boxed structure is the subject of its own entry. For compound_id, transcribe
+  the identifier printed for the boxed structure and ignore the overlay marker. The
+  record heading of the page is not printed with a box and never supplies the
+  compound_id of a box. Use "None" only when no identifier is printed for that box,
+  and report the identifier even when the page has no governing heading.
 - annotation_text per box: transcribe verbatim any other text printed with the boxed
   structure that is not its identifier (measurements, conditions, notes), preserving the
   original notation. Empty string when none. Never interpret, normalize, or complete
   transcribed text.
 - Judge all boxes in one consistent reading: never call two different boxes the final
   product of the same flow, and never leave a flow's after-arrow box unassigned.
-  page element: patent/application numbers, figure or table numbers, paragraph brackets,
-  page headers or footers are not compound identifiers; if only those are visible,
-  compound_id="None".
 - If no box can be adjudicated as a record target, omit any record claim and rely on the per-box fields.
