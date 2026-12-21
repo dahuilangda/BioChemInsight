@@ -62,7 +62,7 @@ class ExecutionLeaseLostError(Exception):
     pass
 
 
-TASK_RUN_LOCK_ROOT = Path(__file__).resolve().parent / "data" / "tasks" / ".run_locks"
+TASK_RUN_LOCK_ROOT = Path(__file__).resolve().parent / "data" / "state" / ".run_locks"
 
 
 @contextlib.contextmanager
