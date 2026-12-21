@@ -108,16 +108,20 @@ def _region(item, page=None):
     return Region(page=current, **{k: item[k] for k in ("box", "table", "row", "column") if k in item})
 
 
-def _sources(raw, pages):
+def _sources(raw, pages, *, allow_extra_pages=False):
     cells = _decode(raw) or []
+    pages = list(dict.fromkeys(pages))
     if isinstance(cells, dict):
         if cells and all(str(key).isdecimal() for key in cells):
             cells = [_region(value, key) for key, value in cells.items()]
         else:
             cells = [_region(cells, pages[0] if len(pages) == 1 else None)]
     else:
-        cells = [_region(cell) for cell in cells]
+        default = pages[0] if len(pages) == 1 and not allow_extra_pages else None
+        cells = [_region(cell, default) for cell in cells]
     sources = [cell for cell in cells if cell]
+    if pages and not allow_extra_pages and any(cell.page not in pages for cell in sources):
+        raise ValueError("Source page differs from region page")
     located = {cell.page for cell in sources}
     sources.extend(Region(page=p) for p in sorted(set(pages) - located))
     return sorted(sources, key=lambda cell: cell.page)
@@ -144,7 +148,7 @@ def _structure(row):
         sequence=_text(row.get("SEQUENCE_TEXT") or row.get("SOURCE_NOTATION") or row.get("SEQUENCE")),
         chain_role=_text(row.get("CHAIN_ROLE")), status=_text(row.get("SEQUENCE_STATUS") or row.get("STATUS")),
         cyclic={"true": True, "false": False}.get(_text(row.get("SEQUENCE_CYCLIC", row.get("CYCLIC"))).lower()),
-        sources=_sources(row.get("SEQUENCE_REGIONS"), pages), components=list(_components(row)),
+        sources=_sources(row.get("SEQUENCE_REGIONS"), pages, allow_extra_pages=True), components=list(_components(row)),
     )
 
 
@@ -185,5 +189,9 @@ def extraction(structures: list[dict], assays: list[dict], gaps: list[str] | Non
             if name and _text(item.get("value")):
                 measurements.extend(_measurements({**item, "endpoint": name,
                                                    "compound_id": item.get("subject_id") or row.get("COMPOUND_ID")}))
+    issues = list(gaps or [])
+    for reading in measurements:
+        if not any(source.box for source in reading.sources):
+            issues.append(f"Missing measurement position: {reading.compound_id} · {reading.endpoint}")
     return Extraction(schema_version="1.0", structures=[_structure(row) for row in structures],
-                      measurements=measurements, gaps=gaps or [])
+                      measurements=measurements, gaps=list(dict.fromkeys(issues)))

@@ -5,7 +5,7 @@ Include explicit subject–value results printed in prose, including abstracts. 
 phrase that establishes the endpoint and the phrase that binds the value to its subject.
 For an ordered comparison, use explicit source wording to pair values with
 their subjects and conditions. If the source does not establish the pairing,
-report the ambiguity as a gap. For a single compound measured under several
+report the ambiguity as a gap. For parameter tables use the sample as compound_id and preserve the parameter number and category as a row qualifier. For a single compound measured under several
 conditions, use separate columns for the conditions and keep one subject row.
 Preserve sample-specific composition and modification measurements. Keep acceptance criteria
 and reference limits in contextual evidence, separate from observed values. Exclude synthesis,
@@ -27,13 +27,11 @@ Example: two subjects across C1,C2 with two endpoints down R2,R3 produce
 two columns (grid R2,R3) and two rows (grid C1,C2), each with two values.
 Never duplicate endpoints per subject. Count blank cells. Blue labels are addresses only.
 Read only the indexed table in a selected window. Do not copy context tables.
-For full-page readings include row_evidence (short subject anchor) and source_boxes.
-For indexed rows use [] for source_boxes. For prose or unindexed data use empty grid
-and one [left,top,right,bottom] per value in first-image coordinates from 0 to 1000
-with origin at top left. Enclose the printed result and its qualifier at that occurrence.
-Keep a null slot for each blank cell. If the exact result is hard to isolate, enclose
-the smallest visible line or figure label supporting it. Use null only when there is
-no visible source position. Use a separate table for prose.
+For full-page readings include row_evidence (short subject anchor) and parameter (row qualifier or empty string). Each element of values
+is an object {"value":"printed result","source_id":N}. Copy N from the address at that
+occurrence on this page. Use {"value":null,"source_id":null} for blanks. For blue grid rows
+use source_id null and supply both physical axes. For all other results use empty grid strings.
+Never estimate coordinates. Report missing or ambiguous positions in gaps. Use a separate table for prose.
 If the source prints subjects across columns and endpoints down rows, transpose the
 table so each output row is one subject. Use the scientific endpoint and condition
 combinations as output columns. Put the printed subject in compound_id. Reserve

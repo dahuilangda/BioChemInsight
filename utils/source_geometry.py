@@ -22,3 +22,136 @@ def measurement_box(box, region=(0, 0, 1, 1)):
         x + left * width, y + top * height,
         min(1, x + right * width), min(1, y + bottom * height),
     ]}}
+
+
+def page_anchors(page, clip=None):
+    import pymupdf
+
+    lines = []
+    words = []
+    for word in page.get_text('words'):
+        rect = pymupdf.Rect(word[:4]) * page.rotation_matrix
+        rect &= page.rect
+        if not rect.is_empty and (clip is None or clip.contains(rect)):
+            words.append((rect, word[4]))
+    for rect, token in sorted(words, key=lambda pair: pair[0].y0 + pair[0].y1):
+        center = (rect.y0 + rect.y1) / 2
+        if not lines or center - lines[-1][0] > rect.height * .4:
+            lines.append((center, []))
+        lines[-1][1].append((rect, token))
+
+    anchors = {}
+    transcript = []
+    for _, line in lines:
+        parts = []
+        for rect, token in sorted(line, key=lambda pair: pair[0].x0):
+            if parts and rect.x0 - parts[-1][0].x1 <= rect.height * .12:
+                parts[-1][0] |= rect
+                parts[-1][1] += token
+            else:
+                parts.append([rect, token])
+        labels = []
+        for rect, token in parts:
+            if token.strip():
+                key = len(anchors) + 1
+                anchors[key] = source_box(list(rect), page.rect.width, page.rect.height)
+                token = f'[{key}]{token}'
+            labels.append(token)
+        transcript.append(' '.join(labels))
+    return anchors, '\n'.join(transcript)
+
+
+def measurement_source(position, anchors):
+    return {'source_cell': {'box': anchors[position]}}
+
+
+def image_anchors(image_path, sheet_path, region=(0, 0, 1, 1)):
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    with Image.open(image_path) as source:
+        image = source.convert("RGB")
+    gray = np.asarray(image.convert("L"))
+    ink = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 12)
+    step = max(2, image.width // 260)
+    mask = cv2.dilate(ink, np.ones((2, step), np.uint8))
+    components = cv2.connectedComponentsWithStats(mask)[2][1:]
+    boxes = []
+    for left, top, width, height, area in components.tolist():
+        if not (4 <= height <= image.height * .06 and step < width <= image.width * .35 and area >= 12):
+            continue
+        boxes.append((left, top, left + width, top + height))
+    if not boxes:
+        return {}
+    bands = []
+    for rect in sorted(boxes, key=lambda b: b[1] + b[3]):
+        center = (rect[1] + rect[3]) / 2
+        if not bands or center - bands[-1][0] > (rect[3] - rect[1]) * .45:
+            bands.append((center, []))
+        bands[-1][1].append(rect)
+    widths = []
+    tiles = []
+    for _, band in bands:
+        x = 0
+        for rect in sorted(band):
+            x = max(x, rect[0])
+            tiles.append((x, rect))
+            x += max(40, rect[2] - rect[0] + 4)
+        widths.append(x)
+    height = sum(max(b[3] - b[1] for b in band) + 22 for _, band in bands)
+    if max(widths) * height > 24000000:
+        return {}
+    sheet = Image.new("RGB", (max(widths), height), "white")
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=15)
+    anchors = {}
+    ox, oy, sx, sy = region
+    y = 0
+    for _, band in bands:
+        for _ in band:
+            index = len(anchors) + 1
+            x, rect = tiles[index - 1]
+            draw.text((x, y), str(index), "#095bcb", font)
+            sheet.paste(image.crop(rect), (x, y + 18))
+            l, t, r, b = source_box(rect, *image.size)
+            anchors[index] = [ox + sx*l, oy + sy*t, min(1, ox + sx*r), min(1, oy + sy*b)]
+        y += max(b[3] - b[1] for b in band) + 22
+    sheet.save(sheet_path)
+    return anchors
+
+
+def validate_table_positions(table, anchors, gaps):
+    from statistics import median
+
+    rows = table['rows']
+    if len(rows) < 4 or len(table['columns']) < 2:
+        return
+    locations = []
+    for row in rows:
+        addresses = row.get('source_ids') or []
+        locations.append({
+            i: anchors[key] for i, key in enumerate(addresses)
+            if key in anchors and row['values'][i] is not None
+        })
+    lanes = {}
+    for i in range(len(table['columns'])):
+        boxes = [line[i] for line in locations if i in line]
+        if len(boxes) < 4:
+            continue
+        x = median((b[0] + b[2]) / 2 for b in boxes)
+        tolerance = median(b[2] - b[0] for b in boxes)
+        if sum(b[0] - tolerance / 2 <= x <= b[2] + tolerance / 2 for b in boxes) >= .7 * len(boxes):
+            lanes[i] = (x, tolerance)
+    if len(lanes) < 2:
+        return
+    for row, line in zip(rows, locations):
+        y = median((b[1] + b[3]) / 2 for b in line.values()) if len(line) >= 3 else None
+        for i, box in line.items():
+            if i not in lanes:
+                continue
+            x, width = lanes[i]
+            if box[0] - width / 2 <= x <= box[2] + width / 2 and (y is None or box[1] <= y <= box[3]):
+                continue
+            gaps.append(f"Inconsistent position: {row['compound_id']} · {table['columns'][i]['column']} · {row['values'][i]}")
+            row['values'][i] = None

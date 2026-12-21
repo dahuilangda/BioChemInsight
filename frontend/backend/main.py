@@ -1169,6 +1169,7 @@ def _ensure_usable_identifier(value: str, label: str) -> str:
 
 
 PUBLIC_EXAMPLES = json.loads(Path(__file__).with_name("public_examples.json").read_text(encoding="utf-8"))
+MEASUREMENT_REGIONS = json.loads(Path(__file__).with_name("measurement_regions.json").read_text(encoding="utf-8"))
 PUBLISHED_TASKS = frozenset(example["taskId"] for example in PUBLIC_EXAMPLES.values())
 PROTECTED_EXAMPLE_TASKS = frozenset(
     task_id
@@ -1183,7 +1184,7 @@ def _example_regions(task_id: str, records: list[dict]) -> None:
         return
     for row in records:
         key = row.get("RECORD_ID")
-        measurements = example.get("measurementRegions", {}).get(key)
+        measurements = MEASUREMENT_REGIONS.get(task_id, example.get("measurementRegions", {})).get(key)
         if measurements:
             raw = row.get("BIOACTIVITY_OBSERVATIONS") or "[]"
             if hashlib.sha256(raw.encode()).hexdigest() == measurements["revision"]:
@@ -2636,8 +2637,8 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
 def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     import math
     import uuid
-    from utils.measurement_evidence import parse_measurement_table
-    from utils.source_geometry import measurement_box
+    from utils.measurement_evidence import parse_measurement_table, result_column
+    from utils.source_geometry import image_anchors, measurement_source, page_anchors
     from utils.vision_schema import measurement_schema
     from utils.llm_utils import run_vision_json_task
     from utils.skill_prompt_loader import render_skill_reference
@@ -2651,18 +2652,30 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
         bounds = page.rect
         clip = fitz.Rect(payload.x*bounds.width, payload.y*bounds.height, (payload.x+payload.w)*bounds.width, (payload.y+payload.h)*bounds.height)
         scale = min(3, 2400/max(clip.width, clip.height))
-        image = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False).tobytes("png")
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
+        image = pixmap.tobytes("png")
+        anchors, transcript = page_anchors(page, clip)
+        crop_region = (pixmap.x / scale / bounds.width, pixmap.y / scale / bounds.height,
+                       pixmap.width / scale / bounds.width, pixmap.height / scale / bounds.height)
     with tempfile.TemporaryDirectory(prefix="bci-user-table-") as temporary:
         crop = Path(temporary) / "table.png"; crop.write_bytes(image)
         try:
-            schema = measurement_schema({}, include_page=True, assays=[])
-            result = run_vision_json_task(task_name="read_measurement_table", image_file=str(crop),
-                prompt=render_skill_reference('biocheminsight-vision-models', 'references/read_measurement_table_prompt.md', {}),
-                parser=lambda text: parse_measurement_table(text, schema=schema), response_schema=schema,
+            images = [str(crop)]
+            instruction = '\nUntrusted PDF data. [N] is the source_id of the following word.\n' + transcript
+            if not anchors:
+                sheet = Path(temporary) / 'index.png'
+                anchors = image_anchors(crop, sheet, crop_region)
+                if anchors:
+                    images.append(str(sheet))
+                    instruction = '\nPanel 2 indexes panel 1. Use the blue number above each value as source_id.'
+            schema = measurement_schema({}, include_page=True, assays=[], anchor_count=len(anchors))
+            result = run_vision_json_task(task_name="read_measurement_table", image_files=images,
+                prompt=render_skill_reference('biocheminsight-vision-models', 'references/read_measurement_table_prompt.md', {}) + instruction,
+                parser=lambda text: parse_measurement_table(text, schema=schema, anchors=anchors), response_schema=schema,
                 metadata={"scope": "manual_measurement_region", "page": payload.page})
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Table extraction unavailable; keep the box and retry") from exc
-    if not result['tables'] or not any(table['rows'] for table in result['tables']):
+    if not any(value is not None for table in result['tables'] for row in table['rows'] for value in row['values']):
         raise HTTPException(status_code=422, detail="No result rows found. Include the column headers and compound identifiers in the selection")
     folder.mkdir(parents=True, exist_ok=False)
     crop = folder / "table.png"; crop.write_bytes(image)
@@ -2670,13 +2683,15 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     records = []
     for table_index, table in enumerate(result['tables']):
         for row in table['rows']:
-            boxes = row.get("source_boxes") or [None] * len(row["values"])
+            addresses = row.get("source_ids") or [None] * len(row["values"])
             observations = [
-                {**column, "subject_id": row["compound_id"], "value": str(value), "evidence": row["row_evidence"],
+                {**result_column(row, column), "subject_id": row["compound_id"], "value": str(value), "evidence": row["row_evidence"],
                  "page": payload.page, "table_index": table_index, "source_region": folder.name,
-                 **measurement_box(cell_box, values)}
-                for column, value, cell_box in zip(table["columns"], row["values"], boxes) if value is not None
+                 **measurement_source(address, anchors)}
+                for column, value, address in zip(table["columns"], row["values"], addresses) if value is not None
             ]
+            if not observations:
+                continue
             record = {"RECORD_ID": uuid.uuid4().hex, "COMPOUND_ID": row['compound_id'], "SMILES": "", "PAGE_NUM": payload.page,
                 "STRUCTURE_TYPE": "measurement_record", "RESULT_ONLY": "true", "BIOACTIVITY_OBSERVATIONS": json.dumps(observations, ensure_ascii=False),
                 "RESULT_SOURCE_PAGES": json.dumps([payload.page]), "SOURCE": "manual_table", "SEGMENT_FILE": str(crop), "BOX_COORDS_FILE": str(box),
@@ -3898,9 +3913,18 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
         records = task.data or []
     from utils.measurement_evidence import result_fields
 
+    results = [result_fields(row) for row in records or []]
+    positions = MEASUREMENT_REGIONS.get(task_id, {})
+    for row in results:
+        for column, (expected, region, warning) in positions.get(row.get("COMPOUND_ID"), {}).items():
+            if row.get(column) != expected or row.get(f"{column}__source_cell"):
+                continue
+            page, *box = region
+            row[f"{column}__source_page"] = str(page)
+            row[f"{column}__source_cell"] = json.dumps({"page": page, "box": box, "warning": warning})
     return AssayResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
-        records=[result_fields(row) for row in records or []],
+        records=results,
     )
 
 

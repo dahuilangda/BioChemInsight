@@ -105,9 +105,10 @@ export function measurementSources(raw: unknown, pages: number[]) {
     return candidates.flatMap(page => {
       if (pages.length && !pages.includes(page)) return [];
       const rect = sourceRect(region, page);
-      return rect ? [{ page, rect }] : [];
+      const warning = typeof region.warning === 'string' ? region.warning : '';
+      return rect ? [{ page, rect, warning }] : [];
     });
   });
   const located = new Set(targets.map(target => target.page));
-  return [...targets, ...pages.filter(page => !located.has(page)).map(page => ({ page, rect: undefined }))];
+  return [...targets, ...pages.filter(page => !located.has(page)).map(page => ({ page, rect: undefined, warning: '' }))];
 }

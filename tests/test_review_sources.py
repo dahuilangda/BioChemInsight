@@ -202,16 +202,20 @@ def test_prose_measurements_keep_individual_positions():
     from utils.measurement_evidence import parse_measurement_table
     from utils.vision_schema import measurement_schema
 
-    schema = measurement_schema({}, include_page=True, assays=[])
+    schema = measurement_schema({}, include_page=True, assays=[], anchor_count=2)
     column = dict(grid="", endpoint="Rate", unit="%", target="", conditions="",
                   source_kind="experimental", header_evidence="Rate")
-    row = dict(grid="", compound_id="A", values=["55"], sequence_ref="", sequence_reference_evidence="",
-               row_evidence="A", source_boxes=[[500, 300, 540, 310]])
+    row = dict(grid="", compound_id="A", values=[dict(value="55", source_id=2)], sequence_ref="",
+               sequence_reference_evidence="", row_evidence="A", parameter="")
     payload = dict(tables=[dict(caption="", notes=[], columns=[column], rows=[row])], gaps=[], no_result_evidence="")
     result = parse_measurement_table(json.dumps(payload), schema=schema)
-    assert result["tables"][0]["rows"][0]["source_boxes"] == row["source_boxes"]
-    row["source_boxes"] = [[540, 300, 500, 310]]
-    with pytest.raises(ValueError, match="Invalid measurement source box"):
+    assert result["tables"][0]["rows"][0]["source_ids"] == [2]
+    row["values"][0]["source_id"] = 3
+    with pytest.raises(ValueError, match="Invalid measurement"):
+        parse_measurement_table(json.dumps(payload), schema=schema)
+    row["values"][0]["source_id"] = 1
+    row["source_boxes"] = [[500, 300, 540, 310]]
+    with pytest.raises(ValueError, match="Invalid measurement"):
         parse_measurement_table(json.dumps(payload), schema=schema)
 
 

@@ -69,3 +69,23 @@ def test_csv_source_pages():
     assert result.components[0].source.page == 13
     with pytest.raises(ValueError):
         extraction([{"MARKUSH_SCAFFOLD_PAGE": "13.5"}], [])
+
+
+@pytest.mark.parametrize("fields", [
+    {"SMILES": "CCO"}, {"STRUCTURE_TYPE": "markush"}, {"SEQUENCE_TEXT": "AGS"},
+    {"SEQUENCE_SMILES": "NCC(=O)O"}, {"CHAIN_ROLE": "light chain"}, {"CHAIN_ROLE": "heavy chain"},
+])
+def test_measurement_locations_survive_roundtrip(fields):
+    cells = [{"box": [x, .2, x+.05, .3]} for x in [.1, .6]]
+    observations = [{"page": 14, "column": "Rate", "value": "4.2", "source_cell": cell} for cell in cells]
+    structure = dict(fields, COMPOUND_ID="17", BIOACTIVITY_OBSERVATIONS=json.dumps(observations))
+    assay = {"COMPOUND_ID": "17", "Rate": "4.2", "Rate__source_page": "14", "Rate__source_cell": json.dumps(cells)}
+    result = Extraction.model_validate_json(extraction([structure], [assay]).model_dump_json())
+    assert result.measurements[0].sources == [item.sources[0] for item in result.measurements[1:]]
+    assert [s.box[0] for s in result.measurements[0].sources] == [.1, .6]
+    assert not result.gaps
+
+
+def test_missing_measurement_position_is_a_gap():
+    result = extraction([], [{"COMPOUND_ID": "17", "Rate": "4.2", "Rate__source_page": 14}])
+    assert result.gaps == ["Missing measurement position: 17 · Rate"]

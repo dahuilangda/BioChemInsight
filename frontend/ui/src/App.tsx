@@ -4672,8 +4672,9 @@ const App: React.FC = () => {
   const cardSelect = useEventCallback(selectReviewRow);
   const cardSaveId = useEventCallback(handleCompoundIdSave);
   const measurementCursor = React.useRef({ key: '', index: 0 });
-  const locateMeasurement = useEventCallback((row: Parameters<typeof locateRowInPdf>[0] & { assayData: Record<string, unknown> }, column: string) => {
-    let sources = observationSources(row.record, column);
+  const locateMeasurement = useEventCallback((row: Parameters<typeof locateRowInPdf>[0] & { assayData: Record<string, unknown>; group?: { members: { record: Record<string, unknown> }[] } }, column: string) => {
+    const members = row.group?.members ?? [row];
+    let sources = members.flatMap(member => observationSources(member.record, column));
     if (!sources.some(source => source.rect)) {
       const pages = evidencePages([{ page: row.assayData[`${column}__source_page`] }]);
       const linked = measurementSources(row.assayData[`${column}__source_cell`], pages);
@@ -4690,7 +4691,10 @@ const App: React.FC = () => {
     const index = previous.key === key ? (previous.index + 1) % sources.length : 0;
     measurementCursor.current = { key, index };
     void locateRowInPdf(row, { ...sources[index], measurement: true });
-    if (sources.length > 1) setToast(`Source ${index + 1} of ${sources.length} · Click again for next`);
+    const source = sources[index];
+    if (source.warning) setToast(source.warning);
+    else if (!source.rect) setToast('Only the source page is available for this measurement.');
+    else if (sources.length > 1) setToast(`Source ${index + 1} of ${sources.length} · Click again for next`);
   });
   const cardSaveSequence = useEventCallback(saveSequenceField);
   const cardSaveMeasurement = useEventCallback(handleMeasurementSave);

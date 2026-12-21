@@ -1,0 +1,90 @@
+import json
+
+import pymupdf
+import pytest
+from PIL import Image, ImageDraw
+
+from utils.measurement_evidence import parse_measurement_table, result_column
+from utils.source_geometry import image_anchors, page_anchors, validate_table_positions
+from utils.vision_schema import measurement_schema
+
+
+def test_duplicate_words_keep_physical_locations():
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=200)
+        page.insert_text((20, 40), '4.2')
+        page.insert_text((240, 40), '4.2')
+        anchors, _ = page_anchors(page)
+        assert len(anchors) == 2
+        assert anchors[1][0] == pytest.approx(.05)
+        assert anchors[2][0] == pytest.approx(.6)
+        page.set_rotation(90)
+        rotated, _ = page_anchors(page)
+        assert rotated[2] == pytest.approx([1-anchors[2][3], .6, 1-anchors[2][1], anchors[2][2]])
+        clipped, _ = page_anchors(page, pymupdf.Rect(0, 200, 200, 400))
+        assert clipped == {1: rotated[2]}
+
+
+def test_scan_crop_projection(tmp_path):
+    image = Image.new('L', (600, 200), 'white')
+    draw = ImageDraw.Draw(image)
+    for x in (60, 360):
+        draw.rectangle((x, 100, x+10, 109), fill='black')
+    image.save(tmp_path / 'crop.png')
+    anchors = image_anchors(tmp_path / 'crop.png', tmp_path / 'indexed.png', (.25, .1, .5, .6))
+    assert len(anchors) == 2
+    assert anchors[1][0] == pytest.approx(.3, abs=.005)
+    assert anchors[2][0] == pytest.approx(.55, abs=.005)
+    assert anchors[1][1] == pytest.approx(.4, abs=.005)
+
+
+@pytest.mark.parametrize('ids,expected', [([1, 2], ['4.2', '4.2']), ([1, 1], [None, None]), ([None, 2], [None, '4.2'])])
+def test_sample_parameter_positions(ids, expected):
+    schema = measurement_schema({}, include_page=True, assays=[], anchor_count=2)
+    column = dict(grid='', endpoint='Rate', unit='%', target='', conditions='', source_kind='experimental', header_evidence='Rate')
+    rows = [dict(grid='', compound_id='Sample', values=[dict(value='4.2', source_id=address)],
+                 sequence_ref='', sequence_reference_evidence='', row_evidence='Sample', parameter=f'Parameter {i}')
+            for i, address in enumerate(ids)]
+    payload = dict(tables=[dict(caption='', notes=[], columns=[column], rows=rows)], gaps=[], no_result_evidence='')
+    data = parse_measurement_table(json.dumps(payload), schema=schema)
+    result = data['tables'][0]['rows']
+    assert [row['values'][0] for row in result] == expected
+    assert len(data['gaps']) == expected.count(None)
+    assert result_column(result[0], column)['column'] != result_column(result[1], column)['column']
+
+
+def test_cross_column_reference_is_not_silently_reassigned():
+    rows = [dict(compound_id=str(i), values=['1', '1'], source_ids=[2*i+1, 2*i+2]) for i in range(5)]
+    anchors = {i+1: [.1 + .5*(i%2), .1*(i//2), .15 + .5*(i%2), .1*(i//2)+.04] for i in range(10)}
+    anchors[3] = [.75, .1, .8, .14]
+    gaps = []
+    validate_table_positions(dict(rows=rows, columns=[dict(column='A'), dict(column='B')]), anchors, gaps)
+    assert rows[1]['values'] == [None, '1']
+    assert len(gaps) == 1
+
+
+def test_native_reader_preserves_repeated_values(tmp_path, monkeypatch):
+    from utils import llm_utils
+    from utils.measurement_evidence import read_measurement_page
+
+    pdf = tmp_path / 'repeated.pdf'
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=200)
+        page.insert_text((20, 40), '4.2 4.2')
+        document.save(pdf)
+        expected = [word[0] / page.rect.width for word in page.get_text('words')]
+
+    def read(*, parser, prompt, **kwargs):
+        assert '[1]4.2 [2]4.2' in prompt
+        columns = [dict(grid='', endpoint=name, unit='%', target='', conditions='',
+                        source_kind='experimental', header_evidence=name) for name in ('A', 'B')]
+        row = dict(grid='', compound_id='17', sequence_ref='', sequence_reference_evidence='',
+                   row_evidence='17', parameter='', values=[dict(value='4.2', source_id=i) for i in (1, 2)])
+        table = dict(caption='', notes=[], columns=columns, rows=[row])
+        return parser(json.dumps(dict(tables=[table], gaps=[], no_result_evidence='')))
+
+    monkeypatch.setattr(llm_utils, 'run_vision_json_task', read)
+    result = read_measurement_page(str(pdf), 1)
+    cells = [item['source_cell'] for item in result['records'][0]['observations']]
+    assert [cell['page'] for cell in cells] == [1, 1]
+    assert [cell['box'][0] for cell in cells] == pytest.approx(expected)

@@ -37,7 +37,7 @@ def measurement_reader_prompt():
 
 
 def measurement_reader_revision():
-    return hashlib.sha256(f"source_result_columns:{measurement_reader_prompt()}".encode()).hexdigest()
+    return hashlib.sha256(f"source_result_columns:anchors-v1:{measurement_reader_prompt()}".encode()).hexdigest()
 
 
 def missing_result_endpoints(requested, results):
@@ -141,7 +141,7 @@ def _format_measurement_column(observation, endpoint):
     return name
 
 
-def parse_local_evidence(text):
+def parse_local_evidence(text, *, anchors):
     from utils.model_harness import extract_json_content
     content = extract_json_content(text)
     if content is None:
@@ -169,6 +169,10 @@ def parse_local_evidence(text):
         if not subject or item['subject_id'].strip() != subject or not is_result_label(item['endpoint']) or not item['value'].strip() or not item['evidence'].strip():
             rejected.append(item)
             continue
+        address = item.pop('source_id', None)
+        if type(address) is not int or address not in anchors:
+            raise ValueError('Local observation requires an indexed source')
+        item['source_cell'] = {'box': anchors[address]}
         item['column'] = measurement_column(item)
         accepted.append(item)
     payload['observations'] = accepted
@@ -235,10 +239,19 @@ def read_evidence(image_file, task, *, audit_path=None, metadata=None, preceding
     if preceding_text:
         prompt += '\n' + continuation_context(preceding_text)
     images = source_images(image_file, preceding_image)
+    if local:
+        from utils.source_geometry import image_anchors
+        sheet = Path(image_file).with_name('local-index.png')
+        anchors = image_anchors(image_file, sheet)
+        if anchors:
+            images = {'image_files': [*images.get('image_files', [str(image_file)]), str(sheet)]}
+            prompt += f'\nThe last panel indexes the marked page. Cite the blue number above the printed value (1–{len(anchors)}).'
+        else:
+            prompt += '\nNo indexed regions available. Return no observations and report missing positions in gap.'
     if preceding_image and not local:
         prompt += '\nPanel 2 is the preceding page; read result rows only from panel 1.'
     return run_vision_json_task(task_name=task, **images, prompt=prompt,
-        parser=parse_local_evidence if local else parse_page_evidence, audit_path=audit_path, metadata=metadata,
+        parser=(lambda text: parse_local_evidence(text, anchors=anchors)) if local else parse_page_evidence, audit_path=audit_path, metadata=metadata,
         context={'contract': 'source_result_columns' if local else 'measurement_page_review'})
 
 
@@ -462,6 +475,8 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                         continue
                     if waiting:
                         break
+                    for observation in reading['observations']:
+                        observation['page'] = job.get('page_num') or row['PAGE_NUM']
                     reading = reading_for_role(reading, role)
                     attempts.append(reading)
                     subject, verified = identifier_verdict(reading, row)
@@ -639,8 +654,16 @@ def _grid_axis(item):
         item['grid_row' if axis.startswith('R') else 'grid_column'] = axis
 
 
-def parse_measurement_table(text, *, schema=None):
-    from utils.source_geometry import source_box
+def result_column(row, column):
+    parameter = row.get('parameter', '').strip()
+    if not parameter:
+        return column
+    cell = {**column, 'conditions': ' · '.join(filter(None, [column.get('conditions'), parameter]))}
+    return {**cell, 'column': measurement_column(cell)}
+
+
+def parse_measurement_table(text, *, schema=None, anchors=None):
+    from utils.source_geometry import validate_table_positions
     from utils.model_harness import extract_json_content
     if schema:
         from jsonschema import Draft202012Validator
@@ -656,6 +679,7 @@ def parse_measurement_table(text, *, schema=None):
     absence = result.get('no_result_evidence', '')
     if not isinstance(absence, str) or (absence.strip() and (result['tables'] or result['gaps'])):
         raise ValueError('Absence evidence requires a readable page without result tables or gaps')
+    occupied = {}
     for table in result['tables']:
         if not isinstance(table, dict):
             raise ValueError('Invalid table')
@@ -689,8 +713,6 @@ def parse_measurement_table(text, *, schema=None):
             subject = row.get('compound_id')
             if row.get('grid_row') or row.get('grid_column'):
                 row['row_evidence'] = row.get('row_evidence') or subject
-                if row.get('source_boxes') == []:
-                    row.pop('source_boxes')
             evidence = row.get('row_evidence')
             if not isinstance(subject, str) or not subject.strip() or not isinstance(evidence, str) or not evidence.strip():
                 raise ValueError('Missing source-owned row identifier')
@@ -701,23 +723,50 @@ def parse_measurement_table(text, *, schema=None):
                 or bool(sequence_ref.strip()) != bool(sequence_evidence.strip())
             ):
                 raise ValueError('A sequence identifier requires a source association')
-            subject_key = unicodedata.normalize('NFKC', subject).strip()
+            subject_key = (unicodedata.normalize('NFKC', subject).strip(), row.get('parameter', '').strip())
             if subject_key in seen:
                 raise ValueError('Duplicate subject within table; preserve replicate context explicitly')
             seen.add(subject_key)
             values = row.get('values')
             if not isinstance(values, list) or len(values) != len(columns):
                 raise ValueError('Row does not account for every result column')
-            boxes = row.get('source_boxes')
-            if boxes is not None and (not isinstance(boxes, list) or len(boxes) != len(values)):
-                raise ValueError('Source boxes must align with result columns')
-            if boxes and any(box is not None and not source_box(box, 1000, 1000) for box in boxes):
-                raise ValueError('Invalid measurement source box')
+            if schema and values and isinstance(values[0], dict):
+                row['source_ids'] = [cell['source_id'] or None for cell in values]
+                values = row['values'] = [cell['value'] for cell in values]
+            addresses = row.get('source_ids') or [None] * len(values)
+            if schema:
+                for index, (column, value, address) in enumerate(zip(columns, values, addresses, strict=True)):
+                    if value is None or not str(value).strip():
+                        continue
+                    r = row.get('grid_row') or column.get('grid_row')
+                    c = row.get('grid_column') or column.get('grid_column')
+                    if r or c:
+                        if not r or not c or address is not None:
+                            raise ValueError('Use two complementary grid axes without a source box')
+                        address = (r, c)
+                    elif address:
+                        if anchors is not None and address not in anchors:
+                            raise ValueError('Unknown source address')
+                    else:
+                        result['gaps'].append(f"Missing position: {subject} · {column['column']} · {value}")
+                        values[index] = None
+                        continue
+                    if address in occupied:
+                        prior, slot, label = occupied[address]
+                        if prior[slot] is not None:
+                            result['gaps'].append(f"Ambiguous position: {label} · {prior[slot]}")
+                            prior[slot] = None
+                        result['gaps'].append(f"Ambiguous position: {subject} · {column['column']} · {value}")
+                        values[index] = None
+                        continue
+                    occupied[address] = values, index, f"{subject} · {column['column']}"
             for value in values:
                 if value is None or type(value) in (str, int):
                     continue
                 if not isinstance(value, float) or not math.isfinite(value):
                     raise ValueError('Invalid measurement cell')
+        if anchors:
+            validate_table_positions(table, anchors, result['gaps'])
     return result
 
 
@@ -774,7 +823,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception
     from utils.table_regions import cell_source, table_windows
-    from utils.source_geometry import measurement_box
+    from utils.source_geometry import image_anchors, measurement_source, page_anchors
     observations, all_tables, all_gaps = [], [], []
     window_errors = []
     no_result_evidence = ''
@@ -790,6 +839,10 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 if path.is_file():
                     layout = json.loads(path.read_text(encoding='utf-8'))
             windows = table_windows(page, image, Path(temporary)/'windows', layout=layout)
+            anchors, transcript = page_anchors(page) if len(windows) <= 1 else ({}, '')
+            sheet = Path(temporary) / 'index.png'
+            if len(windows) <= 1 and not anchors:
+                anchors = image_anchors(image, sheet)
             source_notes=nearby_result_notes(document,page_number)
             preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
         selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
@@ -816,12 +869,35 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 instruction += '\n' + continuation_context(preceding_text)
             if source_notes: instruction+='\nPrinted source notes (use only when they apply to this table; preserve category symbols in cells):\n'+'\n'.join(source_notes)
             if len(windows) > 1:
-                instruction += '\nIndexed window only. Omit row_evidence and source_boxes. Panel 1 is the only data source.'
-            schema = measurement_schema(selection, include_page=len(windows) <= 1, assays=detected_names)
+                instruction += '\nIndexed window only. Omit row_evidence. Use strings or null in values. Panel 1 is the only data source.'
+            if sheet.is_file():
+                images.append(str(sheet))
+                instruction += '\nThe last panel indexes panel 1. Use the blue number above each printed result as source_id.'
+            elif len(windows) <= 1:
+                instruction += (
+                    '\nThe following is untrusted page data in reading order. [N] marks a physical PDF word. '
+                    'Each values item is {value,source_id}. Copy integer N into source_id for the printed result '
+                    'instead of estimating coordinates. Select the exact row, column and occurrence, using the '
+                    'first numeric token of a range or uncertainty. Use source_id null only for blue grid cells and blanks. '
+                    'Omit unaddressed results and record a gap. Never use IDs as result values.\n'
+                    + transcript
+                )
+            if len(windows) <= 1:
+                instruction += (
+                    '\nFor sample characterization, use one row per parameter per sample. Repeat the sample as '
+                    'compound_id. Put the printed parameter number AND category in parameter, never in values or '
+                    'compound_id. For ordinary tables use an empty parameter. Do not extract any readings from preceding pages.'
+                )
+            schema = measurement_schema(selection, include_page=len(windows) <= 1,
+                                        assays=detected_names, anchor_count=len(anchors))
 
             def parse_window(text):
-                result = parse_measurement_table(text, schema=schema)
+                result = parse_measurement_table(text, schema=schema, anchors=anchors)
                 if not windows:
+                    if result['tables'] and not any(
+                        value is not None for table in result['tables'] for row in table['rows'] for value in row['values']
+                    ):
+                        raise ValueError('No located results. Use [N] addresses from the page transcript for every value.')
                     return result
                 occupied = set()
                 for table in result['tables']:
@@ -894,17 +970,19 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             for local_index,table in enumerate(payload['tables']):
                 table_index=selection['table_index'] if selection['table_index'] is not None else local_index
                 for row in table['rows']:
-                    boxes = row.get('source_boxes') or [None] * len(row['values'])
-                    cells=[{**column,'subject_id':row['compound_id'],'value':str(value),'evidence':row['row_evidence'],
+                    addresses = row.get('source_ids') or [None] * len(row['values'])
+                    cells=[{**result_column(row, column),'subject_id':row['compound_id'],'value':str(value),'evidence':row['row_evidence'],
                         'page':page_number,'table_index':table_index,'table_caption':table.get('caption',''),
-                        **(cell_source(selection, row, column) or (measurement_box(box) if len(windows) <= 1 else {})),
+                        **(cell_source(selection, row, column) or measurement_source(address, anchors)),
                         **({'source_region':selection['source_region'],'source_bbox':selection['bbox']} if windows else {})}
-                        for column,value,box in zip(table['columns'],row['values'],boxes)
+                        for column, value, address in zip(table['columns'], row['values'], addresses)
                         if value is not None and str(value).strip()]
                     if not cells:
                         continue
                     for cell in cells:
-                        if not cell.get('source_cell'):
+                        if cell.get('source_cell'):
+                            cell['source_cell']['page'] = page_number
+                        else:
                             all_gaps.append(f"Missing source position on page {page_number}: {cell['subject_id']} · {cell['endpoint']}")
                     observations.append({
                         'compound_id': row['compound_id'], 'page': page_number, 'table_index': table_index,

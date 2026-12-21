@@ -18,6 +18,8 @@ If the association is ambiguous, or the identifier is incomplete, illegible or n
 
 {{> rules/observation}}
 
+Cite the indexed crop of each observed value on the marked page. If its location is uncertain, omit the observation and describe the gap.
+
 ## Output
 
 Return JSON with exactly these fields:
@@ -31,6 +33,7 @@ Return JSON with exactly these fields:
  "observations": [{"subject_id": "same printed identifier", "endpoint": "visible measurement endpoint",
    "target": "visible biological target or empty", "unit": "visible unit or empty",
    "value": "verbatim value including comparison and uncertainty, without the unit",
-   "source_kind": "experimental|predicted|calculated|unknown", "evidence": "verbatim supporting text"}],
+   "source_kind": "experimental|predicted|calculated|unknown", "evidence": "verbatim supporting text",
+   "source_id": 1}],
  "gap": "why the identifier is unresolved, or empty"
 }
