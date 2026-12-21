@@ -6,6 +6,7 @@ interface Layout {
   query: ReviewQuery;
   scope: string;
   columns: string[];
+  frozen: string[];
   rows: string[];
   hidden: string[];
   widths: Record<string, number>;
@@ -27,6 +28,7 @@ function read(scope: string): Layout {
       hidden: Array.isArray(value.hidden)
         ? value.hidden.filter((v: unknown) => typeof v === 'string')
         : [],
+      frozen: Array.isArray(value.frozen) ? value.frozen.filter((key: unknown) => typeof key === 'string') : [],
       columns: Array.isArray(value.columns)
         ? value.columns.filter((v: unknown) => typeof v === 'string')
         : [],
@@ -44,7 +46,7 @@ function read(scope: string): Layout {
       scope,
       pageSize: 25,
       query: emptyQuery,
-      columns: [],
+      columns: [], frozen: [],
       rows: [],
       hidden: [],
       widths: {},
@@ -80,6 +82,6 @@ export function useReviewLayout(scope: string) {
     ...layout,
     update,
     reset: () =>
-      update({ pageSize: 25, query: emptyQuery, columns: [], rows: [], hidden: [], widths: {} }),
+      update({ pageSize: 25, query: emptyQuery, columns: [], frozen: [], rows: [], hidden: [], widths: {} }),
   };
 }

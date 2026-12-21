@@ -54,6 +54,7 @@ class ViewLayout(ArchiveModel):
     rows: list[str]
     hidden: list[str]
     widths: dict[str, int | float]
+    frozen: list[str] = Field(default_factory=list)
 
 
 class WorkspaceView(ArchiveModel):

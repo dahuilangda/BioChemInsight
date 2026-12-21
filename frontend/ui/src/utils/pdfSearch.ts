@@ -121,28 +121,3 @@ export function searchPages(pages: SearchPage[], query: string): PdfMatch[] {
   }
   return matches;
 }
-
-export async function locateText(pdfId: string, page: number, query: string, ref: string) {
-  const { data } = await api.get<SearchPage>(`/pdfs/${encodeURIComponent(pdfId)}/search/pages/${page}`, {
-    params: { ocr: true, words: true },
-  });
-  const clean = (value: string) => normalize(value).trim().replace(/^[([{]+|[.,;:)\]}]+$/g, '');
-  const needle = clean(query);
-  if (!needle) return;
-  const matches = data.items.filter(item => clean(item.text) === needle);
-  if (matches.length === 1) return { rect: matches[0].rect };
-  if (!ref) return;
-  const aligned = (rect: TextRect) => {
-    const line = data.items.filter(({ rect: other }) =>
-      Math.abs(other.y + other.h / 2 - rect.y - rect.h / 2) < rect.h * 0.7);
-    const prefix = line.filter(item => item.rect.x < rect.x).map(item => item.text).join('');
-    return normalize(prefix).replace(/[^a-z0-9]/g, '').endsWith('seqidn' + clean(ref)) ||
-      line.some(item => clean(item.text) === clean(ref) && item.rect.x < rect.x);
-  };
-  const exact = matches.filter(item => aligned(item.rect));
-  if (exact.length === 1) return { rect: exact[0].rect };
-  if (matches.length || !/^[A-Z]{6,}$/.test(query)) return;
-  const candidates = data.items.filter(item => /^[A-Z]{6,}$/.test(item.text) &&
-    Math.abs(item.text.length - query.length) <= 1 && aligned(item.rect));
-  if (candidates.length === 1) return { rect: candidates[0].rect, mismatch: true };
-}

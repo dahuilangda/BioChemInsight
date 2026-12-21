@@ -538,3 +538,15 @@
   display: block;
   margin-bottom: 2px;
 }
+
+.review-toolbar--unified { container: commands / inline-size; }
+
+@container commands (max-width: 980px) {
+  .review-command > span { display: none; }
+  .container--review .review-toolbar--unified .review-command { padding: 0 6px; }
+}
+
+@container commands (max-width: 680px) {
+  .container--review .review-toolbar--unified .review-toolbar__controls { gap: 1px; }
+  .container--review .review-toolbar--unified .review-command { min-width: 27px; padding: 0 4px; }
+}

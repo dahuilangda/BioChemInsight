@@ -68,3 +68,30 @@ export function normalizeEvidenceRect(coordinates: { box?: unknown; page_width?:
   const h = clamp(y2 / height) - y;
   return w > 0 && h > 0 ? { x, y, w, h } : null;
 }
+
+export function sourceRect(raw: unknown, page?: number) {
+  if (!raw) return;
+  try {
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const cell = page ? data[page] : data;
+    return normalizeEvidenceRect({ box: cell?.box, page_width: 1, page_height: 1 }) ?? undefined;
+  } catch {
+    return;
+  }
+}
+
+export function observationSources(record: Record<string, unknown>, column: string) {
+  let items;
+  try {
+    items = JSON.parse(String(record.BIOACTIVITY_OBSERVATIONS || '[]'));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(items)) return [];
+  return items.flatMap(item => {
+    if (!item || item.column !== column || item.association_status === 'needs_review'
+      || item.subject_id !== String(record.COMPOUND_ID || '')) return [];
+    const page = Number(item.page);
+    return Number.isSafeInteger(page) && page > 0 ? [{ page, rect: sourceRect(item.source_cell) }] : [];
+  });
+}
