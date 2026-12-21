@@ -805,7 +805,7 @@ const App: React.FC = () => {
   }, [reviewTaskId]);
   const publicExample = isPublicExampleTask(loadedStructureTaskId);
   const featuredId = featuredRecordId(loadedStructureTaskId);
-  const readOnlyReview = publicExample || reviewTask?.can_manage === false;
+  const readOnlyReview = publicExample || reviewTask?.can_manage !== true;
   const editableTaskId = readOnlyReview ? undefined : reviewTask?.task_id;
   const activeSaveTaskRef = React.useRef(editableTaskId);
   activeSaveTaskRef.current = editableTaskId;
@@ -4675,7 +4675,7 @@ const App: React.FC = () => {
   const locateMeasurement = useEventCallback((row: Parameters<typeof locateRowInPdf>[0] & { assayData: Record<string, unknown> }, column: string) => {
     let sources = observationSources(row.record, column);
     if (!sources.some(source => source.rect)) {
-      const pages = parsePageListParam(String(row.assayData[`${column}__source_page`] || ''));
+      const pages = evidencePages([{ page: row.assayData[`${column}__source_page`] }]);
       const linked = measurementSources(row.assayData[`${column}__source_cell`], pages);
       if (!sources.length || linked.some(source => source.rect)) sources = linked;
     }
@@ -5606,13 +5606,14 @@ const App: React.FC = () => {
                     {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>
-                {readOnlyReview && reviewTask && <ReviewAccess key={`access-${reviewTask.task_id}`}
-                  taskId={reviewTask.task_id}
+                <ReviewAccess key={reviewTaskId || 'workspace'} readOnly={readOnlyReview}
+                  taskId={reviewTaskId}
                   onUnlock={() => {
+                    if (!reviewTask) return;
                     const update = reviewTask.type === 'full_pipeline' ? setFullPipelineTask : setStructureTask;
                     update(current => current?.task_id === reviewTask.task_id ? { ...current, can_manage: true } : current);
                     setToast('Editing enabled for this task.');
-                  }} />}
+                  }} />
                 <div className="review-toolbar__views" role="group" aria-label="Result view">
                     <button type="button"
                             className={reviewView === 'table' ? 'is-active' : ''}

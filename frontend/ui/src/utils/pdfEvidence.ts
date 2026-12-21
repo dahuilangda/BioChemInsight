@@ -59,8 +59,9 @@ export function sourceRect(raw: unknown, page: number) {
   if (!Number.isSafeInteger(page) || page <= 0) return;
   try {
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (Array.isArray(data)) return;
-    const cell = data?.[page] ?? data;
+    const cell = Array.isArray(data)
+      ? data.find(region => Number(region?.page) === page)
+      : data?.[page] ?? data;
     if (cell?.page != null && Number(cell.page) !== page) return;
     return normalizeEvidenceRect({ box: cell?.box, page_width: 1, page_height: 1 }) ?? undefined;
   } catch {
@@ -80,8 +81,8 @@ export function observationSources(record: Record<string, unknown>, column: stri
   const sources = items.flatMap(item => {
     if (!item || item.column !== column || item.association_status === 'needs_review'
       || item.subject_id !== String(record.COMPOUND_ID || '')) return [];
-    const page = Number(item.page);
-    return Number.isSafeInteger(page) && page > 0 ? measurementSources(item.source_cell, [page]) : [];
+    const pages = evidencePages([{ page: item.page ?? item.source_page, source_pages: item.source_pages }]);
+    return measurementSources(item.source_cell, pages);
   });
   return sources.sort((a, b) => Number(Boolean(b.rect)) - Number(Boolean(a.rect)));
 }
@@ -95,12 +96,18 @@ export function measurementSources(raw: unknown, pages: number[]) {
       cell = null;
     }
   }
-  if (Array.isArray(cell)) {
-    const sources = cell.flatMap(region => {
-      const page = Number(region?.page);
-      return pages.includes(page) ? [{ page, rect: sourceRect(region, page) }] : [];
+  const regions = Array.isArray(cell) ? cell : [cell];
+  const targets = regions.flatMap(region => {
+    if (!region || typeof region !== 'object') return [];
+    const candidates = region.box
+      ? [Number(region.page ?? (pages.length === 1 ? pages[0] : undefined))]
+      : Object.keys(region).map(Number);
+    return candidates.flatMap(page => {
+      if (pages.length && !pages.includes(page)) return [];
+      const rect = sourceRect(region, page);
+      return rect ? [{ page, rect }] : [];
     });
-    if (sources.length) return sources;
-  }
-  return pages.map(page => ({ page, rect: pages.length === 1 ? sourceRect(cell, page) : undefined }));
+  });
+  const located = new Set(targets.map(target => target.page));
+  return [...targets, ...pages.filter(page => !located.has(page)).map(page => ({ page, rect: undefined }))];
 }

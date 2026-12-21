@@ -112,7 +112,8 @@
 .review-access input { flex:1; min-width:0; }
 .review-access button { background:#315e97; color:white; padding:6px 10px; border-radius:5px; border:0; cursor:pointer; }
 .review-access [role="alert"] { color:#993d31; }
-.container--review .review-toolbar__controls > button.review-lock { color:#956218; background:#fff7e6; padding:0; }
+.container--review .review-toolbar__controls > button.review-lock[data-locked="false"] { color:#257453; background:#edf8f3; padding:0; }
+.container--review .review-toolbar__controls > button.review-lock[data-locked="true"] { color:#956218; background:#fff7e6; padding:0; }
 .container--review .review-table tr[data-kind="sequence_only"] td { vertical-align:middle; }
 .container--review .review-table tr[data-kind="sequence_only"] .structure-image-btn { cursor:zoom-in; padding:0; mix-blend-mode:multiply; }
 .container--review .review-table tr[data-kind="sequence_only"] .structure-image-btn img { height:calc(var(--review-row-height,104px) - 24px); }

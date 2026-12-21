@@ -1,4 +1,5 @@
 import csv
+import json
 import re
 from collections import defaultdict
 
@@ -20,6 +21,7 @@ def restore_sequences(records, directory):
     path = directory / "sequences.csv"
     if not path.is_file():
         return
+    regions = defaultdict(set)
     entries = defaultdict(set)
     readings = defaultdict(set)
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -27,12 +29,23 @@ def restore_sequences(records, directory):
             key = (item.get("PAGE_NUM"), item.get("SEQ_ID"), item.get("SOURCE_NOTATION") or item.get("SEQUENCE"))
             if key[1] and item.get("SEQUENCE"):
                 readings[key[1]].add(item["SEQUENCE"])
+            if key[1]:
+                regions[key[:2]].add(item.get("SEQUENCE_REGIONS") or "{}")
             entries[key].add((item.get("SEQUENCE"), item.get("CYCLIC")))
     for row in records:
         if row.get("STRUCTURE_TYPE") != "sequence_only" or row.get("SEQUENCE_REVIEW_SOURCE"):
             continue
         source = row.get("SEQUENCE_TEXT")
         key = (str(row.get("PAGE_NUM")), str(row.get("SEQUENCE_REF") or ""), source)
+        addresses = regions.get(key[:2], ())
+        if len(addresses) == 1 and row.get("SEQUENCE_REGIONS") in (None, "", "{}"):
+            raw = next(iter(addresses))
+            try:
+                mapped = json.loads(raw)
+            except ValueError:
+                mapped = None
+            if isinstance(mapped, dict) and mapped:
+                row["SEQUENCE_REGIONS"] = raw
         if len(entries.get(key, ())) != 1:
             continue
         codes, cyclic = next(iter(entries[key]))

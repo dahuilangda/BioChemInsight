@@ -1169,6 +1169,7 @@ def _ensure_usable_identifier(value: str, label: str) -> str:
 
 
 PUBLIC_EXAMPLES = json.loads(Path(__file__).with_name("public_examples.json").read_text(encoding="utf-8"))
+PUBLISHED_TASKS = frozenset(example["taskId"] for example in PUBLIC_EXAMPLES.values())
 PROTECTED_EXAMPLE_TASKS = frozenset(
     task_id
     for example in PUBLIC_EXAMPLES.values()
@@ -1204,9 +1205,11 @@ def _example_regions(task_id: str, records: list[dict]) -> None:
             row["MARKUSH_FRAGMENT_SOURCES"] = json.dumps(sources)
 
 
-def _require_editable_task(task_id: str) -> None:
-    if task_id in PROTECTED_EXAMPLE_TASKS:
-        raise HTTPException(status_code=403, detail="Published examples are read-only")
+def _require_editable_task(task_id: str) -> Task:
+    task = _get_task_or_404(task_id)
+    if not _task_access_fields(task)["can_manage"]:
+        raise HTTPException(status_code=403, detail="This task is read-only")
+    return task
 
 
 def _create_task(task_type: str, *, metadata: dict | None = None, **fields) -> Task:
@@ -1222,11 +1225,17 @@ def _create_task(task_type: str, *, metadata: dict | None = None, **fields) -> T
 
 
 def _task_access_fields(task: Task) -> dict:
-    owner = task.metadata.get("connection")
-    browser_owner = task.metadata.get("browser_owner")
+    return _access_fields(task.id, task.type, task.status, task.metadata)
+
+
+def _access_fields(task_id: str, task_type: str, status: str, metadata: dict) -> dict:
+    owner = metadata.get("connection")
+    browser_owner = metadata.get("browser_owner")
+    review = status == "completed" and task_type in {"structure_extraction", "full_pipeline", "bioactivity_extraction"}
+    locked = task_id in PROTECTED_EXAMPLE_TASKS or (review and not owner and not browser_owner)
     return {
         "private": bool(owner),
-        "can_manage": task.id not in PROTECTED_EXAMPLE_TASKS and can_manage_task(task_manager, owner, browser_owner),
+        "can_manage": not locked and can_manage_task(task_manager, owner, browser_owner),
     }
 
 
@@ -3661,16 +3670,14 @@ def list_tasks(
 
     tasks = []
     for summary in task_manager.list_summaries():
-        if summary.get("status") == "deleted" or (
-            summary.get("archived_at") and summary["task_id"] not in PROTECTED_EXAMPLE_TASKS
+        if summary.get("status") == "deleted":
+            continue
+        if summary["task_id"] not in PUBLISHED_TASKS and (
+            summary.get("archived_at") or summary["task_id"] in PROTECTED_EXAMPLE_TASKS
         ):
             continue
         item = dict(summary)
-        owner = item.get("connection")
-        item["private"] = bool(owner)
-        item["can_manage"] = item["task_id"] not in PROTECTED_EXAMPLE_TASKS and can_manage_task(
-            task_manager, owner, item.get("browser_owner"),
-        )
+        item.update(_access_fields(item["task_id"], item["type"], item["status"], item))
         tasks.append(item)
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")
@@ -3938,9 +3945,8 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
 def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
-    _require_editable_task(task_id)
     import fcntl
-    folder = _task_output_dir(_get_task_or_404(task_id))
+    folder = _task_output_dir(_require_editable_task(task_id))
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / '.review-write.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -4131,11 +4137,10 @@ def structure_revision_history(task_id: str, record_id: Optional[str] = None):
 
 @app.post("/api/tasks/{task_id}/structures/restore", response_model=StructuresResultResponse)
 def restore_structure_revision(task_id: str, payload: dict = Body(...)):
-    _require_editable_task(task_id)
     from utils.review_audit import restore_records
     if not isinstance(payload.get('base_revision'), str):
         raise HTTPException(status_code=400, detail="A current revision is required")
-    task = _get_task_or_404(task_id)
+    task = _require_editable_task(task_id)
     event = next((e for e in _review_events(task) if e['revision'] == payload.get('revision')), None)
     if event is None: raise HTTPException(status_code=404, detail="Revision not found")
     try:
@@ -4150,8 +4155,7 @@ def restore_structure_revision(task_id: str, payload: dict = Body(...)):
 
 @app.post("/api/tasks/{task_id}/structures/undo", response_model=StructuresResultResponse)
 def undo_last_structure_edit(task_id: str, payload: dict = Body(default={})):
-    _require_editable_task(task_id)
-    events = _review_events(_get_task_or_404(task_id))
+    events = _review_events(_require_editable_task(task_id))
     if not events: raise HTTPException(status_code=404, detail="No saved edit to restore")
     return restore_structure_revision(task_id, {**payload, 'revision': events[-1]['revision'], 'side': 'before'})
 
@@ -4466,8 +4470,7 @@ def get_task_annotations(task_id: str) -> AnnotationsResponse:
 
 @app.post("/api/tasks/{task_id}/annotations", response_model=AnnotationsResponse)
 def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> AnnotationsResponse:
-    _require_editable_task(task_id)
-    task = _get_task_or_404(task_id)
+    task = _require_editable_task(task_id)
     if payload.status not in {"confirmed", "wrong", "corrected"}:
         raise HTTPException(status_code=400, detail="status must be confirmed|wrong|corrected")
     annotations = _load_annotations(task)
@@ -4504,8 +4507,7 @@ def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> An
 
 @app.delete("/api/tasks/{task_id}")
 def delete_task(task_id: str) -> TaskStatusResponse:
-    _require_editable_task(task_id)
-    task = _get_task_or_404(task_id)
+    task = _require_editable_task(task_id)
     updated = task_manager.update(task_id, status="deleted", data=None,
                                   message="Task artifacts deleted")
     if updated is None or updated.status != "deleted":

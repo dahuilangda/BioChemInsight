@@ -982,11 +982,19 @@ def assay_source_columns(column, item):
     match = item.get('assay_match') if isinstance(item, dict) else None
     match = match if isinstance(match, dict) else {}
     values = {}
-    page = match.get('visual_page') or (item.get('source_page') if isinstance(item, dict) else None)
+    if not isinstance(item, dict):
+        return values
+    page = match.get('visual_page') or item.get('source_page') or item.get('page')
+    cell = match.get('visual_source_cell') or item.get('source_cell')
+    if isinstance(cell, dict) and cell.get('page'):
+        if page and str(page) != str(cell['page']):
+            cell = None
+        else:
+            page = cell['page']
     if page:
         values[f'{column}__source_page'] = str(page)
-        if match.get('visual_source_cell'):
-            values[f'{column}__source_cell'] = json.dumps(match['visual_source_cell'], separators=(',', ':'))
+        if cell:
+            values[f'{column}__source_cell'] = cell if isinstance(cell, str) else json.dumps(cell, separators=(',', ':'))
     if match.get('structure_id_supported') is False:
         values[f'{column}__structure_id_supported'] = 'false'
     return values

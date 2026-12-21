@@ -213,3 +213,31 @@ def test_prose_measurements_keep_individual_positions():
     row["source_boxes"] = [[540, 300, 500, 310]]
     with pytest.raises(ValueError, match="Invalid measurement source box"):
         parse_measurement_table(json.dumps(payload), schema=schema)
+
+
+def test_direct_measurement_position():
+    cell = {"page": 5, "box": [0.1, 0.2, 0.3, 0.4]}
+    fields = assay_source_columns("Rate", {"source_cell": cell})
+    assert fields["Rate__source_page"] == "5"
+    assert json.loads(fields["Rate__source_cell"]) == cell
+    mismatch = assay_source_columns("Rate", {"source_page": 7, "source_cell": cell})
+    assert mismatch == {"Rate__source_page": "7"}
+
+
+def test_sequence_positions_require_unique_source(tmp_path):
+    import csv
+
+    path = tmp_path / "sequences.csv"
+    record = {"STRUCTURE_TYPE": "sequence_only", "PAGE_NUM": "4", "SEQUENCE_REF": "9"}
+    regions = json.dumps({"4": {"box": [0.1, 0.2, 0.3, 0.4]}})
+    with path.open("w") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["SEQ_ID", "PAGE_NUM", "SEQUENCE_REGIONS"])
+        writer.writerow(["9", "4", regions])
+    row = dict(record)
+    restore_sequences([row], tmp_path)
+    assert row["SEQUENCE_REGIONS"] == regions
+    with path.open("a") as stream:
+        csv.writer(stream).writerow(["9", "4", json.dumps({"4": {"box": [0.3, 0.4, 0.5, 0.6]}})])
+    restore_sequences([record], tmp_path)
+    assert "SEQUENCE_REGIONS" not in record
