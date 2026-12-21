@@ -13,10 +13,27 @@ def _centers(mask,axis,minimum):
     return [round(sum(group)/len(group)) for group in groups]
 
 
-def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64):
+def paddle_grids(layout, width, height):
+    if not layout.get('width') or not layout.get('height'):
+        return
+    for table in layout.get('table_res_list') or []:
+        boxes = table.get('cell_box_list') if isinstance(table, dict) else None
+        if not boxes or not all(isinstance(box, list) and len(box) == 4 for box in boxes):
+            continue
+        if not all(isinstance(v, (int, float)) for box in boxes for v in box):
+            continue
+        columns = sorted({round(x * width / layout['width']) for box in boxes for x in box[::2]})
+        rows = sorted({round(y * height / layout['height']) for box in boxes for y in box[1::2]})
+        if len(rows) < 3 or len(columns) < 3 or (len(rows)-1)*(len(columns)-1) != len(boxes):
+            continue
+        if 0 <= columns[0] < columns[-1] <= width and 0 <= rows[0] < rows[-1] <= height:
+            yield columns[0], rows[0], columns[-1]-columns[0], rows[-1]-rows[0], rows, columns
+
+
+def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=None):
     import cv2
     import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont
     image=Image.open(image_path).convert('RGB');gray=np.asarray(image.convert('L'))
     binary=cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_MEAN_C,cv2.THRESH_BINARY_INV,31,12)
     horizontal=cv2.morphologyEx(binary,cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_RECT,(max(30,image.width//30),1)))
@@ -29,6 +46,8 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64):
         rows=[y+v for v in _centers(horizontal[y:y+h,x:x+w],1,w*.65)]
         columns=[x+v for v in _centers(vertical[y:y+h,x:x+w],0,h*.65)]
         if len(rows)>=4 and len(columns)>=3:grids.append((x,y,w,h,rows,columns))
+    if not grids and layout:
+        grids.extend(paddle_grids(layout, image.width, image.height))
     grids.sort(key=lambda grid:(grid[1],grid[0]))
     if not grids:return []
     words=page.get_text('words');sx=image.width/page.rect.width;sy=image.height/page.rect.height
@@ -50,11 +69,44 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64):
                 left,right=columns[first],columns[last]
                 header=image.crop((left,rows[0],right+2,rows[1]+2))
                 body=image.crop((left,rows[start],right+2,rows[end]+2))
-                combined=Image.new('RGB',(max(header.width,body.width),header.height+body.height+8),'white')
-                combined.paste(header,(0,0));combined.paste(body,(0,header.height+8))
+                margin, top = 76, 36
+                offset = top + header.height + 8
+                combined = Image.new('RGB', (margin + body.width, offset + body.height), 'white')
+                combined.paste(header, (margin, top))
+                combined.paste(body, (margin, offset))
+                draw = ImageDraw.Draw(combined)
+                font = ImageFont.load_default(size=17)
+                row_bounds = {}
+                column_bounds = {}
+                for i in [0, *range(start, end)]:
+                    y0, y1 = rows[i:i+2]
+                    center = top + (y1-y0)/2 if not i else offset + (y0+y1)/2 - rows[start]
+                    draw.text((margin/2, center), f'R{i}', '#245baa', font, anchor='mm')
+                    row_bounds[f'R{i}'] = [y0/image.height, y1/image.height]
+                for i in range(first, last):
+                    x0, x1 = columns[i:i+2]
+                    draw.text((margin + (x0+x1)/2 - left, top/2), f'C{i}', '#245baa', font, anchor='mm')
+                    column_bounds[f'C{i}'] = [x0/image.width, x1/image.width]
                 path=output/f'table_{table_index}_group_{group_index}_rows_{start}_{end}.png';combined.save(path)
                 windows.append({'image':str(path),'table_index':table_index,'group_index':group_index,'row_start':start,'row_end':end,
                     'source_region':f'grid:{table_index}:columns:{first}-{last}:rows:{start}-{end}',
                     'bbox':[left/image.width,rows[start]/image.height,right/image.width,rows[end]/image.height],
-                    'context':context})
-    return windows if len(windows)>1 else []
+                    'context':context, 'rows':row_bounds, 'columns':column_bounds})
+    return windows
+
+
+def cell_source(window, row, column):
+    row_id = row.get('grid_row') or column.get('grid_row')
+    column_id = column.get('grid_column') or row.get('grid_column')
+    if not isinstance(row_id, str) or not isinstance(column_id, str):
+        return {}
+    ys = window.get('rows', {}).get(row_id)
+    xs = window.get('columns', {}).get(column_id)
+    if row_id == 'R0' and window.get('row_start', 1) > 1:
+        return {}
+    if not xs or not ys:
+        return {}
+    return {'source_cell': {
+        'table': window['table_index'], 'row': row_id, 'column': column_id,
+        'box': [xs[0], ys[0], xs[1], ys[1]],
+    }}

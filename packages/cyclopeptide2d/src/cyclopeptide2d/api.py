@@ -546,12 +546,27 @@ def _draw_molecule(
     return drawer, work.GetNumAtoms()
 
 
+def render_linear_peptide(molecule: Chem.Mol, *, width: int, height: int, image_format: Literal["png", "svg"]):
+    from rdkit.Chem import rdCoordGen, rdDepictor
+
+    work = Chem.Mol(molecule)
+    rdCoordGen.AddCoords(work)
+    rdDepictor.NormalizeDepiction(work, canonicalize=1, scaleFactor=1.5)
+    positions = work.GetConformer().GetPositions()[:, :2]
+    spans = np.ptp(positions, axis=0) + 3
+    bond_pixels = 1.5 * min(width / spans[0], height / spans[1])
+    return render_small_molecule(
+        work, width=width, height=height, image_format=image_format, bond_pixels=min(30, bond_pixels),
+    )
+
+
 def render_small_molecule(
     molecule: Chem.Mol,
     *,
     width: int,
     height: int,
     atom_labels: dict[int, str] | None = None,
+    bond_pixels: float = 30.0,
     image_format: Literal["png", "svg"] = "png",
 ) -> bytes | str:
     if not molecule.GetNumConformers() or molecule.GetConformer().Is3D():
@@ -569,7 +584,7 @@ def render_small_molecule(
     renderer = rdMolDraw2D.MolDraw2DSVG if image_format == "svg" else rdMolDraw2D.MolDraw2DCairo
     drawer = renderer(width, height)
     options = drawer.drawOptions()
-    _apply_drawing_style(options, 30.0)
+    _apply_drawing_style(options, bond_pixels)
     for atom in work.GetAtoms():
         if atom.HasProp("_source_render_label"):
             options.atomLabels[atom.GetIdx()] = atom.GetProp("_source_render_label")

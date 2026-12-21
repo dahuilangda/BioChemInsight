@@ -117,7 +117,7 @@ from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, ge
 from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
-from utils.review_sources import restore_measurement_pages, restore_sequences
+from utils.review_sources import restore_measurement_cells, restore_sequences
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -592,14 +592,23 @@ def _image_data_url(drawing: bytes | str, image_format: str) -> str:
     return f"data:{mime_type};base64,{encoded}"
 
 
-def _render_cyclic_peptide(
+def _render_peptide(
     mol: Chem.Mol, width: int, height: int, image_format: str, *, has_source_pose: bool, preserve_source_pose: bool,
 ) -> str | None:
     from packages.cyclopeptide2d.src.cyclopeptide2d import depict, depict_source_pose, render_png, render_svg
     from packages.cyclopeptide2d.src.cyclopeptide2d.chemistry import peptide_macroring
 
     if not peptide_macroring(mol):
-        return None
+        if has_source_pose:
+            return None
+        from packages.cyclopeptide2d.src.cyclopeptide2d.api import render_linear_peptide
+        from packages.cyclopeptide2d.src.cyclopeptide2d.chemistry import linear_backbone_order
+
+        backbone = linear_backbone_order(mol)
+        if not backbone or len(backbone) < 12:
+            return None
+        drawing = render_linear_peptide(mol, width=width, height=height, image_format=image_format)
+        return _image_data_url(drawing, image_format)
     try:
         layout = depict_source_pose(mol) if has_source_pose else None
         if (layout is None or not layout.accepted) and not preserve_source_pose:
@@ -679,7 +688,7 @@ def render_smiles_to_image(
         raise HTTPException(status_code=422, detail="incomplete_molecular_graph")
     image = None
     if not any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms()):
-        image = _render_cyclic_peptide(
+        image = _render_peptide(
             mol, normalized_width, normalized_height, image_format or "svg",
             has_source_pose=has_source_pose, preserve_source_pose=preserve_source_pose,
         )
@@ -3852,7 +3861,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
     if task.type == "full_pipeline":
         output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
-        restore_measurement_pages(records, output_dir)
+        restore_measurement_cells(records, output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
     else:

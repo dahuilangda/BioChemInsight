@@ -14,6 +14,7 @@ import requests
 from utils.paddleocr_client import (
     OcrJobError,
     extract_page_images,
+    save_page_layouts,
     extract_page_markdowns,
     request_pdf_to_markdown,
     wait_for_ocr_retry,
@@ -1318,7 +1319,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
                     'verified_by', 'verification_confidence', 'verification_reason',
                     'value_verified_by', 'value_verification_confidence', 'value_verification_reason',
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
-                    'visual_table_index', 'visual_source_region', 'visual_source_bbox',
+                    'visual_table_index', 'visual_source_region', 'visual_source_bbox', 'visual_source_cell',
                 'visual_table_caption',
                 ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
@@ -1519,7 +1520,7 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
             revised['assay_match']['visual_row'] = evidence['evidence']
             revised['assay_match']['visual_subject'] = visual_subject
             revised['assay_match']['visual_page'] = page_number
-            for field in ('table_index', 'source_region', 'source_bbox'):
+            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell'):
                 if evidence.get(field) is not None:
                     revised['assay_match'][f'visual_{field}'] = evidence[field]
             revised['value'] = candidate
@@ -1580,7 +1581,7 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                 'visual_subject': subject,
                 'visual_page': page_number,
             }
-            for field in ('table_index', 'source_region', 'source_bbox'):
+            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell'):
                 if cell.get(field) is not None:
                     match[f'visual_{field}'] = cell[field]
             if cell.get('table_caption'):
@@ -1813,7 +1814,9 @@ def load_assay_page_contents(
         try:
             cache_key = (*_build_assay_page_cache_key(pdf_file, assay_page_start, assay_page_end, lang), tuple(requested_pages))
             cached = _get_cached_assay_page_contents(cache_key)
-            if cached is not None:
+            if cached is not None and all(
+                os.path.isfile(os.path.join(output_dir, 'assay_layout', f'{page}.json')) for page in requested_pages
+            ):
                 report_progress(0, total_pages, f"Reusing OCR for pages {assay_page_start}-{assay_page_end}")
                 return cached
         except OSError:
@@ -1838,7 +1841,7 @@ def load_assay_page_contents(
                 page_start,
                 page_end,
                 lang,
-                False,
+                True,
                 PADDLEOCR_SERVER_URL,
                 document_key=document_key,
                 page_number_offset=0,
@@ -1855,6 +1858,7 @@ def load_assay_page_contents(
                     f"PaddleOCR page split mismatch for pages {page_start}-{page_end}: "
                     f"expected {len(page_numbers)}, got {len(content_list)}."
                 )
+            save_page_layouts(payload, page_numbers, output_dir)
             saved_images, undecodable = extract_page_images(
                 payload, page_numbers, os.path.join(output_dir, 'imgs'))
             if saved_images and warnings is not None:
@@ -1947,6 +1951,7 @@ def _table_observation(assay_name, value, caption=''):
         'source_kind': value.get('source_kind', ''),
         'page': match.get('visual_page'),
         'table_index': match.get('visual_table_index'),
+        'source_cell': match.get('visual_source_cell'),
         'header_evidence': match.get('visual_header', ''),
         'evidence': match.get('visual_row', ''),
     }

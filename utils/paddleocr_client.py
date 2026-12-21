@@ -47,6 +47,26 @@ def extract_page_markdowns(payload, expected_pages):
         f'OCR response pages {numbers} do not match requested pages {expected_pages}')
 
 
+def save_page_layouts(payload, expected_pages, output_dir):
+    import json
+    from pathlib import Path
+
+    predictions = payload.get('raw_predictions')
+    if not isinstance(predictions, list) or len(predictions) != len(expected_pages):
+        return
+    numbers = payload.get('page_numbers') or expected_pages
+    if len(numbers) != len(predictions) or set(map(int, numbers)) != set(expected_pages):
+        return
+    directory = Path(output_dir) / 'assay_layout'
+    directory.mkdir(exist_ok=True, parents=True)
+    for number, prediction in zip(numbers, predictions):
+        if isinstance(prediction, dict):
+            layout = {key: prediction[key] for key in (
+                'width', 'height', 'parsing_res_list', 'table_res_list'
+            ) if key in prediction}
+            (directory / f'{int(number)}.json').write_text(json.dumps(layout, ensure_ascii=False), encoding='utf-8')
+
+
 def _page_image_maps(payload, expected_pages):
     pages = payload.get('pages') if isinstance(payload, dict) else None
     if not isinstance(pages, list):

@@ -4,6 +4,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -32,7 +33,7 @@ _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
 _RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
-PAGE_INVENTORY_VERSION = 5
+PAGE_INVENTORY_VERSION = 6
 
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
@@ -58,6 +59,7 @@ _SEQUENCE_SCHEMA = _object_schema({
     "first_residue": _RESIDUE_INDEX,
     "last_residue": _RESIDUE_INDEX,
     "declared_length": _RESIDUE_INDEX,
+    "source_box": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 0, "maximum": 1000}, "minItems": 4, "maxItems": 4},
     "in_sequence_listing": _BOOLEAN,
     "cyclic": _BOOLEAN,
 })
@@ -216,6 +218,12 @@ def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
         context = f"page.sequences[{index}]"
         if not isinstance(sequence, dict):
             raise ModelContractError(f"{context} must be an object")
+        box = sequence.pop("source_box", None)
+        if box is not None and not (
+            isinstance(box, list) and len(box) == 4 and all(type(value) is int for value in box)
+            and 0 <= box[0] < box[2] <= 1000 and 0 <= box[1] < box[3] <= 1000
+        ):
+            raise ModelContractError(f"{context} invalid source box")
         allowed_metadata = tuple(
             field for field in (*string_metadata, *index_metadata, "in_sequence_listing") if field in sequence
         )
@@ -237,7 +245,10 @@ def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
         spaced = codes is not None and raw != codes
         irregular = spaced and not _spacing_separates_residues(
             raw, sequence["sequence_text"], span, sequence.get("declared_length"))
-        if codes is None:
+        notation = sequence["sequence_text"].strip()
+        if not codes and re.search(r"\b(?:table\s+\S+\s+row|SEQ\s*ID|wherein|independently selected)\b", notation, re.I):
+            problem = f"{context} requires printed residue notation without narrative or identifiers"
+        elif codes is None:
             problem = f"{context}.sequence_one_letter {_CODES_MESSAGE}"
         elif three_letter:
             problem = f"{context}.sequence_one_letter {_THREE_LETTER_MESSAGE}"
@@ -271,6 +282,8 @@ def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
             if not final:
                 raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
             continue
+        if box:
+            sequence["source_box"] = [value / 1000 for value in box]
         kept.append(sequence)
     payload["sequences"] = kept
     annotations = payload.get("sequence_annotations", [])

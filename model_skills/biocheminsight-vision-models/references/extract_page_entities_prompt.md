@@ -14,7 +14,7 @@ is absent. When a page contains both claims and experimental examples, inventory
 each under its own evidence kind.
 Return strict JSON:
 {"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member|claim_subject", "evidence": str, "result_value_evidence": str, "sequence_one_letter": str}],
- "sequences": [{"seq_id": str, "sequence_one_letter": str, "sequence_text": str, "source_label": str, "chain_role": str, "first_residue": int|null, "last_residue": int|null, "declared_length": int|null, "in_sequence_listing": bool, "cyclic": bool}],
+ "sequences": [{"seq_id": str, "source_box": [int,int,int,int]|null, "sequence_one_letter": str, "sequence_text": str, "source_label": str, "chain_role": str, "first_residue": int|null, "last_residue": int|null, "declared_length": int|null, "in_sequence_listing": bool, "cyclic": bool}],
  "sequence_annotations": [{"seq_id": str, "source_label": str, "chain_role": str, "evidence": str}],
  "has_sequence_table": bool,
  "sequence_listing_total": int|null,
@@ -32,6 +32,9 @@ spaces that separate printed residues or residue groups. If a space separates ch
 stands for an unreadable residue, leave sequence_one_letter empty. Use an empty
 sequence_one_letter when the notation is modified or cannot be represented unambiguously;
 preserve every modification and closure annotation in sequences[].sequence_text. Do not infer a missing cyclic linkage or residue.
+For each sequence, report source_box around its printed residues on the current
+page as [left, top, right, bottom] in 0–1000 page coordinates from the top left.
+Use the sequence cell alone in tables. Return null when no region is supported.
 Keep sequence_text limited to the printed residue notation. Exclude captions, table
 coordinates, identifiers, explanatory sentences and references to other variants.
 For an unmodified one-letter sequence use sequence_one_letter and leave sequence_text

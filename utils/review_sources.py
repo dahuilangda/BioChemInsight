@@ -1,5 +1,4 @@
 import csv
-import html
 import json
 import re
 from collections import defaultdict
@@ -19,6 +18,15 @@ def sequence_notation(codes, source):
 
 
 def restore_sequences(records, directory):
+    index = directory / "sequence_cells.json"
+    if index.is_file():
+        pages = json.loads(index.read_text(encoding="utf-8"))
+        for row in records:
+            ref = str(row.get("SEQUENCE_REF") or "")
+            if ref and not row.get("SEQUENCE_REGIONS"):
+                row["SEQUENCE_REGIONS"] = json.dumps({
+                    page: cells[ref] for page, cells in pages.items() if cells.get(ref)
+                }, separators=(",", ":"))
     path = directory / "sequences.csv"
     if not path.is_file():
         return
@@ -50,29 +58,14 @@ def restore_sequences(records, directory):
             row["SEQUENCE_STATUS"] = "unresolved"
 
 
-def restore_measurement_pages(records, directory):
-    path = directory / "assay_page_contents.json"
-    if not path.is_file():
-        return
-    try:
-        pages = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(pages, dict):
-        return
-    locations = defaultdict(set)
-    for page, content in pages.items():
-        if not page.isdecimal() or not isinstance(content, str):
-            continue
-        for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", content, re.I | re.S):
-            value = html.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
-            if re.fullmatch(r"[<>≤≥~]?[-+]?\d+\.\d+", value):
-                locations[value].add(page)
-    for row in records:
-        for column, value in list(row.items()):
-            field = f"{column}__source_page"
-            if "__" in column or column == "COMPOUND_ID" or row.get(field):
-                continue
-            matches = locations.get(str(value), ())
-            if len(matches) == 1:
-                row[field] = next(iter(matches))
+def restore_measurement_cells(records, directory):
+    index = directory / "assay_cells.json"
+    if index.is_file():
+        cells = json.loads(index.read_text(encoding="utf-8"))
+        for row in records:
+            for column, cell in cells.get(row.get("COMPOUND_ID"), {}).items():
+                field = f"{column}__source_cell"
+                page = f"{column}__source_page"
+                if row.get(column) and not row.get(field) and str(row.get(page) or cell["page"]) == str(cell["page"]):
+                    row[page] = str(cell["page"])
+                    row[field] = json.dumps(cell, separators=(",", ":"))

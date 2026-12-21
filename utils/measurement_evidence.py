@@ -743,7 +743,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception
-    from utils.table_regions import table_windows
+    from utils.table_regions import cell_source, table_windows
     observations, all_tables, all_gaps = [], [], []
     window_errors = []
     no_result_evidence = ''
@@ -753,7 +753,12 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
         with fitz.open(pdf_file) as document:
             page=document[page_number-1]
             page.get_pixmap(dpi=180,alpha=False).save(image)
-            windows=table_windows(page,image,Path(temporary)/'windows')
+            layout = {}
+            if audit_path:
+                path = Path(audit_path).parent / 'assay_layout' / f'{page_number}.json'
+                if path.is_file():
+                    layout = json.loads(path.read_text(encoding='utf-8'))
+            windows = table_windows(page, image, Path(temporary)/'windows', layout=layout)
             source_notes=nearby_result_notes(document,page_number)
             preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
         selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
@@ -764,8 +769,13 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             instruction = prompt
             if windows:
                 instruction+='\nThis image is a host-selected table window with its original header. Read only the visible subject rows. Page captions/footnotes (context only; do not import result rows):\n'+selection['context']
+                if selection['row_start'] != 1:
+                    instruction += '\nR0 is repeated context only. Exclude R0 from the result rows.'
             images = [selection['image']]
-            if windows:
+            if len(windows) == 1:
+                images.insert(0, str(image))
+                instruction = prompt + '\nRead the entire first page, including prose. Panel 2 is its indexed table. Copy the blue coordinates for that table only.'
+            elif windows:
                 images.append(str(image))
                 instruction += '\nPanel 2 shows the complete current page for grouped headers. Read result rows only from panel 1.'
             if preceding_image:
@@ -774,10 +784,31 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             if preceding_text:
                 instruction += '\n' + continuation_context(preceding_text)
             if source_notes: instruction+='\nPrinted source notes (use only when they apply to this table; preserve category symbols in cells):\n'+'\n'.join(source_notes)
+            def parse_window(text):
+                result = parse_measurement_table(text)
+                if not windows:
+                    return result
+                occupied = set()
+                for table in result['tables']:
+                    for row in table['rows']:
+                        for column, value in zip(table['columns'], row['values']):
+                            if value is None or not str(value).strip():
+                                continue
+                            source = cell_source(selection, row, column)
+                            if not source:
+                                if any(item.get(key) for item in (row, column) for key in ('grid_row', 'grid_column')):
+                                    raise ValueError('Incomplete or out-of-window cell address')
+                                continue
+                            box = tuple(source['source_cell']['box'])
+                            if box in occupied:
+                                raise ValueError('Multiple results assigned to one grid cell')
+                            occupied.add(box)
+                return result
+
             try:
                 return run_vision_json_task(
                     task_name='read_measurement_table', image_files=images, prompt=instruction,
-                    parser=parse_measurement_table, audit_path=audit_path,
+                    parser=parse_window, audit_path=audit_path,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
                     context={'assay_names': detected_names, 'contract': 'source_result_columns',
@@ -830,6 +861,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 for row in table['rows']:
                     cells=[{**column,'subject_id':row['compound_id'],'value':str(value),'evidence':row['row_evidence'],
                         'page':page_number,'table_index':table_index,'table_caption':table.get('caption',''),
+                        **cell_source(selection, row, column),
                         **({'source_region':selection['source_region'],'source_bbox':selection['bbox']} if windows else {})}
                         for column,value in zip(table['columns'],row['values'])
                         if value is not None and str(value).strip()]
@@ -914,6 +946,8 @@ def assay_source_columns(column, item):
     page = match.get('visual_page') or (item.get('source_page') if isinstance(item, dict) else None)
     if page:
         values[f'{column}__source_page'] = str(page)
+        if match.get('visual_source_cell'):
+            values[f'{column}__source_cell'] = json.dumps(match['visual_source_cell'], separators=(',', ':'))
     if match.get('structure_id_supported') is False:
         values[f'{column}__structure_id_supported'] = 'false'
     return values
@@ -947,6 +981,9 @@ def condition_measurement_values(item):
             for cell in cells
         ))
         values.update(assay_source_columns(column, item))
+        values.pop(f'{column}__source_cell', None)
+        if len(cells) == 1 and cells[0].get('source_cell'):
+            values[f'{column}__source_cell'] = json.dumps(cells[0]['source_cell'], separators=(',', ':'))
         pages = sorted({cell['page'] for cell in cells if type(cell.get('page')) is int})
         if pages:
             values[f'{column}__source_page'] = ', '.join(map(str, pages))

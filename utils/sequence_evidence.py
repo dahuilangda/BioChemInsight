@@ -131,5 +131,6 @@ def _complete_numbered_sequence(parts):
         "last_residue": length,
         "declared_length": length,
         "source_pages": sorted({part["page"] for part in parts}),
+        "source_regions": {str(part["page"]): {"box": part["source_box"]} for part in parts if part.get("source_box")},
         "status": "complete",
     }

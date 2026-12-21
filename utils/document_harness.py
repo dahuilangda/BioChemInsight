@@ -171,7 +171,8 @@ class DocumentHarness:
             notation = str(row.get("SEQUENCE_TEXT") or "").strip()
             if notation and (ref or label):
                 key = ("seq_id", ref, compact_notation(notation)) if ref else ("source_label", label, compact_notation(notation))
-                by_sequence.setdefault(key, row)
+                cyclic = str(row.get("SEQUENCE_CYCLIC", False)).lower() == "true"
+                by_sequence.setdefault((*key, cyclic, str(row.get("CHAIN_ROLE") or "").strip()), row)
         for entry in sorted(evidence, key=lambda entry: bool(entry.get("notation_unverified"))):
             ref = entry["seq_id"].strip()
             label = entry.get("source_label", "").strip()
@@ -180,8 +181,12 @@ class DocumentHarness:
                 continue
             key = ("seq_id", ref.casefold(), compact_notation(notation)) if ref else (
                 "source_label", label, compact_notation(notation))
+            key = (*key, bool(entry.get("cyclic")), entry.get("chain_role", "").strip())
             identified = bool(ref or label)
             pages = set(entry["source_pages"]) | set(entry["annotation_pages"])
+            regions = entry.get("source_regions") or {}
+            if entry.get("source_box"):
+                regions[str(entry["page"])] = {"box": entry["source_box"]}
             if identified and key in by_sequence:
                 row = by_sequence[key]
                 existing = row.get("source_pages") or []
@@ -194,6 +199,8 @@ class DocumentHarness:
                 if str(row.get("PAGE_NUM")).isdecimal():
                     previous.add(int(row["PAGE_NUM"]))
                 row["source_pages"] = json.dumps(sorted(previous | pages))
+                if regions:
+                    row["SEQUENCE_REGIONS"] = json.dumps({**regions, **json.loads(row.get("SEQUENCE_REGIONS") or "{}")})
                 if entry.get("status") == "complete" and row.get("SEQUENCE_STATUS") != "source_conflict":
                     row["SEQUENCE_STATUS"] = "complete"
                 for field, evidence in (("COMPOUND_ID", "source_label"), ("CHAIN_ROLE", "chain_role")):
@@ -208,7 +215,7 @@ class DocumentHarness:
             agreed = not reader or len(readings.get(reader, ())) == 1
             structure = (
                 sequence_structure(entry["sequence_one_letter"], bool(entry.get("cyclic")))
-                if agreed and entry.get("status") != "incomplete" else ""
+                if agreed and not entry.get("notation_unverified") and entry.get("status") != "incomplete" else ""
             )
             row = {
                 "COMPOUND_ID": label,
@@ -218,9 +225,10 @@ class DocumentHarness:
                 "SEQUENCE_SMILES": structure,
                 "SEQUENCE_REF": ref,
                 "SEQUENCE_TEXT": notation,
+                "SEQUENCE_REGIONS": json.dumps(regions),
                 "SEQUENCE_CYCLIC": bool(entry.get("cyclic")),
                 "CHAIN_ROLE": entry.get("chain_role", "").strip(),
-                "SEQUENCE_STATUS": entry.get("status") or ("" if agreed else "source_conflict"),
+                "SEQUENCE_STATUS": entry.get("status", "") if agreed else "source_conflict",
                 "source_pages": json.dumps(sorted(pages)),
             }
             rows.append(row)

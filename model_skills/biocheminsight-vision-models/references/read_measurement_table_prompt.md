@@ -11,13 +11,23 @@ Preserve sample-specific composition and modification measurements. Keep accepta
 and reference limits in contextual evidence, separate from observed values. Exclude synthesis,
 analytical records used solely to confirm identity, and unassigned general discussion.
 
+When a panel has blue margin coordinates, copy each physical row label into
+rows[].grid_row and each result column label into columns[].grid_column.
+For transposed records put the physical label in rows[].grid_column
+and columns[].grid_row instead. Use the printed R and C labels exactly,
+including their prefixes. Count blank
+cells as physical columns. The first strip can be a continuation record. Read
+R0 as data only on the first window. Never use margin labels as identifiers
+or measurements. Leave the coordinate absent if a result spans several cells
+or cannot be tied to one cell. Do not infer positions from result order.
+
 Return compact JSON:
 {"tables": [{"caption": "visible source caption, panel heading or prose section heading", "notes": ["applicable printed footnote/category definition, preserving source page when provided"], "columns": [
- {"endpoint": "printed scientific endpoint symbol/name", "target": "visible target or empty",
+ {"grid_column": "C label or empty", "grid_row": "R label or empty", "endpoint": "printed scientific endpoint symbol/name", "target": "visible target or empty",
   "unit": "printed unit or empty", "source_kind": "experimental|predicted|calculated|unknown",
   "conditions": "printed result conditions that distinguish columns, or empty",
   "header_evidence": "verbatim source wording that establishes the endpoint, including a grouped header, figure axis or caption as applicable"}],
- "rows": [{"compound_id": "complete identifier from the same record", "values": ["verbatim cell value without unit"],
+ "rows": [{"grid_row": "R label or empty", "grid_column": "C label or empty", "compound_id": "complete identifier from the same record", "values": ["verbatim cell value without unit"],
  "row_evidence": "visible identifier/record anchor"}]}], "gaps": ["illegible or ambiguous record"]}
 If the source prints subjects across columns and endpoints down rows, transpose the
 table so each output row is one subject. Use the scientific endpoint and condition
