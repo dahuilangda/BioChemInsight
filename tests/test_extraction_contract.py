@@ -60,3 +60,12 @@ def test_open_gaps_from_workspace(tmp_path):
         {"field": "values", "page": 6, "reason": "reviewed", "status": "resolved"},
     ]}))
     assert extraction_gaps(tmp_path) == ["p.3 · values · unreadable"]
+
+
+def test_csv_source_pages():
+    row = {"PAGE_NUM": "14.0", "MARKUSH_SCAFFOLD_PAGE": "13.0"}
+    result = extraction([row], []).structures[0]
+    assert result.sources[0].page == 14
+    assert result.components[0].source.page == 13
+    with pytest.raises(ValueError):
+        extraction([{"MARKUSH_SCAFFOLD_PAGE": "13.5"}], [])

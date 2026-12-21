@@ -77,19 +77,35 @@ def _decode(value):
     return value
 
 
+def _page(value):
+    token = _text(value)
+    if not re.fullmatch(r"[0-9]+(?:\.0+)?", token):
+        raise ValueError("Invalid source page")
+    return int(token.partition(".")[0])
+
+
 def _pages(value):
     value = _decode(value)
     tokens = value if isinstance(value, list) else re.split(r"[,;\s]+", _text(value))
-    return [int(t) for t in tokens if _text(t).isdecimal() and int(t) > 0]
+    pages = []
+    for token in tokens:
+        try:
+            page = _page(token)
+        except ValueError:
+            continue
+        if page > 0:
+            pages.append(page)
+    return pages
 
 
 def _region(item, page=None):
     current = item.get("page") or page
     if not current:
         return None
-    if page and int(current) != int(page):
+    current = _page(current)
+    if page and current != _page(page):
         raise ValueError("Source page differs from region page")
-    return Region(page=int(current), **{k: item[k] for k in ("box", "table", "row", "column") if k in item})
+    return Region(page=current, **{k: item[k] for k in ("box", "table", "row", "column") if k in item})
 
 
 def _sources(raw, pages):

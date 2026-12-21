@@ -1176,6 +1176,25 @@ PROTECTED_EXAMPLE_TASKS = frozenset(
 )
 
 
+def _example_regions(task_id: str, records: list[dict]) -> None:
+    example = next((item for item in PUBLIC_EXAMPLES.values() if item["taskId"] == task_id), None)
+    if not example:
+        return
+    for row in records:
+        key = row.get("RECORD_ID")
+        sequence = example.get("sequenceRegions", {}).get(key)
+        if sequence and not row.get("SEQUENCE_REGIONS"):
+            row["SEQUENCE_REGIONS"] = json.dumps(sequence)
+        regions = example.get("fragmentRegions", {}).get(key)
+        if regions:
+            sources = json.loads(row.get("MARKUSH_FRAGMENT_SOURCES") or "[]")
+            for source in sources:
+                region = regions.get(source.get("ref"))
+                if region and source.get("page") == region["page"]:
+                    source.setdefault("box", region["box"])
+            row["MARKUSH_FRAGMENT_SOURCES"] = json.dumps(sources)
+
+
 def _require_editable_task(task_id: str) -> None:
     if task_id in PROTECTED_EXAMPLE_TASKS:
         raise HTTPException(status_code=403, detail="Published examples are read-only")
@@ -3838,6 +3857,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
     restore_sequences(records, output_dir)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
     _normalize_fragment_paths(records, output_dir)
+    _example_regions(task_id, records)
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,

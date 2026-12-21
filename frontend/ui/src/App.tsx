@@ -1,6 +1,6 @@
 import { formatDuration, formatTaskState } from './utils/taskFormat';
 import { useVisiblePolling } from './utils/useVisiblePolling';
-import { isPublicExampleTask } from './publicExamples';
+import { featuredRecordId, isPublicExampleTask } from './publicExamples';
 import React from 'react';
 import ReviewGridRow from './components/ReviewGridRow';
 import ReviewRowHandle from './components/ReviewRowHandle';
@@ -801,6 +801,7 @@ const App: React.FC = () => {
     if (reviewTaskId) clearReviewAccess(reviewTaskId);
   }, [reviewTaskId]);
   const publicExample = isPublicExampleTask(loadedStructureTaskId);
+  const featuredId = featuredRecordId(loadedStructureTaskId);
   const readOnlyReview = publicExample || reviewTask?.can_manage === false;
   const editableTaskId = readOnlyReview ? undefined : reviewTask?.task_id;
   const activeSaveTaskRef = React.useRef(editableTaskId);
@@ -869,14 +870,15 @@ const App: React.FC = () => {
   const [currentStep, setCurrentStep] = React.useState<StepId>(1);
   const [documentPage, setDocumentPage] = React.useState<number>(1);
   const pdfPriorityPages = React.useMemo(() => {
+    const featured = featuredId ? editedStructures.filter(row => row.RECORD_ID === featuredId) : [];
     const structures = evidencePages(editedStructures);
     const activity = evidencePages(assayRecords);
     const activityFirst = Boolean(assayTask);
     const records = activityFirst ? [...activity, ...structures] : [...structures, ...activity];
     const planned = [...getTaskSelectedPages(structureTask), ...getTaskSelectedPages(assayTask),
       ...parsePageListParam(fullPipelineTask?.params?.detected_structure_pages), ...parsePageListParam(fullPipelineTask?.params?.detected_assay_pages)];
-    return [...new Set([...records, ...planned])].filter(page => !pdfInfo || page <= pdfInfo.total_pages);
-  }, [editedStructures, assayRecords, structureTask, assayTask, fullPipelineTask, pdfInfo?.total_pages]);
+    return [...new Set([...evidencePages(featured), ...records, ...planned])].filter(page => !pdfInfo || page <= pdfInfo.total_pages);
+  }, [featuredId, editedStructures, assayRecords, structureTask, assayTask, fullPipelineTask, pdfInfo?.total_pages]);
   const documentSessionRef = React.useRef(0);
   const landingRef = React.useRef({ key: '', evidence: false, navigated: false });
   React.useEffect(() => {
@@ -1514,10 +1516,14 @@ const App: React.FC = () => {
   const filteredReviewRows = React.useMemo(() => {
     const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SEQUENCE_REF,row.record.CHAIN_ROLE,row.record.SMILES,peptideSequence(row.record),...(row.group?.readings.map(item => item.text) ?? []),...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
     return applyReviewQuery(matching,activeQuery,getReviewColumnValue,(a,b)=>{
+      if (featuredId && !gridLayout.rows.length) {
+        const priority = Number(b.record.RECORD_ID === featuredId) - Number(a.record.RECORD_ID === featuredId);
+        if (priority) return priority;
+      }
       const keys=gridLayout.rows;const ai=keys.indexOf(reviewRowKey(a)),bi=keys.indexOf(reviewRowKey(b));
       return (ai<0?keys.length+a.index:ai)-(bi<0?keys.length+b.index:bi);
     });
-  }, [processedStructureRows,normalizedReviewSearch,activeStructureColumns,assayColumnNames,queryKey,getReviewColumnValue,gridLayout.rows]);
+  }, [processedStructureRows,normalizedReviewSearch,activeStructureColumns,assayColumnNames,queryKey,getReviewColumnValue,gridLayout.rows,featuredId]);
   const reviewGroups = React.useMemo(()=>{
     const counts=new Map<string,number>();
     for(const row of filteredReviewRows) for(const key of groupPath(row,activeQuery.groups,getReviewColumnValue)) counts.set(key,(counts.get(key)||0)+1);
@@ -3950,6 +3956,12 @@ const App: React.FC = () => {
     } catch { /* Page navigation remains usable if a source box is unavailable. */ }
   };
 
+  React.useEffect(() => {
+    if (!featuredId || currentStep !== 4 || !pdfInfo || pendingResultRestores.size || landingRef.current.navigated) return;
+    const first = paginatedStructureRows[0];
+    if (first?.record.RECORD_ID === featuredId) void locateRowInPdf(first);
+  }, [featuredId, currentStep, pdfInfo?.pdf_id, pendingResultRestores.size, paginatedStructureRows]);
+
   const selectReviewRow = (row: Parameters<typeof locateRowInPdf>[0], revealRow = false) => {
     void locateRowInPdf(row, undefined, { revealRow, expandSource: false });
   };
@@ -5504,7 +5516,6 @@ const App: React.FC = () => {
                   </React.Suspense>
                 )}
                   <div className="review-split__list">
-                {publicExample && <p className="review-example-note"><strong>Public example</strong><span>Read-only</span></p>}
                 <ReviewToolbar key={reviewTaskId||'workspace'} ref={reviewToolbarRef} query={reviewQuery} onQuery={query=>gridLayout.update({query})} fields={reviewColumnFilterOptions}
                   search={reviewSearch} onSearch={setReviewSearch} historyOpen={reviewHistoryOpen} canEdit={Boolean(editableTaskId)&&!reviewRestoring}
                   onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
@@ -5583,6 +5594,11 @@ const App: React.FC = () => {
                     {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>
+                {publicExample && <span className="review-example-note" title="Public example · Read-only">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <rect x="5" y="10" width="14" height="11" rx="2.5" /><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
+                  </svg>Example
+                </span>}
                 {!publicExample && readOnlyReview && reviewTask && <ReviewAccess key={`access-${reviewTask.task_id}`}
                   taskId={reviewTask.task_id} privateTask={Boolean(reviewTask.private)}
                   onUnlock={() => {

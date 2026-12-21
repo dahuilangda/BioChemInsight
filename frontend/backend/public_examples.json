@@ -23,7 +23,30 @@
       "d5ac8e7681eb4c2a9de4043d167cd4f4",
       "f7265b0027274609954e0e5c1d80bd4a",
       "fac441f74c45409f839374d95543a550"
-    ]
+    ],
+    "featuredRecordId": "69b17db0429259e0873fdda7de6999cf",
+    "fragmentRegions": {
+      "69b17db0429259e0873fdda7de6999cf": {
+        "text:R5": {
+          "page": 14,
+          "box": [
+            0.176471,
+            0.580808,
+            0.199346,
+            0.592172
+          ]
+        },
+        "page_14:segment_14_3.png": {
+          "page": 14,
+          "box": [
+            0.216503,
+            0.582702,
+            0.34232,
+            0.647727
+          ]
+        }
+      }
+    }
   },
   "smallMolecule": {
     "pdfId": "aaa2b5a982a14a2c91c85f74d7e8068d",
@@ -31,7 +54,8 @@
     "taskParam": "structureTask",
     "artifactTasks": [
       "63bfdc03fe664b5dbbd95779ae8faa0b"
-    ]
+    ],
+    "featuredRecordId": "62db58d0940954c39d94e413788fe0b6"
   },
   "peptide": {
     "pdfId": "c2cae46e92c04f92a76aab711f594d9c",
@@ -40,7 +64,8 @@
     "artifactTasks": [
       "66370a1fa4ba4431a8f75c22efc122c3",
       "79e0e695573a49859c47ebcaf3560ef9"
-    ]
+    ],
+    "featuredRecordId": "34fb8d8049085b729b5bde47e3111b06"
   },
   "antibody": {
     "pdfId": "8e60ac81df2c4b74aa58e2a1a4db8223",
@@ -48,7 +73,30 @@
     "taskParam": "structureTask",
     "artifactTasks": [
       "3ae46779e72e4b55906b34bba6c93974"
-    ]
+    ],
+    "featuredRecordId": "91b76d516142533aa3553d8a0b630f7a",
+    "sequenceRegions": {
+      "91b76d516142533aa3553d8a0b630f7a": {
+        "2": {
+          "box": [
+            0.183919,
+            0.372475,
+            0.817057,
+            0.536616
+          ]
+        }
+      },
+      "a54759945387593cb3887b791966b2ff": {
+        "2": {
+          "box": [
+            0.183919,
+            0.636364,
+            0.817057,
+            0.715909
+          ]
+        }
+      }
+    }
   },
   "parp": {
     "pdfId": "71d315677a5e4dd8b3d7e2b65001b3e6",
