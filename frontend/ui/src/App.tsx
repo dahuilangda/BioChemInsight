@@ -459,13 +459,15 @@ function formatTaskType(type: string): string {
     structure_extraction: 'Structure extraction',
     bioactivity_extraction: 'Bioactivity extraction',
     full_pipeline: 'Document extraction',
+    patent_import: 'Patent import',
     data_merge: 'Merge',
     results_export: 'Results export',
   };
   return labels[type] ?? type.replace(/_/g, ' ');
 }
 
-function hasJobResultView(type: string): boolean {
+function hasJobResultView({ type, status, pdf_id }: TaskStatus): boolean {
+  if (type === 'patent_import') return status === 'completed' && isUsableId(pdf_id);
   return ['structure_extraction', 'bioactivity_extraction', 'full_pipeline', 'auto_detect_plan'].includes(type);
 }
 
@@ -487,6 +489,7 @@ function formatTaskDateTime(value: string): string {
 }
 
 const jobTypeOptions = [
+  'patent_import',
   'auto_detect_plan',
   'structure_extraction',
   'bioactivity_extraction',
@@ -2312,6 +2315,14 @@ const App: React.FC = () => {
 
   const [patentNumber, setPatentNumber] = React.useState('');
 
+  const openSourcePdf = React.useCallback((info: UploadPDFResponse) => {
+    documentSessionRef.current++;
+    clearWorkspace();
+    setSelectedJobId(null);
+    setPdfInfo(info);
+    pdfInitializedRef.current = true;
+  }, [clearWorkspace]);
+
   const handlePatentFetch = async (event: React.FormEvent<HTMLFormElement>) => {
     resetNotifications();
     event.preventDefault();
@@ -2323,12 +2334,8 @@ const App: React.FC = () => {
       setIsUploading(true);
       setUploadProgress(null);
       const response = await fetchPatentPdf(number);
-      setPdfInfo(response);
-      clearWorkspace();
+      openSourcePdf(response);
       setToast(`Patent ${number} downloaded: ${response.total_pages} pages.`);
-      setCurrentStep(1);
-      pdfInitializedRef.current = true;
-      autoAdvanceRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Patent download failed');
     } finally {
@@ -2357,12 +2364,8 @@ const App: React.FC = () => {
       }
       const response = await uploadPdf(file, (percent) => setUploadProgress(percent));
       registerLocalPdf(response.pdf_id, file);
-      setPdfInfo(response);
-      clearWorkspace();
+      openSourcePdf(response);
       setToast(`Upload complete: ${response.total_pages} page${response.total_pages === 1 ? '' : 's'}.`);
-      setCurrentStep(1);
-      pdfInitializedRef.current = true;
-      autoAdvanceRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
@@ -3186,8 +3189,16 @@ const App: React.FC = () => {
         if (!isCurrent()) return;
         if (updated.status === 'deleted') throw new Error('The source job for this export was deleted.');
       }
-      if (!hasJobResultView(updated.type)) throw new Error('This job has no Workbench results.');
+      if (!hasJobResultView(updated)) throw new Error('This job has no Workbench results.');
       const pdfId = isUsableId(updated.pdf_id) ? updated.pdf_id : null;
+      if (updated.type === 'patent_import' && pdfId) {
+        const info = await fetchPdfInfo(pdfId);
+        if (!isCurrent()) return;
+        openSourcePdf(info);
+        setJobsOpen(false);
+        committed = true;
+        return;
+      }
       setPreparingPdfId(pdfId && pdfId !== pdfInfoRef.current?.pdf_id ? pdfId : null);
       let pdfError = false;
       const pdfPromise = pdfId && pdfId !== pdfInfoRef.current?.pdf_id
@@ -3249,7 +3260,7 @@ const App: React.FC = () => {
     } catch (error) {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not open this job.');
     } finally { if (isCurrent()) { setOpeningJobId(null); if (!committed) setPreparingPdfId(null); } }
-  }, [openingJobId, selectedJobId, canViewResults, flushPendingEdits, clearJobResultState, restoreWorkspaceView,
+  }, [openingJobId, selectedJobId, canViewResults, openSourcePdf, flushPendingEdits, clearJobResultState, restoreWorkspaceView,
     applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages, applyPlannedAssayPages,
     applyPlannedStructurePages, coerceAutoDetectionFlag, coerceStructureFilterStrictness]);
 
@@ -4979,7 +4990,7 @@ const App: React.FC = () => {
                                 <Icon name="download" className="icon-btn__svg" />
                               </button>
                             )}
-                            {job.can_view_details !== false && (hasJobResultView(job.type) || job.type === 'results_export') && <button
+                            {job.can_view_details !== false && (hasJobResultView(job) || job.type === 'results_export') && <button
                               className="icon-btn job-row__action job-row__action--open"
                               type="button"
                               onClick={() => void handleOpenJob(job)}
