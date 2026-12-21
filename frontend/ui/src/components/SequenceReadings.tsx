@@ -17,7 +17,8 @@ export function groupSequences<T extends Member & { assayData: Record<string, un
     const r = row.record;
     const id = String(r.SEQUENCE_REF ?? '').trim().toLowerCase();
     if (r.STRUCTURE_TYPE !== 'sequence_only' || !id || !peptideSequence(r)) continue;
-    const key = JSON.stringify([id, r.CHAIN_ROLE || '', r.USER_SOURCE_LABEL ?? r.COMPOUND_ID ?? '', row.assayData]);
+    const label = r.USER_SOURCE_LABEL ?? (r.SEQUENCE_STATUS === 'source_conflict' ? '' : r.COMPOUND_ID);
+    const key = JSON.stringify([id, r.CHAIN_ROLE || '', label || '', row.assayData]);
     const members = groups.get(key) ?? [];
     members.push(row);
     groups.set(key, members);
@@ -43,7 +44,7 @@ export function groupSequences<T extends Member & { assayData: Record<string, un
     const readings = Array.from(variants, ([text, items]) => ({
       text, items,
       pages: evidencePages(items.map(({ record }) => ({
-        PAGE_NUM: record.PAGE_NUM, source_pages: variants.size === 1 ? record.source_pages : undefined,
+        PAGE_NUM: record.PAGE_NUM, source_pages: record.source_pages,
       }))).sort((a, b) => a - b),
     }));
     const group = { members, readings, expanded: expanded.has(row.index) };

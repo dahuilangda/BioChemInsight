@@ -360,6 +360,13 @@ export interface WorkspaceView {
   page: number;
 }
 
+export async function exportExtraction(taskId: string, assayTaskId?: string): Promise<Blob> {
+  const response = await api.get<Blob>(`/tasks/${encodeURIComponent(taskId)}/extraction.json`, {
+    params: { assay_task_id: assayTaskId }, responseType: 'blob',
+  });
+  return response.data;
+}
+
 export async function exportWorkspace(taskId: string, view: WorkspaceView, includeSource: boolean, assayTaskId?: string): Promise<Blob> {
   try {
     const response = await api.post<Blob>(`/tasks/${encodeURIComponent(taskId)}/workspace`, {

@@ -24,6 +24,7 @@ import requests
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure, build_compound_id_alias_map, resolve_compound_id_alias, remap_assay_dict_to_official_ids, normalize_compound_id_text, canonicalize_record_compound_ids, resolve_compound_id_with_trace
 from utils.llm_utils import resolve_compound_id_alias as resolve_compound_id_alias_with_llm
 from utils.markush_text_substituent import normalize_variable_position
+from utils.source_geometry import source_box
 from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
@@ -176,6 +177,7 @@ def _vision_cache_settings():
         'model': model.VISUAL_MODEL_NAME,
         'url': model.VISUAL_MODEL_URL,
         'max_tokens': model.VISION_MAX_TOKENS,
+        'extraction_max_tokens': model.EXTRACTION_MAX_TOKENS,
         'system_prompt': model.get_system_prompt(
             model.VISION_MODEL_RUNTIME, 'vision', 'chemistry_vision', 'You are a careful vision assistant.',
         ),
@@ -1372,12 +1374,6 @@ def _read_box_payload(record):
         return {}
 
 
-def _read_box_coords(record):
-    payload = _read_box_payload(record)
-    box = payload.get('box')
-    return box if isinstance(box, list) else None
-
-
 def _build_markush_structure_candidates(records, max_items=80):
     candidates = []
     seen_refs = set()
@@ -1395,6 +1391,7 @@ def _build_markush_structure_candidates(records, max_items=80):
         if ref in seen_refs:
             continue
         seen_refs.add(ref)
+        geometry = _read_box_payload(record)
         markush_cell_payload = {
             'visual_role': str(record.get('MARKUSH_CELL_VISUAL_ROLE') or '').strip(),
             'compound_id': str(record.get('MARKUSH_CELL_COMPOUND_ID') or '').strip(),
@@ -1418,7 +1415,8 @@ def _build_markush_structure_candidates(records, max_items=80):
             'molblock_full': _preserve_molblock(record.get('MOLBLOCK')),
             'molblock_molnextr_raw': _preserve_molblock(
                 record.get('MOLNEXTR_RAW_MOLBLOCK') or record.get('MOLBLOCK')),
-            'bbox': _read_box_coords(record),
+            'bbox': geometry.get('box'),
+            'source_box': source_box(geometry.get('box'), geometry.get('page_width'), geometry.get('page_height')),
             'filter_reason': _truncate_text(record.get('STRUCTURE_FILTER_REASON'), 320),
             'image_file': str(record.get('IMAGE_FILE') or '').strip(),
             'segment_file': segment_file,
@@ -1918,12 +1916,8 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                 definitions_cache_path = os.path.join(cache_dir, f'{cache_key}.json')
                 cached = _load_document_auto_detect_cache(definitions_cache_path)
                 if cached is not None and isinstance(cached.get('assignments'), list):
-                    assignments = [
-                        {'variable_position': item[0], 'substituent_text': item[1], 'compound_id': item[2]}
-                        for item in cached['assignments']
-                        if isinstance(item, list) and len(item) == 3 and all(isinstance(value, str) for value in item)
-                    ]
-                    if len(assignments) == len(cached['assignments']):
+                    assignments = cached['assignments']
+                    if all(isinstance(item, dict) and item.get('variable_position') and item.get('substituent_text') for item in assignments):
                         if assignments:
                             augmented += _augment_merge_definitions(
                                 context, list(context.get('text_assignments') or []), assignments)
@@ -1973,10 +1967,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             pass
         if definitions_cache_path and assignments:
             try:
-                write_json_file(definitions_cache_path, {'assignments': [
-                    [item['variable_position'], item['substituent_text'], item['compound_id']]
-                    for item in assignments
-                ]})
+                write_json_file(definitions_cache_path, {'assignments': assignments})
             except OSError:
                 pass
         if not assignments:
@@ -2013,22 +2004,25 @@ def _vote_markush_definitions(read, rounds):
     none_threshold = (rounds + 1) // 2
     none_visible = 0
     votes = {}
+    regions = {}
     for index in range(rounds):
         result = read(index)
         none_visible += bool(result.get('none_visible'))
         if none_visible >= none_threshold:
             return []
-        keys = {
-            (
+        keys = set()
+        for entry in result.get('assignments') or []:
+            key = (
                 normalize_variable_position(entry.get('variable_position') or ''),
                 str(entry.get('substituent_text') or '').strip(),
                 str(entry.get('compound_id') or '').strip(),
             )
-            for entry in result.get('assignments') or []
-        }
-        for key in keys:
             if key[0] and key[1]:
-                votes[key] = votes.get(key, 0) + 1
+                keys.add(key)
+                if entry.get('source_box'):
+                    regions.setdefault(key, entry['source_box'])
+        for key in keys:
+            votes[key] = votes.get(key, 0) + 1
         remaining = rounds - index - 1
         if (
             none_visible + remaining < none_threshold
@@ -2037,7 +2031,8 @@ def _vote_markush_definitions(read, rounds):
         ):
             break
     return [
-        {'variable_position': key[0], 'substituent_text': key[1], 'compound_id': key[2]}
+        {'variable_position': key[0], 'substituent_text': key[1], 'compound_id': key[2],
+         **({'source_box': regions[key]} if key in regions else {})}
         for key, count in sorted(votes.items()) if count >= required_votes
     ]
 
@@ -2059,6 +2054,7 @@ def _augment_merge_definitions(context, merged, assignments):
             'variable_position': variable,
             'substituent_text': text,
             'evidence_type': 'page_image_vision',
+            **({'source_box': item['source_box']} if item.get('source_box') else {}),
         }
         compound_id = str(item.get('compound_id') or '').strip()
         if compound_id:
@@ -2094,7 +2090,7 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
             text = str(assignment.get('substituent_text') or '').strip()
             compound_id = str(assignment.get('compound_id') or '').strip()
             if page is not None and variable and text:
-                assignments_by_page.setdefault(page, []).append((compound_id, variable, text))
+                assignments_by_page.setdefault(page, []).append((compound_id, variable, text, assignment.get('source_box')))
     if not assignments_by_page:
         return plan
     needed = {}
@@ -2126,20 +2122,21 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
         source_pages.add(_safe_int(scaffold.get('page')))
         defaults = {}
         row_assignments = {}
-        for page in source_pages - {None}:
-            for compound_id, variable, text in assignments_by_page.get(page, ()):
+        for page in sorted(source_pages - {None}):
+            for compound_id, variable, text, box in assignments_by_page.get(page, ()):
+                region = {'page': page, 'box': box}
                 if not compound_id:
-                    defaults.setdefault(variable, {}).setdefault(text, set()).add(page)
+                    defaults.setdefault(variable, {}).setdefault(text, []).append(region)
                 elif compound_id == relationship_compound_id:
-                    row_assignments.setdefault(variable, {}).setdefault(text, set()).add(page)
+                    row_assignments.setdefault(variable, {}).setdefault(text, []).append(region)
         missing = []
         for item in scaffold_vars:
             if item in assigned or item in already_filled:
                 continue
             texts = row_assignments.get(item, defaults.get(item, {}))
             if len(texts) == 1:
-                text, pages = next(iter(texts.items()))
-                missing.append((item, text, sorted(pages)))
+                text, regions = next(iter(texts.items()))
+                missing.append((item, text, regions))
         if missing:
             for variable, text, _ in missing:
                 needed[(variable, text)] = text
@@ -2194,14 +2191,15 @@ def _fill_text_default_sites(plan, page_contexts, markush_candidates, audit_path
     filled_count = 0
     for relationship, missing in targets:
         assignments = []
-        for variable, text, pages in missing:
+        for variable, text, regions in missing:
             smiles = smiles_by_pair.get((variable, text))
             if text and smiles:
                 assignments.append({
                     'variable': variable,
                     'substituent_text': text,
                     'smiles': smiles,
-                    'source_pages': pages,
+                    'source_pages': sorted({region['page'] for region in regions}),
+                    'source_regions': regions,
                 })
         if not assignments:
             continue
@@ -3567,6 +3565,7 @@ def _ground_markush_table_assignments(pdf_file, plan, page_contexts, candidates,
             ]
             context['text_assignments'].extend(
                 {'compound_id': row_id, 'variable_position': site, 'substituent_text': text,
+                 'source_box': evidence.get('source_boxes', {}).get(site),
                  'evidence_type': 'table_cell_coordinates'}
                 for site, text in text_assignments.items()
             )
@@ -4349,6 +4348,9 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
             'LOCAL_EVIDENCE_STATUS': 'verified' if (assembly.get('independent_name_review') or {}).get('status') == 'exact_match' else 'needs_review',
             'INDEPENDENT_NAME_REVIEW': json.dumps(assembly.get('independent_name_review') or {}, ensure_ascii=False),
             'MARKUSH_SCAFFOLD_REF': scaffold_ref,
+            'MARKUSH_SCAFFOLD_REGION': json.dumps({
+                'page': scaffold_candidate.get('page'), 'box': scaffold_candidate.get('source_box'),
+            }),
             'MARKUSH_TEXT_ASSIGNMENTS': json.dumps(assembly.get('text_assignment_evidence') or [], ensure_ascii=False),
             'MARKUSH_FRAGMENT_REFS': ','.join(fragment_refs),
             'MARKUSH_FRAGMENT_SOURCES': json.dumps(fragment_sources(assembly, candidates_by_ref), ensure_ascii=False),

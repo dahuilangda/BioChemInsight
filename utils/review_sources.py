@@ -1,5 +1,4 @@
 import csv
-import json
 import re
 from collections import defaultdict
 
@@ -18,15 +17,6 @@ def sequence_notation(codes, source):
 
 
 def restore_sequences(records, directory):
-    index = directory / "sequence_cells.json"
-    if index.is_file():
-        pages = json.loads(index.read_text(encoding="utf-8"))
-        for row in records:
-            ref = str(row.get("SEQUENCE_REF") or "")
-            if ref and not row.get("SEQUENCE_REGIONS"):
-                row["SEQUENCE_REGIONS"] = json.dumps({
-                    page: cells[ref] for page, cells in pages.items() if cells.get(ref)
-                }, separators=(",", ":"))
     path = directory / "sequences.csv"
     if not path.is_file():
         return
@@ -56,16 +46,3 @@ def restore_sequences(records, directory):
             row["SEQUENCE_SMILES"] = ""
         if not notation:
             row["SEQUENCE_STATUS"] = "unresolved"
-
-
-def restore_measurement_cells(records, directory):
-    index = directory / "assay_cells.json"
-    if index.is_file():
-        cells = json.loads(index.read_text(encoding="utf-8"))
-        for row in records:
-            for column, cell in cells.get(row.get("COMPOUND_ID"), {}).items():
-                field = f"{column}__source_cell"
-                page = f"{column}__source_page"
-                if row.get(column) and not row.get(field) and str(row.get(page) or cell["page"]) == str(cell["page"]):
-                    row[page] = str(cell["page"])
-                    row[field] = json.dumps(cell, separators=(",", ":"))

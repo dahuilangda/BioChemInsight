@@ -1,4 +1,6 @@
 import React from 'react';
+import type { PdfTarget } from './PdfPane';
+import { readEvidenceRect } from '../utils/pdfEvidence';
 import { fetchArtifact, fetchBoxArtifact } from '../api/client';
 import { getPreviewPageRaster, renderPreviewRegion } from '../utils/pdfDocument';
 import { observeVisibility } from '../utils/visibility';
@@ -23,8 +25,8 @@ function remember(cache: Map<string, HTMLCanvasElement>, key: string, canvas: HT
     cache.delete(oldKey); item.width = item.height = 0;
   }
 }
-const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, label, fallback, fallbackPath }: {
-  pdfId: string; page: number; boxPath?: string; label: string; fallback?: string | null; fallbackPath?: string;
+const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, region, label, fallback, fallbackPath }: {
+  pdfId: string; page: number; boxPath?: string; region?: PdfTarget['rect']; label: string; fallback?: string | null; fallbackPath?: string;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const canvas = React.useRef<HTMLCanvasElement>(null);
@@ -40,8 +42,9 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
     let canceled = false;
     const controller = new AbortController();
     setState('loading'); setFallbackImage(null);
-    const key = `${pdfId}|${page}|${boxPath || 'page'}`;
-    const cache = boxPath ? sourceCache : galleryCache;
+    const crop = region ? JSON.stringify(region) : boxPath;
+    const key = `${pdfId}|${page}|${crop || 'page'}`;
+    const cache = crop ? sourceCache : galleryCache;
     const paint = (raster: HTMLCanvasElement) => {
       if (canceled || !canvas.current) return;
       canvas.current.width = raster.width; canvas.current.height = raster.height;
@@ -56,22 +59,16 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
       try {
         const existing = cache.get(key);
         if (existing) { paint(existing); return; }
-        let rect = { x: 0, y: 0, w: 1, h: 1 };
-        if (boxPath) {
-          const artifact = await fetchBoxArtifact(boxPath);
-          const box = JSON.parse(atob(artifact.content));
-          const [x1, y1, x2, y2] = box.box.map(Number);
-          const width = Number(box.page_width), height = Number(box.page_height);
-          if (![x1, y1, x2, y2, width, height].every(Number.isFinite) || width <= 0 || height <= 0 || x2 <= x1 || y2 <= y1) throw new Error('Invalid source region');
-          rect = { x: Math.max(0, x1 / width), y: Math.max(0, y1 / height), w: Math.min(1, x2 / width) - Math.max(0, x1 / width), h: Math.min(1, y2 / height) - Math.max(0, y1 / height) };
-          if (rect.w <= 0 || rect.h <= 0) throw new Error('Source region outside page');
-        }
+        const rect = region ?? (boxPath
+          ? readEvidenceRect((await fetchBoxArtifact(boxPath)).content, page)
+          : { x: 0, y: 0, w: 1, h: 1 });
+        if (!rect) throw new Error('Invalid source region');
         if (canceled) return;
         const pageRaster = await getPreviewPageRaster(pdfId, page, controller.signal);
         if (canceled) return;
         const source = pageRaster.canvas;
         const sw = source.width * rect.w, sh = source.height * rect.h;
-        if (boxPath && Math.max(sw, sh) < 240) {
+        if (crop && Math.max(sw, sh) < 240) {
           await renderPreviewRegion(pdfId, page, rect, raster, controller.signal);
         } else {
           const scale = Math.min(1, 480 / sw, 600 / sh);
@@ -80,7 +77,7 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
           raster.getContext('2d', { alpha: false })!.drawImage(source,
             source.width * rect.x, source.height * rect.y, sw, sh, 0, 0, raster.width, raster.height);
         }
-        if (!canceled) { remember(cache, key, raster, boxPath ? 3_000_000 : 1_000_000); paint(raster); }
+        if (!canceled) { remember(cache, key, raster, crop ? 3_000_000 : 1_000_000); paint(raster); }
       } finally {
         if (cache.get(key) !== raster) raster.width = raster.height = 0;
       }
@@ -98,7 +95,7 @@ const PdfThumbnail = React.memo(function PdfThumbnail({ pdfId, page, boxPath, la
       canceled = true; controller.abort();
       if (canvas.current) canvas.current.width = canvas.current.height = 0;
     };
-  }, [pdfId, page, boxPath, near, fallback, fallbackPath]);
+  }, [pdfId, page, boxPath, region, near, fallback, fallbackPath]);
   const image = fallback || fallbackImage;
   return <div ref={root} className={`pdf-thumbnail pdf-thumbnail--${state}`} aria-busy={state === 'loading'}>
     <canvas ref={canvas} width={0} height={0} role="img" aria-label={label} />

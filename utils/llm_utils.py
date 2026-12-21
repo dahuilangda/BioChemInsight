@@ -46,6 +46,7 @@ except ImportError:
 from utils.skill_prompt_loader import load_merged_skill_json, render_skill_reference
 from utils.compound_id_utils import canonicalize_alias_token, parse_compound_id_parts
 from utils import perception_provider
+from utils.vision_schema import STRUCTURE_SCHEMAS
 from utils.perception_provider import PerceptionPromptNeeded
 from utils.model_harness import (
     ModelCapacityError,
@@ -85,6 +86,10 @@ VISION_MODEL_CONCURRENCY = max(1, int(
     os.environ.get('VISION_MODEL_CONCURRENCY') or getattr(constants, 'VISION_MODEL_CONCURRENCY', 2)
 ))
 VISION_MAX_TOKENS = max(256, int(getattr(constants, 'VISION_MAX_TOKENS', 2048)))
+EXTRACTION_MAX_TOKENS = max(256, int(os.getenv('BCI_EXTRACTION_MAX_TOKENS', 131072)))
+EXTRACTION_TASKS = frozenset({
+    'extract_page_entities', 'extract_sequence_table', 'read_measurement_table', *STRUCTURE_SCHEMAS,
+})
 LLM_MODEL_TIMEOUT_SECONDS = int(getattr(constants, 'LLM_MODEL_TIMEOUT_SECONDS', 180))
 LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS = max(1, int(getattr(constants, 'LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS', 10)))
 ASSAY_VALUE_VERIFIER_MAX_ITEMS = max(1, int(getattr(constants, 'ASSAY_VALUE_VERIFIER_MAX_ITEMS', 8) or 8))
@@ -694,7 +699,9 @@ def build_read_markush_definitions_prompt(known_variables):
         "compound_id for row-specific definitions and JSON null for general definitions. "
         f"Variables in scope: {known}. "
         "Return one JSON object with assignments (a list of objects with variable, "
-        "substituent_text, and compound_id) and none_visible (a boolean). "
+        "substituent_text, compound_id, and source_box) and none_visible (a boolean). "
+        "For source_box give the printed substituent bounds [left, top, right, bottom] on this full "
+        "page in top-left 0..1000 coordinates, or null if unavailable. "
         "If no definitions are visible, return an empty assignments list and set none_visible to true."
     )
 
@@ -705,6 +712,8 @@ def parse_read_markush_definitions_payload(response_text):
     if not isinstance(assignments, list):
         raise ModelContractError(
             'read_markush_definitions_from_page payload has invalid assignments array')
+    from utils.source_geometry import source_box
+
     normalized = []
     for item in assignments:
         if not isinstance(item, dict):
@@ -716,7 +725,9 @@ def parse_read_markush_definitions_payload(response_text):
         if compound_id.lower() in {'', 'none', 'null'}:
             compound_id = ''
         if variable and text:
+            box = source_box(item.get('source_box'), 1000, 1000)
             normalized.append({
+                **({'source_box': box} if box else {}),
                 'variable_position': variable,
                 'substituent_text': text,
                 'compound_id': compound_id,
@@ -3031,6 +3042,8 @@ def run_vision_json_task(
     max_response_tokens=None,
     on_retry=None,
 ):
+    if response_schema is None:
+        response_schema = STRUCTURE_SCHEMAS.get(task_name)
     if image_files is not None and image_file is not None:
         raise ValueError('Specify image_file or image_files, not both')
     paths = image_files if image_files is not None else [image_file]
@@ -3061,6 +3074,8 @@ def run_vision_json_task(
     if image_files is not None:
         image_files = tuple(paths)
 
+    if max_response_tokens is None and task_name in EXTRACTION_TASKS:
+        max_response_tokens = EXTRACTION_MAX_TOKENS
     refused = []
 
     def _ask(asked):
@@ -3076,6 +3091,12 @@ def run_vision_json_task(
 
     def _parse(response_text):
         try:
+            if response_schema and task_name in STRUCTURE_SCHEMAS:
+                from jsonschema import Draft202012Validator
+
+                error = next(Draft202012Validator(response_schema).iter_errors(json.loads(response_text)), None)
+                if error:
+                    raise ValueError(f"{error.json_path}: {error.message}"[:500])
             return parser(response_text)
         except ValueError as exc:
             refused.append(str(exc))
@@ -3102,6 +3123,7 @@ def run_vision_json_task(
             "url": VISUAL_MODEL_URL,
             "image_file": str(image_file),
             "image_files": [str(path) for path in paths],
+            "max_tokens": max_response_tokens if max_response_tokens is not None else VISION_MAX_TOKENS,
             "structured_output": response_schema is not None,
             "prompt_chars": len(str(prompt or "")),
         },

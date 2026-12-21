@@ -117,7 +117,8 @@ from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, ge
 from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
-from utils.review_sources import restore_measurement_cells, restore_sequences
+from utils.review_sources import restore_sequences
+from utils.extraction_contract import Extraction, extraction, extraction_gaps
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -936,20 +937,6 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
     return value
 
 
-def _markush_fragment_page(record: dict) -> int | None:
-    for key, pattern in (
-        ("BOX_COORDS_FILE", r"highlight_([1-9]\d*)_\d+\.json"),
-        ("PAGE_IMAGE_FILE", r"page_([1-9]\d*)\.png"),
-    ):
-        name = re.split(r"[/\\]", str(record.get(key) or ""))[-1]
-        match = re.fullmatch(pattern, name)
-        if match:
-            return int(match[1])
-    explicit = str(record.get("MARKUSH_FRAGMENT_PAGE") or "").strip()
-    match = re.fullmatch(r"([1-9]\d*)(?:\.0+)?", explicit)
-    return int(match[1]) if match else None
-
-
 def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_ids: bool = False) -> List[dict]:
     internal_columns = {
         "CANDIDATE_SOURCE",
@@ -982,11 +969,6 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
                     normalized[key] = value
             else:
                 normalized[key] = value
-        if str(normalized.get("STRUCTURE_TYPE") or "").strip() == "markush_assembled":
-            fragment_page = _markush_fragment_page(normalized)
-            if fragment_page is not None:
-                normalized["MARKUSH_FRAGMENT_PAGE"] = fragment_page
-                normalized["PAGE_NUM"] = fragment_page
         if with_record_ids and not str(normalized.get("RECORD_ID") or "").strip():
             import uuid
             normalized["RECORD_ID"] = uuid.uuid5(uuid.NAMESPACE_URL, f"biocheminsight:{base_dir.resolve()}:{record_index}").hex
@@ -1038,20 +1020,15 @@ def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
     return payload if isinstance(payload, list) else []
 
 
-def _include_markush_fragment_sources(records, relationships, output_dir):
-    from utils.markush_evidence import fragment_source_key, recorded_fragment_sources
-
-    archived = recorded_fragment_sources(relationships)
+def _normalize_fragment_paths(records, output_dir):
     for record in records:
         if record.get("STRUCTURE_TYPE") != "markush_assembled":
             continue
         stored = record.get("MARKUSH_FRAGMENT_SOURCES")
         if isinstance(stored, str) and stored:
             stored = json.loads(stored)
-        if not stored:
-            refs = str(record.get("MARKUSH_FRAGMENT_REFS") or "").split(",")
-            key = fragment_source_key(record.get("COMPOUND_ID"), record.get("MARKUSH_SCAFFOLD_REF"), refs)
-            stored = archived.get(key, [])
+        if not isinstance(stored, list):
+            continue
         record["MARKUSH_FRAGMENT_SOURCES"] = json.dumps([
             {
                 **source,
@@ -2623,6 +2600,8 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     import math
     import uuid
     from utils.measurement_evidence import parse_measurement_table
+    from utils.source_geometry import measurement_box
+    from utils.vision_schema import measurement_schema
     from utils.llm_utils import run_vision_json_task
     from utils.skill_prompt_loader import render_skill_reference
     pdf = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
@@ -2639,9 +2618,11 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     with tempfile.TemporaryDirectory(prefix="bci-user-table-") as temporary:
         crop = Path(temporary) / "table.png"; crop.write_bytes(image)
         try:
+            schema = measurement_schema({}, include_page=True, assays=[])
             result = run_vision_json_task(task_name="read_measurement_table", image_file=str(crop),
                 prompt=render_skill_reference('biocheminsight-vision-models', 'references/read_measurement_table_prompt.md', {}),
-                parser=parse_measurement_table, metadata={"scope": "manual_measurement_region", "page": payload.page})
+                parser=lambda text: parse_measurement_table(text, schema=schema), response_schema=schema,
+                metadata={"scope": "manual_measurement_region", "page": payload.page})
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Table extraction unavailable; keep the box and retry") from exc
     if not result['tables'] or not any(table['rows'] for table in result['tables']):
@@ -2652,8 +2633,13 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     records = []
     for table_index, table in enumerate(result['tables']):
         for row in table['rows']:
-            observations = [{**column, "subject_id": row['compound_id'], "value": str(value), "evidence": row['row_evidence'],
-                "page": payload.page, "table_index": table_index, "source_region": folder.name} for column, value in zip(table['columns'], row['values']) if value is not None]
+            boxes = row.get("source_boxes") or [None] * len(row["values"])
+            observations = [
+                {**column, "subject_id": row["compound_id"], "value": str(value), "evidence": row["row_evidence"],
+                 "page": payload.page, "table_index": table_index, "source_region": folder.name,
+                 **measurement_box(cell_box, values)}
+                for column, value, cell_box in zip(table["columns"], row["values"], boxes) if value is not None
+            ]
             record = {"RECORD_ID": uuid.uuid4().hex, "COMPOUND_ID": row['compound_id'], "SMILES": "", "PAGE_NUM": payload.page,
                 "STRUCTURE_TYPE": "measurement_record", "RESULT_ONLY": "true", "BIOACTIVITY_OBSERVATIONS": json.dumps(observations, ensure_ascii=False),
                 "RESULT_SOURCE_PAGES": json.dumps([payload.page]), "SOURCE": "manual_table", "SEGMENT_FILE": str(crop), "BOX_COORDS_FILE": str(box),
@@ -3400,13 +3386,19 @@ def _install_perception_wait_hooks() -> None:
 
 
 @app.get("/api/tasks/{task_id}/perception/requests/{request_id}/sheet")
-def task_perception_sheet(task_id: str, request_id: str) -> FileResponse:
+def task_perception_sheet(task_id: str, request_id: str, panel: int = 0) -> FileResponse:
     _get_task_or_404(task_id)
     from utils.perception_provider import request_dir, request_record, waits_for
     record = request_record(request_id)
     if record is None or not waits_for(record, task_id):
         raise HTTPException(status_code=404, detail="sheet not found")
-    sheet = Path(request_dir()) / "requests" / f"{request_id}.png"
+    directory = Path(request_dir()) / "requests"
+    sheet = directory / f"{request_id}.png"
+    if panel:
+        extras = record.get("extra_sheets") or []
+        if not 1 <= panel <= len(extras):
+            raise HTTPException(status_code=404, detail="Unknown panel")
+        sheet = directory / Path(extras[panel - 1]).name
     if not sheet.is_file():
         raise HTTPException(status_code=404, detail="sheet not found")
     return FileResponse(sheet, media_type="image/png")
@@ -3419,6 +3411,9 @@ def task_perception_requests(task_id: str):
     batch = [dict(request) for request in _perception_batch(pending)]
     for r in batch:
         r.pop("connection", None)
+        panels = r.pop("extra_sheets", [])
+        if panels:
+            r["extra_panel_count"] = len(panels)
         if r.get("sheet"):
             r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
                               f"{r['request_id']}/sheet")
@@ -3842,7 +3837,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     restore_sequences(records, output_dir)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
-    _include_markush_fragment_sources(records, markush_relationships, output_dir)
+    _normalize_fragment_paths(records, output_dir)
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
@@ -3861,7 +3856,6 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
     if task.type == "full_pipeline":
         output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
-        restore_measurement_cells(records, output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
     else:
@@ -3872,6 +3866,29 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=[result_fields(row) for row in records or []],
     )
+
+
+@app.get("/api/extraction.schema.json")
+def extraction_schema() -> dict:
+    return Extraction.model_json_schema()
+
+
+@app.get("/api/tasks/{task_id}/extraction.json", response_model=Extraction)
+def get_extraction(task_id: str, assay_task_id: str | None = None) -> Extraction:
+    task = _get_task_or_404(task_id)
+    if task.type not in {"structure_extraction", "bioactivity_extraction", "full_pipeline"}:
+        raise HTTPException(status_code=400, detail="Expected an extraction task")
+    if assay_task_id:
+        linked = _get_task_or_404(assay_task_id)
+        if task.type != "structure_extraction" or linked.type != "bioactivity_extraction" or task.pdf_id != linked.pdf_id:
+            raise HTTPException(status_code=409, detail="Activity results must belong to the same PDF")
+    structures = get_task_structures(task_id).records if task.type != "bioactivity_extraction" else []
+    assays = get_task_assays(assay_task_id or task_id).records if assay_task_id or task.type != "structure_extraction" else []
+    try:
+        gaps = extraction_gaps(_task_output_dir(task)) if task.type == "full_pipeline" else []
+        return extraction(structures, assays, gaps)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid extraction data or source coordinates") from exc
 
 
 @app.get("/api/tasks/{task_id}/merged", response_model=MergeResultResponse)

@@ -30,11 +30,10 @@ def paddle_grids(layout, width, height):
             yield columns[0], rows[0], columns[-1]-columns[0], rows[-1]-rows[0], rows, columns
 
 
-def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=None):
+def _grids(image, layout=None):
     import cv2
     import numpy as np
-    from PIL import Image, ImageDraw, ImageFont
-    image=Image.open(image_path).convert('RGB');gray=np.asarray(image.convert('L'))
+    gray=np.asarray(image.convert('L'))
     binary=cv2.adaptiveThreshold(gray,255,cv2.ADAPTIVE_THRESH_MEAN_C,cv2.THRESH_BINARY_INV,31,12)
     horizontal=cv2.morphologyEx(binary,cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_RECT,(max(30,image.width//30),1)))
     vertical=cv2.morphologyEx(binary,cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_RECT,(1,max(30,image.height//35))))
@@ -49,6 +48,13 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=N
     if not grids and layout:
         grids.extend(paddle_grids(layout, image.width, image.height))
     grids.sort(key=lambda grid:(grid[1],grid[0]))
+    return grids
+
+
+def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=None):
+    from PIL import Image, ImageDraw, ImageFont
+    image = Image.open(image_path).convert('RGB')
+    grids = _grids(image, layout)
     if not grids:return []
     words=page.get_text('words');sx=image.width/page.rect.width;sy=image.height/page.rect.height
     context=' '.join(str(word[4]) for word in words if not any(x<=((word[0]+word[2])/2*sx)<=x+w and y<=((word[1]+word[3])/2*sy)<=y+h for x,y,w,h,_,_ in grids))[:5000]
@@ -96,8 +102,12 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=N
 
 
 def cell_source(window, row, column):
-    row_id = row.get('grid_row') or column.get('grid_row')
-    column_id = column.get('grid_column') or row.get('grid_column')
+    if row.get('grid_row') and column.get('grid_column') and not (row.get('grid_column') or column.get('grid_row')):
+        row_id, column_id = row['grid_row'], column['grid_column']
+    elif row.get('grid_column') and column.get('grid_row') and not (row.get('grid_row') or column.get('grid_column')):
+        row_id, column_id = column['grid_row'], row['grid_column']
+    else:
+        return {}
     if not isinstance(row_id, str) or not isinstance(column_id, str):
         return {}
     ys = window.get('rows', {}).get(row_id)
@@ -110,3 +120,47 @@ def cell_source(window, row, column):
         'table': window['table_index'], 'row': row_id, 'column': column_id,
         'box': [xs[0], ys[0], xs[1], ys[1]],
     }}
+
+
+def index_sequence_regions(path):
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+    from utils.source_geometry import source_box
+
+    image = Image.open(path).convert('RGB')
+    ink = np.asarray(image.convert('L')) < 165
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=18)
+    regions = {}
+
+    def label(x, y, text):
+        draw.text((x, y), text, '#095bcb', font, anchor='mm')
+
+    row_number = 0
+    for x, y, w, h, rows, columns in _grids(image):
+        if x < 44 or y < 22:
+            continue
+        ink[y:y+h, x:x+w] = False
+        for j, (left, right) in enumerate(zip(columns, columns[1:])):
+            label((left + right) / 2, y - 11, f'C{j}')
+        for top, bottom in zip(rows, rows[1:]):
+            label(x - 23, (top + bottom) / 2, f'R{row_number}')
+            for j, (left, right) in enumerate(zip(columns, columns[1:])):
+                regions[f'R{row_number}C{j}'] = source_box([left, top, right, bottom], *image.size)
+            row_number += 1
+
+    pixels = np.flatnonzero(ink.sum(axis=1) >= 7)
+    line = 0
+    for band in np.split(pixels, np.flatnonzero(np.diff(pixels) > 4) + 1):
+        if not 6 <= len(band) <= image.height / 22:
+            continue
+        top, bottom = int(band[0]), int(band[-1]) + 1
+        xs = np.flatnonzero(ink[top:bottom].sum(axis=0) >= 2)
+        if not len(xs) or xs[0] < 48:
+            continue
+        address = f'L{line}'
+        label(25, (top + bottom) / 2, address)
+        regions[address] = source_box([int(xs[0]), top, int(xs[-1]) + 1, bottom], *image.size)
+        line += 1
+    image.save(path)
+    return regions

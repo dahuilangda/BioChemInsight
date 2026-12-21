@@ -1449,7 +1449,7 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
         observed_subjects[linked_subject] = None
         for cell in row["observations"]:
             key = (linked_subject, endpoint_key(cell["column"]))
-            cells.setdefault(key, {})[cell["value"]] = (subject, cell)
+            cells.setdefault(key, []).append((subject, cell))
             has_conditions = bool(cell.get("conditions"))
             endpoint = endpoint_key(measurement_column({**cell, "conditions": ""})) if has_conditions else key[1]
             endpoints.add(endpoint)
@@ -1469,7 +1469,7 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
                         cell["column"] = measurement_column(cell)
                 qualified = conditioned.setdefault((linked_subject, endpoint), {})
                 source = (cell["column"], cell.get("table_index"))
-                qualified.setdefault(source, {})[cell["value"]] = cell
+                qualified.setdefault(source, []).append(cell)
     for assay_name, values in assay_dicts.items():
         requested = endpoint_key(assay_name)
         alternatives = unitless_endpoints.get(requested, set())
@@ -1478,7 +1478,7 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
         for subject in observed_subjects:
             variants = conditioned.get((subject, requested), {})
             verified = [
-                next(iter(candidates.values())) for candidates in variants.values()
+                candidates[0] for candidates in variants.values()
                 if len(candidates) == 1
             ]
             if verified:
@@ -1503,10 +1503,11 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
                             del values[key]
                             break
                 continue
-            matches = cells.get((subject, requested), {})
-            if len(matches) != 1:
+            readings = cells.get((subject, requested), [])
+            if len(readings) != 1:
                 continue
-            candidate, (visual_subject, evidence) = next(iter(matches.items()))
+            visual_subject, evidence = readings[0]
+            candidate = evidence['value']
             current = values.get(subject)
             if not candidate.strip():
                 continue
@@ -1521,6 +1522,7 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
             revised['assay_match']['visual_subject'] = visual_subject
             revised['assay_match']['visual_page'] = page_number
             for field in ('table_index', 'source_region', 'source_bbox', 'source_cell'):
+                revised['assay_match'].pop(f'visual_{field}', None)
                 if evidence.get(field) is not None:
                     revised['assay_match'][f'visual_{field}'] = evidence[field]
             revised['value'] = candidate
@@ -1960,6 +1962,18 @@ def _table_observation(assay_name, value, caption=''):
 def merge_assay_results(target, incoming):
     for subject, value in incoming.items():
         previous = target.get(subject)
+        if isinstance(previous, dict) and isinstance(value, dict):
+            before = previous.get('assay_match') or {}
+            after = value.get('assay_match') or {}
+            if before.get('visual_source_cell') and after.get('visual_source_cell') and not _from_another_table(previous, value):
+                name = before.get('best_requested_assay')
+                if name and name == after.get('best_requested_assay'):
+                    existing = previous.get('condition_observations') or [_table_observation(name, previous)]
+                    incoming_cells = value.get('condition_observations') or [_table_observation(name, value)]
+                    target[subject] = {**previous, 'condition_observations': [
+                        *existing, *(cell for cell in incoming_cells if cell not in existing),
+                    ]}
+                    continue
         if _from_another_table(previous, value):
             name = (previous.get('assay_match') or {}).get('best_requested_assay') or ''
             earlier = list(previous.get('condition_observations') or [_table_observation(name, previous)])

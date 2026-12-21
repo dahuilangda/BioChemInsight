@@ -740,14 +740,31 @@ def _required_keys(task_name) -> set:
         return set()
 
 
-def _answer_problem(task_name, submitted, *, an_object=False) -> str:
+def _answer_problem(task_name, submitted, *, an_object=False, schema=None) -> str:
+    if schema:
+        from jsonschema import Draft202012Validator
+
+        error = next(Draft202012Validator(schema).iter_errors(submitted), None)
+        if error:
+            return f"{error.json_path}: {error.message}"[:500]
+        if task_name == "read_measurement_table":
+            from utils.measurement_evidence import parse_measurement_table
+
+            try:
+                parse_measurement_table(json.dumps(submitted), schema=schema)
+            except ValueError as exc:
+                return str(exc)
+            return ""
     if task_name in {"extract_page_entities", "extract_sequence_table"}:
         from utils.model_harness import ModelContractError
         from utils.page_extractor import parse_page_entities, parse_sequence_entries
 
         parser = parse_page_entities if task_name == "extract_page_entities" else parse_sequence_entries
         try:
-            parser(json.dumps(submitted, ensure_ascii=False))
+            key = "sequences" if task_name == "extract_page_entities" else "sequence_entries"
+            fields = (schema or {}).get("properties", {}).get(key, {}).get("items", {}).get("properties", {})
+            addresses = fields.get("source_id", {}).get("enum", [])
+            parser(json.dumps(submitted, ensure_ascii=False), regions=dict.fromkeys(addresses))
         except ModelContractError as exc:
             return str(exc)
         return ""
@@ -822,7 +839,7 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False, task_i
     if not str(answer or "").strip():
         return {"error": "answer is empty", "status": 422}
     safe = request_id
-    if contract:
+    if contract and not request.get("response_schema"):
         try:
             json.loads(answer)
         except ValueError:
@@ -840,7 +857,7 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False, task_i
             submitted = json.loads(answer)
         except ValueError:
             return {"error": "answer must be JSON", "status": 422}
-        problem = _answer_problem(request.get("task_name", ""), submitted)
+        problem = _answer_problem(request.get("task_name", ""), submitted, schema=request.get("response_schema"))
         if problem:
             return {"error": problem, "status": 422}
     writes.append((safe, answer))

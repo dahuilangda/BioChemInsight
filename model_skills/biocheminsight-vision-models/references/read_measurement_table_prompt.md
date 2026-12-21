@@ -11,24 +11,26 @@ Preserve sample-specific composition and modification measurements. Keep accepta
 and reference limits in contextual evidence, separate from observed values. Exclude synthesis,
 analytical records used solely to confirm identity, and unassigned general discussion.
 
-When a panel has blue margin coordinates, copy each physical row label into
-rows[].grid_row and each result column label into columns[].grid_column.
-For transposed records put the physical label in rows[].grid_column
-and columns[].grid_row instead. Use the printed R and C labels exactly,
-including their prefixes. Count blank
-cells as physical columns. The first strip can be a continuation record. Read
-R0 as data only on the first window. Never use margin labels as identifiers
-or measurements. Leave the coordinate absent if a result spans several cells
-or cannot be tied to one cell. Do not infer positions from result order.
+Return one JSON object only. No Markdown, analysis, summaries or extra keys.
+tables contains {caption,notes,columns,rows}. Copy only a short printed title and
+essential category definitions. Use [] for absent notes and gaps, "" for absent text.
+Each column has {grid,endpoint,target,unit,source_kind,conditions,header_evidence}.
+Copy the shortest exact header. source_kind is experimental, predicted, calculated or unknown.
+Each row has {grid,compound_id,values,sequence_ref,sequence_reference_evidence}.
+Use strings for printed values without units, null for blanks. Exclude sequence strings,
+identifiers and structures from endpoints. Leave no_result_evidence empty for results.
 
-Return compact JSON:
-{"tables": [{"caption": "visible source caption, panel heading or prose section heading", "notes": ["applicable printed footnote/category definition, preserving source page when provided"], "columns": [
- {"grid_column": "C label or empty", "grid_row": "R label or empty", "endpoint": "printed scientific endpoint symbol/name", "target": "visible target or empty",
-  "unit": "printed unit or empty", "source_kind": "experimental|predicted|calculated|unknown",
-  "conditions": "printed result conditions that distinguish columns, or empty",
-  "header_evidence": "verbatim source wording that establishes the endpoint, including a grouped header, figure axis or caption as applicable"}],
- "rows": [{"grid_row": "R label or empty", "grid_column": "C label or empty", "compound_id": "complete identifier from the same record", "values": ["verbatim cell value without unit"],
- "row_evidence": "visible identifier/record anchor"}]}], "gaps": ["illegible or ambiguous record"]}
+For a blue grid, each subject and endpoint has exactly ONE physical axis label.
+Subjects down the left: rows[].grid is R#, columns[].grid is C#.
+Subjects across the top: rows[].grid is C#, columns[].grid is R#.
+Example: two subjects across C1,C2 with two endpoints down R2,R3 produce
+two columns (grid R2,R3) and two rows (grid C1,C2), each with two values.
+Never duplicate endpoints per subject. Count blank cells. Blue labels are addresses only.
+Read only the indexed table in a selected window. Do not copy context tables.
+For full-page readings include row_evidence (short subject anchor) and source_boxes.
+For indexed rows use [] for source_boxes. For prose or unindexed data use empty grid
+and one [left,top,right,bottom] per value in first-image coordinates from 0 to 1000
+with origin at top left, or null if unclear. Use a separate table for prose.
 If the source prints subjects across columns and endpoints down rows, transpose the
 table so each output row is one subject. Use the scientific endpoint and condition
 combinations as output columns. Put the printed subject in compound_id. Reserve
@@ -67,5 +69,5 @@ If the same source page explicitly binds the measured subject to a sequence
 listing identifier, include sequence_ref and sequence_reference_evidence in
 the row. Put only the printed identifier in sequence_ref and quote the
 subject-to-identifier statement in sequence_reference_evidence. Keep the
-measurement's printed compound_id as written. Omit both fields for indirect
+measurement's printed compound_id as written. Use empty strings for both fields for indirect
 associations, unrelated sequence mentions or inferred identifiers.

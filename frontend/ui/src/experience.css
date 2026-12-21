@@ -43,7 +43,6 @@ body .workbench-document__toggle[aria-expanded='true'] { background: transparent
 .pdf-page__loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #8c959f; font-size: 12px; background: #fff; }
 .pdf-thumbnail__error { padding: 15px; font-size: 11px; color: #7c8792; }
 .structure-image-btn .pdf-thumbnail { width: 120px; }
-.structure-cell-content--assembly .pdf-thumbnail { width: 90px; }
 .page-cell__image .pdf-thumbnail { width: 100px; min-height: 100px; }
 .page-cell__image .pdf-thumbnail canvas { height: 100px; }
 @media (min-width: 901px) {

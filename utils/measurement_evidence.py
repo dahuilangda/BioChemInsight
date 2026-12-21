@@ -10,6 +10,7 @@ from pathlib import Path
 
 import constants
 from utils import perception_provider
+from utils.vision_schema import measurement_schema
 from utils.compound_id_utils import RECORDLESS_ROLES, is_nonfinal_label
 from utils.compound_labels import complete_compound_label
 
@@ -630,9 +631,25 @@ def user_measurement_edits(record):
     return {str(key): str(value) for key, value in parsed.items()} if isinstance(parsed, dict) else {}
 
 
-def parse_measurement_table(text):
+def _grid_axis(item):
+    axis = item.pop('grid', '')
+    if axis:
+        if not isinstance(axis, str) or not re.fullmatch(r'[RC][0-9]+', axis):
+            raise ValueError('Invalid grid label')
+        item['grid_row' if axis.startswith('R') else 'grid_column'] = axis
+
+
+def parse_measurement_table(text, *, schema=None):
     from utils.model_harness import extract_json_content
-    result = json.loads(extract_json_content(text))
+    if schema:
+        from jsonschema import Draft202012Validator
+
+        result = json.loads(text)
+        error = next(Draft202012Validator(schema).iter_errors(result), None)
+        if error:
+            raise ValueError(f'Invalid measurement at {error.json_path}: {error.message}')
+    else:
+        result = json.loads(extract_json_content(text))
     if not isinstance(result, dict) or not isinstance(result.get('tables'), list) or not isinstance(result.get('gaps'), list):
         raise ValueError('Missing table coverage contract')
     absence = result.get('no_result_evidence', '')
@@ -648,6 +665,8 @@ def parse_measurement_table(text):
         for column in columns:
             if not isinstance(column, dict):
                 raise ValueError('Invalid table column')
+            _grid_axis(column)
+            column.pop('source_cell', None)
             header = column.get('header_evidence')
             kind = column.get('source_kind')
             if not isinstance(kind, str) or kind not in KINDS or not isinstance(header, str) or not header.strip():
@@ -665,7 +684,12 @@ def parse_measurement_table(text):
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError('Invalid table row')
+            _grid_axis(row)
             subject = row.get('compound_id')
+            if row.get('grid_row') or row.get('grid_column'):
+                row['row_evidence'] = row.get('row_evidence') or subject
+                if row.get('source_boxes') == []:
+                    row.pop('source_boxes')
             evidence = row.get('row_evidence')
             if not isinstance(subject, str) or not subject.strip() or not isinstance(evidence, str) or not evidence.strip():
                 raise ValueError('Missing source-owned row identifier')
@@ -683,6 +707,9 @@ def parse_measurement_table(text):
             values = row.get('values')
             if not isinstance(values, list) or len(values) != len(columns):
                 raise ValueError('Row does not account for every result column')
+            boxes = row.get('source_boxes')
+            if boxes is not None and (not isinstance(boxes, list) or len(boxes) != len(values)):
+                raise ValueError('Source boxes must align with result columns')
             for value in values:
                 if value is None or type(value) in (str, int):
                     continue
@@ -707,7 +734,7 @@ def _detected_endpoints_instruction(assay_names):
     return (
         '\n\nEndpoints already detected in this document. Assign each column to the one it'
         '\nmeasures, copied verbatim, in a string field `assay` of that column; leave the'
-        '\nfield out when none of them applies:\n' + '\n'.join(f'- {name}' for name in names)
+        '\nfield empty when none of them applies:\n' + '\n'.join(f'- {name}' for name in names)
     )
 
 
@@ -744,6 +771,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception
     from utils.table_regions import cell_source, table_windows
+    from utils.source_geometry import measurement_box
     observations, all_tables, all_gaps = [], [], []
     window_errors = []
     no_result_evidence = ''
@@ -784,8 +812,12 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             if preceding_text:
                 instruction += '\n' + continuation_context(preceding_text)
             if source_notes: instruction+='\nPrinted source notes (use only when they apply to this table; preserve category symbols in cells):\n'+'\n'.join(source_notes)
+            if len(windows) > 1:
+                instruction += '\nIndexed window only. Omit row_evidence and source_boxes. Panel 1 is the only data source.'
+            schema = measurement_schema(selection, include_page=len(windows) <= 1, assays=detected_names)
+
             def parse_window(text):
-                result = parse_measurement_table(text)
+                result = parse_measurement_table(text, schema=schema)
                 if not windows:
                     return result
                 occupied = set()
@@ -808,7 +840,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             try:
                 return run_vision_json_task(
                     task_name='read_measurement_table', image_files=images, prompt=instruction,
-                    parser=parse_window, audit_path=audit_path,
+                    parser=parse_window, audit_path=audit_path, response_schema=schema,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
                     context={'assay_names': detected_names, 'contract': 'source_result_columns',
@@ -859,11 +891,12 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             for local_index,table in enumerate(payload['tables']):
                 table_index=selection['table_index'] if selection['table_index'] is not None else local_index
                 for row in table['rows']:
+                    boxes = row.get('source_boxes') or [None] * len(row['values'])
                     cells=[{**column,'subject_id':row['compound_id'],'value':str(value),'evidence':row['row_evidence'],
                         'page':page_number,'table_index':table_index,'table_caption':table.get('caption',''),
-                        **cell_source(selection, row, column),
+                        **(cell_source(selection, row, column) or (measurement_box(box) if len(windows) <= 1 else {})),
                         **({'source_region':selection['source_region'],'source_bbox':selection['bbox']} if windows else {})}
-                        for column,value in zip(table['columns'],row['values'])
+                        for column,value,box in zip(table['columns'],row['values'],boxes)
                         if value is not None and str(value).strip()]
                     if not cells:
                         continue
@@ -984,6 +1017,10 @@ def condition_measurement_values(item):
         values.pop(f'{column}__source_cell', None)
         if len(cells) == 1 and cells[0].get('source_cell'):
             values[f'{column}__source_cell'] = json.dumps(cells[0]['source_cell'], separators=(',', ':'))
+        elif any(cell.get('source_cell') for cell in cells):
+            regions = [{**(cell.get('source_cell') or {}), 'page': cell['page']}
+                       for cell in cells if type(cell.get('page')) is int]
+            values[f'{column}__source_cell'] = json.dumps(regions, separators=(',', ':'))
         pages = sorted({cell['page'] for cell in cells if type(cell.get('page')) is int})
         if pages:
             values[f'{column}__source_page'] = ', '.join(map(str, pages))

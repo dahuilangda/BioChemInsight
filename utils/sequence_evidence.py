@@ -22,6 +22,27 @@ def sequence_listing_coverage(page_entities):
     }
 
 
+def _page_readings(page):
+    cells = defaultdict(set)
+    for entry in page.get("sequence_entries", ()):
+        address = entry.get("source_id")
+        if address and entry.get("sequence_text"):
+            cells[address].add(compact_notation(entry["sequence_text"]))
+    for entry in page["sequences"]:
+        codes = compact_notation(entry.get("sequence_one_letter"))
+        address = entry.get("source_id")
+        if not codes or not address or entry.get("sequence_text") or entry.get("first_residue"):
+            yield entry
+            continue
+        alternatives = cells.get(address, set()) - {codes}
+        if not alternatives:
+            yield entry
+            continue
+        yield {**entry, "notation_unverified": True}
+        for text in sorted(alternatives):
+            yield {**entry, "sequence_one_letter": "", "sequence_text": text, "notation_unverified": True}
+
+
 def sequence_evidence(page_entities):
     records = []
     indexed = defaultdict(list)
@@ -31,13 +52,15 @@ def sequence_evidence(page_entities):
             annotations[annotation["seq_id"].strip().casefold()].append({
                 **annotation, "page": page["page_num"],
             })
-        for entry in page["sequences"]:
+        for entry in _page_readings(page):
             record = {
                 **entry,
                 "sequence_one_letter": "".join(str(entry["sequence_one_letter"] or "").split()),
                 "page": page["page_num"],
                 "source_pages": [page["page_num"]],
             }
+            if entry.get("source_box"):
+                record["source_regions"] = {str(page["page_num"]): {"box": entry["source_box"]}}
             ref = entry["seq_id"].strip().casefold()
             header_only = not (entry["sequence_one_letter"] or entry["sequence_text"])
             if ref and (header_only or any(entry.get(key) for key in ("first_residue", "last_residue", "declared_length"))):

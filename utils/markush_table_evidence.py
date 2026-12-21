@@ -130,17 +130,23 @@ def read_row_assignment(page, words: list[tuple], box: list[float], compound_id:
         exact = [_header_label(anchor[4]) for anchor in anchors]
         cache[key] = exact if set(exact) == variables else _read_headers(page, header, anchors, variables, audit_path)
     labels = cache[key]
+    from utils.source_geometry import source_box
+
     assigned = {}
+    boxes = {}
     row_height = row_id[3] - row_id[1]
     for index, position in enumerate(positions):
         if index == nearest:
             continue
         words_in_cell = [
-            word[4] for word in words
+            word for word in words
             if abs(_center(word)[0] - position) <= row_height
             and abs(_center(word)[1] - row_y) <= row_height * 0.4
         ]
-        if len(words_in_cell) == 1 and re.search(r"[A-Za-z]", words_in_cell[0]):
-            assigned[labels[index]] = words_in_cell[0]
-    return {"variable": labels[nearest], "text_assignments": assigned,
+        if len(words_in_cell) == 1 and re.search(r"[A-Za-z]", words_in_cell[0][4]):
+            word = words_in_cell[0]
+            assigned[labels[index]] = word[4]
+            if getattr(page, "rect", None):
+                boxes[labels[index]] = source_box(word[:4], page.rect.width, page.rect.height)
+    return {"variable": labels[nearest], "text_assignments": assigned, **({"source_boxes": boxes} if boxes else {}),
             "header_order": labels, "source_page": page.number + 1}

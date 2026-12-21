@@ -54,7 +54,9 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
             variable = normalize_variable_position(assignment.get('variable_position') or '')
             text = str(assignment.get('substituent_text') or '').strip()
             if cid and variable and text:
-                groups.setdefault(cid, {}).setdefault(variable, set()).add(text)
+                items = groups.setdefault(cid, {}).setdefault(variable, {})
+                if text not in items or assignment.get('source_box'):
+                    items[text] = assignment
                 if assignment.get('evidence_type') == 'page_image_vision':
                     visual_cells.add((cid, variable, text))
         for cid, assignments in groups.items():
@@ -74,7 +76,7 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
                 continue
             members, refs, variables, evidence = [], [], [], []
             for position, (variable, texts) in enumerate(sorted(assignments.items())):
-                text = next(iter(texts))
+                text, assignment = next(iter(texts.items()))
                 fragment = substituent_text_to_attachment_fragment(text, audit_path=audit_path)
                 if fragment is None:
                     gaps.append({'page': page, 'compound_id': cid, 'variable': variable, 'reason': 'No unambiguous name-derived attachment fragment'}); break
@@ -94,6 +96,7 @@ def build_text_fragment_assemblies(contexts, candidates, output_dir, audit_path=
                     'candidate_source': fragment.GetProp('_LookupSource') if fragment.HasProp('_LookupSource') else 'name_parser',
                     'smiles': fragment_smiles, 'molblock': Chem.MolToMolBlock(fragment), 'molblock_full': Chem.MolToMolBlock(fragment),
                     'image_file': str(image_path), 'segment_file': str(image_path),
+                    'source_box': assignment.get('source_box'),
                     'text_evidence': {'compound_id': cid, 'variable': variable, 'substituent_text': text, 'page': page}})
                 members.append((variable, fragment)); refs.append(ref); variables.append(variable)
                 evidence.append({'compound_id': cid, 'variable': variable, 'mapped_site': variable, 'text': text, 'page': page,

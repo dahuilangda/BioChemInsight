@@ -33,7 +33,7 @@ _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
 _RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
-PAGE_INVENTORY_VERSION = 6
+PAGE_INVENTORY_VERSION = 7
 
 _EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
@@ -52,6 +52,7 @@ _COMPOUND_SCHEMA = _object_schema({
 })
 _SEQUENCE_SCHEMA = _object_schema({
     "seq_id": _STRING,
+    "source_id": {"type": "string"},
     "sequence_one_letter": _STRING,
     "sequence_text": _STRING,
     "source_label": _STRING,
@@ -59,7 +60,6 @@ _SEQUENCE_SCHEMA = _object_schema({
     "first_residue": _RESIDUE_INDEX,
     "last_residue": _RESIDUE_INDEX,
     "declared_length": _RESIDUE_INDEX,
-    "source_box": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 0, "maximum": 1000}, "minItems": 4, "maxItems": 4},
     "in_sequence_listing": _BOOLEAN,
     "cyclic": _BOOLEAN,
 })
@@ -84,6 +84,7 @@ _PAGE_SCHEMA = _object_schema({
 })
 _TABLE_ROW_SCHEMA = _object_schema({
     "seq_id": _STRING,
+    "source_id": _STRING,
     "sequence_text": _STRING,
     "procedure": _STRING,
     "molecular_formula": _STRING,
@@ -96,6 +97,25 @@ _TABLE_ROW_SCHEMA = _object_schema({
 _SEQUENCE_TABLE_SCHEMA = _object_schema({
     "sequence_entries": {"type": "array", "items": _TABLE_ROW_SCHEMA},
 })
+
+
+def _indexed_schema(schema, key, regions):
+    fields = schema["properties"]
+    item = fields[key]["items"]["properties"]
+    address = {"type": "string", "enum": ["", *regions]}
+    return _object_schema({
+        **fields,
+        key: {"type": "array", "items": _object_schema({**item, "source_id": address})},
+    })
+
+
+def _bind_sequence_source(item, regions, context):
+    address = item.pop("source_id", "")
+    if not isinstance(address, str) or (address and address not in (regions or {})):
+        raise ModelContractError(f"{context} unknown source_id")
+    if address:
+        item["source_id"] = address
+        item["source_box"] = regions[address]
 
 
 _LEDGER_HEADER = """ENTITIES ALREADY KNOWN IN THIS DOCUMENT (resolve references against these):
@@ -171,7 +191,7 @@ def _spacing_separates_residues(sequence: str, notation: str, span: int | None, 
     return 3 not in lengths and max(lengths) >= 9 and len("".join(groups)) >= 14
 
 
-def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
+def parse_page_entities(response_text: str, *, final: bool = False, regions=None) -> dict:
     payload = require_json_object(
         response_text, "extract_page_entities", allow_wrapped=False
     )
@@ -218,14 +238,8 @@ def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
         context = f"page.sequences[{index}]"
         if not isinstance(sequence, dict):
             raise ModelContractError(f"{context} must be an object")
-        box = sequence.pop("source_box", None)
-        if box is not None and not (
-            isinstance(box, list) and len(box) == 4 and all(type(value) is int for value in box)
-            and 0 <= box[0] < box[2] <= 1000 and 0 <= box[1] < box[3] <= 1000
-        ):
-            raise ModelContractError(f"{context} invalid source box")
         allowed_metadata = tuple(
-            field for field in (*string_metadata, *index_metadata, "in_sequence_listing") if field in sequence
+            field for field in (*string_metadata, *index_metadata, "in_sequence_listing", "source_id") if field in sequence
         )
         _require_keys(sequence, (*sequence_keys, *allowed_metadata), context)
         _require_strings(sequence, (*sequence_keys[:-1], *(field for field in string_metadata if field in sequence)), context)
@@ -282,8 +296,7 @@ def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
             if not final:
                 raise ModelContractError(f"{context} requires sequence text or a declared sequence header")
             continue
-        if box:
-            sequence["source_box"] = [value / 1000 for value in box]
+        _bind_sequence_source(sequence, regions, context)
         kept.append(sequence)
     payload["sequences"] = kept
     annotations = payload.get("sequence_annotations", [])
@@ -313,7 +326,7 @@ def parse_page_entities(response_text: str, *, final: bool = False) -> dict:
     return payload
 
 
-def parse_sequence_entries(response_text: str) -> dict:
+def parse_sequence_entries(response_text: str, *, regions=None) -> dict:
     payload = require_json_object(
         response_text, "extract_sequence_table", allow_wrapped=False
     )
@@ -330,7 +343,9 @@ def parse_sequence_entries(response_text: str) -> dict:
     number_keys = ("molecular_weight", "exact_mass", "purity_percent", "measured_mass")
     for index, entry in enumerate(payload["sequence_entries"]):
         context = f"sequence_table.sequence_entries[{index}]"
-        _require_keys(entry, (*string_keys, *number_keys), context)
+        fields = (*string_keys, *number_keys)
+        _require_keys(entry, (*fields, "source_id") if isinstance(entry, dict) and "source_id" in entry else fields, context)
+        _bind_sequence_source(entry, regions, context)
         _require_strings(entry, string_keys, context)
         if not entry["sequence_text"].strip():
             raise ModelContractError(f"{context}.sequence_text must not be empty")
@@ -370,7 +385,7 @@ class PageEntityExtractor:
         def parse(response_text):
             state["answers"] += 1
             spent = state["answers"] if agent else state["failed"] + 1
-            return parse_page_entities(response_text, final=spent >= attempts)
+            return parse_page_entities(response_text, final=spent >= attempts, regions=regions)
 
         image = _render_page(pdf_file, page_num)
         try:
@@ -378,8 +393,12 @@ class PageEntityExtractor:
             skill_digest = hashlib.sha256(prompt.encode()).hexdigest()
             if ledger_digest:
                 prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
+            regions = {}
             if Path(pdf_file).is_file():
                 import fitz
+                from utils.table_regions import index_sequence_regions
+
+                regions = index_sequence_regions(image)
 
                 with fitz.open(pdf_file) as document:
                     page_text = document[page_num - 1].get_text(sort=True)
@@ -388,6 +407,7 @@ class PageEntityExtractor:
                         "biocheminsight-vision-models", "references/sequence_page_text_context.md",
                         {"PAGE_TEXT": page_text},
                     )
+            schema = _indexed_schema(_PAGE_SCHEMA, "sequences", regions)
             payload = run_vision_json_task(
                 task_name="extract_page_entities",
                 image_file=image,
@@ -395,8 +415,7 @@ class PageEntityExtractor:
                 parser=parse,
                 retry=attempts,
                 on_retry=retried,
-                response_schema=_PAGE_SCHEMA,
-                max_response_tokens=8192,
+                response_schema=schema,
                 context={"ledger_sha256": hashlib.sha256(ledger_digest.encode()).hexdigest(),
                          "skill_sha256": skill_digest},
                 preserve_response=True,
@@ -414,13 +433,18 @@ class PageEntityExtractor:
                 if self.check_cancel:
                     self.check_cancel()
                 try:
+                    cells = {item["source_id"]: item["source_box"] for item in payload["sequences"]
+                             if item.get("source_id", "").startswith("R")}
+                    table_regions = cells or regions
+                    table_prompt = load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md")
+                    if cells:
+                        table_prompt += "\nResidue cell addresses: " + ", ".join(cells)
                     table = run_vision_json_task(
                         task_name="extract_sequence_table",
                         image_file=image,
-                        prompt=load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md"),
-                        parser=parse_sequence_entries,
-                        response_schema=_SEQUENCE_TABLE_SCHEMA,
-                        max_response_tokens=8192,
+                        prompt=table_prompt,
+                        parser=lambda text: parse_sequence_entries(text, regions=table_regions),
+                        response_schema=_indexed_schema(_SEQUENCE_TABLE_SCHEMA, "sequence_entries", table_regions),
                         preserve_response=True,
                         audit_path=self.audit_path,
                         metadata={

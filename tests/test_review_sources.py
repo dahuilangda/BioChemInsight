@@ -2,7 +2,7 @@ import json
 
 from utils.document_harness import sequence_structure
 from utils.measurement_evidence import assay_source_columns
-from utils.review_sources import restore_measurement_cells, restore_sequences, sequence_notation
+from utils.review_sources import restore_sequences, sequence_notation
 
 
 def test_sequence_notation_retains_modifications():
@@ -24,14 +24,37 @@ def test_legacy_sequence_requires_unique_source(tmp_path):
     assert edited["SEQUENCE_TEXT"] == "caption"
 
 
-def test_measurement_cells_require_provenance(tmp_path):
-    cell = {"page": 7, "box": [0.1, 0.2, 0.3, 0.4]}
-    (tmp_path / "assay_cells.json").write_text(json.dumps({"sample": {"A": cell, "C": cell}}))
-    row = {"COMPOUND_ID": "sample", "A": "<1", "B": "<1", "C": "<1", "C__source_page": "6"}
-    restore_measurement_cells([row], tmp_path)
-    assert json.loads(row["A__source_cell"]) == cell
-    assert "B__source_page" not in row
-    assert "C__source_cell" not in row
+def test_unrelated_coordinates_are_never_imported(tmp_path):
+    (tmp_path / "sequence_cells.json").write_text(json.dumps({"2": {"9": {"box": [0, 0, 1, 1]}}}))
+    row = {"SEQUENCE_REF": "9", "PAGE_NUM": 2}
+    restore_sequences([row], tmp_path)
+    assert "SEQUENCE_REGIONS" not in row
+
+
+def test_assembly_sources_belong_to_each_component(tmp_path):
+    from pipeline import _build_markush_structure_candidates
+    from utils.markush_evidence import fragment_sources
+    rows = []
+    for page, left in [(9, 0), (11, 10), (11, 20)]:
+        path = tmp_path / f"{left}.json"
+        path.write_text(json.dumps(dict(page_width=100, page_height=200, box=[left, 10, left+10, 30])))
+        rows.append(dict(STRUCTURE_TYPE="fragment", PAGE_NUM=page, BOX_COORDS_FILE=str(path)))
+    candidates = {item["ref"]: item for item in _build_markush_structure_candidates(rows)}
+    assembly = dict(variable_positions=["R3", "R1", "R2"], fragment_refs=list(candidates))
+    sources = fragment_sources(assembly, candidates)
+    assert [(s["position"], s["page"], s["box"][0]) for s in sources] == [
+        ("R1", 11, 0.1), ("R2", 11, 0.2), ("R3", 9, 0.0)]
+    assembly["fragment_refs"][0] = "missing"
+    assert fragment_sources(assembly, candidates)[2]["box"] is None
+
+
+def test_definition_location_survives_consensus():
+    from pipeline import _vote_markush_definitions
+    from utils.llm_utils import parse_read_markush_definitions_payload
+    payload = {"assignments": [{"variable": "R2", "substituent_text": "A", "source_box": [10,20,50,90]}]}
+    result = parse_read_markush_definitions_payload(json.dumps(payload))
+    item, = _vote_markush_definitions(lambda _: result, 3)
+    assert item["source_box"] == [0.01, 0.02, 0.05, 0.09]
 
 
 def test_physical_axes():
@@ -48,8 +71,9 @@ def test_fresh_sequence_regions():
     from utils.page_extractor import parse_page_entities
     h = DocumentHarness("unused")
     for n in (9, 12):
-        seq = dict(seq_id="77", sequence_text="", sequence_one_letter="GLSAK", cyclic=False, source_box=[100,200,500,230])
-        page = parse_page_entities(json.dumps(dict(compounds=[], sequences=[seq], rgroup_definitions=[], page_summary="", has_sequence_table=True)))
+        seq = dict(seq_id="77", sequence_text="", sequence_one_letter="GLSAK", cyclic=False, source_id="R1C2")
+        page = parse_page_entities(json.dumps(dict(compounds=[], sequences=[seq], rgroup_definitions=[], page_summary="", has_sequence_table=True)),
+                                   regions={"R1C2": [0.1, 0.2, 0.5, 0.23]})
         h.page_entities.append(dict(page, page_num=n))
     row, = h.sequence_rows([])
     assert row["SEQUENCE_SMILES"]
@@ -79,3 +103,95 @@ def test_paddle_layout_page_order(tmp_path):
     grid, = paddle_grids(layout, 200, 200)
     assert grid[-2:] == ([0, 40, 80], [0, 100, 200])
     assert not list(paddle_grids({}, 200, 200))
+
+
+def test_repeated_measurements_keep_their_own_regions():
+    from activity_parser import merge_assay_results
+    from utils.measurement_evidence import condition_measurement_values
+    records = {}
+    for row in ("R1", "R2"):
+        evidence = {"visual_page": 5, "visual_source_cell": {"row": row, "column": "C2"},
+                    "best_requested_assay": "Rate"}
+        merge_assay_results(records, {"sample": {"value": "<1", "assay_match": evidence}})
+    result = condition_measurement_values(records["sample"])
+    assert result["Rate"] == "<1"
+    assert [(cell["page"], cell["row"]) for cell in json.loads(result["Rate__source_cell"])] == [(5, "R1"), (5, "R2")]
+
+
+def test_crop_projection_and_missing_geometry():
+    from utils.source_geometry import measurement_box
+    from utils.table_regions import cell_source
+    assert measurement_box([0, 0, 500, 500], (.25, .25, .5, .5)) == {"source_cell": {"box": [.25, .25, .5, .5]}}
+    assert not measurement_box([0, 0, 1001, 200])
+    assert not measurement_box(None)
+    window = {"table_index": 1, "rows": {"R1": [.1, .2]}, "columns": {"C2": [.3, .4]}}
+    assert not cell_source(window, {"grid_row": "R1", "grid_column": "C2"}, {})
+
+
+def test_indexed_measurement_contract():
+    import pytest
+    from utils.vision_schema import measurement_schema
+    from utils.measurement_evidence import parse_measurement_table
+    from utils.table_regions import cell_source
+
+    window = dict(rows={"R2": [0.2, 0.3]}, columns={"C1": [0.3, 0.5]}, table_index=0)
+    schema = measurement_schema(window, include_page=False, assays=[])
+    endpoint = dict(grid="R2", endpoint="logP", unit="", target="", conditions="",
+                    source_kind="experimental", header_evidence="logP")
+    subject = dict(grid="C1", compound_id="A", values=["0.99"], sequence_ref="", sequence_reference_evidence="")
+    payload = dict(tables=[dict(caption="", notes=[], columns=[endpoint], rows=[subject])], gaps=[], no_result_evidence="")
+    table = parse_measurement_table(json.dumps(payload), schema=schema)["tables"][0]
+    cell = cell_source(window, table["rows"][0], table["columns"][0])
+    assert cell["source_cell"]["box"] == [0.3, 0.2, 0.5, 0.3]
+    original = subject.copy()
+    for change in ({"grid": "C2"}, {"comment": "extra"}, {"values": []}):
+        subject.update(change)
+        with pytest.raises(ValueError):
+            parse_measurement_table(json.dumps(payload), schema=schema)
+        subject.clear()
+        subject.update(original)
+
+
+def test_extraction_output_budget(monkeypatch, tmp_path):
+    from utils import llm_utils, perception_provider
+
+    image = tmp_path / "page.png"
+    image.touch()
+    budgets = []
+    monkeypatch.setattr(perception_provider, "provider", lambda: "deployment")
+
+    def read(*args, **kwargs):
+        budgets.append(kwargs["max_response_tokens"])
+        return "{}"
+
+    monkeypatch.setattr(llm_utils, "call_visual_model", read)
+    for task in ("extract_page_entities", "extract_sequence_table", "read_measurement_table"):
+        llm_utils.run_vision_json_task(task_name=task, image_file=image, prompt="read", parser=json.loads)
+    llm_utils.run_vision_json_task(task_name="read_measurement_table", image_file=image,
+                                   prompt="read", parser=json.loads, max_response_tokens=4096)
+    assert budgets == [llm_utils.EXTRACTION_MAX_TOKENS] * 3 + [4096]
+
+
+def test_inconsistent_transcriptions_keep_both_readings():
+    from utils.document_harness import DocumentHarness
+
+    harness = DocumentHarness("unused")
+    harness.page_entities = [{
+        "page_num": 8, "sequence_annotations": [],
+        "sequences": [dict(seq_id="5", sequence_one_letter="GLS", sequence_text="", source_id="R2C1",
+                           source_box=[0.1, 0.2, 0.4, 0.3], cyclic=False)],
+        "sequence_entries": [dict(seq_id="5", source_id="R2C1", sequence_text="GAS")],
+    }]
+    rows = harness.sequence_rows([])
+    assert {row["SEQUENCE_TEXT"] for row in rows} == {"GLS", "GAS"}
+    assert all(row["SEQUENCE_STATUS"] == "source_conflict" and not row["SEQUENCE_SMILES"] for row in rows)
+
+
+def test_agent_uses_request_grid():
+    from utils.perception_provider import _answer_problem
+    from utils.vision_schema import measurement_schema
+
+    schema = measurement_schema(dict(rows={"R0": []}, columns={"C1": []}), include_page=False, assays=[])
+    data = dict(tables=[], gaps=[], no_result_evidence="Cover")
+    assert not _answer_problem("read_measurement_table", data, schema=schema)
+    assert _answer_problem("read_measurement_table", {**data, "extra": True}, schema=schema)

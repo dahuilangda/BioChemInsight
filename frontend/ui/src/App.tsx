@@ -15,7 +15,7 @@ import ReviewValueInput from './components/ReviewValueInput';
 import CompoundIdInput from './components/CompoundIdInput';
 import SequenceReadings, { groupSequences } from './components/SequenceReadings';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
-import MarkushFragmentPreview, { markushFragmentSources } from './components/MarkushFragmentPreview';
+import { AssemblySources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
 import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
@@ -29,7 +29,7 @@ import { measurementValues, measurementEdits } from './utils/measurements';
 import ResizableSplit from './components/ResizableSplit';
 import DocumentLoading, { DocumentTransferStatus } from './components/DocumentLoading';
 import { registerLocalPdf } from './utils/pdfSession';
-import { artifactEvidencePage, evidencePages, observationSources, readEvidenceRect, sourceRect } from './utils/pdfEvidence';
+import { evidencePages, measurementSources, observationSources, readEvidenceRect, sourceRect } from './utils/pdfEvidence';
 import {
   api,
   undoStructureEdit,
@@ -41,6 +41,7 @@ import {
   fetchTask,
   fetchTaskAssays,
   fetchTaskDownload,
+  exportExtraction,
   exportWorkspace,
   importWorkspace,
   type WorkspaceView,
@@ -193,6 +194,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'MOLNEXTR_ROUTING_STRATEGY',
   'MOLNEXTR_CONFIDENCE',
   'MARKUSH_ASSEMBLY_STATUS',
+  'MARKUSH_SCAFFOLD_REGION',
   'MARKUSH_SCAFFOLD_REF',
   'MARKUSH_FRAGMENT_REFS',
   'MARKUSH_FRAGMENT_SOURCES',
@@ -699,8 +701,6 @@ function isAssayMetadataColumn(key: string): boolean {
 
 function getRecordPrimaryPageNumber(record: Record<string, unknown>): number | null {
   if (String(record.STRUCTURE_TYPE ?? '').trim() === 'markush_assembled') {
-    const artifactPage = artifactEvidencePage(record.BOX_COORDS_FILE, record.PAGE_IMAGE_FILE);
-    if (artifactPage !== null) return artifactPage;
     const fragmentPage = Number(record.MARKUSH_FRAGMENT_PAGE);
     if (Number.isSafeInteger(fragmentPage) && fragmentPage > 0) return fragmentPage;
   }
@@ -1203,7 +1203,6 @@ const App: React.FC = () => {
         const scaffoldPageParsed =
           typeof scaffoldPageRaw === 'number' ? scaffoldPageRaw : Number(scaffoldPageRaw);
         const scaffoldPageNumber =
-          artifactEvidencePage(scaffoldBoxCoordsPath, record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE) ??
           (Number.isSafeInteger(scaffoldPageParsed) && scaffoldPageParsed > 0 ? scaffoldPageParsed : null);
         const scaffoldImageFilePath =
           isMarkushAssembled && typeof record.MARKUSH_SCAFFOLD_IMAGE_FILE === 'string'
@@ -1300,9 +1299,10 @@ const App: React.FC = () => {
         const target = String(record[`${column}__structure_id_supported`]).toLowerCase() === 'false'
           ? unverified : linked;
         const values = target.get(id) ?? {};
+        if (!formatCellValue(record[column]).trim()) continue;
         values[column] = record[column];
         for (const field of [`${column}__source_page`, `${column}__source_cell`]) {
-          if (record[field] !== undefined) values[field] = record[field];
+          values[field] = record[field];
         }
         target.set(id, values);
       }
@@ -3929,12 +3929,15 @@ const App: React.FC = () => {
     revealReviewRowRef.current = options.revealRow ? row.index : null;
     const page = source?.page ?? getRecordPrimaryPageNumber(row.record as StructureRecord);
     setActiveReviewRowIndex(row.index);
-    if (!page || !pdfInfo?.pdf_id) return;
     const sequence = ++pdfLocateSequenceRef.current;
+    if (!page || !Number.isSafeInteger(page) || page < 1 || !pdfInfo?.pdf_id || page > pdfInfo.total_pages) {
+      setPdfTarget(null);
+      return;
+    }
     landingRef.current.navigated = true;
     if (options.expandSource !== false) setDocumentCollapsed(false);
     setDocumentPage(page);
-    const rect = source?.rect ?? (!source?.boxPath && !source?.measurement ? sourceRect(row.record.SEQUENCE_REGIONS, page) : undefined);
+    const rect = source?.rect ?? (row.record.STRUCTURE_TYPE === 'sequence_only' && !source?.measurement ? sourceRect(row.record.SEQUENCE_REGIONS, page) : undefined);
     setPdfTarget({ page, requestId: sequence, rect });
     if (rect) return;
     const boxPath = source ? source.boxPath : row.record.BOX_COORDS_FILE;
@@ -3942,7 +3945,7 @@ const App: React.FC = () => {
     try {
       const artifact = await fetchBoxArtifact(boxPath);
       if (sequence !== pdfLocateSequenceRef.current) return;
-      const rect = readEvidenceRect(artifact.content);
+      const rect = readEvidenceRect(artifact.content, page);
       if (rect) setPdfTarget({ page, requestId: sequence, rect });
     } catch { /* Page navigation remains usable if a source box is unavailable. */ }
   };
@@ -4650,10 +4653,11 @@ const App: React.FC = () => {
     const sources = observationSources(row.record, column);
     if (!sources.length) {
       const pages = parsePageListParam(String(row.assayData[`${column}__source_page`] || ''));
-      const rect = pages.length === 1 ? sourceRect(row.assayData[`${column}__source_cell`]) : undefined;
-      for (const page of pages) sources.push({ page, rect });
+      sources.push(...measurementSources(row.assayData[`${column}__source_cell`], pages));
     }
     if (!sources.length) {
+      pdfLocateSequenceRef.current += 1;
+      setPdfTarget(null);
       if (formatCellValue(row.assayData[column])) setToast('No source page recorded for this measurement.');
       return;
     }
@@ -5508,6 +5512,10 @@ const App: React.FC = () => {
                   onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
                   onUndo={()=>void restorePreviousReview()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
                   exportOptions={workspaceExportTaskId && pendingResultRestores.size === 0 ? <>
+                    <button type="button" disabled={isDownloading} onClick={() => void downloadFile(
+                      workspaceExportTaskId, 'extraction.json',
+                      id => exportExtraction(id, reviewTask?.type === 'structure_extraction' ? completedActivityId : undefined),
+                    )}>Results JSON</button>
                     <button type="button" onClick={() => void downloadWorkspace(false)} disabled={isDownloading}>Workspace (.bci)</button>
                     <button type="button" onClick={() => void downloadWorkspace(true)} disabled={isDownloading}>Workspace with PDF</button>
                     {reviewTaskId && <button type="button" onClick={downloadStructuresCsv} disabled={isDownloading}>Results ZIP</button>}
@@ -5749,7 +5757,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                           type="button"
                                           className="page-cell__image"
                                           disabled={!pdfInfo?.pdf_id && !pagePreviewSource && !pagePreviewImage}
-                                          onClick={() => { void locateRowInPdf(row, row.scaffoldPageNumber ? { page: row.scaffoldPageNumber, boxPath: row.scaffoldBoxCoordsPath || undefined } : undefined); }}
+                                          onClick={() => { void locateRowInPdf(row, row.scaffoldPageNumber ? { page: row.scaffoldPageNumber, boxPath: row.scaffoldBoxCoordsPath || undefined, rect: sourceRect(record.MARKUSH_SCAFFOLD_REGION, row.scaffoldPageNumber) } : undefined); }}
                                         >
                                           {renderPdfPreview(scaffoldPageNumber, "Scaffold page", undefined, pagePreviewImage)}
                                         </button>
@@ -5814,33 +5822,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                             )}
                             {showSourceStructure && <td data-column="source" className="review-table__cell review-table__cell--structure">
                               {hasSourceStructure(row) && (isMarkushAssembled ? (
-                                <div className="structure-cell-content structure-cell-content--assembly" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                  {(displayedScaffoldImage || (pdfInfo?.pdf_id && row.scaffoldPageNumber)) ? (
-                                    <button
-                                      type="button"
-                                      className="structure-image-btn"
-                                      style={{ flex: '0 0 auto' }}
-                                      onClick={() => { void locateRowInPdf(row, row.scaffoldPageNumber ? { page: row.scaffoldPageNumber, boxPath: row.scaffoldBoxCoordsPath || undefined } : undefined); }}
-                                    >
-                                      {renderPdfPreview(row.scaffoldPageNumber, "Scaffold", row.scaffoldBoxCoordsPath || undefined, displayedScaffoldImage, String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || ""))}
-                                    </button>
-                                  ) : (
-                                    <div className="page-cell__placeholder page-cell__placeholder--compact" style={{ maxWidth: 90 }}>
-                                      {loadingArtifacts.has(String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || '')) ? 'Loading…' : 'No scaffold source'}
-                                    </div>
-                                  )}
-                                  {markushFragmentSources(record.MARKUSH_FRAGMENT_SOURCES).map(source => (
-                                    <button key={source.ref} type="button" className="structure-image-btn"
-                                      aria-label={`Locate ${source.position} fragment`}
-                                      onClick={() => {
-                                        if (source.page && pdfInfo?.pdf_id) void locateRowInPdf(row, { page: source.page, boxPath: source.box_path });
-                                        else if (source.image_path) void openArtifact(source.image_path, `${source.position} fragment`);
-                                      }}>
-                                      <MarkushFragmentPreview source={source} pdfId={pdfInfo?.pdf_id} />
-                                      <span>{source.position}</span>
-                                    </button>
-                                  ))}
-                                </div>
+                                <AssemblySources record={record} pdfId={pdfInfo?.pdf_id}
+                                  onLocate={source => void locateRowInPdf(row, source)}
+                                  onOpen={(path, label) => void openArtifact(path, label)} />
                               ) : (segmentImage || (pdfInfo?.pdf_id && row.primaryPageNumber)) ? (
                                 <button
                                   type="button"

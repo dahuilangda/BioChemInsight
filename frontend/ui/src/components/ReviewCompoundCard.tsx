@@ -10,7 +10,7 @@ import { evidencePages } from '../utils/pdfEvidence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
 import ReviewValueInput from './ReviewValueInput';
-import MarkushFragmentPreview, { markushFragmentSources } from './MarkushFragmentPreview';
+import { AssemblySources } from './MarkushFragmentPreview';
 import SourcePosePreview from './SourcePosePreview';
 
 const PdfThumbnail = React.lazy(() => import('./PdfThumbnail'));
@@ -107,7 +107,6 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
     source_pages: sequenceOnly ? record.source_pages : undefined,
     SEQUENCE_EVIDENCE_PAGES: record.SEQUENCE_EVIDENCE_PAGES,
   }]).sort((left, right) => left - right);
-  const fragments = markushFragmentSources(record.MARKUSH_FRAGMENT_SOURCES);
   const label = compoundId || formatCellValue(record.SEQUENCE_REF) || String(index + 1);
   const notice = row.group ? null : reviewNotice(record);
   const edits = React.useMemo(() => measurementEdits(record), [record]);
@@ -166,32 +165,10 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {(showSource || showExtracted) && <div className={`review-card__images${showSource && showExtracted ? '' : ' review-card__images--single'}`}>
         {showSource && <figure className="review-card__figure">
           <figcaption className="review-card__figure-heading">{row.isMarkushAssembled ? 'Assembly sources' : 'Source evidence'}</figcaption>
-          {segmentImage || pdfId && row.primaryPageNumber || row.isMarkushAssembled && (fragments.length || displayedScaffoldImage) ? (
+          {segmentImage || pdfId && row.primaryPageNumber || row.isMarkushAssembled ? (
             <>
-              {row.isMarkushAssembled ? <div className="review-card__assembly-source">
-                {(row.scaffoldPageNumber || displayedScaffoldImage) && (
-                  <button type="button" className="review-card__image-surface" aria-label={`Locate scaffold for compound ${label}`}
-                    onClick={() => {
-                      if (pdfId && row.scaffoldPageNumber) onLocate(row, { page: row.scaffoldPageNumber, boxPath: row.scaffoldBoxCoordsPath || undefined });
-                      else onOpenArtifact(displayedScaffoldImage, `Scaffold — ${label}`);
-                    }}>
-                    <SourcePreview pdfId={pdfId} page={row.scaffoldPageNumber} boxPath={row.scaffoldBoxCoordsPath || undefined}
-                      image={displayedScaffoldImage} path={String(record.MARKUSH_SCAFFOLD_IMAGE_FILE || '')} label="Assembly scaffold source" />
-                    <span className="review-card__source-kind">Scaffold</span>
-                  </button>
-                )}
-                {fragments.map(source => (
-                  <button key={source.ref} type="button" className="review-card__image-surface"
-                    aria-label={`Locate ${source.position} fragment for compound ${label}`}
-                    onClick={() => {
-                      if (pdfId && source.page) onLocate(row, { page: source.page, boxPath: source.box_path });
-                      else onOpenArtifact(source.image_path, `${source.position} fragment — ${label}`);
-                    }}>
-                    <MarkushFragmentPreview source={source} pdfId={pdfId} />
-                    <span className="review-card__source-kind" title={source.source_text ? `Table text: ${source.source_text}` : undefined}>{source.position}{source.source_text ? ` · ${source.source_text}` : ''}</span>
-                  </button>
-                ))}
-              </div> : (
+              {row.isMarkushAssembled ? <AssemblySources record={record} pdfId={pdfId}
+                onLocate={source => onLocate(row, source)} onOpen={onOpenArtifact} /> : (
                 <button type="button" className="review-card__image-surface" title="Show source in PDF" aria-label={`Locate source for compound ${label}`} onClick={openSource}>
                   <SourcePreview pdfId={pdfId} page={row.primaryPageNumber} boxPath={row.boxCoordsPath || undefined}
                     image={segmentImage} path={segmentSource} label="Source structure" />

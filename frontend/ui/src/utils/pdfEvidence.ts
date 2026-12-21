@@ -1,10 +1,3 @@
-export function artifactEvidencePage(boxPath: unknown, pageImage: unknown): number | null {
-  const box = typeof boxPath === 'string' ? /(?:^|[/\\])highlight_(\d+)_\d+\.json$/.exec(boxPath) : null;
-  const image = typeof pageImage === 'string' ? /(?:^|[/\\])page_(\d+)\.png$/.exec(pageImage) : null;
-  const page = Number(box?.[1] ?? image?.[1]);
-  return Number.isSafeInteger(page) && page > 0 ? page : null;
-}
-
 export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): number[] {
   const pages = new Set<number>();
   const add = (value: unknown) => {
@@ -30,11 +23,6 @@ export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): 
     add(record.PAGE_NUM ?? record.page_num ?? record.page);
     add(record.source_pages); add(record.MARKUSH_SCAFFOLD_PAGE); add(record.RESULT_SOURCE_PAGES);
     add(record.SEQUENCE_EVIDENCE_PAGES);
-    if (record.STRUCTURE_TYPE === 'markush_assembled') {
-      add(record.MARKUSH_FRAGMENT_PAGE);
-      add(artifactEvidencePage(record.BOX_COORDS_FILE, record.PAGE_IMAGE_FILE));
-      add(artifactEvidencePage(record.MARKUSH_SCAFFOLD_BOX_COORDS_FILE, record.MARKUSH_SCAFFOLD_PAGE_IMAGE_FILE));
-    }
     for (const [field, value] of Object.entries(record)) {
       if (field.endsWith('__source_page')) add(value);
     }
@@ -51,29 +39,29 @@ export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): 
   return [...pages];
 }
 
-export function readEvidenceRect(content: string) {
-  return normalizeEvidenceRect(JSON.parse(atob(content)));
+export function readEvidenceRect(content: string, page: number) {
+  const data = JSON.parse(atob(content));
+  if (data?.page != null && Number(data.page) !== page) return null;
+  return normalizeEvidenceRect(data);
 }
 
 export function normalizeEvidenceRect(coordinates: { box?: unknown; page_width?: unknown; page_height?: unknown }) {
-  if (!Array.isArray(coordinates?.box) || coordinates.box.length < 4) return null;
-  const [x1, y1, x2, y2] = coordinates.box.slice(0, 4).map(Number);
-  const width = Number(coordinates.page_width);
-  const height = Number(coordinates.page_height);
-  if (![x1, y1, x2, y2, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
-  const clamp = (value: number) => Math.min(1, Math.max(0, value));
-  const x = clamp(x1 / width);
-  const y = clamp(y1 / height);
-  const w = clamp(x2 / width) - x;
-  const h = clamp(y2 / height) - y;
-  return w > 0 && h > 0 ? { x, y, w, h } : null;
+  const { box, page_width: width, page_height: height } = coordinates ?? {};
+  if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)
+    || typeof width !== 'number' || typeof height !== 'number'
+    || !Number.isFinite(width) || !Number.isFinite(height)) return null;
+  const [left, top, right, bottom] = box;
+  if (!(0 <= left && left < right && right <= width && 0 <= top && top < bottom && bottom <= height)) return null;
+  return { x: left / width, y: top / height, w: (right - left) / width, h: (bottom - top) / height };
 }
 
-export function sourceRect(raw: unknown, page?: number) {
-  if (!raw) return;
+export function sourceRect(raw: unknown, page: number) {
+  if (!Number.isSafeInteger(page) || page <= 0) return;
   try {
     const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    const cell = page ? data[page] : data;
+    if (Array.isArray(data)) return;
+    const cell = data?.[page] ?? data;
+    if (cell?.page != null && Number(cell.page) !== page) return;
     return normalizeEvidenceRect({ box: cell?.box, page_width: 1, page_height: 1 }) ?? undefined;
   } catch {
     return;
@@ -92,6 +80,25 @@ export function observationSources(record: Record<string, unknown>, column: stri
     if (!item || item.column !== column || item.association_status === 'needs_review'
       || item.subject_id !== String(record.COMPOUND_ID || '')) return [];
     const page = Number(item.page);
-    return Number.isSafeInteger(page) && page > 0 ? [{ page, rect: sourceRect(item.source_cell) }] : [];
+    return Number.isSafeInteger(page) && page > 0 ? [{ page, rect: sourceRect(item.source_cell, page) }] : [];
   });
+}
+
+export function measurementSources(raw: unknown, pages: number[]) {
+  let cell = raw;
+  if (typeof raw === 'string' && raw) {
+    try {
+      cell = JSON.parse(raw);
+    } catch {
+      cell = null;
+    }
+  }
+  if (Array.isArray(cell)) {
+    const sources = cell.flatMap(region => {
+      const page = Number(region?.page);
+      return pages.includes(page) ? [{ page, rect: sourceRect(region, page) }] : [];
+    });
+    if (sources.length) return sources;
+  }
+  return pages.map(page => ({ page, rect: pages.length === 1 ? sourceRect(cell, page) : undefined }));
 }

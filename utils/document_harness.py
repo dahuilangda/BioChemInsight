@@ -185,8 +185,6 @@ class DocumentHarness:
             identified = bool(ref or label)
             pages = set(entry["source_pages"]) | set(entry["annotation_pages"])
             regions = entry.get("source_regions") or {}
-            if entry.get("source_box"):
-                regions[str(entry["page"])] = {"box": entry["source_box"]}
             if identified and key in by_sequence:
                 row = by_sequence[key]
                 existing = row.get("source_pages") or []
@@ -577,12 +575,13 @@ class DocumentHarness:
                 writer = csv.writer(fh)
                 writer.writerow(('SEQ_ID', 'PAGE_NUM', 'KIND', 'CYCLIC', 'CONFIDENCE', 'SEQUENCE',
                                  'SOURCE_NOTATION', 'SOURCE_PAGES', 'SUBJECT', 'CHAIN_ROLE', 'STATUS',
-                                 'ANNOTATION_PAGES'))
+                                 'ANNOTATION_PAGES', 'SEQUENCE_REGIONS'))
                 for record in sequences:
                     writer.writerow((record['seq_id'], record['page'], 'aa', record['cyclic'], '',
                                      record['sequence_one_letter'], record['sequence_text'], json.dumps(record['source_pages']),
                                      record.get('source_label', ''), record.get('chain_role', ''),
-                                     record.get('status', ''), json.dumps(record['annotation_pages'])))
+                                     record.get('status', ''), json.dumps(record['annotation_pages']),
+                                     json.dumps(record.get('source_regions') or {})))
             paths['sequences'] = seq_path
         report = self.coverage_report(rows)
         report['sequence_listing'] = sequence_listing_coverage(self.page_entities)
