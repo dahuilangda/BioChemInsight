@@ -30,7 +30,10 @@ Read only the indexed table in a selected window. Do not copy context tables.
 For full-page readings include row_evidence (short subject anchor) and source_boxes.
 For indexed rows use [] for source_boxes. For prose or unindexed data use empty grid
 and one [left,top,right,bottom] per value in first-image coordinates from 0 to 1000
-with origin at top left, or null if unclear. Use a separate table for prose.
+with origin at top left. Enclose the printed result and its qualifier at that occurrence.
+Keep a null slot for each blank cell. If the exact result is hard to isolate, enclose
+the smallest visible line or figure label supporting it. Use null only when there is
+no visible source position. Use a separate table for prose.
 If the source prints subjects across columns and endpoints down rows, transpose the
 table so each output row is one subject. Use the scientific endpoint and condition
 combinations as output columns. Put the printed subject in compound_id. Reserve

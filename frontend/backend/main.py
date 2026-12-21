@@ -1182,6 +1182,15 @@ def _example_regions(task_id: str, records: list[dict]) -> None:
         return
     for row in records:
         key = row.get("RECORD_ID")
+        measurements = example.get("measurementRegions", {}).get(key)
+        if measurements:
+            raw = row.get("BIOACTIVITY_OBSERVATIONS") or "[]"
+            if hashlib.sha256(raw.encode()).hexdigest() == measurements["revision"]:
+                observations = json.loads(raw)
+                for item, (page, *box) in zip(observations, measurements["regions"], strict=True):
+                    if item.get("page") == page and not item.get("source_cell"):
+                        item["source_cell"] = {"page": page, "box": box}
+                row["BIOACTIVITY_OBSERVATIONS"] = json.dumps(observations, ensure_ascii=False)
         sequence = example.get("sequenceRegions", {}).get(key)
         if sequence and not row.get("SEQUENCE_REGIONS"):
             row["SEQUENCE_REGIONS"] = json.dumps(sequence)

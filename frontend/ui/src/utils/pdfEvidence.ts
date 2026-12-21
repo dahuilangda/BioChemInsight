@@ -71,17 +71,19 @@ export function sourceRect(raw: unknown, page: number) {
 export function observationSources(record: Record<string, unknown>, column: string) {
   let items;
   try {
-    items = JSON.parse(String(record.BIOACTIVITY_OBSERVATIONS || '[]'));
+    const raw = record.BIOACTIVITY_OBSERVATIONS;
+    items = typeof raw === 'string' ? JSON.parse(raw) : raw;
   } catch {
     return [];
   }
   if (!Array.isArray(items)) return [];
-  return items.flatMap(item => {
+  const sources = items.flatMap(item => {
     if (!item || item.column !== column || item.association_status === 'needs_review'
       || item.subject_id !== String(record.COMPOUND_ID || '')) return [];
     const page = Number(item.page);
-    return Number.isSafeInteger(page) && page > 0 ? [{ page, rect: sourceRect(item.source_cell, page) }] : [];
+    return Number.isSafeInteger(page) && page > 0 ? measurementSources(item.source_cell, [page]) : [];
   });
+  return sources.sort((a, b) => Number(Boolean(b.rect)) - Number(Boolean(a.rect)));
 }
 
 export function measurementSources(raw: unknown, pages: number[]) {

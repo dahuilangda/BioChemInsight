@@ -1,7 +1,7 @@
 import React from 'react';
 
-export default function ReviewValueInput({ value, label, disabled, onSave }: {
-  value: unknown; label: string; disabled?: boolean; onSave: (value: string) => void;
+export default function ReviewValueInput({ value, label, disabled, onSave, onActivate }: {
+  value: unknown; label: string; disabled?: boolean; onActivate?: () => void; onSave: (value: string) => void;
 }) {
   const original = value == null ? '' : String(value);
   const [draft, setDraft] = React.useState(original);
@@ -11,7 +11,7 @@ export default function ReviewValueInput({ value, label, disabled, onSave }: {
   const [editing, setEditing] = React.useState(false);
   if (disabled) return <span>{original || '—'}</span>;
   if (!editing) return <button type="button" aria-label={label} className="review-inline-value"
-    onClick={event => { event.stopPropagation(); setEditing(true); }}>{original || '—'}</button>;
+    onClick={event => { event.stopPropagation(); onActivate?.(); setEditing(true); }}>{original || '—'}</button>;
   return <input autoFocus onClick={event => event.stopPropagation()} className={`review-value-input${conflicting ? ' review-value-input--conflict' : ''}`} type="text" aria-label={label} title={conflicting ? `Conflicting source readings — check the PDF before correcting: ${original}` : 'Click to correct · Enter to save · Escape to cancel'}
     value={draft} disabled={disabled} placeholder="—" onChange={(event) => setDraft(event.target.value)}
     onFocus={() => { canceled.current = false; }}

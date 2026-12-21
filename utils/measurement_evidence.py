@@ -640,6 +640,7 @@ def _grid_axis(item):
 
 
 def parse_measurement_table(text, *, schema=None):
+    from utils.source_geometry import source_box
     from utils.model_harness import extract_json_content
     if schema:
         from jsonschema import Draft202012Validator
@@ -710,6 +711,8 @@ def parse_measurement_table(text, *, schema=None):
             boxes = row.get('source_boxes')
             if boxes is not None and (not isinstance(boxes, list) or len(boxes) != len(values)):
                 raise ValueError('Source boxes must align with result columns')
+            if boxes and any(box is not None and not source_box(box, 1000, 1000) for box in boxes):
+                raise ValueError('Invalid measurement source box')
             for value in values:
                 if value is None or type(value) in (str, int):
                     continue
@@ -900,6 +903,9 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                         if value is not None and str(value).strip()]
                     if not cells:
                         continue
+                    for cell in cells:
+                        if not cell.get('source_cell'):
+                            all_gaps.append(f"Missing source position on page {page_number}: {cell['subject_id']} · {cell['endpoint']}")
                     observations.append({
                         'compound_id': row['compound_id'], 'page': page_number, 'table_index': table_index,
                         'observations': cells, 'notes': table.get('notes') or [],

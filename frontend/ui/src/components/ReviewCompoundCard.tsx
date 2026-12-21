@@ -136,7 +136,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {names.map(column => (
         <div key={column}>
           <dt><MeasurementHeading name={column} /></dt>
-          <dd onClick={event => { event.stopPropagation(); onLocateMeasurement(row, column); }}><ReviewValueInput value={row.assayData[column]} label={`${column} for compound ${label}`} disabled={!canEditValues}
+          <dd onClick={event => { event.stopPropagation(); onLocateMeasurement(row, column); }}><ReviewValueInput value={row.assayData[column]} onActivate={() => onLocateMeasurement(row, column)} label={`${column} for compound ${label}`} disabled={!canEditValues}
             onSave={value => onSaveMeasurement(index, record, column, value)} /></dd>
         </div>
       ))}

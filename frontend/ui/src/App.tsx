@@ -4673,10 +4673,11 @@ const App: React.FC = () => {
   const cardSaveId = useEventCallback(handleCompoundIdSave);
   const measurementCursor = React.useRef({ key: '', index: 0 });
   const locateMeasurement = useEventCallback((row: Parameters<typeof locateRowInPdf>[0] & { assayData: Record<string, unknown> }, column: string) => {
-    const sources = observationSources(row.record, column);
-    if (!sources.length) {
+    let sources = observationSources(row.record, column);
+    if (!sources.some(source => source.rect)) {
       const pages = parsePageListParam(String(row.assayData[`${column}__source_page`] || ''));
-      sources.push(...measurementSources(row.assayData[`${column}__source_cell`], pages));
+      const linked = measurementSources(row.assayData[`${column}__source_cell`], pages);
+      if (!sources.length || linked.some(source => source.rect)) sources = linked;
     }
     if (!sources.length) {
       pdfLocateSequenceRef.current += 1;
@@ -5919,7 +5920,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   locateMeasurement(row, column);
                                 }}
                               >
-                                <ReviewValueInput value={assayData[column]} label={`${column} for compound ${compoundIdValue || index + 1}`} disabled={!editableTaskId || grouped}
+                                <ReviewValueInput value={assayData[column]} onActivate={() => locateMeasurement(row, column)} label={`${column} for compound ${compoundIdValue || index + 1}`} disabled={!editableTaskId || grouped}
                                   onSave={(value) => handleMeasurementSave(index, record, column, value)} />
                               </td>
                             ))}
