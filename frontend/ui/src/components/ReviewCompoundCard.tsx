@@ -43,6 +43,8 @@ interface Props {
   onLocate: (row: CompoundCardRow, source?: SourceTarget) => void;
   onSelect: (row: CompoundCardRow) => void;
   onSaveId: (index: number, value: string) => void;
+  onSaveSequence: (index: number, field: string, value: string) => void;
+  onLocateMeasurement: (row: CompoundCardRow, column: string) => void;
   onSaveMeasurement: (index: number, record: StructureRecord, column: string, value: string) => void;
   onEdit: (index: number) => void;
   onDelete: (index: number) => void;
@@ -71,6 +73,8 @@ function OpenIcon() {
 }
 function reviewNotice(record: StructureRecord): string | null {
   if (record.SEQUENCE_STATUS === 'source_conflict') return 'The source gives different sequence notations for this label.';
+  if (record.SEQUENCE_STATUS === 'source_conflict') return 'Conflicting sequence readings.';
+  if (record.SEQUENCE_STATUS === 'unresolved') return 'Sequence needs review.';
   if (record.STRUCTURE_TYPE === 'sequence_only') return record.SEQUENCE_STATUS === 'incomplete' ? 'The full sequence could not be verified.' : null;
   const issue = structureReviewIssue(record) || structureIdentityIssue(record);
   if (issue) return issue;
@@ -83,7 +87,7 @@ function reviewNotice(record: StructureRecord): string | null {
 
 const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   row, pdfId, active, canEdit, canOpenStructure, canEditValues, previewUnavailable,
-  measurementColumns, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement,
+  measurementColumns, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement, onSaveSequence, onLocateMeasurement,
   onEdit, onDelete, onOpenArtifact, onRetryArtifact,
 }: Props) {
   const { index, record, segmentImage, segmentSource, structurePreview, displayedScaffoldImage } = row;
@@ -115,6 +119,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
     if (!active || !target.closest('input,textarea,select,[contenteditable="true"]')) select();
   };
   const handleFocus = (event: React.FocusEvent<HTMLElement>) => {
+    if ((event.target as Element).matches(".review-value-input")) return;
     if (!active && (event.target as Element).matches('input,textarea,select,[contenteditable="true"]')) select();
   };
   const handleKey = (event: React.KeyboardEvent<HTMLElement>) => {
@@ -128,7 +133,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {names.map(column => (
         <div key={column}>
           <dt title={column}>{column}</dt>
-          <dd><ReviewValueInput value={row.assayData[column]} label={`${column} for compound ${label}`} disabled={!canEditValues}
+          <dd onClick={event => { event.stopPropagation(); onLocateMeasurement(row, column); }}><ReviewValueInput value={row.assayData[column]} label={`${column} for compound ${label}`} disabled={!canEditValues}
             onSave={value => onSaveMeasurement(index, record, column, value)} /></dd>
         </div>
       ))}
@@ -204,11 +209,11 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
             title="Open in JSME"
-            aria-label={`Open extracted structure for compound ${label}`} disabled={!canOpenStructure}
+            aria-label={`Open extracted structure for compound ${label}`} disabled={!canOpenStructure || sequenceOnly}
             onClick={() => onEdit(index)}>
             {structurePreview ? <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" /> : (
               <span className="review-card__empty-structure"><span aria-hidden="true">＋</span>
-                {record.SMILES ? previewUnavailable ? 'Review structure' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}
+                {record.SMILES || record.SEQUENCE_SMILES ? previewUnavailable ? 'Review structure' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}
               </span>
             )}
           </button>
@@ -233,7 +238,9 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           )}
           {sequence && <>
             <dt>{formatCellValue(record.CHAIN_ROLE) || peptideSequenceLabel}</dt>
-            <dd>{sequence}</dd>
+            <dd>{sequenceOnly && canEditValues
+              ? <ReviewValueInput value={sequence} label={`Sequence for ${label}`} onSave={value => onSaveSequence(index, 'SEQUENCE_TEXT', value)} />
+              : sequence}</dd>
           </>}
           {pdfId && sequencePages.length > 0 && (
             <>

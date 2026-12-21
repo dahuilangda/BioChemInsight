@@ -12,7 +12,7 @@ export default function ReviewGridRow({ order, widths, onMoveColumn, onResizeCol
   return <tr {...props}>{cells.sort((a, b) => sequence.indexOf(a.props['data-column'] || '') - sequence.indexOf(b.props['data-column'] || '')).map((cell) => {
     const column = cell.props['data-column'];
     if (!column) return cell;
-    const width = widths[column];
+    const width = widths[column] ?? (column.startsWith('assay:') ? 194 : undefined);
     const style = width ? { ...cell.props.style, width, minWidth: width, maxWidth: width } : cell.props.style;
     if (!onMoveColumn) return React.cloneElement(cell, { style });
     const label = typeof cell.props.children === 'string' ? cell.props.children : column.replace(/^(assay|meta):/, '');

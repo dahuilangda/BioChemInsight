@@ -500,3 +500,28 @@ function reviewActorSession(): string {
     return value;
   } catch { return ''; }
 }
+
+let reviewAccess: { id: string; token: string } | undefined;
+
+export function clearReviewAccess(id: string) {
+  if (reviewAccess?.id === id) reviewAccess = undefined;
+}
+
+export async function authorizeReview(id: string, token: string) {
+  const { data } = await api.get<TaskStatus>(`/tasks/${encodeURIComponent(id)}`, {
+    params: { include_execution: false }, headers: { Authorization: `Bearer ${token}` },
+  });
+  if (data.task_id !== id || !data.can_manage) return false;
+  reviewAccess = { id, token };
+  return true;
+}
+
+api.interceptors.request.use(request => {
+  if (reviewAccess && !request.headers.has('Authorization')) {
+    const path = `/tasks/${encodeURIComponent(reviewAccess.id)}`;
+    if (request.url === path || request.url?.startsWith(path + '/')) {
+      request.headers.set('Authorization', `Bearer ${reviewAccess.token}`);
+    }
+  }
+  return request;
+});

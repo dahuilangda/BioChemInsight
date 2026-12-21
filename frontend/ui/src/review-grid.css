@@ -106,3 +106,15 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.review-access { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.review-access input { border:1px solid #b7c9de; border-radius:5px; padding:5px; }
+.review-access button, .review-inline-value { border:0; background:none; color:inherit; padding:0; font:inherit; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
+.review-inline-value { cursor:text; }
+.review-inline-value:hover { text-decoration:underline dotted; text-underline-offset:3px; }
+.review-grid-heading .review-column-name, .measurement-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.review-grid-heading .measurement-info { flex:none; border:1px solid currentColor; color:#526f91; background:transparent; border-radius:50%; width:15px; height:15px; padding:0; font:600 11px/13px system-ui; cursor:help; }
+.measurement-tooltip { position:fixed; z-index:10000; width:min(360px, calc(100vw - 16px)); box-sizing:border-box; padding:10px 12px; background:#23374e; color:white; font:13px/1.5 system-ui; border-radius:6px; overflow-wrap:anywhere; pointer-events:none; }
+.review-column-resizer::after { content:''; position:absolute; inset:20% 3px; background:#c3cfdd; }
+.review-column-resizer:hover::after { background:#416e9d; }
+.review-table td[data-column^="assay:"], .review-table td.review-table__cell--sequence { cursor:pointer; overflow-wrap:anywhere; }

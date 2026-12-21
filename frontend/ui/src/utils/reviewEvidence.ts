@@ -15,7 +15,7 @@ export function isMolecularReviewRow(record: StructureRecord): boolean {
 }
 
 export function sequenceSourceLabel(record: StructureRecord): string {
-  return record.STRUCTURE_TYPE === 'sequence_only' ? formatCellValue(record.COMPOUND_ID).trim() : '';
+  return record.STRUCTURE_TYPE === 'sequence_only' ? formatCellValue(record.USER_SOURCE_LABEL ?? record.COMPOUND_ID).trim() : '';
 }
 
 export function structureIdentityIssue(record: StructureRecord): string | null {
@@ -32,6 +32,7 @@ export function hasSourceStructure(row: ReviewEvidenceRow): boolean {
 }
 
 export function hasExtractedStructure(row: ReviewEvidenceRow): boolean {
+  if (row.record.STRUCTURE_TYPE === 'sequence_only') return Boolean(row.structurePreviewKey);
   return isMolecularReviewRow(row.record) && Boolean(
     row.structurePreview || row.structurePreviewKey || formatCellValue(row.record.SMILES || row.record.NAME_STRUCTURE_CANDIDATE).trim(),
   );
