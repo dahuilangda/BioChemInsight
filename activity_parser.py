@@ -2145,6 +2145,9 @@ def extract_activity_data_multi(
                     context_by_key=context_by_key,
                     preserve_unresolved=True,
                 )
+                for value in page_assay_dict.values():
+                    if isinstance(value, dict):
+                        value.setdefault("source_page", page_number)
                 if flag_unlinked:
                     official = {normalize_compound_id_text(name) for name in candidate_ids}
                     for subject, value in page_assay_dict.items():
@@ -2516,6 +2519,10 @@ def extract_activity_data_multi(
                 context_by_key=context_by_key,
                 preserve_unresolved=True,
             )
+            if len(chunk_page_numbers) == 1:
+                for value in chunk_assay_dict.values():
+                    if isinstance(value, dict):
+                        value.setdefault("source_page", chunk_page_numbers[0])
             merge_assay_results(assay_dicts[assay_name], chunk_assay_dict)
 
     for assay_name, assay_dict in assay_dicts.items():

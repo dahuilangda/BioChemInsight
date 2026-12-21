@@ -8,6 +8,8 @@ import logging
 import math
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -41,6 +43,38 @@ def _rect(bounds, width, height):
     }
 
 
+def _word_items(page):
+    if not shutil.which("tesseract"):
+        return []
+    scale = min(3, 3200 / max(page.rect.width, page.rect.height))
+    image = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY)
+    import cv2
+    import numpy as np
+
+    pixels = np.frombuffer(image.samples, dtype=np.uint8).reshape(image.height, image.width)
+    ink = cv2.threshold(pixels, 175, 255, cv2.THRESH_BINARY_INV)[1]
+    clean = pixels.copy()
+    for size in [(max(60, image.width // 18), 1), (1, max(60, image.height // 18))]:
+        lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, size))
+        clean[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 255
+    try:
+        result = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6", "tsv"],
+            input=cv2.imencode(".png", clean)[1].tobytes(), capture_output=True, check=True, timeout=25,
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+        )
+    except (subprocess.SubprocessError, OSError):
+        return []
+    items = []
+    for line in result.stdout.decode().splitlines()[1:]:
+        fields = line.split("\t", 11)
+        if len(fields) != 12 or not fields[11].strip():
+            continue
+        x, y, w, h = map(int, fields[6:10])
+        items.append({"text": fields[11], "rect": _rect((x, y, x + w, y + h), image.width, image.height)})
+    return items
+
+
 def _ocr_items(payload):
     predictions = payload.get("raw_predictions") or []
     if len(predictions) != 1:
@@ -70,11 +104,14 @@ def page_text(
     lang: str,
     *,
     opened_document=None,
+    words_only=False,
 ):
     stat = path.stat()
     signature = hashlib.sha256(
         f"{stat.st_size}:{stat.st_mtime_ns}:v3:{server_url}:{lang}".encode()
     ).hexdigest()[:24]
+    if words_only:
+        signature += "-words"
     directory = path.parent / "search" / signature
     directory.mkdir(parents=True, exist_ok=True)
     cache = directory / f"{number}.json"
@@ -127,6 +164,12 @@ def page_text(
         if not needs_ocr or not ocr:
             _write(native_cache if needs_ocr else cache, result)
             return result
+        if words_only:
+            tokens = _word_items(page)
+            if tokens:
+                result.update(source="ocr", needs_ocr=False, items=tokens)
+                _write(cache, result)
+                return result
         if not server_url:
             raise RuntimeError("OCR service is not configured")
         with (path.parent.parent / "search-ocr.lock").open("a") as lock:

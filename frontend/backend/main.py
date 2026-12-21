@@ -117,6 +117,7 @@ from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, ge
 from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
+from utils.review_sources import restore_measurement_pages, restore_sequences
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -2449,7 +2450,7 @@ def get_pdf_search_pages(
 
 @app.get("/api/pdfs/{pdf_id}/search/pages/{page_num}")
 @limit_request_work(search_capacity)
-def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
+def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False, words: bool = False) -> dict:
     from .pdf_search import SearchBusyError, page_text
 
     document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
@@ -2462,6 +2463,7 @@ def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False) -> dict:
             ocr,
             str(getattr(project_constants, "PADDLEOCR_SERVER_URL", "") or ""),
             DEFAULT_OCR_LANG,
+            words_only=words,
         )
     except SearchBusyError:
         raise HTTPException(
@@ -3829,6 +3831,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
     from utils.measurement_evidence import structure_result_fields
 
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
+    restore_sequences(records, output_dir)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
     _include_markush_fragment_sources(records, markush_relationships, output_dir)
     return StructuresResultResponse(
@@ -3849,6 +3852,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
     if task.type == "full_pipeline":
         output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
+        restore_measurement_pages(records, output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
     else:
@@ -3919,6 +3923,19 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     ids = [row['RECORD_ID'] for row in records]
     if len(set(ids)) != len(ids):
         raise HTTPException(status_code=400, detail="Each record must have a unique identity")
+    from utils.document_harness import sequence_structure
+
+    restore_sequences(previous_records, csv_path.parent)
+    previous = {row["RECORD_ID"]: row for row in previous_records}
+    for row in records:
+        prior = previous.get(row["RECORD_ID"], {})
+        if row.get("SEQUENCE_REVIEW_SOURCE") != "user" or row.get("STRUCTURE_TYPE") != "sequence_only":
+            continue
+        if row.get("SEQUENCE_TEXT") == prior.get("SEQUENCE_TEXT"):
+            continue
+        cyclic = str(prior.get("SEQUENCE_CYCLIC")).lower() == "true"
+        row["SEQUENCE_SMILES"] = sequence_structure(row.get("SEQUENCE_TEXT"), cyclic)
+        row["SEQUENCE_STATUS"] = "reviewed" if row["SEQUENCE_SMILES"] else "unresolved"
     record_changes = changes(previous_records, records)
     if not record_changes:
         return StructuresResultResponse(

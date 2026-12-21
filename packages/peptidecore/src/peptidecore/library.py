@@ -230,7 +230,7 @@ class MonomerLibrary:
 
 @lru_cache(maxsize=1)
 def core_library() -> MonomerLibrary:
-    directory = files("peptidecore").joinpath("data")
+    directory = files(__package__).joinpath("data")
     manifest = json.loads(directory.joinpath("manifest.json").read_text(encoding="utf-8"))
     payload = directory.joinpath("helm_core_peptide.json").read_bytes()
     if hashlib.sha256(payload).hexdigest() != manifest["data_sha256"]:

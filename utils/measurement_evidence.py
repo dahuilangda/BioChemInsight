@@ -909,11 +909,11 @@ def visual_measurement_reason(cell):
 
 def assay_source_columns(column, item):
     match = item.get('assay_match') if isinstance(item, dict) else None
-    if not isinstance(match, dict):
-        return {}
+    match = match if isinstance(match, dict) else {}
     values = {}
-    if match.get('visual_page'):
-        values[f'{column}__source_page'] = str(match['visual_page'])
+    page = match.get('visual_page') or (item.get('source_page') if isinstance(item, dict) else None)
+    if page:
+        values[f'{column}__source_page'] = str(page)
     if match.get('structure_id_supported') is False:
         values[f'{column}__structure_id_supported'] = 'false'
     return values

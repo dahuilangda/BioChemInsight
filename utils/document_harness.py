@@ -8,7 +8,7 @@ import unicodedata
 
 from utils.model_harness import ModelContractError, ModelEvidenceError
 from utils.sequence_evidence import compact_notation, sequence_evidence, sequence_listing_coverage
-from utils.sequence_parser import sequence_to_smiles
+from utils.review_sources import sequence_notation
 
 SEQUENCE_STRUCTURE_MAX_RESIDUES = 60
 SEQUENCE_STRUCTURE_MIN_CYCLIC = 3
@@ -16,14 +16,19 @@ CANONICAL_RESIDUES = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
 def sequence_structure(sequence: str, cyclic: bool) -> str:
-    codes = re.sub(r"[^A-Za-z]", "", str(sequence or "")).upper()
+    codes = compact_notation(sequence)
     if not codes or len(codes) > SEQUENCE_STRUCTURE_MAX_RESIDUES:
         return ""
     if not CANONICAL_RESIDUES.issuperset(codes):
         return ""
     if cyclic and len(codes) < SEQUENCE_STRUCTURE_MIN_CYCLIC:
         return ""
-    return sequence_to_smiles(codes, cyclic=cyclic) or ""
+    from packages.peptidecore.src.peptidecore import from_helm, from_sequence
+
+    if cyclic:
+        helm = f"PEPTIDE1{{{'.'.join(codes)}}}$PEPTIDE1,PEPTIDE1,{len(codes)}:R2-1:R1$$$V2.0"
+        return from_helm(helm).smiles
+    return from_sequence(codes).smiles
 
 
 class DocumentHarness:
@@ -170,7 +175,7 @@ class DocumentHarness:
         for entry in sorted(evidence, key=lambda entry: bool(entry.get("notation_unverified"))):
             ref = entry["seq_id"].strip()
             label = entry.get("source_label", "").strip()
-            notation = entry["sequence_text"].strip() or entry["sequence_one_letter"]
+            notation = sequence_notation(entry["sequence_one_letter"], entry["sequence_text"])
             if not notation:
                 continue
             key = ("seq_id", ref.casefold(), compact_notation(notation)) if ref else (
@@ -200,7 +205,7 @@ class DocumentHarness:
             ):
                 continue
             reader = ref.casefold() or label
-            agreed = len(readings.get(reader, ())) == 1
+            agreed = not reader or len(readings.get(reader, ())) == 1
             structure = (
                 sequence_structure(entry["sequence_one_letter"], bool(entry.get("cyclic")))
                 if agreed and entry.get("status") != "incomplete" else ""
@@ -213,8 +218,9 @@ class DocumentHarness:
                 "SEQUENCE_SMILES": structure,
                 "SEQUENCE_REF": ref,
                 "SEQUENCE_TEXT": notation,
+                "SEQUENCE_CYCLIC": bool(entry.get("cyclic")),
                 "CHAIN_ROLE": entry.get("chain_role", "").strip(),
-                "SEQUENCE_STATUS": entry.get("status", ""),
+                "SEQUENCE_STATUS": entry.get("status") or ("" if agreed else "source_conflict"),
                 "source_pages": json.dumps(sorted(pages)),
             }
             rows.append(row)
@@ -283,7 +289,7 @@ class DocumentHarness:
                 matches = local
             variants = {
                 (entry["seq_id"].strip().casefold(),
-                 compact_notation(entry["sequence_text"].strip() or entry["sequence_one_letter"]))
+                 compact_notation(sequence_notation(entry["sequence_one_letter"], entry["sequence_text"])))
                 for entry in matches
             }
             if len(variants) != 1:
@@ -292,13 +298,13 @@ class DocumentHarness:
             if not row.get("SEQUENCE_REF") and entry["seq_id"].strip():
                 row["SEQUENCE_REF"] = entry["seq_id"].strip()
             if not (row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")):
-                row["SEQUENCE_TEXT"] = entry["sequence_text"].strip() or entry["sequence_one_letter"]
+                row["SEQUENCE_TEXT"] = sequence_notation(entry["sequence_one_letter"], entry["sequence_text"])
             local_notation = row.get("SEQUENCE_TEXT") or row.get("PEPTIDE_NOTATION")
             notation_source_pages = {
                 page for entry in by_label.get(label, ())
                 for page in entry["source_pages"]
                 if str(page) == row_page or compact_notation(
-                    entry["sequence_text"].strip() or entry["sequence_one_letter"]
+                    sequence_notation(entry["sequence_one_letter"], entry["sequence_text"])
                 ) == compact_notation(local_notation)
             }
             row["SEQUENCE_EVIDENCE_PAGES"] = json.dumps(sorted({
@@ -318,7 +324,9 @@ class DocumentHarness:
             readings = [entry['sequence_text'].strip() for entry in entries]
             if len({compact_notation(value) for value in readings}) != 1:
                 continue
-            row['SEQUENCE_TEXT'] = readings[0]
+            notation = sequence_notation("", readings[0])
+            if notation and not row.get("SEQUENCE_TEXT"):
+                row["SEQUENCE_TEXT"] = notation
             for field in ('molecular_weight', 'molecular_formula', 'exact_mass',
                           'purity_percent', 'observed_ion'):
                 values = {entry[field] for entry in entries
@@ -361,7 +369,6 @@ class DocumentHarness:
         return figure
 
     def reconcile_structures(self, rows: list[dict]) -> list[dict]:
-        from utils.sequence_parser import sequence_to_smiles
         from rdkit import Chem, DataStructs, RDLogger
         from rdkit.Chem import AllChem
         RDLogger.DisableLog("rdApp.*")
@@ -432,7 +439,7 @@ class DocumentHarness:
                 continue
             record = page_records[0]
             if not (row.get('SEQUENCE_TEXT') or row.get('PEPTIDE_NOTATION')):
-                row['SEQUENCE_TEXT'] = record.source_span or record.sequence
+                row['SEQUENCE_TEXT'] = sequence_notation(record.sequence, record.source_span)
             if figure is not None:
                 figure.seq_residues = list(record.sequence)
             smiles = str(row.get('SMILES') or '').strip()
@@ -443,7 +450,7 @@ class DocumentHarness:
                         reason_code='typed_peptide_evidence_required', attempted=['structure_decode']))
                     figure.resolution = Resolution.REVIEW_QUEUED
                 continue
-            derived = sequence_to_smiles(record.sequence, cyclic=record.cyclic) if record.sequence else None
+            derived = sequence_structure(record.sequence, cyclic=record.cyclic) if record.sequence else None
             pm, gm = Chem.MolFromSmiles(smiles), Chem.MolFromSmiles(derived) if derived else None
             if figure is not None:
                 figure.smiles_valid = pm is not None

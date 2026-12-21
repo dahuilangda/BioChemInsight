@@ -18,6 +18,8 @@ ARG HF_REPO="dahuilangda/BioChemInsight"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
+        tesseract-ocr-eng \
+        tesseract-ocr \
         curl \
         wget \
         bzip2 \

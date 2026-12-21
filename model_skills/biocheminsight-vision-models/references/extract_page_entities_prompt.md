@@ -32,6 +32,12 @@ spaces that separate printed residues or residue groups. If a space separates ch
 stands for an unreadable residue, leave sequence_one_letter empty. Use an empty
 sequence_one_letter when the notation is modified or cannot be represented unambiguously;
 preserve every modification and closure annotation in sequences[].sequence_text. Do not infer a missing cyclic linkage or residue.
+Keep sequence_text limited to the printed residue notation. Exclude captions, table
+coordinates, identifiers, explanatory sentences and references to other variants.
+For an unmodified one-letter sequence use sequence_one_letter and leave sequence_text
+empty. Record each distinct printed sequence separately. Keep identifier-only references
+in sequence_annotations. Variable-position formulas and residue choices are claim
+evidence, never individual resolved chains. Preserve uncertain spans for review.
 Read every visible sequence listing entry, including those without a compound drawing.
 In source_label capture the explicit subject label or name attached to the sequence.
 For an antibody capture its explicitly identified chain role in chain_role. Leave absent
