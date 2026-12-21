@@ -144,3 +144,6 @@ frontend/ui/.tmp_ketcher_sources/
 frontend/ui/constants.py
 DOCKER_PADDLE_OCR/cache/
 DOCKER_PADDLE_OCR/paddle_ocr.tar
+
+/packages/PEPTIDE_ARCHITECTURE.md
+/packages/PEPTIDE_LAYOUT_RESEARCH.md
