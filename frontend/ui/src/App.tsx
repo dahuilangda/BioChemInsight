@@ -5605,13 +5605,8 @@ const App: React.FC = () => {
                     {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>
-                {publicExample && <span className="review-example-note" title="Public example · Read-only">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                    <rect x="5" y="10" width="14" height="11" rx="2.5" /><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
-                  </svg>Example
-                </span>}
-                {!publicExample && readOnlyReview && reviewTask && <ReviewAccess key={`access-${reviewTask.task_id}`}
-                  taskId={reviewTask.task_id} privateTask={Boolean(reviewTask.private)}
+                {readOnlyReview && reviewTask && <ReviewAccess key={`access-${reviewTask.task_id}`}
+                  taskId={reviewTask.task_id}
                   onUnlock={() => {
                     const update = reviewTask.type === 'full_pipeline' ? setFullPipelineTask : setStructureTask;
                     update(current => current?.task_id === reviewTask.task_id ? { ...current, can_manage: true } : current);
@@ -5737,7 +5732,8 @@ const App: React.FC = () => {
                         const compoundIdValue =
                           typeof compoundIdRaw === 'string' ? compoundIdRaw : formatCellValue(compoundIdRaw);
                         const grouped = row.group && !row.group.expanded;
-                        const canEditStructure = !readOnlyReview && !grouped && index < editedStructures.length;
+                        const canOpenStructure = index >= 0 && index < editedStructures.length;
+                        const canEditStructure = !readOnlyReview && !grouped && canOpenStructure;
                         const sequenceField = (field: string, value: string) =>
                           record.STRUCTURE_TYPE === 'sequence_only' && editableTaskId && canEditStructure
                             ? <ReviewValueInput value={value} label={`${field} for row ${index + 1}`}
@@ -5874,7 +5870,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
                                   title={molecularRow ? "Open in JSME" : "Sequence-derived structure"}
-                                  disabled={molecularRow ? !canEditStructure : !structurePreview}
+                                  disabled={molecularRow ? !canOpenStructure : !structurePreview}
                                   onClick={() => molecularRow ? handleOpenStructureEditor(index) : void openArtifact(structurePreview, 'Sequence-derived structure')}
                                 >
                                   {structurePreview ? (

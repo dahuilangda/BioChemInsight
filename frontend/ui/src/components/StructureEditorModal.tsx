@@ -403,7 +403,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
-        aria-label={readOnly ? "View structure" : "Edit structure"}
+        aria-label={readOnly ? "Edit structure locally" : "Edit structure"}
         className="floating-panel floating-panel--structure"
         style={{ top: panelPosition.y, left: panelPosition.x, width: panelSize.width, height: panelSize.height }}
         onPointerMove={handlePanelPointerMove}
@@ -412,7 +412,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="floating-panel__handle" onPointerDown={handlePanelPointerDown}>
-          <div className="structure-editor__heading"><span className="floating-panel__title">{readOnly ? 'View molecular structure' : 'Edit molecular structure'}</span><span className="structure-editor__subtitle">{compoundLabel ? `Compound ${compoundLabel} · ` : ""}JSME editor</span></div>
+          <div className="structure-editor__heading"><span className="floating-panel__title">{readOnly ? 'Edit structure locally' : 'Edit molecular structure'}</span><span className="structure-editor__subtitle">{compoundLabel ? `Compound ${compoundLabel} · ` : ""}JSME editor</span></div>
           <button
             type="button"
             className="floating-panel__close"
@@ -462,9 +462,9 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           </div>
           <div className="floating-panel__footer">
             <span className={`structure-editor__hint${readOnly ? ' structure-editor__hint--readonly' : ''}`}>
-              {readOnly ? 'Public example. Saving is disabled.' : demo ? 'Edits stay on this page until you refresh.' : 'Save changes to this compound.'}
+              {readOnly ? 'Changes are discarded when you close this editor.' : demo ? 'Edits stay on this page until you refresh.' : 'Save changes to this compound.'}
             </span>
-            <span className="structure-editor__save" title={readOnly ? 'Read-only because this is a public example.' : undefined}>
+            <span className="structure-editor__save" title={readOnly ? 'Saving requires write access.' : undefined}>
               <button className="primary" type="button" onClick={handleSave} disabled={readOnly || isSaving || isLoading}>
                 {isSaving ? 'Saving…' : 'Save structure'}
               </button>

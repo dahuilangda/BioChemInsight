@@ -2,14 +2,14 @@ import React from 'react';
 import ReviewPopover from './ReviewPopover';
 import { authorizeReview } from '../api/client';
 
-export default function ReviewAccess({ taskId, privateTask, onUnlock }: {
-  taskId: string; privateTask: boolean; onUnlock: () => void;
+export default function ReviewAccess({ taskId, onUnlock }: {
+  taskId: string; onUnlock: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const anchor = React.useRef<HTMLButtonElement>(null);
-  const label = privateTask ? 'Read-only · Edit with token' : 'Shared task · Read-only';
+  const label = 'Shared task · Read-only';
   const close = () => {
     setOpen(false);
     setError('');
@@ -22,8 +22,7 @@ export default function ReviewAccess({ taskId, privateTask, onUnlock }: {
         <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
       </svg>
     </button>
-    {open && <ReviewPopover anchor={anchor.current} title="Shared task · Read-only" onClose={close} width={320}>
-      {!privateTask ? <span>Open in the browser that created this task to edit.</span> :
+    {open && <ReviewPopover anchor={anchor.current} title={label} onClose={close} width={320}>
       <form className="review-access" onSubmit={async event => {
         event.preventDefault();
         const input = event.currentTarget.elements.namedItem('token') as HTMLInputElement;
@@ -33,7 +32,7 @@ export default function ReviewAccess({ taskId, privateTask, onUnlock }: {
         setError('');
         try {
           if (await authorizeReview(taskId, token)) onUnlock();
-          else setError('Use the connection token that created this task.');
+          else setError('This token does not grant write access to this task.');
         } catch {
           setError('Could not verify the token. Try again.');
         } finally {
@@ -43,7 +42,7 @@ export default function ReviewAccess({ taskId, privateTask, onUnlock }: {
         <input autoFocus required type="password" name="token" autoComplete="off" placeholder="Connection token" aria-label="Connection token" />
         <button disabled={busy} type="submit">Unlock</button>
         {error && <span role="alert">{error}</span>}
-      </form>}
+      </form>
     </ReviewPopover>}
   </>;
 }
