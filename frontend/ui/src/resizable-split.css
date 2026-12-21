@@ -25,3 +25,12 @@
 .workbench-content .stage-data { flex: 1; }
 .workbench-content > .results-workspace { height: 100%; }
 @media (max-width: 900px) { .workbench-document { border-radius: 7px 7px 0 0; } }
+
+.workbench-content > .upload-controls {
+  min-width: 0;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+.upload-controls > *, .upload-controls .pipeline-progress__header { min-width: 0; }
+.upload-controls .pipeline-progress__header { gap: 12px; }
+.upload-controls .pipeline-progress__label { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }

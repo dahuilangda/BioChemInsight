@@ -1,4 +1,4 @@
-.extraction-options { display: grid; min-width: 0; gap: 12px; }
+.extraction-options { container-type: inline-size; display: grid; min-width: 0; gap: 12px; }
 .extraction-options__results { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .extraction-options__results li { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 75px; padding: 10px 4px; border-radius: 6px; background: #f3f5f7; color: #53677b; font-size: 12px; }
 .extraction-options__results svg { width: 30px; height: 30px; color: #69849c; }
@@ -25,10 +25,15 @@
 .extraction-options__help:hover, .extraction-options__help[aria-expanded='true'] { background: #eaf0f5; color: #426582; }
 .extraction-options__help svg { width: 17px; height: 17px; }
 .extraction-options__details { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 2px 0; color: #6d7c8b; font-size: 12px; line-height: 1.5; }
-@media (max-width: 600px) {
+@container (max-width: 310px) {
   .extraction-options__diagram { width: 68px; }
   .extraction-options__option { grid-template-columns: 68px minmax(0, 1fr) 34px; column-gap: 8px; padding-left: 8px; }
   .extraction-options__results li { min-height: 66px; font-size: 11px; }
 }
 
 .extraction-options__details button { flex-shrink: 0; min-height: 32px; padding: 4px 10px; border: 1px solid #d6dfe7; border-radius: 4px; background: white; color: #426582; font-size: 12px; box-shadow: none; }
+
+@container (max-width: 250px) {
+  .extraction-options__diagram { display: none; }
+  .extraction-options__option { grid-template-columns: 0 minmax(0, 1fr) 34px; }
+}
