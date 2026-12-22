@@ -107,38 +107,51 @@ def redeem_review_link(manager, task_id: str, code: str) -> str:
     return session
 
 
-def can_manage_task(manager, owner: str | None, browser_owner: str | None, task_id: str | None = None) -> bool:
-    request = http_request.get()
-    if request is None:
-        return True
-    if browser_owner is not None:
-        token = bearer_digest(request)
-        if task_id and token:
-            with manager.database.connect() as db:
-                if db.execute("SELECT 1 FROM task_credentials WHERE kind='mail_token' AND scope=? AND digest=?",
-                              (task_id, token)).fetchone():
-                    return True
-        current = workbench_owner(manager)
-        if not current:
-            return False
-        if compare_digest(current, browser_owner):
-            return True
-        if not task_id:
-            return False
-        if not hasattr(request.state, "mail_grants"):
-            with manager.database.connect() as db:
-                rows = db.execute("SELECT scope FROM task_credentials WHERE kind='mail_edit' AND digest=? AND expires_at>?",
-                                  (current, time()))
-                request.state.mail_grants = {row["scope"] for row in rows}
-        return task_id in request.state.mail_grants
-    if owner is None:
-        return True
-    digest = bearer_digest(request)
-    if not digest or not compare_digest(digest, owner):
+def token_access(manager, task_id, owner, browser_owner):
+    digest = bearer_digest()
+    if not digest:
         return False
+    if browser_owner and task_id:
+        with manager.database.connect() as db:
+            return bool(db.execute("SELECT 1 FROM task_credentials WHERE kind='mail_token' AND scope=? AND digest=?",
+                                   (task_id, digest)).fetchone())
+    if not owner or not compare_digest(digest, owner):
+        return False
+    request = http_request.get()
     if not hasattr(request.state, "connection_valid"):
         request.state.connection_valid = bool(_valid_credential(manager, "connection", digest))
     return request.state.connection_valid
+
+
+def remember_task(manager, task):
+    browser = workbench_owner(manager)
+    if not browser:
+        raise HTTPException(401, "Refresh the page and try again.")
+    if not token_access(manager, task.id, task.metadata.get("connection"), task.metadata.get("browser_owner")):
+        raise HTTPException(403, "This token does not grant access to this task.")
+    with manager.database.transaction() as db:
+        db.execute("INSERT OR REPLACE INTO task_credentials VALUES ('browser_edit', ?, ?, ?)",
+                   (task.id, browser, time() + WORKBENCH_SESSION_SECONDS))
+
+
+def can_manage_task(manager, owner: str | None, browser_owner: str | None, task_id: str | None = None) -> bool:
+    request = http_request.get()
+    if request is None or (owner is None and browser_owner is None):
+        return True
+    current = workbench_owner(manager)
+    if current and browser_owner and compare_digest(current, browser_owner):
+        return True
+    if current and task_id and "perception" not in request.scope.get("path", "").split("/"):
+        if not hasattr(request.state, "browser_grants"):
+            with manager.database.connect() as db:
+                rows = db.execute("""
+                    SELECT scope FROM task_credentials
+                    WHERE kind IN ('mail_edit', 'browser_edit') AND digest=? AND expires_at>?
+                """, (current, time()))
+                request.state.browser_grants = {row["scope"] for row in rows}
+        if task_id in request.state.browser_grants:
+            return True
+    return token_access(manager, task_id, owner, browser_owner)
 
 
 def can_access_task(manager, owner: str | None, browser_owner: str | None, task_id: str | None = None) -> bool:

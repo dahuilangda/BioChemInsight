@@ -10,7 +10,6 @@ import ExtractionOptions, { type AssemblyAvailability } from './components/Extra
 import ReviewAccess from './components/ReviewAccess';
 import DeleteRow from './components/DeleteRow';
 import MeasurementHeading from './components/MeasurementHeading';
-import { clearReviewAccess } from './api/client';
 import ReviewValueInput from './components/ReviewValueInput';
 import CompoundIdInput from './components/CompoundIdInput';
 import SequenceReadings, { groupSequences } from './components/SequenceReadings';
@@ -99,7 +98,6 @@ const preferredColumnOrder = ['COMPOUND_ID', peptideSequenceColumn, 'SMILES', 's
 const markdownImageRegex = /!\[[^\]]*\]\((data:image\/[^)]+)\)/i;
 const isDataImage = (value: string) => value.startsWith('data:image');
 const ARTIFACT_CACHE_TARGET_ENTRIES = 80;
-const JOBS_DEFAULT_RETENTION_DAYS = 30;
 const STRUCTURE_PREVIEW_BATCH_SIZE = 16;
 
 function getExplicitStructureSourceTaskId(
@@ -113,19 +111,6 @@ function getExplicitStructureSourceTaskId(
     return fullPipelineTask.task_id;
   }
   return undefined;
-}
-
-function formatDateInputValue(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function getDefaultJobsDateFrom(): string {
-  const date = new Date();
-  date.setDate(date.getDate() - JOBS_DEFAULT_RETENTION_DAYS);
-  return formatDateInputValue(date);
 }
 
 function hashPreviewInput(value: string): string {
@@ -807,9 +792,6 @@ const App: React.FC = () => {
     task => task?.status === 'completed' && task.task_id === loadedStructureTaskId,
   );
   const reviewTaskId = reviewTask?.task_id;
-  React.useEffect(() => () => {
-    if (reviewTaskId) clearReviewAccess(reviewTaskId);
-  }, [reviewTaskId]);
   const publicExample = isPublicExampleTask(loadedStructureTaskId);
   const featuredId = featuredRecordId(loadedStructureTaskId);
   const readOnlyReview = publicExample || reviewTask?.can_manage !== true;
@@ -970,7 +952,7 @@ const App: React.FC = () => {
   const [jobsSearch, setJobsSearch] = React.useState('');
   const [jobsStatusFilter, setJobsStatusFilter] = React.useState('all');
   const [jobsTypeFilter, setJobsTypeFilter] = React.useState('all');
-  const [jobsDateFrom, setJobsDateFrom] = React.useState(() => getDefaultJobsDateFrom());
+  const [jobsDateFrom, setJobsDateFrom] = React.useState('');
   const [jobsDateTo, setJobsDateTo] = React.useState('');
   const [jobsSortBy, setJobsSortBy] = React.useState<JobSortBy>('created_at');
   const [jobsSortDir, setJobsSortDir] = React.useState<SortDir>('desc');
@@ -2002,7 +1984,7 @@ const App: React.FC = () => {
   const jobsQueryKey = JSON.stringify(jobsQueryParams);
   const loadJobs = React.useCallback(async (options?: { force?: boolean; silent?: boolean; signal?: AbortSignal }) => {
     const current = jobsRequestRef.current;
-    if (current?.signature === jobsQueryKey && !current.controller.signal.aborted) return;
+    if (!options?.force && current?.signature === jobsQueryKey && !current.controller.signal.aborted) return;
     current?.controller.abort();
     const controller = new AbortController();
     const request = { signature: jobsQueryKey, controller };
@@ -4788,7 +4770,16 @@ const App: React.FC = () => {
         <button
           className={`jobs-button${activeJobCount > 0 ? ' jobs-button--active' : ''}`}
           type="button"
-          onClick={() => setJobsOpen(open => !open)}
+          onClick={() => {
+            if (!jobsOpen) {
+              jobsRequestRef.current?.controller.abort();
+              jobsRevisionRef.current = null;
+              setJobsInfo(null);
+              setJobsError(null);
+              setJobsRefreshedAt(null);
+            }
+            setJobsOpen(!jobsOpen);
+          }}
           aria-expanded={jobsOpen}
         >
           <span className="jobs-button__dot" aria-hidden="true" />
@@ -4801,7 +4792,7 @@ const App: React.FC = () => {
           <div className="jobs-panel__header">
             <div>
               <div className="jobs-panel__title-row">
-                <h2>Jobs</h2>
+                <h2>My jobs</h2>
                 <button
                   type="button"
                   className={`verification-toggle${verificationMode ? ' verification-toggle--active' : ''}`}
@@ -5638,7 +5629,8 @@ const App: React.FC = () => {
                     if (!reviewTask) return;
                     const update = reviewTask.type === 'full_pipeline' ? setFullPipelineTask : setStructureTask;
                     update(current => current?.task_id === reviewTask.task_id ? { ...current, can_manage: true } : current);
-                    setToast('Editing enabled for this task.');
+                    void loadJobs({ force: true });
+                    setToast('Editing enabled. Task added to My jobs.');
                   }} />
                 <div className="review-toolbar__views" role="group" aria-label="Result view">
                     <button type="button"

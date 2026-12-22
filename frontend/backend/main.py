@@ -123,7 +123,7 @@ from .task_mail import TaskMail, email_address
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
-    review_cookie_name, workbench_owner,
+    bearer_digest, remember_task, review_cookie_name, workbench_owner,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1178,7 +1178,6 @@ def _ensure_usable_identifier(value: str, label: str) -> str:
 
 PUBLIC_EXAMPLES = json.loads(Path(__file__).with_name("public_examples.json").read_text(encoding="utf-8"))
 MEASUREMENT_REGIONS = json.loads(Path(__file__).with_name("measurement_regions.json").read_text(encoding="utf-8"))
-PUBLISHED_TASKS = frozenset(example["taskId"] for example in PUBLIC_EXAMPLES.values())
 PROTECTED_EXAMPLE_TASKS = frozenset(
     task_id
     for example in PUBLIC_EXAMPLES.values()
@@ -3604,6 +3603,14 @@ def create_workbench_task_session():
     return response
 
 
+@app.post("/api/tasks/{task_id}/access", status_code=204)
+def unlock_task(task_id: str):
+    task = task_manager.get(_ensure_usable_identifier(task_id, "Task ID"))
+    if not task or task.id in PROTECTED_EXAMPLE_TASKS or task.archived_at or task.status == "deleted":
+        raise HTTPException(403, "This task is read-only.")
+    remember_task(task_manager, task)
+
+
 class EmailRecoveryRequest(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
 
@@ -3737,16 +3744,14 @@ def list_tasks(
         page_size = max(1, min(int(limit or 20), 500))
 
     tasks = []
-    for summary in task_manager.list_summaries():
-        if summary.get("status") == "deleted":
+    for summary in task_manager.user_summaries(workbench_owner(task_manager), bearer_digest()):
+        if summary.get("status") == "deleted" or summary.get("archived_at"):
             continue
-        if summary["task_id"] not in PUBLISHED_TASKS and (
-            summary.get("archived_at") or summary["task_id"] in PROTECTED_EXAMPLE_TASKS
-        ):
+        if summary["task_id"] in PROTECTED_EXAMPLE_TASKS:
             continue
-        item = dict(summary)
-        item.update(_access_fields(item["task_id"], item["type"], item["status"], item))
-        tasks.append(item)
+        access = _access_fields(summary["task_id"], summary["type"], summary["status"], summary)
+        if access["can_manage"]:
+            tasks.append({**summary, **access})
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")
     pending_count = sum(1 for task in tasks if task.get("status") == "pending")
@@ -4890,9 +4895,10 @@ def queue_results_export(task_id: str) -> TaskStatusResponse:
         raise HTTPException(status_code=409, detail="Task has not completed")
     if source.type == "results_export" or not source.result_path:
         raise HTTPException(status_code=404, detail="No result set to export")
-    metadata = {key: source.metadata[key] for key in ("connection", "browser_owner") if source.metadata.get(key)}
-    if "connection" in metadata:
-        metadata["review_task_id"] = source.id
+    metadata = {}
+    if connection := source.metadata.get("connection"):
+        if bearer_digest() == connection:
+            metadata = {"connection": connection, "review_task_id": source.id}
     export = _create_task("results_export", pdf_id=source.pdf_id, params={"source_task_id": task_id}, metadata=metadata)
     _enqueue_work_item(export, export.type, args=[task_id])
     return _task_status_response(_get_task_or_404(export.id))

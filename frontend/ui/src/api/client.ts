@@ -57,7 +57,7 @@ export const api = axios.create({
 });
 
 const taskSubmissionPaths = new Set([
-  '/task-sessions/email-code', '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
+  '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
   '/tasks/merge', '/patents/fetch', '/workspaces/import',
 ]);
 
@@ -66,14 +66,13 @@ let taskSession: Promise<void> | undefined;
 api.interceptors.request.use(async (request) => {
   const path = request.url ?? '';
   const taskAction = path.startsWith('/tasks/') &&
-    ['/retry', '/exports', '/sar/recover', '/email-code', '/email-recovery'].some(action => path.endsWith(action));
+    ['/access', '/retry', '/exports', '/sar/recover', '/email-code', '/email-recovery'].some(action => path.endsWith(action));
   const pdfRegion = path.startsWith('/pdfs/') && path.includes('/regions/');
   if (request.method === 'post' && (taskSubmissionPaths.has(path) || taskAction || pdfRegion)) {
     taskSession ??= Promise.resolve(navigator.locks.request('biocheminsight-task-session', async () => {
       await api.post('/task-sessions');
-    })).catch((error: unknown) => {
+    })).finally(() => {
       taskSession = undefined;
-      throw error;
     });
     await taskSession;
     request.headers.set('X-Task-Session', 'workbench');
@@ -508,30 +507,13 @@ function reviewActorSession(): string {
   } catch { return ''; }
 }
 
-let reviewAccess: { id: string; token: string } | undefined;
-
-export function clearReviewAccess(id: string) {
-  if (reviewAccess?.id === id) reviewAccess = undefined;
-}
-
 export async function authorizeReview(id: string, token: string) {
-  const { data } = await api.get<TaskStatus>(`/tasks/${encodeURIComponent(id)}`, {
-    params: { include_execution: false }, headers: { Authorization: `Bearer ${token}` },
+  const response = await api.post(`/tasks/${encodeURIComponent(id)}/access`, null, {
+    headers: { Authorization: `Bearer ${token}` },
+    validateStatus: status => status === 204 || status === 403,
   });
-  if (data.task_id !== id || !data.can_manage) return false;
-  reviewAccess = { id, token };
-  return true;
+  return response.status === 204;
 }
-
-api.interceptors.request.use(request => {
-  if (reviewAccess && !request.headers.has('Authorization')) {
-    const path = `/tasks/${encodeURIComponent(reviewAccess.id)}`;
-    if (request.url === path || request.url?.startsWith(path + '/')) {
-      request.headers.set('Authorization', `Bearer ${reviewAccess.token}`);
-    }
-  }
-  return request;
-});
 
 export async function requestRecoveryCode(id: string) {
   await api.post(`/tasks/${encodeURIComponent(id)}/email-code`);

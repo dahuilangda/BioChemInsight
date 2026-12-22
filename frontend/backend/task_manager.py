@@ -4,6 +4,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
+from time import time
 from typing import Any, Dict, List, Optional
 
 from .task_database import TaskDatabase, task_database
@@ -207,6 +208,23 @@ class TaskManager:
         if task is not None and self._apply_update(task, fields):
             self.save(task, transaction)
         return task
+
+    def user_summaries(self, browser: str | None, token: str | None) -> List[Dict[str, Any]]:
+        if not browser and not token:
+            return []
+        with self.database.connect() as db:
+            rows = db.execute("""
+                SELECT summary FROM tasks
+                WHERE json_extract(summary, '$.browser_owner') = :browser
+                   OR json_extract(summary, '$.connection') = :token
+                   OR id IN (
+                       SELECT scope FROM task_credentials
+                       WHERE (kind IN ('mail_edit','browser_edit') AND digest = :browser AND expires_at > :now)
+                          OR (kind = 'mail_token' AND digest = :token)
+                   )
+                ORDER BY created_at DESC, id DESC
+            """, {"browser": browser, "token": token, "now": time()})
+            return [json.loads(row[0]) for row in rows]
 
     def list_summaries(self) -> List[Dict[str, Any]]:
         with self.database.connect() as db:

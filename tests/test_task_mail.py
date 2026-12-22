@@ -6,7 +6,8 @@ from fastapi import HTTPException, Request
 
 from frontend.backend import task_mail
 from frontend.backend.task_connection import (
-    WORKBENCH_COOKIE, can_manage_task, http_request, issue_workbench_session, workbench_owner,
+    WORKBENCH_COOKIE, can_manage_task, http_request, issue_workbench_session,
+    remember_task, workbench_owner,
 )
 from frontend.backend.task_database import TaskDatabase
 from frontend.backend.task_manager import TaskManager
@@ -203,3 +204,43 @@ def test_submission_limit_rolls_back_task(mail):
     assert error.value.status_code == 429
     with mail.manager.database.connect() as db:
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+
+
+def test_jobs_follow_browser_and_explicit_access(mail):
+    manager = mail.manager
+    owner = workbench_owner(manager)
+    task = register_task(mail, "completed")
+    with manager.database.transaction() as db:
+        other = manager.create("patent_import", metadata={"browser_owner": owner})
+        manager.save(other, db, create=True)
+        manager.save(manager.create("full_pipeline"), db, create=True)
+    assert mail.service.deliver_next()
+    token = re.search(r"\b[a-f0-9]{64}\b", mail.outbox[0][2])[0]
+    assert {row["task_id"] for row in manager.user_summaries(owner, None)} == {task.id, other.id}
+    browser = mail.browser()
+    cookie = http_request.get().headers["cookie"].encode()
+
+    def visit(access_token=None):
+        headers = [(b"cookie", cookie)]
+        if access_token:
+            headers.append((b"authorization", f"Bearer {access_token}".encode()))
+        http_request.set(Request(dict(type="http", headers=headers)))
+
+    assert not manager.user_summaries(browser, None)
+    assert not can_manage_task(manager, None, owner, task.id)
+    visit("0" * 64)
+    with pytest.raises(HTTPException):
+        remember_task(manager, task)
+    visit(token)
+    with pytest.raises(HTTPException):
+        remember_task(manager, other)
+    assert can_manage_task(manager, None, owner, task.id)
+    assert not manager.user_summaries(browser, None)
+    remember_task(manager, task)
+    visit()
+    assert can_manage_task(manager, None, owner, task.id)
+    assert not can_manage_task(manager, None, owner, other.id)
+    assert [row["task_id"] for row in manager.user_summaries(browser, None)] == [task.id]
+    assert not manager.user_summaries(mail.browser(), None)
+    assert not manager.user_summaries(None, None)
+    assert not can_manage_task(manager, None, owner, task.id)
