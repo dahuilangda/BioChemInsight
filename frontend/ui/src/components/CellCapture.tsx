@@ -62,7 +62,7 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
   };
 
   const hint = !region ? (target ? 'Draw around one ' + subject + '.' : 'Draw around a structure or value.')
-    : small ? 'Enlarge the box.' : !target ? 'Click the destination cell in the table.'
+    : small ? 'Enlarge the box.' : !target ? 'Choose a structure column for a molecule or a text cell for a value.'
     : !result ? (kind === 'structure' ? 'Reading structure…' : 'Reading text…')
     : target.value ? (kind === 'text' ? 'Current value · ' + target.value : 'Replace existing structure?') : '';
 

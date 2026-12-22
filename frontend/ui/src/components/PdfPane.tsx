@@ -425,14 +425,14 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const toggleDrawing = () => {
     if (!document || recognizing || !onRecognizeRegion) return;
     if (capture) return cancelSelection();
-    if (!drawing && selectedCell && onCapture) return onCapture({ target: selectedCell });
+    if (!drawing && onCapture) return onCapture({ target: selectedCell });
     setDrawing(!drawing); setDraft(null); setRegionError('');
     if(!drawing) requestAnimationFrame(() => {if(!window.document.querySelector('[aria-modal="true"]')) viewportRef.current?.focus({preventScroll:true});});
   };
   const drawCommand = React.useRef(toggleDrawing); drawCommand.current = toggleDrawing;
   React.useEffect(() => {const run = () => drawCommand.current(); window.addEventListener('bci:draw-region',run); return () => window.removeEventListener('bci:draw-region',run);}, []);
   const openMenu = (event: React.MouseEvent) => {
-    if (!onRecognizeRegion || !document || !(event.target as Element).closest('.pdf-pane__paper')) return;
+    if (!onRecognizeRegion || !document) return;
     event.preventDefault();
     if (recognizing) return;
     const start = (purpose: typeof selectionPurpose) => {
@@ -443,10 +443,10 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       setDrawing(true);
     };
     const actions = [];
+    if (!capture && onCapture) actions.push({ label: 'Draw box', run: () => onCapture({}) });
     if (!capture && onCapture && selectedCell) actions.push({
       label: 'Fill ' + selectedCell.label, run: () => onCapture({ target: selectedCell }),
     });
-    if (!capture && onCapture) actions.push({ label: 'Draw box, then choose cell', run: () => onCapture({}) });
     if (drawing) actions.push({ label: 'Cancel selection', run: cancelSelection });
     setMenu({ label: 'PDF actions', anchor: event.currentTarget, x: event.clientX, y: event.clientY, groups: [actions, [
       { label: 'Add new structure', run: () => start('structure') },
@@ -528,7 +528,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
         if ((event.target as Element).closest('.pdf-region-layer')) setRelease({ x: event.clientX, y: event.clientY });
       }}
       onLostPointerCapture={() => setDragging(false)}
-      onContextMenu={openMenu} ref={viewportRef} tabIndex={0} aria-label="PDF page contents" onScroll={onScroll}>
+      onContextMenuCapture={openMenu} ref={viewportRef} tabIndex={0} aria-label="PDF page contents" onScroll={onScroll}>
       {error && <div className="pdf-pane__message" role="status">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div>}
       {!document && !error && <DocumentLoading pdfId={pdfId} />}
       {document && Array.from({ length: document.numPages }, (_, index) => index + 1).map((number) => <ContinuousPage key={`${pdfId}-${number}`} document={document} pdfId={pdfId} number={number} width={width} zoom={zoom} root={viewportRef} onSize={onSize} onPaint={onPaint} onRegister={onRegister}
