@@ -400,6 +400,11 @@ def normalize_nodes(nodes, flip_y=True):
     return np.stack([x, y], axis=1)
 
 
+def _declared_centers(symbols):
+    tags = {'[C@]', '[C@@]', '[C@H]', '[C@@H]'}
+    return {i for i, symbol in enumerate(symbols) if symbol in tags}
+
+
 def _verify_chirality(mol, coords, symbols, edges, debug=False):
     try:
         n = mol.GetNumAtoms()
@@ -408,8 +413,7 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
 
         Chem.SanitizeMol(mol_tmp)
 
-        chiral_tags = ['[C@]', '[C@@]', '[C@H]', '[C@@H]']
-        declared = {i for i, sym in enumerate(symbols) if any(tag in sym for tag in chiral_tags)}
+        declared = _declared_centers(symbols)
         potential = {idx for idx, _ in Chem.FindMolChiralCenters(
             mol_tmp, includeUnassigned=True, includeCIP=False, useLegacyImplementation=False)}
         chiral_center_ids = sorted(declared | potential)
@@ -441,6 +445,8 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
 
         for i in chiral_center_ids:
             for j in range(n):
+                if j in declared and i not in declared:
+                    continue
                 if edges[i][j] == 5:
                     mol.RemoveBond(i, j)
                     mol.AddBond(i, j, Chem.BondType.SINGLE)
@@ -1359,6 +1365,7 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         assert idx == i
         ids.append(idx)
 
+    declared = _declared_centers(symbols)
     for i in range(n):
         for j in range(i + 1, n):
             if edges[i][j] == 1:
@@ -1369,12 +1376,11 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                 mol.AddBond(ids[i], ids[j], Chem.BondType.TRIPLE)
             elif edges[i][j] == 4:
                 mol.AddBond(ids[i], ids[j], Chem.BondType.AROMATIC)
-            elif edges[i][j] == 5:
-                mol.AddBond(ids[i], ids[j], Chem.BondType.SINGLE)
-                mol.GetBondBetweenAtoms(ids[i], ids[j]).SetBondDir(Chem.BondDir.BEGINWEDGE)
-            elif edges[i][j] == 6:
-                mol.AddBond(ids[i], ids[j], Chem.BondType.SINGLE)
-                mol.GetBondBetweenAtoms(ids[i], ids[j]).SetBondDir(Chem.BondDir.BEGINDASH)
+            elif edges[i][j] in (5, 6):
+                start, end = (j, i) if j in declared and i not in declared else (i, j)
+                direction = Chem.BondDir.BEGINWEDGE if edges[start][end] == 5 else Chem.BondDir.BEGINDASH
+                mol.AddBond(start, end, Chem.BondType.SINGLE)
+                mol.GetBondBetweenAtoms(start, end).SetBondDir(direction)
 
     recovered = _recover_aromatic_hydrogen(mol)
     if recovered is not None:

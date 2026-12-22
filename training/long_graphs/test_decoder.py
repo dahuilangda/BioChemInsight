@@ -29,6 +29,34 @@ class LongContextTest(unittest.TestCase):
             self.assertEqual(torch.count_nonzero(parameter.grad).item(), 0)
 
 
+class StereoTest(unittest.TestCase):
+    def test_wedge_belongs_to_declared_endpoint_in_both_atom_orders(self):
+        from rdkit import Chem
+        from utils.MolNexTR.chemical import _convert_graph_to_smiles
+
+        coords = [(1, 1), (2, 1), (0.5, 2), (0.5, 0), (2.5, 2), (2.5, 0)]
+        symbols = ['[C@H]', 'C', 'F', 'Cl', 'O', 'C']
+        edges = torch.zeros(6, 6, dtype=torch.long)
+        for i, j in [(0, 2), (0, 3), (1, 4), (1, 5)]:
+            edges[i, j] = edges[j, i] = 1
+        outputs = set()
+        for direction in (5, 6):
+            permutations = set()
+            edges[0, 1], edges[1, 0] = direction, 11 - direction
+            for order in ([0, 1, 2, 3, 4, 5], [1, 0, 2, 3, 4, 5]):
+                smiles, block, valid, error = _convert_graph_to_smiles(
+                    [coords[i] for i in order], [symbols[i] for i in order],
+                    edges[order][:, order].tolist())
+                self.assertTrue(valid, error)
+                mol = Chem.MolFromSmiles(smiles)
+                self.assertEqual(len(Chem.FindMolChiralCenters(mol)), 1)
+                self.assertEqual(Chem.MolToSmiles(Chem.MolFromMolBlock(block)), smiles)
+                permutations.add(smiles)
+            self.assertEqual(len(permutations), 1)
+            outputs.update(permutations)
+        self.assertEqual(len(outputs), 2)
+
+
 class GraphMetricsTest(unittest.TestCase):
     def test_alignment_is_one_to_one(self):
         from training.long_graphs.graph_metrics import score
