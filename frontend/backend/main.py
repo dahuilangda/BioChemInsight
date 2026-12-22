@@ -2651,7 +2651,7 @@ def recognize_structure_image(
 
 def recognize_pdf_region(pdf_path: Path, payload: ManualRegionRequest) -> dict:
     import uuid
-    from utils.api_harness import APIHarness
+    from utils.api_harness import APIHarness, HarnessResultError
 
     with fitz.open(pdf_path) as document:
         page = document[payload.page - 1]
@@ -2674,10 +2674,12 @@ def recognize_pdf_region(pdf_path: Path, payload: ManualRegionRequest) -> dict:
                 'recognize', crop_path, {}, {'include_image_pose': 'true', 'unique_pose_cells': 'true'},
             )
         except Exception as exc:
-            raise HTTPException(status_code=503, detail="Structure recognition unavailable; keep the box and retry") from exc
+            if isinstance(exc, HarnessResultError) and exc.code == "recognition_failed":
+                raise HTTPException(422, "No reliable structure recognized. Check the selection.") from exc
+            raise HTTPException(503, "Structure recognition unavailable. Retry later.") from exc
         smiles = result.get("smiles")
         if not isinstance(smiles, str) or not smiles.strip():
-            raise HTTPException(422, "No structure recognized. Draw a tighter box around one molecule and retry")
+            raise HTTPException(422, "No reliable structure recognized. Check the selection.")
         pose_block = recover_source_coordinates(smiles, crop_path, result.get("source_molblock"))
     evidence = pdf_path.parent / "manual_regions" / uuid.uuid4().hex
     evidence.mkdir(parents=True, exist_ok=False)

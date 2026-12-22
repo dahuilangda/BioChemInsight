@@ -50,6 +50,18 @@ def check_regions(root: Path):
                 assert response.json() == reader.return_value
                 assert client.post(endpoint + operation, json={**region, "x": 0.9}).status_code == 422
                 reader.assert_called_once_with(pdf.stored_path, main.ManualRegionRequest(**region))
+    from utils.api_harness import HarnessResultError
+
+    with main.fitz.open() as document:
+        document.new_page()
+        document.save(pdf.stored_path)
+    with patch.object(main, "_ensure_pdf_or_404", return_value=pdf):
+        for code, status in (("recognition_failed", 422), ("recognition_unavailable", 503)):
+            failure = HarnessResultError({"ok": False, "error": code})
+            with patch("utils.api_harness.APIHarness.image", side_effect=failure):
+                response = client.post(endpoint + "recognize", json=region, headers=headers)
+                assert response.status_code == status, response.text
+
     with database.connect() as db:
         for table in ("tasks", "queue_jobs"):
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0

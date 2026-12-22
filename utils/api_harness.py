@@ -26,6 +26,12 @@ IMAGE_OPERATIONS = {
 }
 
 
+class HarnessResultError(RuntimeError):
+    def __init__(self, result):
+        super().__init__(json.dumps(result, ensure_ascii=False)[:1000])
+        self.code = result.get('error')
+
+
 class APIHarness:
     def __init__(self, base_url: str, timeout: float = 600):
         self.base_url = base_url.rstrip('/')
@@ -43,7 +49,7 @@ class APIHarness:
             raise RuntimeError(f'HTTP {response.status_code}: {json.dumps(result, ensure_ascii=False)[:1000]}')
         is_task_status = isinstance(result, dict) and result.get('task_id') and result.get('status') in {'pending', 'running', 'completed', 'failed', 'canceled'}
         if isinstance(result, dict) and not is_task_status and (result.get('error') or result.get('ok') is False):
-            raise RuntimeError(json.dumps(result, ensure_ascii=False)[:1000])
+            raise HarnessResultError(result)
         return result
 
     def image(self, operation: str, image: Path, fields: dict, query: dict):
