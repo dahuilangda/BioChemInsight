@@ -37,7 +37,7 @@ def measurement_reader_prompt():
 
 
 def measurement_reader_revision():
-    return hashlib.sha256(f"source_result_columns:anchors-v1:{measurement_reader_prompt()}".encode()).hexdigest()
+    return hashlib.sha256(f"source_result_columns:anchors-v2:{measurement_reader_prompt()}".encode()).hexdigest()
 
 
 def missing_result_endpoints(requested, results):

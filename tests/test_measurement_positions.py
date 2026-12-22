@@ -88,3 +88,33 @@ def test_native_reader_preserves_repeated_values(tmp_path, monkeypatch):
     cells = [item['source_cell'] for item in result['records'][0]['observations']]
     assert [cell['page'] for cell in cells] == [1, 1]
     assert [cell['box'][0] for cell in cells] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('scale', [1, 2, 3])
+def test_scanned_decimal_keeps_both_sides_and_excludes_adjacent_column(tmp_path, scale):
+    image = Image.new('L', (1190, 1684), 'white')
+    draw = ImageDraw.Draw(image)
+    for x in (100, 112, 124, 142, 170, 182):
+        draw.rectangle((x, 100, x+9, 115), fill='black')
+    draw.rectangle((137, 113, 139, 115), fill='black')
+    image.resize((1190*scale, 1684*scale), Image.Resampling.NEAREST).save(tmp_path / 'page.png')
+    anchors = image_anchors(tmp_path / 'page.png', tmp_path / 'sheet.png')
+    assert len(anchors) == 2
+    assert anchors[1][0] == pytest.approx(100/1190, abs=.002)
+    assert anchors[1][2] == pytest.approx(152/1190, abs=.003)
+    assert anchors[2][0] > 165/1190
+
+
+def test_restore_decimal_requires_matching_digit_counts_and_position():
+    from utils.source_geometry import complete_decimal_box
+
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=200)
+        for x in (100, 112, 124, 142, 170):
+            page.draw_rect((x, 100, x+9, 116), color=None, fill=(0,))
+        page.draw_rect((137, 113, 139, 116), color=None, fill=(0,))
+        suffix = [136/400, .5, 153/400, .58]
+        assert complete_decimal_box(page, suffix, '123.4') == pytest.approx([.25, .5, 153/400, .58])
+        assert complete_decimal_box(page, suffix, '12.34') == suffix
+        adjacent = [170/400, .5, 179/400, .58]
+        assert complete_decimal_box(page, adjacent, '123.4') == adjacent

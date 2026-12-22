@@ -73,6 +73,46 @@ def measurement_source(position, anchors):
     return {'source_cell': {'box': anchors[position]}}
 
 
+def _decimal_spans(ink):
+    import numpy as np
+
+    height = ink.shape[0]
+    edges = np.flatnonzero(np.diff(ink.any(axis=0), prepend=False, append=False))
+    run = []
+    for left, right in edges.reshape(-1, 2).tolist():
+        rows = np.flatnonzero(ink[:, left:right].any(axis=1))
+        dot = rows[0] >= height * .62 and right - left <= height * .35
+        digit = rows[-1] - rows[0] >= height * .55 and right - left <= height * .9
+        if run and (not (dot or digit) or left - run[-1][1] > height * (.36 if dot or run[-1][2] else .23)):
+            yield from _decimal_run(run)
+            run = []
+        if dot or digit:
+            run.append((left, right, dot))
+    yield from _decimal_run(run)
+
+
+def _decimal_run(run):
+    dots = [i for i, part in enumerate(run) if part[2]]
+    if len(dots) == 1 and 0 < dots[0] < len(run) - 1:
+        yield run[0][0], run[-1][1], dots[0], len(run) - dots[0] - 1
+
+
+def _join_decimals(band, ink):
+    merged = []
+    for rect in sorted(band):
+        left, top, right, bottom = rect
+        if merged:
+            x, y, end, base = merged[-1]
+            height = bottom - top
+            if (0 <= left - end <= height * .36 and max(abs(top-y), abs(bottom-base)) <= height * .2):
+                strip = ink[min(y, top):max(base, bottom), x:right]
+                if any(x + start < end and x + stop > left for start, stop, _, _ in _decimal_spans(strip)):
+                    merged[-1] = (x, min(y, top), right, max(base, bottom))
+                    continue
+        merged.append(rect)
+    return merged
+
+
 def image_anchors(image_path, sheet_path, region=(0, 0, 1, 1)):
     import cv2
     import numpy as np
@@ -98,6 +138,16 @@ def image_anchors(image_path, sheet_path, region=(0, 0, 1, 1)):
         if not bands or center - bands[-1][0] > (rect[3] - rect[1]) * .45:
             bands.append((center, []))
         bands[-1][1].append(rect)
+    original = set(boxes)
+    bands = [(center, _join_decimals(band, ink)) for center, band in bands]
+    joined = [rect for _, band in bands for rect in band if rect not in original]
+    if joined:
+        for _, band in bands:
+            band[:] = [rect for rect in band if rect not in original or not any(
+                x <= rect[0] and rect[2] <= end and y < rect[1] and rect[3] <= base + 1
+                for x, y, end, base in joined
+            )]
+        bands = [(center, band) for center, band in bands if band]
     widths = []
     tiles = []
     for _, band in bands:
@@ -180,3 +230,27 @@ def indexed_regions(anchors, words):
         label = ''.join(text for _, text in tokens) or '?'
         rows[-1][1].append(f"[{key}]x{round(x * 1000)}={label}")
     return '\n'.join(' '.join(row) for _, row in rows)
+
+
+def complete_decimal_box(page, box, value):
+    import numpy as np
+    import pymupdf
+
+    left, top, right, bottom = box
+    whole, fraction = value.split('.')
+    width, height = page.rect.width, page.rect.height
+    line = (bottom - top) * height
+    if not 2 <= line <= 50 or (right - left) * width >= line * .59 * (len(value) - 1):
+        return box
+    margin = line * len(value)
+    clip = pymupdf.Rect(left * width - margin, top * height, right * width + margin, bottom * height) & page.rect
+    scale = 3
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip, colorspace=pymupdf.csGRAY)
+    ink = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width) < 160
+    for start, stop, before, after in _decimal_spans(ink):
+        if (before, after) != (len(whole), len(fraction)):
+            continue
+        x0, x1 = [(pix.x + x) / (width * scale) for x in (start, stop)]
+        if x0 <= (left + right) / 2 <= x1 and x1 - x0 > right - left:
+            return [min(left, x0), top, max(right, x1), bottom]
+    return box

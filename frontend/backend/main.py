@@ -1185,6 +1185,58 @@ PROTECTED_EXAMPLE_TASKS = frozenset(
 )
 
 
+@lru_cache(maxsize=4096)
+def _decimal_box(path, modified, page_number, box, value):
+    from utils.source_geometry import complete_decimal_box
+
+    with fitz.open(path) as document:
+        if 1 <= page_number <= len(document):
+            return complete_decimal_box(document[page_number - 1], box, value)
+    return box
+
+
+def _complete_measurement_boxes(task, records):
+    from utils.source_geometry import source_box
+
+    def restore(cell, page, value):
+        if not isinstance(cell, dict) or not re.fullmatch(r'[0-9]{1,12}\.[0-9]{1,12}', str(value)):
+            return False
+        box = source_box(cell.get('box'), 1, 1)
+        if not box or not str(page).isdigit() or cell.get('warning'):
+            return False
+        if box[2] - box[0] >= (box[3] - box[1]) * (len(str(value)) - 1):
+            return False
+        fixed = _decimal_box(path, modified, int(page), tuple(box), str(value))
+        if list(fixed) == box:
+            return False
+        cell['box'] = fixed
+        return True
+
+    try:
+        path = Path(pdf_manager.ensure_pdf(task.pdf_id).stored_path)
+        modified = path.stat().st_mtime_ns
+        for row in records:
+            for key, raw in row.items():
+                if not raw or not (key == 'BIOACTIVITY_OBSERVATIONS' or key.endswith('__source_cell')):
+                    continue
+                try:
+                    data = json.loads(raw) if isinstance(raw, str) else raw
+                except ValueError:
+                    continue
+                changed = False
+                if key == 'BIOACTIVITY_OBSERVATIONS' and isinstance(data, list):
+                    for item in data:
+                        if isinstance(item, dict):
+                            changed |= restore(item.get('source_cell'), item.get('page'), item.get('value'))
+                elif isinstance(data, dict):
+                    column = key.removesuffix('__source_cell')
+                    changed = restore(data, data.get('page') or row.get(column + '__source_page'), row.get(column))
+                if changed and isinstance(raw, str):
+                    row[key] = json.dumps(data, ensure_ascii=False)
+    except (OSError, RuntimeError, ValueError):
+        logging.getLogger(__name__).warning("Could not read measurement regions for %s", task.id, exc_info=True)
+
+
 def _example_regions(task_id: str, records: list[dict]) -> None:
     example = next((item for item in PUBLIC_EXAMPLES.values() if item["taskId"] == task_id), None)
     if not example:
@@ -3947,6 +3999,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
     _normalize_fragment_paths(records, output_dir)
     _example_regions(task_id, records)
+    _complete_measurement_boxes(task, records)
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
@@ -3980,6 +4033,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
             page, *box = region
             row[f"{column}__source_page"] = str(page)
             row[f"{column}__source_cell"] = json.dumps({"page": page, "box": box, "warning": warning})
+    _complete_measurement_boxes(task, results)
     return AssayResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=results,
