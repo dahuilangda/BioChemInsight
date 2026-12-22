@@ -89,9 +89,12 @@ class TaskMail:
     def enabled(self):
         return len(self.secret) >= 32 and all(getattr(self.config, key, None) for key in ("SMTP_USER", "SMTP_HOST", "SMTP_PASS"))
 
-    def owner(self):
+    def require_enabled(self):
         if not self.enabled:
             raise HTTPException(503, "Email delivery is unavailable. Please try again later.")
+
+    def owner(self):
+        self.require_enabled()
         owner = workbench_owner(self.manager)
         if not owner:
             raise HTTPException(401, "Refresh the page and try again.")
@@ -128,6 +131,7 @@ class TaskMail:
             db.execute("INSERT INTO mail_limits VALUES (?, ?)", (bucket, now))
 
     def register(self, db, task_id, address, owner):
+        self.require_enabled()
         self.check_limits(db, address, owner, time())
         db.execute("INSERT INTO task_mail(task_id, address) VALUES (?, ?)", (task_id, address))
         db.execute("INSERT INTO pending_access_mail VALUES (?)", (task_id,))

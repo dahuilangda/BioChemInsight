@@ -111,13 +111,13 @@ def token_access(manager, task_id, owner, browser_owner):
     digest = bearer_digest()
     if not digest:
         return False
-    if browser_owner and task_id:
+    request = http_request.get()
+    if not owner or not compare_digest(digest, owner):
+        if not (owner or browser_owner) or not task_id or "perception" in request.scope.get("path", "").split("/"):
+            return False
         with manager.database.connect() as db:
             return bool(db.execute("SELECT 1 FROM task_credentials WHERE kind='mail_token' AND scope=? AND digest=?",
                                    (task_id, digest)).fetchone())
-    if not owner or not compare_digest(digest, owner):
-        return False
-    request = http_request.get()
     if not hasattr(request.state, "connection_valid"):
         request.state.connection_valid = bool(_valid_credential(manager, "connection", digest))
     return request.state.connection_valid

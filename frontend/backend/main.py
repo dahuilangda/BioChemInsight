@@ -1299,7 +1299,7 @@ def _access_fields(task_id: str, task_type: str, status: str, metadata: dict) ->
     return {
         "private": bool(owner),
         "can_manage": not locked and can_manage_task(task_manager, owner, browser_owner, task_id),
-        "email_recovery": bool(not locked and browser_owner and metadata.get("email_recovery")),
+        "email_recovery": bool(not locked and (owner or browser_owner) and metadata.get("email_recovery")),
     }
 
 
@@ -3608,7 +3608,8 @@ def _queue_full_pipeline(pdf_id: str, params: dict, *, metadata: dict | None = N
 _ACTIVE_EXTRACTION = {"pending", "running", "awaiting_perception"}
 
 
-def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previous_task_id: str | None = None) -> Task:
+def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previous_task_id: str | None = None,
+                               *, notification_email: str | None = None) -> Task:
     document = _ensure_pdf_or_404(pdf_id)
     partition = f"pdf:{document.content_sha256}"
     identity = f"{connection}:{document.content_sha256}"
@@ -3628,18 +3629,23 @@ def _queue_agent_full_pipeline(pdf_id: str, params: dict, connection: str, previ
         elif previous_task_id:
             raise HTTPException(status_code=409, detail="The previous extraction could not be confirmed")
 
+        if not notification_email:
+            raise HTTPException(422, detail={"code": "email_required", "message": "Set a notification email in Harness."})
+        recipient = email_address(notification_email)
         settings = {**params, "previous_task_id": previous_task_id} if previous_task_id else params
         task = _create_task("full_pipeline", pdf_id=pdf_id, params=settings,
                             metadata={"queue_partition": partition, "connection": connection,
-                                      "extraction_identity": identity})
+                                      "extraction_identity": identity, "email_recovery": True})
         task_manager.save(task, db, create=True)
+        task_mail.register(db, task.id, recipient, connection)
         enqueue_task(task.id, task.type, partition,
                      kwargs=TASK_KWARGS_BUILDERS[task.type](settings, pdf_id), transaction=db)
         db.execute("""
             INSERT INTO extraction_identities VALUES (?, ?)
             ON CONFLICT(identity) DO UPDATE SET task_id = excluded.task_id
         """, (identity, task.id))
-        return task
+    task_mail.wake.set()
+    return task
 
 
 @app.post("/api/task-sessions", status_code=204)
@@ -3668,7 +3674,8 @@ class EmailRecoveryRequest(BaseModel):
 def _recovery_address(task_id: str):
     task = task_manager.get(_ensure_usable_identifier(task_id, "Task ID"))
     if (not task or task.archived_at or task.id in PROTECTED_EXAMPLE_TASKS or task.status != "completed"
-            or not task.metadata.get("email_recovery") or not task.metadata.get("browser_owner")):
+            or not task.metadata.get("email_recovery")
+            or not (task.metadata.get("browser_owner") or task.metadata.get("connection"))):
         raise HTTPException(404, "Email recovery is not enabled for this task.")
     return task_mail.recipient(task.id)
 
@@ -3724,9 +3731,10 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
         "perception_provider": payload.perception_provider or "deployment",
     }
     if params["perception_provider"] == "agent":
-        if payload.notification_email:
-            raise HTTPException(422, "Email recovery requires a Workbench submission.")
-        task = _queue_agent_full_pipeline(pdf_id, params, require_connection(task_manager), payload.previous_task_id)
+        task = _queue_agent_full_pipeline(
+            pdf_id, params, require_connection(task_manager), payload.previous_task_id,
+            notification_email=payload.notification_email,
+        )
     else:
         if payload.previous_task_id:
             raise HTTPException(status_code=422, detail="previous_task_id applies to agent extractions")

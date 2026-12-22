@@ -280,3 +280,46 @@ def test_smtp_receipts(mail, monkeypatch):
     token = service.digest("task-access", task.id, mail.address)
     assert token in messages[0].get_content()
     assert token not in messages[1].get_content()
+
+
+def test_harness_mail_grants_only_task_access(mail):
+    from frontend.backend.task_connection import credential_digest, issue_connection, require_connection
+
+    manager = mail.manager
+    key = issue_connection(manager)
+    owner = credential_digest(key)
+    task = manager.create("full_pipeline", pdf_id="pdf", metadata={"connection": owner, "email_recovery": True})
+    task.status = "awaiting_perception"
+    with manager.database.transaction() as db:
+        manager.save(task, db, create=True)
+        mail.service.register(db, task.id, mail.address, owner)
+    assert mail.service.deliver_next()
+    assert not mail.service.deliver_next()
+    token = re.search(r"\b[a-f0-9]{64}\b", mail.outbox[0][2])[0]
+    browser = mail.browser()
+    cookie = http_request.get().headers["cookie"].encode()
+
+    def visit(path, credential=None):
+        headers = [(b"cookie", cookie)]
+        if credential:
+            headers.append((b"authorization", f"Bearer {credential}".encode()))
+        http_request.set(Request(dict(type="http", path=path, headers=headers)))
+
+    visit("/access", token)
+    with pytest.raises(HTTPException):
+        require_connection(manager)
+    assert not can_manage_task(manager, owner, None, "other")
+    remember_task(manager, task)
+    visit("/review")
+    assert can_manage_task(manager, owner, None, task.id)
+    assert [row["task_id"] for row in manager.user_summaries(browser, None)] == [task.id]
+    for credential in (None, token):
+        visit("/perception/answer", credential)
+        assert not can_manage_task(manager, owner, None, task.id)
+    visit("/perception/answer", key)
+    assert can_manage_task(manager, owner, None, task.id)
+    manager.update(task.id, status="completed")
+    assert mail.service.deliver_next()
+    assert not mail.service.deliver_next()
+    assert all(key not in "".join(message) for message in mail.outbox)
+    assert token not in "".join(mail.outbox[1])
