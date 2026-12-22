@@ -99,3 +99,22 @@ def test_invalid_reference_is_reported():
     group = compare([row], [row])['markush']
     assert group['invalid_reference'] == 1
     assert group['scored'] == 0
+
+
+def test_partition_groups_stereoisomers():
+    from training.long_graphs.corpus import partition
+
+    assert partition('N[C@H](C)C(=O)O') == partition('N[C@@H](C)C(=O)O')
+
+
+def test_corpus_excludes_seen_and_duplicate_structures(tmp_path):
+    from training.long_graphs.corpus import select
+
+    source = tmp_path / 'source.csv'
+    held = tmp_path / 'held.csv'
+    a, b = 'C' * 140, 'C' * 150
+    source.write_text(f'SMILES\n{a}\n{b}\n{b}\nCC\n')
+    held.write_text(f'SMILES\n{a}\n')
+    stats = Counter()
+    assert list(select(source, [held], 10, stats)) == [b]
+    assert stats == Counter(duplicate=2, selected=1, size=1)

@@ -11,7 +11,8 @@ import cv2
 import numpy as np
 from rdkit import Chem
 
-from cyclopeptide2d import depict, depict_source_pose, render_annotated_png
+from cyclopeptide2d import depict, depict_source_pose, render_annotated_png, render_drawing
+from training.peptide_data.svg_quality import drawing_report
 
 
 def draw(source, output):
@@ -60,6 +61,12 @@ def draw(source, output):
     x, y, w, h = cv2.boundingRect(255 - raster)
     if min(x, y, 1024 - x - w, 1024 - y - h) < 2:
         return 'cropped'
+    svg, positions = render_drawing(layout, width=1024, height=1024)
+    if not np.allclose(positions, points, rtol=0, atol=0.01):
+        return 'drawing_alignment'
+    report = drawing_report(svg, layout.molecule, positions, scale=min(1., 1152 / (max(w, h) + 100)))
+    if not report['accepted']:
+        return report['reasons'][0]
     digest = hashlib.sha256(image).hexdigest()
     target = output / f'{digest}.png'
     target.write_bytes(image)
