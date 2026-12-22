@@ -18,9 +18,25 @@ def aligned(row, mol):
     if len(points) != mol.GetNumAtoms() or not all(0.01 < x < 0.99 and 0.01 < y < 0.99 for x, y in points):
         return False
     bonds = json.loads(row['edges'])
-    expected = {frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())) for bond in mol.GetBonds()}
-    return (len(bonds) == len(expected) and all(1 <= b <= 6 for _, _, b in bonds)
-            and {frozenset((i, j)) for i, j, _ in bonds} == expected)
+    expected = {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())): b for b in mol.GetBonds()}
+    if len(bonds) != len(expected):
+        return False
+    centers = {a.GetIdx() for a in mol.GetAtoms() if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED}
+    marked = set()
+    for i, j, kind in bonds:
+        bond = expected.pop(frozenset((i, j)), None)
+        if bond is None or kind not in range(1, 7):
+            return False
+        if kind in (5, 6):
+            if i not in centers or i in marked or bond.GetBondType() != Chem.BondType.SINGLE:
+                return False
+            marked.add(i)
+        elif bond.GetIsAromatic():
+            if kind not in (1, 2, 4):
+                return False
+        elif kind != bond.GetBondTypeAsDouble():
+            return False
+    return marked == centers
 
 
 def eligible(row, model):

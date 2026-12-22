@@ -104,3 +104,39 @@ class ReplayTest(unittest.TestCase):
         self.assertFalse(aligned(dict(row, edges='[[0,2,1],[1,2,1]]'), mol))
         self.assertFalse(aligned(dict(row, edges='[[0,1,1],[0,1,1]]'), mol))
         self.assertFalse(aligned(dict(row, node_coords='[[0.1,0.2]]'), mol))
+        self.assertFalse(aligned(dict(row, edges='[[0,1,1],[1,2,2]]'), mol))
+
+    def test_stereo_requires_a_directed_bond_from_the_center(self):
+        from rdkit import Chem
+        from training.long_graphs.markush import aligned
+
+        mol = Chem.MolFromSmiles('[1*][C@H](O)C')
+        row = dict(node_coords='[[0.1,0.2],[0.3,0.4],[0.5,0.6],[0.6,0.2]]',
+                   edges='[[0,1,1],[1,2,1],[1,3,1]]')
+        self.assertFalse(aligned(row, mol))
+        self.assertFalse(aligned(dict(row, edges='[[0,1,5],[1,2,1],[1,3,1]]'), mol))
+        self.assertTrue(aligned(dict(row, edges='[[1,0,5],[1,2,1],[1,3,1]]'), mol))
+
+
+class BondReplayTest(unittest.TestCase):
+    def test_excludes_padding_and_self_edges(self):
+        from utils.MolNexTR.components import GraphPredictor
+        from training.long_graphs.finetune import bond_logits
+
+        head = GraphPredictor(8).eval()
+        hidden = torch.randn(2, 11, 8)
+        indices = [torch.tensor([3, 6, 10]), torch.tensor([3, 8])]
+        combined = bond_logits(head, hidden, indices)
+        single = [bond_logits(head, item[None], [index]) for item, index in zip(hidden, indices)]
+        self.assertEqual(combined.shape, (8, 7))
+        torch.testing.assert_close(combined, torch.cat(single))
+
+    def test_wrong_wedge_direction_increases_loss(self):
+        from training.long_graphs.finetune import bond_loss
+
+        logits = torch.zeros(2, 7)
+        logits[0, 5] = logits[1, 6] = 10
+        reference = (logits / 2).softmax(-1)
+        self.assertLess(abs(bond_loss(logits, reference).item()), 1e-5)
+        self.assertGreater(bond_loss(logits.flip(0), reference), 1)
+        self.assertEqual(bond_loss(logits[:0], reference[:0]), 0)

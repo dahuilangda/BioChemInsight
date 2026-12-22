@@ -27,6 +27,24 @@ def images(model, paths):
     return torch.stack(batch).cuda()
 
 
+def bond_logits(head, hidden, indices):
+    lengths = torch.tensor([len(row) for row in indices], device=hidden.device)
+    positions = pad_sequence(indices, batch_first=True).to(hidden.device)
+    valid = torch.arange(positions.shape[1], device=hidden.device)[None, :] < lengths[:, None]
+    pairs = valid[:, :, None] & valid[:, None, :]
+    pairs.diagonal(dim1=1, dim2=2).fill_(False)
+    scores = head(hidden, positions)['edges'].movedim(1, -1)
+    return scores[pairs].float()
+
+
+def bond_loss(logits, reference):
+    if not len(logits):
+        return logits.sum()
+    weights = 1 - 0.99 * reference[:, 0]
+    error = F.kl_div(F.log_softmax(logits / 2, dim=-1), reference, reduction='none').sum(-1)
+    return 4 * (weights * error).sum() / weights.sum()
+
+
 @torch.no_grad()
 def references(model, manifest, batch_size):
     replay = []
@@ -37,8 +55,10 @@ def references(model, manifest, batch_size):
             graphs = model.decoder.decode(features, hiddens)
             for path, feature, graph in zip(paths, features, graphs, strict=True):
                 tokens = graph['chartok_coords']['_token_sequence']
-                if tokens and not graph.get('decode_quality_issue'):
-                    replay.append((path, feature.cpu(), torch.tensor([SOS_ID, *tokens])))
+                indices = graph['chartok_coords']['indices']
+                if tokens and indices and not graph.get('decode_quality_issue'):
+                    replay.append((path, feature.cpu(), torch.tensor([SOS_ID, *tokens]),
+                                   torch.tensor(indices, dtype=torch.long)))
     head = model.decoder.decoder['chartok_coords']
     head.decoder.state['cache'] = None
     if not replay:
@@ -46,20 +66,24 @@ def references(model, manifest, batch_size):
     replay.sort(key=lambda entry: len(entry[2]))
     batches = []
     for group in batched(replay, batch_size):
-        paths, vectors, tokens = zip(*group)
+        paths, vectors, tokens, indices = zip(*group)
         labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID)
-        logits, target, _ = head(torch.stack(vectors).cuda(), labels.cuda(), None)
+        logits, target, hidden = head(torch.stack(vectors).cuda(), labels.cuda(), None)
+        bonds = bond_logits(model.decoder.decoder['edges'], hidden, indices)
         probs = F.softmax(logits[target != PAD_ID] / 2, dim=-1)
-        batches.append((paths, labels, probs.cpu()))
+        batches.append((paths, labels, probs.cpu(), indices, F.softmax(bonds / 2, dim=-1).cpu()))
     return batches
 
 
 def retention(model, group):
-    paths, labels, reference = group
+    paths, labels, reference, indices, bonds = group
     features, _ = model.encoder(images(model, paths))
-    logits, target, _ = model.decoder.decoder['chartok_coords'](features, labels.cuda(), None)
+    decoder = model.decoder.decoder
+    logits, target, hidden = decoder['chartok_coords'](features, labels.cuda(), None)
+    edges = bond_logits(decoder['edges'], hidden, indices)
     output = F.log_softmax(logits[target != PAD_ID].float() / 2, dim=-1)
-    return F.kl_div(output, reference.cuda(), reduction='batchmean') * 4
+    token_loss = F.kl_div(output, reference.cuda(), reduction='batchmean') * 4
+    return token_loss + bond_loss(edges, bonds.cuda())
 
 
 def expand(model):
