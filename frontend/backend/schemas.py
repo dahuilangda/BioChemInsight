@@ -238,7 +238,6 @@ class MergeResultResponse(BaseModel):
 
 class FullPipelineRequest(BaseModel):
     notification_email: str | None = Field(None, max_length=254, repr=False)
-    email_code: str | None = Field(None, max_length=6, repr=False)
     perception_provider: Optional[PerceptionProvider] = Field(
         None, description="Who answers perception requests: the deployment or the calling agent")
     previous_task_id: str | None = Field(

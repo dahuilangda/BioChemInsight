@@ -112,6 +112,12 @@ def can_manage_task(manager, owner: str | None, browser_owner: str | None, task_
     if request is None:
         return True
     if browser_owner is not None:
+        token = bearer_digest(request)
+        if task_id and token:
+            with manager.database.connect() as db:
+                if db.execute("SELECT 1 FROM task_credentials WHERE kind='mail_token' AND scope=? AND digest=?",
+                              (task_id, token)).fetchone():
+                    return True
         current = workbench_owner(manager)
         if not current:
             return False

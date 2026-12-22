@@ -119,7 +119,7 @@ from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
 from utils.review_sources import restore_sequences
 from utils.extraction_contract import Extraction, extraction, extraction_gaps
-from .task_mail import TaskMail
+from .task_mail import TaskMail, email_address
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -1469,8 +1469,10 @@ def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[
             task.metadata["email_recovery"] = True
         task_manager.save(task, db, create=True)
         if recipient:
-            db.execute("INSERT INTO task_mail(task_id, address) VALUES (?, ?)", (task.id, recipient))
+            task_mail.register(db, task.id, recipient, task.metadata["browser_owner"])
         enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs, transaction=db)
+    if recipient:
+        task_mail.wake.set()
 
 
 VERIFICATION_ROOT = Path(os.getenv("VERIFICATION_ROOT", str(PROJECT_ROOT / "data" / "verification")))
@@ -3602,17 +3604,8 @@ def create_workbench_task_session():
     return response
 
 
-class EmailCodeRequest(BaseModel):
-    email: str = Field(max_length=254, repr=False)
-
-
 class EmailRecoveryRequest(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
-
-
-@app.post("/api/task-sessions/email-code", status_code=204)
-def request_submission_code(payload: EmailCodeRequest):
-    task_mail.request_code(payload.email)
 
 
 def _recovery_address(task_id: str):
@@ -3674,15 +3667,14 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
         "perception_provider": payload.perception_provider or "deployment",
     }
     if params["perception_provider"] == "agent":
-        if payload.notification_email or payload.email_code:
+        if payload.notification_email:
             raise HTTPException(422, "Email recovery requires a Workbench submission.")
         task = _queue_agent_full_pipeline(pdf_id, params, require_connection(task_manager), payload.previous_task_id)
     else:
         if payload.previous_task_id:
             raise HTTPException(status_code=422, detail="previous_task_id applies to agent extractions")
-        if not payload.notification_email or not payload.email_code:
-            raise HTTPException(422, "Enter your email address and verification code.")
-        recipient = task_mail.verify(payload.notification_email, payload.email_code)
+        recipient = email_address(payload.notification_email or "")
+        task_mail.owner()
         task = _queue_full_pipeline(pdf_id, params, recipient=recipient)
     return _task_status_response(task)
 

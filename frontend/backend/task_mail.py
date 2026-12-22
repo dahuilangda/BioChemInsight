@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
-from .task_connection import WORKBENCH_SESSION_SECONDS, http_request, workbench_owner
+from .task_connection import WORKBENCH_SESSION_SECONDS, credential_digest, http_request, workbench_owner
 
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS task_mail (
     due REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS task_mail_due ON task_mail(due) WHERE due IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pending_access_mail (
+    task_id TEXT PRIMARY KEY REFERENCES task_mail(task_id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS mail_codes (
     scope TEXT PRIMARY KEY,
     digest TEXT NOT NULL,
@@ -50,6 +53,7 @@ def email_address(value):
 
 class TaskMail:
     def __init__(self, manager, config, filename):
+        self.wake = threading.Event()
         self.manager = manager
         self.database = manager.database
         self.config = config
@@ -70,7 +74,7 @@ class TaskMail:
 
     def owner(self):
         if not self.enabled:
-            raise HTTPException(503, "Email verification is unavailable. Please try again later.")
+            raise HTTPException(503, "Email delivery is unavailable. Please try again later.")
         owner = workbench_owner(self.manager)
         if not owner:
             raise HTTPException(401, "Refresh the page and try again.")
@@ -123,33 +127,37 @@ class TaskMail:
         body.append("</div>")
         self.send(address, f"{title} | BioChemInsight", "\n\n".join(text), "".join(body))
 
-    def request_code(self, address, task_id=""):
+    def check_limits(self, db, address, owner, now):
+        client = http_request.get().client
+        subjects = {"address": address.lower(), "browser": owner, "network": client.host if client else ""}
+        db.execute("DELETE FROM mail_limits WHERE sent <= ?", (now - 3600,))
+        for kind, maximum in self.config.MAIL_HOURLY_LIMITS.items():
+            bucket = self.digest(kind, subjects[kind])
+            delay = self.config.MAIL_RESEND_SECONDS if kind == "address" else 0
+            count, last = db.execute("SELECT count(*), max(sent) FROM mail_limits WHERE bucket=?", (bucket,)).fetchone()
+            if count >= maximum or (last and last + delay > now):
+                raise HTTPException(429, "Too many requests. Please try again later.")
+            db.execute("INSERT INTO mail_limits VALUES (?, ?)", (bucket, now))
+
+    def register(self, db, task_id, address, owner):
+        self.check_limits(db, address, owner, time())
+        db.execute("INSERT INTO task_mail(task_id, address) VALUES (?, ?)", (task_id, address))
+        db.execute("INSERT INTO pending_access_mail VALUES (?)", (task_id,))
+
+    def request_code(self, address, task_id):
         owner = self.owner()
         address = email_address(address)
         scope = self.digest(owner, task_id, address)
         code = f"{secrets.randbelow(1000000):06d}"
         digest = self.digest(scope, code)
         now = time()
-        client = http_request.get().client
-        subjects = {"address": address.lower(), "browser": owner, "network": client.host if client else ""}
         with self.database.transaction() as db:
-            db.execute("DELETE FROM mail_limits WHERE sent <= ?", (now - 3600,))
+            self.check_limits(db, address, owner, now)
             db.execute("DELETE FROM mail_codes WHERE expires <= ?", (now,))
-            for kind, maximum in self.config.MAIL_HOURLY_LIMITS.items():
-                bucket = self.digest(kind, subjects[kind])
-                delay = self.config.MAIL_RESEND_SECONDS if kind == "address" else 0
-                count, last = db.execute("SELECT count(*), max(sent) FROM mail_limits WHERE bucket=?", (bucket,)).fetchone()
-                if count >= maximum or (last and last + delay > now):
-                    raise HTTPException(429, "Too many requests. Please wait before sending another code.")
-                db.execute("INSERT INTO mail_limits VALUES (?, ?)", (bucket, now))
             db.execute("INSERT OR REPLACE INTO mail_codes VALUES (?, ?, ?, ?)",
                        (scope, digest, self.config.MAIL_CODE_ATTEMPTS, now + self.config.MAIL_CODE_SECONDS))
-        if task_id:
-            title = "Restore editing access"
-            intro = "Enter this code in the browser where you requested access to edit your results."
-        else:
-            title = "Verify your email to start extraction"
-            intro = "Enter this code in BioChemInsight, then select Start extraction. We’ll email you when the task finishes."
+        title = "Editing access code"
+        intro = "Enter this code in BioChemInsight to restore editing access."
         minutes = self.config.MAIL_CODE_SECONDS // 60
         try:
             self.send_message(address, title, intro, code=code, note=(
@@ -162,7 +170,7 @@ class TaskMail:
             log.warning("Verification delivery failed (%s)", type(exc).__name__)
             raise HTTPException(503, "Email delivery failed. Please try again later.") from None
 
-    def verify(self, address, code, task_id=""):
+    def verify(self, address, code, task_id):
         owner = self.owner()
         address = email_address(address)
         scope = self.digest(owner, task_id, address)
@@ -173,9 +181,8 @@ class TaskMail:
             valid = row and hmac.compare_digest(row["digest"], self.digest(scope, code))
             if valid:
                 db.execute("DELETE FROM mail_codes WHERE scope=?", (scope,))
-                if task_id:
-                    db.execute("INSERT OR REPLACE INTO task_credentials VALUES ('mail_edit', ?, ?, ?)",
-                               (task_id, owner, now + WORKBENCH_SESSION_SECONDS))
+                db.execute("INSERT OR REPLACE INTO task_credentials VALUES ('mail_edit', ?, ?, ?)",
+                           (task_id, owner, now + WORKBENCH_SESSION_SECONDS))
             elif row:
                 db.execute("UPDATE mail_codes SET remaining=remaining-1 WHERE scope=?", (scope,))
         if not valid:
@@ -192,55 +199,81 @@ class TaskMail:
 
     def deliver_next(self):
         now = time()
-        with self.database.connect() as db:
+        with self.database.transaction() as db:
             row = db.execute("""
-                SELECT m.task_id, m.address, m.attempts, m.due FROM task_mail m JOIN tasks t ON t.id=m.task_id
-                WHERE m.due<=? AND json_extract(t.summary, '$.status') IN ('completed','failed','canceled')
+                SELECT m.task_id, m.address, m.attempts, p.task_id IS NOT NULL AS initial
+                FROM task_mail m JOIN tasks t ON t.id=m.task_id
+                LEFT JOIN pending_access_mail p ON p.task_id=m.task_id
+                WHERE m.due<=? AND (p.task_id IS NOT NULL OR
+                    json_extract(t.summary, '$.status') IN ('completed','failed','canceled'))
                 ORDER BY m.due LIMIT 1
             """, (now,)).fetchone()
-        if not row:
-            return False
-        task_id = row["task_id"]
-        with self.database.transaction() as db:
-            if not db.execute("UPDATE task_mail SET due=? WHERE task_id=? AND due=?",
-                              (now + self.config.MAIL_LEASE_SECONDS, task_id, row["due"])).rowcount:
-                return True
+            if not row:
+                return False
+            task_id = row["task_id"]
+            lease = now + self.config.MAIL_LEASE_SECONDS
+            db.execute("UPDATE task_mail SET due=? WHERE task_id=?", (lease, task_id))
+            if row["initial"]:
+                token = self.digest("task-access", task_id, row["address"])
+                db.execute("INSERT OR IGNORE INTO task_credentials VALUES ('mail_token', ?, ?, NULL)",
+                           (task_id, credential_digest(token)))
         due = None
         try:
             task = self.manager.get(task_id)
             if task and not task.archived_at:
-                self.send_result(row["address"], task)
+                if row["initial"]:
+                    self.send_access(row["address"], task, token)
+                else:
+                    self.send_result(row["address"], task)
         except Exception as exc:
             log.warning("Task notification failed for %s (%s)", task_id, type(exc).__name__)
             if row["attempts"] < len(self.config.MAIL_RETRY_SECONDS):
-                due = now + self.config.MAIL_RETRY_SECONDS[row["attempts"]]
+                due = time() + self.config.MAIL_RETRY_SECONDS[row["attempts"]]
         with self.database.transaction() as db:
-            db.execute("UPDATE task_mail SET due=?, attempts=attempts+1 WHERE task_id=?", (due, task_id))
+            if row["initial"] and due is None:
+                if db.execute("UPDATE task_mail SET due=0, attempts=0 WHERE task_id=? AND due=?",
+                              (task_id, lease)).rowcount:
+                    db.execute("DELETE FROM pending_access_mail WHERE task_id=?", (task_id,))
+            else:
+                db.execute("UPDATE task_mail SET due=?, attempts=attempts+1 WHERE task_id=? AND due=?",
+                           (due, task_id, lease))
         return True
+
+    def task_url(self, task, step):
+        query = urlencode(dict(pdf=task.pdf_id, fullPipelineTask=task.id, step=step))
+        return self.config.MAIL_PUBLIC_URL.rstrip("/") + "/workbench?" + query
+
+    def send_access(self, address, task, token):
+        self.send_message(
+            address, "Extraction submitted · Access token",
+            "We’ll email you when processing finishes. Save this token to edit your results on another device.",
+            details=(self.filename({"pdf_id": task.pdf_id}) or "PDF", "Access token", token),
+            links=(("View task", self.task_url(task, 1)),),
+            note="In Review, select the lock, paste your token and choose Unlock. Do not share this token.",
+        )
 
     def send_result(self, address, task):
         filename = self.filename({"pdf_id": task.pdf_id}) or "PDF"
         complete = task.status == "completed"
-        query = urlencode(dict(pdf=task.pdf_id, fullPipelineTask=task.id, step=4 if complete else 1))
-        url = self.config.MAIL_PUBLIC_URL.rstrip("/") + "/workbench?" + query
+        url = self.task_url(task, 4 if complete else 1)
         details = [filename]
         links = [("Open task", url)]
         note = ""
         if complete:
-            title = "Your extraction results are ready"
-            intro = "Review the extracted records alongside the original PDF in BioChemInsight."
+            title = "Extraction results are ready"
+            intro = "Review and export your results in BioChemInsight."
             for key, label in (("structure_records_count", "Structure and sequence records"),
                                ("assay_records_count", "Assay records")):
                 if key in task.params:
                     details.append(f"{label}: {task.params[key]}")
-            links = [("Open results", url), ("Restore editing access", url + "#recover")]
-            note = "If the results open in read-only mode, restore editing access with a code sent to this email address."
+            links = [("Open results", url)]
+            note = "To edit on another device, use the token from your submission email."
         elif task.status == "canceled":
-            title = "Your extraction was canceled"
-            intro = "No further processing is scheduled. Open the task to start a new extraction."
+            title = "Extraction canceled"
+            intro = "Processing stopped. Open the task to start again."
         else:
-            title = "We couldn’t finish your extraction"
-            intro = "Open the task to check the details and try again."
+            title = "Extraction failed"
+            intro = "Open the task to review the error and try again."
             details.append(f"Task ID: {task.id}")
         self.send_message(address, title, intro, details=details, links=links, note=note)
 
@@ -251,4 +284,5 @@ class TaskMail:
                     continue
             except Exception:
                 log.exception("Task notification queue unavailable")
-            stop.wait(self.config.MAIL_POLL_SECONDS)
+            self.wake.wait(self.config.MAIL_POLL_SECONDS)
+            self.wake.clear()

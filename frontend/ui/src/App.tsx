@@ -50,7 +50,6 @@ import {
   queueAutoDetectTask,
   queueAssayTask,
   queueFullPipelineTask,
-  requestSubmissionCode,
   retryMeasurementReview,
   queueStructureTask,
   renderSmiles,
@@ -775,29 +774,11 @@ const App: React.FC = () => {
   const [autoDetectTask, setAutoDetectTask] = React.useState<TaskStatus | null>(null);
   const [mailAvailable, setMailAvailable] = React.useState(false);
   const [email, setEmail] = React.useState('');
-  const [emailCode, setEmailCode] = React.useState('');
-  const [emailBusy, setEmailBusy] = React.useState(false);
-  const [sentTo, setSentTo] = React.useState('');
   const [recoverId] = React.useState(() => window.location.hash === '#recover'
     ? new URLSearchParams(window.location.search).get('fullPipelineTask') : null);
   React.useEffect(() => {
     setEmail('');
-    setEmailCode('');
-    setSentTo('');
   }, [pdfInfo?.pdf_id]);
-  const sendSubmissionCode = async () => {
-    setEmailBusy(true);
-    resetNotifications();
-    try {
-      await requestSubmissionCode(email.trim());
-      setSentTo(email.trim());
-      setEmailCode('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send a code.');
-    } finally {
-      setEmailBusy(false);
-    }
-  };
   const [fullPipelineTask, setFullPipelineTask] = React.useState<TaskStatus | null>(null);
   const [isFullPipelineSubmitting, setIsFullPipelineSubmitting] = React.useState(false);
   const [structureFilterStrictness, setStructureFilterStrictness] = React.useState<StructureFilterStrictness>('strict');
@@ -3677,8 +3658,7 @@ const App: React.FC = () => {
       (assayTask && (assayTask.status === 'running' || assayTask.status === 'pending')),
   );
 
-  const codeRequested = !!sentTo && sentTo === email.trim();
-  const canSubmitEmail = mailAvailable && !emailBusy && codeRequested && emailCode.length === 6;
+  const canSubmitEmail = mailAvailable && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   const handleStartFullPipeline = async (retryOf?: string) => {
     if (fullPipelineSubmissionRef.current || (!retryOf && !canSubmitEmail)) return;
@@ -3698,15 +3678,12 @@ const App: React.FC = () => {
       assayPagesAutoAdvancedRef.current = false;
       const request: FullPipelineRequest = {
         notification_email: email.trim(),
-        email_code: emailCode,
         pdf_id: pdfInfo.pdf_id,
         structure_filter_strictness: structureFilterStrictness,
         assemble_markush: assembleMarkush && assemblyAvailable,
       };
       const taskStatus = await (retryOf ? retryMeasurementReview(retryOf) : queueFullPipelineTask(request));
       setEmail('');
-      setSentTo('');
-      setEmailCode('');
       clearJobResultState();
       setSelectedJobId(taskStatus.task_id);
       suppressAutoStepUntilNextJobRef.current = false;
@@ -5213,22 +5190,12 @@ const App: React.FC = () => {
                   />
                   {mailAvailable && !automaticExtractionActive && <div className="result-email">
                     <label htmlFor="result-email">Email address *</label>
-                    <div>
-                      <input type="email" required id="result-email" autoComplete="email" placeholder="you@example.com"
-                        disabled={emailBusy} maxLength={254} value={email}
-                        onChange={event => { setEmail(event.target.value); setEmailCode(''); }} />
-                      {email.trim() && <button type="button" disabled={emailBusy} onClick={sendSubmissionCode}>
-                        {emailBusy ? 'Sending…' : codeRequested ? 'Resend code' : 'Send code'}
-                      </button>}
-                    </div>
-                    {codeRequested && (
-                      <input required aria-label="Email verification code" placeholder="6-digit code" inputMode="numeric"
-                        autoComplete="one-time-code" value={emailCode} maxLength={6}
-                        onChange={event => setEmailCode(event.target.value.replace(/[^0-9]/g, ''))} />
-                    )}
+                    <input type="email" required id="result-email" autoComplete="email" placeholder="you@example.com"
+                      disabled={isFullPipelineSubmitting} maxLength={254} value={email}
+                      onChange={event => setEmail(event.target.value)} />
                   </div>}
                   {!automaticExtractionActive && !mailAvailable && assemblyAvailability !== 'checking' && (
-                    <div role="alert">Email verification is unavailable. Please try again later.</div>
+                    <div role="alert">Email delivery is unavailable. Please try again later.</div>
                   )}
                 </div>
                 <button

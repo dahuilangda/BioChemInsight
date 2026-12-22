@@ -533,10 +533,6 @@ api.interceptors.request.use(request => {
   return request;
 });
 
-export async function requestSubmissionCode(email: string) {
-  await api.post('/task-sessions/email-code', { email });
-}
-
 export async function requestRecoveryCode(id: string) {
   await api.post(`/tasks/${encodeURIComponent(id)}/email-code`);
 }

@@ -59,28 +59,28 @@ def test_scope_and_replay(mail):
 
 
 def test_expiry_and_rate_limit(mail):
-    mail.service.request_code(mail.address)
+    mail.service.request_code(mail.address, "first")
     with pytest.raises(HTTPException) as error:
         mail.service.request_code(mail.address, "other")
     assert error.value.status_code == 429
     mail.clock[0] += 600
     with pytest.raises(HTTPException):
-        mail.service.verify(mail.address, mail.code())
-    mail.service.request_code(mail.address)
+        mail.service.verify(mail.address, mail.code(), "first")
+    mail.service.request_code(mail.address, "first")
     for _ in range(5):
         with pytest.raises(HTTPException):
-            mail.service.verify(mail.address, "wrong")
+            mail.service.verify(mail.address, "wrong", "first")
     with pytest.raises(HTTPException):
-        mail.service.verify(mail.address, mail.code())
+        mail.service.verify(mail.address, mail.code(), "first")
 
 
 def test_browser_and_address_binding(mail):
-    mail.service.request_code(mail.address)
+    mail.service.request_code(mail.address, "first")
     with pytest.raises(HTTPException):
-        mail.service.verify("eve@example.org", mail.code())
+        mail.service.verify("eve@example.org", mail.code(), "first")
     mail.browser()
     with pytest.raises(HTTPException):
-        mail.service.verify(mail.address, mail.code())
+        mail.service.verify(mail.address, mail.code(), "first")
 
 
 @pytest.mark.parametrize("address", ["", "a", "a@b", "a@b.com\nCc: bad@example.org", "a..b@test.org"])
@@ -120,22 +120,21 @@ def test_notification_links_do_not_grant_access(mail):
     address, subject, text, html = mail.outbox[-1]
     assert address == mail.address and "results are ready" in subject
     assert "report &lt;1&gt;.pdf" in html and "Assay records: 5" in text
-    assert f"fullPipelineTask={task.id}&step=4#recover" in text
+    assert f"fullPipelineTask={task.id}&step=4" in text
     assert all(secret not in text + html for secret in (mail.address, workbench_owner(mail.manager), "token="))
 
 
-@pytest.mark.parametrize("task_id, title", [("", "Verify your email"), ("first", "Restore editing access")])
-def test_code_message(mail, task_id, title):
-    mail.service.request_code(mail.address, task_id)
+def test_code_message(mail):
+    mail.service.request_code(mail.address, "first")
     _, subject, text, html = mail.outbox[-1]
-    assert title in subject and mail.code() not in subject
+    assert "Editing access code" in subject and mail.code() not in subject
     for body in (text, html):
         assert mail.code() in body
         assert f"{mail.service.config.MAIL_CODE_SECONDS // 60} minutes" in body
         assert "Never share" in body
 
 
-@pytest.mark.parametrize("status, title", [("failed", "couldn’t finish"), ("canceled", "was canceled")])
+@pytest.mark.parametrize("status, title", [("failed", "Extraction failed"), ("canceled", "Extraction canceled")])
 def test_unfinished_message(mail, status, title):
     task = mail.manager.create("full_pipeline", pdf_id="pdf")
     task.status = status
@@ -145,3 +144,62 @@ def test_unfinished_message(mail, status, title):
     for body in (text, html):
         assert "Open task" in body and "step=1" in body
         assert "#recover" not in body and "Open results" not in body
+
+
+def register_task(mail, status):
+    owner = workbench_owner(mail.manager)
+    task = mail.manager.create("full_pipeline", pdf_id="pdf", metadata={"browser_owner": owner})
+    task.status = status
+    with mail.manager.database.transaction() as db:
+        mail.manager.save(task, db, create=True)
+        mail.service.register(db, task.id, mail.address, owner)
+    return task
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "canceled"])
+def test_access_precedes_outcome(mail, status):
+    task = register_task(mail, status)
+    assert mail.service.deliver_next()
+    _, subject, text, html = mail.outbox[0]
+    token = re.search(r"\b[a-f0-9]{64}\b", text)[0]
+    assert token in html and token not in subject
+    assert token not in re.search(r'href="([^"]+)"', html)[1]
+    assert mail.service.deliver_next()
+    assert not mail.service.deliver_next()
+    assert token not in "".join(mail.outbox[1])
+    assert len(mail.outbox) == 2
+    http_request.set(Request(dict(type="http", headers=[(b"authorization", f"Bearer {token}".encode())])))
+    owner = task.metadata["browser_owner"]
+    assert can_manage_task(mail.manager, None, owner, task.id)
+    assert not can_manage_task(mail.manager, None, owner, "other")
+    with mail.manager.database.connect() as db:
+        assert token not in "".join(db.iterdump())
+
+
+def test_access_retry(mail, monkeypatch):
+    task = register_task(mail, "running")
+    with monkeypatch.context() as patch:
+        def fail(address, item, token):
+            mail.outbox.append(token)
+            raise TimeoutError()
+        patch.setattr(mail.service, "send_access", fail)
+        assert mail.service.deliver_next()
+    assert not mail.service.deliver_next()
+    mail.clock[0] += 60
+    assert mail.service.deliver_next()
+    assert mail.outbox[0] in mail.outbox[1][2]
+    assert not mail.service.deliver_next()
+    task.status = "completed"
+    with mail.manager.database.transaction() as db:
+        mail.manager.save(task, db)
+    assert mail.service.deliver_next()
+    assert "Open results" in mail.outbox[-1][2]
+
+
+def test_submission_limit_rolls_back_task(mail):
+    register_task(mail, "running")
+    with pytest.raises(HTTPException) as error:
+        register_task(mail, "running")
+    assert error.value.status_code == 429
+    with mail.manager.database.connect() as db:
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
