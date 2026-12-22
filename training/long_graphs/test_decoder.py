@@ -29,6 +29,25 @@ class LongContextTest(unittest.TestCase):
             self.assertEqual(torch.count_nonzero(parameter.grad).item(), 0)
 
 
+class CoordinateSamplingTest(unittest.TestCase):
+    def test_only_adjacent_predictions_replace_inputs(self):
+        from types import SimpleNamespace
+        from training.long_graphs.train import coordinate_inputs
+
+        class Head:
+            tokenizer = SimpleNamespace(offset=5, maxx=3, maxy=3, sep_xy=True)
+
+            def __call__(self, features, labels, lengths):
+                predicted = torch.tensor([[5, 8, 6, 10, 5, 3, 1]])
+                return torch.nn.functional.one_hot(predicted, 11), labels[:, 1:], None
+
+        labels = torch.tensor([[1, 4, 7, 5, 9, 7, 2, 0]])
+        original = labels.clone()
+        inputs = coordinate_inputs(Head(), torch.empty(0), labels, 1.)
+        self.assertEqual(inputs.tolist(), [[1, 4, 7, 6, 10, 7, 2, 0]])
+        torch.testing.assert_close(labels, original)
+
+
 class CompactLabelsTest(unittest.TestCase):
     def test_compaction_preserves_atoms_and_coordinates(self):
         from utils.MolNexTR.tokenization import CharTokenizer
@@ -82,7 +101,7 @@ class GraphMetricsTest(unittest.TestCase):
         from types import SimpleNamespace
         from training.long_graphs.graph_metrics import token_errors
 
-        tokenizer = SimpleNamespace(offset=5, maxx=3, maxy=3)
+        tokenizer = SimpleNamespace(offset=5, maxx=3, maxy=3, sep_xy=True)
         predictions = torch.tensor([[5, 8, 6, 10, 2, 3]])
         targets = torch.tensor([[4, 7, 5, 9, 2, 0]])
         logits = torch.nn.functional.one_hot(predictions, 11)

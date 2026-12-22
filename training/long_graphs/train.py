@@ -62,10 +62,37 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def supervised(decoder, batch):
+def adjacent_coordinates(targets, predictions, tokenizer):
+    if not tokenizer.sep_xy:
+        raise ValueError('Separate coordinate tokens required')
+    start = tokenizer.offset
+    boundary = start + tokenizer.maxx
+    end = boundary + tokenizer.maxy
+    x = (targets >= start) & (targets < boundary) & (predictions >= start) & (predictions < boundary)
+    y = (targets >= boundary) & (targets < end) & (predictions >= boundary) & (predictions < end)
+    return (x | y) & (targets - predictions).abs().eq(1)
+
+
+@torch.no_grad()
+def coordinate_inputs(head, features, labels, probability):
+    with torch.autocast(features.device.type, enabled=torch.is_autocast_enabled(), cache_enabled=False):
+        logits, targets, _ = head(features, labels, None)
+    predictions = logits.argmax(-1)
+    adjacent = adjacent_coordinates(targets, predictions, head.tokenizer)
+    replace = adjacent & (torch.rand(targets.shape, device=targets.device) < probability)
+    inputs = labels.clone()
+    inputs[:, 1:] = torch.where(replace, predictions, targets)
+    return inputs
+
+
+def supervised(decoder, batch, *, coordinate_sampling=0.):
     features, tokens, positions, bonds = zip(*batch)
     labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
-    logits, targets, hidden = decoder['chartok_coords'](torch.stack(features).cuda(), labels, None)
+    memory = torch.stack(features).cuda()
+    head = decoder['chartok_coords']
+    inputs = coordinate_inputs(head, memory, labels, coordinate_sampling) if coordinate_sampling else labels
+    logits, _, hidden = head(memory, inputs, None)
+    targets = labels[:, 1:]
     indices = pad_sequence(positions, batch_first=True).cuda()
     size = indices.shape[1]
     edges = torch.stack([

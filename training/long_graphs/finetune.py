@@ -108,7 +108,8 @@ def train(args):
     args.output.mkdir(parents=True)
     config = dict(base=digest(args.model), data=digest(args.data), replay=digest(args.replay),
                   examples=len(samples), epochs=args.epochs, seed=args.seed, lr=args.lr,
-                  batch=args.batch, retention=args.retention, syntax_atoms=args.syntax_atoms)
+                  batch=args.batch, retention=args.retention, syntax_atoms=args.syntax_atoms,
+                  coordinate_sampling=args.coordinate_sampling)
     if args.initial:
         config['initial'] = digest(args.initial)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))
@@ -140,7 +141,8 @@ def train(args):
             inputs, targets = zip(*(prepare(model, row, syntax_atoms=args.syntax_atoms) for row in batch))
             with torch.autocast('cuda', dtype=torch.bfloat16):
                 features, _ = encoder(torch.stack(inputs).cuda())
-                loss = supervised(decoder.decoder, [(f, *t) for f, t in zip(features, targets, strict=True)])
+                examples = [(f, *t) for f, t in zip(features, targets, strict=True)]
+                loss = supervised(decoder.decoder, examples, coordinate_sampling=args.coordinate_sampling)
             loss.backward()
             with torch.autocast('cuda', dtype=torch.bfloat16):
                 kl = retention(model, replay[index])
@@ -170,7 +172,10 @@ if __name__ == '__main__':
     parser.add_argument('--lr', type=float, default=2e-5)
     parser.add_argument('--retention', type=float, default=5.)
     parser.add_argument('--syntax-atoms', type=int)
+    parser.add_argument('--coordinate-sampling', type=float, default=0.)
     args = parser.parse_args()
+    if not 0 <= args.coordinate_sampling <= 1:
+        parser.error('--coordinate-sampling must be between 0 and 1')
     if args.syntax_atoms is not None and args.syntax_atoms < 0:
         parser.error('--syntax-atoms must be nonnegative')
     train(args)

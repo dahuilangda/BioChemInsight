@@ -15,7 +15,7 @@ from torch.nn.utils.rnn import pad_sequence
 from utils.MolNexTR.components import get_edge_prediction
 from utils.MolNexTR.model import MolnextrModel
 from utils.MolNexTR.tokenization import PAD_ID
-from training.long_graphs.train import prepare
+from training.long_graphs.train import adjacent_coordinates, prepare
 
 
 def elements(symbols):
@@ -74,9 +74,7 @@ def token_errors(logits, targets, tokenizer):
     offset = tokenizer.offset
     limit = offset + tokenizer.maxx + tokenizer.maxy
     coords = (targets >= offset) & (targets < limit)
-    same_axis = ((predicted >= offset) & (predicted < limit)
-                 & ((predicted < offset + tokenizer.maxx) == (targets < offset + tokenizer.maxx)))
-    adjacent = coords & same_axis & (predicted - targets).abs().eq(1)
+    adjacent = adjacent_coordinates(targets, predicted, tokenizer)
     return Counter(tokens=int(valid.sum()), token_errors=int(errors.sum()),
                    coordinates=int(coords.sum()), coordinate_errors=int((coords & errors).sum()),
                    adjacent_errors=int(adjacent.sum()))
