@@ -91,3 +91,16 @@ class PatchTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             PatchEmbed().expand_resolution(2)
+
+
+class ReplayTest(unittest.TestCase):
+    def test_markush_rejects_misaligned_edges(self):
+        from rdkit import Chem
+        from training.long_graphs.markush import aligned
+
+        mol = Chem.MolFromSmiles('[1*]CO')
+        row = dict(node_coords='[[0.1,0.2],[0.3,0.4],[0.5,0.6]]', edges='[[0,1,1],[1,2,1]]')
+        self.assertTrue(aligned(row, mol))
+        self.assertFalse(aligned(dict(row, edges='[[0,2,1],[1,2,1]]'), mol))
+        self.assertFalse(aligned(dict(row, edges='[[0,1,1],[0,1,1]]'), mol))
+        self.assertFalse(aligned(dict(row, node_coords='[[0.1,0.2]]'), mol))

@@ -85,9 +85,17 @@ def train(args):
     config = dict(base=digest(args.model), data=digest(args.data), replay=digest(args.replay),
                   examples=len(samples), epochs=args.epochs, seed=args.seed, lr=args.lr,
                   batch=args.batch, retention=args.retention)
+    if args.initial:
+        config['initial'] = digest(args.initial)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))
     replay = references(model, args.replay, args.batch)
-    expand(model)
+    if args.initial:
+        del model
+        model = MolnextrModel(args.initial, torch.device('cuda'))
+        if getattr(model._args, 'patch_scale', None) != 3 or model._args.input_size != 1152:
+            raise ValueError('Expected a 1152px checkpoint')
+    else:
+        expand(model)
     encoder = model.encoder
     decoder = model.decoder
     optimizer = torch.optim.AdamW([
@@ -131,6 +139,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for name in ['model', 'data', 'replay', 'output']:
         parser.add_argument(name, type=Path)
+    parser.add_argument('--initial', type=Path)
     parser.add_argument('--epochs', type=int, default=12)
     parser.add_argument('--batch', type=int, default=6)
     parser.add_argument('--seed', type=int, default=42)

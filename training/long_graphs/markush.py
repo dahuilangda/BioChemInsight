@@ -1,0 +1,97 @@
+import argparse
+import csv
+import json
+import random
+from collections import Counter
+from pathlib import Path
+
+import torch
+from rdkit import Chem
+
+from training.long_graphs.audit import identity
+from training.long_graphs.train import digest, prepare
+from utils.MolNexTR.model import MolnextrModel
+
+
+def aligned(row, mol):
+    points = json.loads(row['node_coords'])
+    if len(points) != mol.GetNumAtoms() or not all(0.01 < x < 0.99 and 0.01 < y < 0.99 for x, y in points):
+        return False
+    bonds = json.loads(row['edges'])
+    expected = {frozenset((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())) for bond in mol.GetBonds()}
+    return (len(bonds) == len(expected) and all(1 <= b <= 6 for _, _, b in bonds)
+            and {frozenset((i, j)) for i, j, _ in bonds} == expected)
+
+
+def eligible(row, model):
+    if any(row[key].lower() != 'true' for key in ('coordinate_pose_verified', 'attachment_points_complete')):
+        return 'unverified'
+    smiles = row['SMILES']
+    if '*' not in smiles or '[H]' in smiles or '.' in smiles:
+        return 'unsupported'
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None or not aligned(row, mol):
+        return 'alignment'
+    if 2 * mol.GetNumAtoms() + len(smiles) + 2 > 320:
+        return 'length'
+    try:
+        _, (tokens, indices, _) = prepare(model, row)
+    except ValueError:
+        return 'encoding'
+    result = model.tokenizer['chartok_coords'].sequence_to_smiles(tokens[1:].tolist())
+    if result['smiles'] != smiles or len(result['coords']) != len(indices):
+        return 'roundtrip'
+    return None
+
+
+def export(args):
+    model = MolnextrModel(args.model, torch.device('cpu'))
+    fields = ['SMILES', 'file_path', 'node_coords', 'edges']
+    with args.source.open() as stream:
+        rows = list(csv.DictReader(stream))
+    random.Random(args.seed).shuffle(rows)
+    seen, images = set(), set()
+    for path in args.exclude:
+        with path.open() as stream:
+            for item in csv.DictReader(stream):
+                seen.add(identity(item['SMILES']))
+                images.add(digest(Path(item['file_path'])))
+    stats = Counter()
+    with args.output.open('x') as stream:
+        writer = csv.DictWriter(stream, fieldnames=[*fields, 'sha256'], extrasaction='ignore')
+        writer.writeheader()
+        for row in rows:
+            key = identity(row['SMILES'])
+            if not key or key in seen:
+                stats['excluded_structure'] += 1
+                continue
+            path = Path(row['file_path'])
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            row['sha256'] = digest(path)
+            if row['sha256'] in images:
+                stats['duplicate_image'] += 1
+                continue
+            issue = eligible(row, model)
+            if issue:
+                stats[issue] += 1
+                continue
+            writer.writerow(row)
+            seen.add(key)
+            images.add(row['sha256'])
+            stats['accepted'] += 1
+            if stats['accepted'] == args.count:
+                break
+    print(json.dumps(stats))
+    if stats['accepted'] != args.count:
+        raise ValueError('Insufficient verified structures')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    for name in ('source', 'model', 'output'):
+        parser.add_argument(name, type=Path)
+    parser.add_argument('--exclude', type=Path, required=True, nargs='+')
+    parser.add_argument('--count', type=int, required=True)
+    parser.add_argument('--seed', type=int, default=9102)
+    export(parser.parse_args())
