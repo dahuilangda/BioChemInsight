@@ -118,21 +118,20 @@ def test_notification_links_do_not_grant_access(mail):
     task = mail.manager.create("full_pipeline", pdf_id="pdf", params={"assay_records_count": 5})
     task.status = "completed"
     mail.service.send_result(mail.address, task)
-    address, subject, text, html = mail.outbox[-1]
+    address, subject, text = mail.outbox[-1]
     assert address == mail.address and "results are ready" in subject
-    assert "report &lt;1&gt;.pdf" in html and "Assay records: 5" in text
+    assert "report <1>.pdf" in text and "Assay records: 5" in text
     assert f"fullPipelineTask={task.id}&step=4" in text
-    assert all(secret not in text + html for secret in (mail.address, workbench_owner(mail.manager), "token="))
+    assert all(secret not in text for secret in (mail.address, workbench_owner(mail.manager), "token="))
 
 
 def test_code_message(mail):
     mail.service.request_code(mail.address, "first")
-    _, subject, text, html = mail.outbox[-1]
+    _, subject, text = mail.outbox[-1]
     assert "Editing access code" in subject and mail.code() not in subject
-    for body in (text, html):
-        assert mail.code() in body
-        assert f"{mail.service.config.MAIL_CODE_SECONDS // 60} minutes" in body
-        assert "Never share" in body
+    assert mail.code() in text
+    assert f"{mail.service.config.MAIL_CODE_SECONDS // 60} minutes" in text
+    assert "Never share" in text
 
 
 @pytest.mark.parametrize("status, title", [("failed", "Extraction failed"), ("canceled", "Extraction canceled")])
@@ -140,11 +139,10 @@ def test_unfinished_message(mail, status, title):
     task = mail.manager.create("full_pipeline", pdf_id="pdf")
     task.status = status
     mail.service.send_result(mail.address, task)
-    _, subject, text, html = mail.outbox[-1]
+    _, subject, text = mail.outbox[-1]
     assert title in subject
-    for body in (text, html):
-        assert "Open task" in body and "step=1" in body
-        assert "#recover" not in body and "Open results" not in body
+    assert "Open task" in text and "step=1" in text
+    assert "#recover" not in text and "Open results" not in text
 
 
 def register_task(mail, status):
@@ -161,10 +159,10 @@ def register_task(mail, status):
 def test_access_precedes_outcome(mail, status):
     task = register_task(mail, status)
     assert mail.service.deliver_next()
-    _, subject, text, html = mail.outbox[0]
+    _, subject, text = mail.outbox[0]
     token = re.search(r"\b[a-f0-9]{64}\b", text)[0]
-    assert token in html and token not in subject
-    assert token not in re.search(r'href="([^"]+)"', html)[1]
+    assert token not in subject
+    assert token not in re.search(r"https?://\S+", text)[0]
     assert mail.service.deliver_next()
     assert not mail.service.deliver_next()
     assert token not in "".join(mail.outbox[1])
@@ -244,3 +242,38 @@ def test_jobs_follow_browser_and_explicit_access(mail):
     assert not manager.user_summaries(mail.browser(), None)
     assert not manager.user_summaries(None, None)
     assert not can_manage_task(manager, None, owner, task.id)
+
+
+def test_smtp_receipts(mail, monkeypatch):
+    task = register_task(mail, "completed")
+    messages = []
+
+    class Relay(task_mail.NotificationSMTP):
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __exit__(self, *args):
+            pass
+
+        def login(self, *args):
+            pass
+
+        def send_message(self, message):
+            messages.append(message)
+            self.data(message.as_bytes())
+
+    monkeypatch.setattr(task_mail.smtplib.SMTP_SSL, "data", lambda *args: (250, b"Mail OK queued as test-123"))
+    monkeypatch.setattr(task_mail, "NotificationSMTP", Relay)
+    service = task_mail.TaskMail(mail.manager, mail.service.config, mail.service.filename)
+    assert service.deliver_next()
+    assert service.deliver_next()
+    assert not service.deliver_next()
+    with mail.manager.database.connect() as db:
+        receipts = db.execute("SELECT * FROM mail_receipts WHERE task_id=? ORDER BY stage", (task.id,)).fetchall()
+    assert [row["stage"] for row in receipts] == ["access", "result"]
+    assert [row["message_id"] for row in receipts] == [message["Message-ID"] for message in messages]
+    assert all(row["queue_id"] == "test-123" for row in receipts)
+    assert all(message.get_content_type() == "text/plain" for message in messages)
+    token = service.digest("task-access", task.id, mail.address)
+    assert token in messages[0].get_content()
+    assert token not in messages[1].get_content()

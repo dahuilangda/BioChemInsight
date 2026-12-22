@@ -8,7 +8,6 @@ import ssl
 import threading
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
-from html import escape
 from time import time
 from urllib.parse import urlencode
 
@@ -26,6 +25,13 @@ CREATE TABLE IF NOT EXISTS task_mail (
     due REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS task_mail_due ON task_mail(due) WHERE due IS NOT NULL;
+CREATE TABLE IF NOT EXISTS mail_receipts (
+    task_id TEXT NOT NULL REFERENCES task_mail(task_id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    accepted_at REAL NOT NULL,
+    message_id TEXT PRIMARY KEY,
+    queue_id TEXT
+);
 CREATE TABLE IF NOT EXISTS pending_access_mail (
     task_id TEXT PRIMARY KEY REFERENCES task_mail(task_id) ON DELETE CASCADE
 );
@@ -49,6 +55,17 @@ def email_address(value):
             or not re.fullmatch(r"[A-Za-z0-9._+%-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", value)):
         raise HTTPException(422, "Enter a valid email address.")
     return value
+
+
+class NotificationSMTP(smtplib.SMTP_SSL):
+    queue_id = None
+
+    def data(self, msg):
+        status, reply = super().data(msg)
+        queued = re.search(rb"queued as ([\w.,+-]+)", reply, re.IGNORECASE)
+        if status == 250 and queued:
+            self.queue_id = queued[1].decode("ascii")
+        return status, reply
 
 
 class TaskMail:
@@ -83,7 +100,7 @@ class TaskMail:
     def digest(self, *parts):
         return hmac.new(self.secret, "\0".join(parts).encode(), hashlib.sha256).hexdigest()
 
-    def send(self, address, subject, text, html=None):
+    def send(self, address, subject, text):
         cfg = self.config
         message = EmailMessage()
         message["From"] = formataddr((cfg.SMTP_SENDER_NAME, cfg.SMTP_USER))
@@ -91,41 +108,12 @@ class TaskMail:
         message["Subject"] = subject
         message["Date"] = formatdate(localtime=False)
         message["Message-ID"] = make_msgid(domain=cfg.SMTP_USER.split("@")[-1])
-        message.set_content(text)
-        if html:
-            message.add_alternative(html, subtype="html")
-        with smtplib.SMTP_SSL(cfg.SMTP_HOST, cfg.SMTP_PORT,
+        message.set_content(text, cte="quoted-printable")
+        with NotificationSMTP(cfg.SMTP_HOST, cfg.SMTP_PORT,
                               context=ssl.create_default_context(), timeout=cfg.SMTP_TIMEOUT_SECONDS) as smtp:
             smtp.login(cfg.SMTP_USER, cfg.SMTP_PASS)
             smtp.send_message(message)
-
-    def send_message(self, address, title, intro, *, code="", details=(), links=(), note=""):
-        text = [title, intro]
-        body = [
-            '<div style="max-width:560px;margin:auto;padding:24px;font:16px/1.55 Arial,sans-serif;color:#25354c">',
-            '<strong style="color:#315e97">BioChemInsight</strong>',
-            f'<h1 style="font-size:22px">{escape(title)}</h1>',
-            f'<p>{escape(intro)}</p>',
-        ]
-        if code:
-            text.append(code)
-            body.append(f'<p style="font:bold 30px monospace;letter-spacing:5px;color:#315e97">{escape(code)}</p>')
-        if details:
-            text.append("\n".join(details))
-            lines = "<br>".join(escape(line) for line in details)
-            body.append(f'<p style="padding:14px;background:#f2f6fa;overflow-wrap:anywhere">{lines}</p>')
-        for index, (label, url) in enumerate(links):
-            text.append(f"{label}: {url}")
-            style = "color:#315e97" if index else (
-                "background:#315e97;color:white;padding:10px 16px;display:inline-block;"
-                "border-radius:6px;text-decoration:none"
-            )
-            body.append(f'<p><a style="{style}" href="{escape(url)}">{escape(label)}</a></p>')
-        if note:
-            text.append(note)
-            body.append(f'<p style="font-size:14px;color:#52647a">{escape(note)}</p>')
-        body.append("</div>")
-        self.send(address, f"{title} | BioChemInsight", "\n\n".join(text), "".join(body))
+            return str(message["Message-ID"]), smtp.queue_id
 
     def check_limits(self, db, address, owner, now):
         client = http_request.get().client
@@ -160,10 +148,9 @@ class TaskMail:
         intro = "Enter this code in BioChemInsight to restore editing access."
         minutes = self.config.MAIL_CODE_SECONDS // 60
         try:
-            self.send_message(address, title, intro, code=code, note=(
-                f"This code expires in {minutes} minutes. Never share it. "
-                "If you didn’t request it, you can ignore this email."
-            ))
+            self.send(address, f"BioChemInsight | {title}",
+                      f"{intro}\n\n{code}\n\nThis code expires in {minutes} minutes. Never share it. "
+                      "If you didn’t request it, you can ignore this email.")
         except (OSError, smtplib.SMTPException) as exc:
             with self.database.transaction() as db:
                 db.execute("DELETE FROM mail_codes WHERE digest=?", (digest,))
@@ -218,18 +205,24 @@ class TaskMail:
                 db.execute("INSERT OR IGNORE INTO task_credentials VALUES ('mail_token', ?, ?, NULL)",
                            (task_id, credential_digest(token)))
         due = None
+        receipt = None
         try:
             task = self.manager.get(task_id)
             if task and not task.archived_at:
                 if row["initial"]:
-                    self.send_access(row["address"], task, token)
+                    receipt = self.send_access(row["address"], task, token)
                 else:
-                    self.send_result(row["address"], task)
+                    receipt = self.send_result(row["address"], task)
         except Exception as exc:
             log.warning("Task notification failed for %s (%s)", task_id, type(exc).__name__)
             if row["attempts"] < len(self.config.MAIL_RETRY_SECONDS):
                 due = time() + self.config.MAIL_RETRY_SECONDS[row["attempts"]]
         with self.database.transaction() as db:
+            if receipt:
+                db.execute("""
+                    INSERT INTO mail_receipts(task_id, stage, accepted_at, message_id, queue_id)
+                    SELECT task_id, ?, ?, ?, ? FROM task_mail WHERE task_id=?
+                """, ("access" if row["initial"] else "result", time(), *receipt, task_id))
             if row["initial"] and due is None:
                 if db.execute("UPDATE task_mail SET due=0, attempts=0 WHERE task_id=? AND due=?",
                               (task_id, lease)).rowcount:
@@ -243,39 +236,38 @@ class TaskMail:
         query = urlencode(dict(pdf=task.pdf_id, fullPipelineTask=task.id, step=step))
         return self.config.MAIL_PUBLIC_URL.rstrip("/") + "/workbench?" + query
 
+    def document_name(self, task):
+        filename = self.filename({"pdf_id": task.pdf_id}) or "PDF"
+        return " ".join(filename.split())[:120]
+
     def send_access(self, address, task, token):
-        self.send_message(
-            address, "Extraction submitted · Access token",
-            "We’ll email you when processing finishes. Save this token to edit your results on another device.",
-            details=(self.filename({"pdf_id": task.pdf_id}) or "PDF", "Access token", token),
-            links=(("View task", self.task_url(task, 1)),),
-            note="In Review, select the lock, paste your token and choose Unlock. Do not share this token.",
+        name = self.document_name(task)
+        text = (
+            f"Your extraction for {name} has been submitted.\n\n"
+            f"View task\n{self.task_url(task, 1)}\n\n"
+            f"Access token\n{token}\n\n"
+            "To edit your results on another device, open Review, select the lock and enter this token. "
+            "Keep it private.\n\nBioChemInsight will email you when processing finishes."
         )
+        return self.send(address, f"BioChemInsight | Access token for {name}", text)
 
     def send_result(self, address, task):
-        filename = self.filename({"pdf_id": task.pdf_id}) or "PDF"
-        complete = task.status == "completed"
-        url = self.task_url(task, 4 if complete else 1)
-        details = [filename]
-        links = [("Open task", url)]
-        note = ""
-        if complete:
+        name = self.document_name(task)
+        if task.status == "completed":
             title = "Extraction results are ready"
-            intro = "Review and export your results in BioChemInsight."
+            lines = [name]
             for key, label in (("structure_records_count", "Structure and sequence records"),
                                ("assay_records_count", "Assay records")):
                 if key in task.params:
-                    details.append(f"{label}: {task.params[key]}")
-            links = [("Open results", url)]
-            note = "To edit on another device, use the token from your submission email."
-        elif task.status == "canceled":
-            title = "Extraction canceled"
-            intro = "Processing stopped. Open the task to start again."
+                    lines.append(f"{label}: {task.params[key]}")
+            text = "\n".join(lines) + f"\n\nOpen results\n{self.task_url(task, 4)}\n\n"
+            text += "To edit on another device, use the token from your submission email."
         else:
-            title = "Extraction failed"
-            intro = "Open the task to review the error and try again."
-            details.append(f"Task ID: {task.id}")
-        self.send_message(address, title, intro, details=details, links=links, note=note)
+            canceled = task.status == "canceled"
+            title = "Extraction canceled" if canceled else "Extraction failed"
+            action = "Start a new extraction" if canceled else "Review the error and try again"
+            text = f"{name}\n\n{action} in BioChemInsight.\n\nOpen task\n{self.task_url(task, 1)}"
+        return self.send(address, f"BioChemInsight | {title}", text)
 
     def run(self, stop):
         while not stop.is_set():
