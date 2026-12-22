@@ -51,6 +51,35 @@ class GraphMetricsTest(unittest.TestCase):
         self.assertEqual(result['atoms'], 2)
         self.assertEqual(result['bonds'], 1)
         self.assertEqual(result['aligned'], 0)
+        self.assertEqual(result['unaligned_endpoint'], 1)
+
+    def test_bond_errors_are_disjoint(self):
+        from training.long_graphs.graph_metrics import score
+
+        target = dict(coords=[[0, 0], [1, 1]], symbols=['C', 'N'])
+        for expected, found, error in [
+            (5, 6, 'reversed_wedge'), (6, 1, 'missing_wedge'), (1, 5, 'extra_wedge'),
+            (2, 1, 'wrong_order'), (1, 0, 'missing_bond'),
+        ]:
+            reverse = 11 - found if found in (5, 6) else found
+            pred = dict(chartok_coords=target, edges=[[0, found], [reverse, 0]])
+            result = score(target, [[0, 1, expected]], pred, 64)
+            self.assertEqual(result[error], 1)
+            self.assertEqual(result['connected_pairs'], int(bool(found)))
+            self.assertEqual(result['extra_bonds'], 0)
+            self.assertEqual(result['correct_bonds'], 0)
+
+    def test_invalid_elements_do_not_match(self):
+        from training.long_graphs.graph_metrics import score
+
+        target = dict(coords=[[0, 0], [1, 1]], symbols=['C', '???'])
+        pred = dict(chartok_coords=target, edges=[[0, 1], [1, 0]])
+        result = score(target, [[0, 1, 1]], pred, 64)
+        self.assertEqual(result['aligned'], 1)
+        self.assertEqual(result['extra_bonds'], 1)
+        pred['edges'] = []
+        with self.assertRaises(ValueError):
+            score(target, [], pred, 64)
 
 
 class EmbeddingTest(unittest.TestCase):

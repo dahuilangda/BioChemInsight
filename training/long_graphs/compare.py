@@ -1,12 +1,14 @@
 import argparse
 import json
+from math import comb
 from collections import Counter, defaultdict
 from pathlib import Path
 
 
-def compare(baseline, candidate):
+def compare(baseline, candidate, *, seen=None):
     metrics = defaultdict(Counter)
-    seen = set()
+    if seen is None:
+        seen = set()
     for old, new in zip(baseline, candidate, strict=True):
         key = old['kind'], old['file_path'], old['SMILES'], old['target']
         if key in seen or key != (new['kind'], new['file_path'], new['SMILES'], new['target']):
@@ -29,29 +31,43 @@ def compare(baseline, candidate):
     return dict(metrics)
 
 
-def passes(metrics):
-    domains = ['package']
-    if 'macrocycle' in metrics:
-        domains.append('macrocycle')
-    for name in ('small', 'markush', *domains):
-        group = metrics.get(name)
-        if not group or not group['scored'] or group['scored'] + group['invalid_reference'] != group['total']:
-            return False
-        if group['candidate'] < group['baseline']:
-            return False
-    return any(metrics[name]['candidate'] > metrics[name]['baseline']
-               for name in domains)
+def paired_probability(group):
+    changes = group['gained'] + group['lost']
+    minority = min(group['gained'], group['lost'])
+    tail = sum(comb(changes, i) for i in range(minority + 1))
+    return min(1.0, 2 * tail / (1 << changes))
+
+
+def passes(*cohorts):
+    totals = defaultdict(Counter)
+    for cohort in cohorts:
+        for name, group in cohort.items():
+            if name not in ('small', 'markush', 'package', 'macrocycle'):
+                continue
+            if not group['scored'] or group['scored'] != group['total']:
+                return False
+            if group['candidate'] < group['baseline']:
+                return False
+            totals[name].update(group)
+    if not {'small', 'markush', 'package'} <= totals.keys():
+        return False
+    package = totals['package']
+    return package['candidate'] > package['baseline'] and paired_probability(package) < 0.05
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
+    parser.add_argument('--pair', type=Path, nargs=2, action='append', default=[])
     args = parser.parse_args()
-    with args.baseline.open() as old, args.candidate.open() as new:
-        metrics = compare(map(json.loads, old), map(json.loads, new))
-    print(json.dumps(metrics, indent=2))
-    if not passes(metrics):
+    seen = set()
+    cohorts = []
+    for baseline, candidate in [(args.baseline, args.candidate), *args.pair]:
+        with baseline.open() as old, candidate.open() as new:
+            cohorts.append(compare(map(json.loads, old), map(json.loads, new), seen=seen))
+    print(json.dumps(cohorts if args.pair else cohorts[0], indent=2))
+    if not passes(*cohorts):
         raise SystemExit(1)
 
 

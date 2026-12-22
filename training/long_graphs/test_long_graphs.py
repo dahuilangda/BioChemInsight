@@ -52,13 +52,19 @@ def test_paired_regression():
 
 
 def test_release_requires_long_gain_and_both_controls():
-    metrics = {name: Counter(total=2, scored=2, baseline=1, candidate=1)
+    metrics = {name: Counter(total=10, scored=10, baseline=1, candidate=1)
                for name in ('macrocycle', 'package', 'small', 'markush')}
     assert not passes(metrics)
-    metrics['macrocycle']['candidate'] = 2
-    assert passes(metrics)
-    metrics['small']['candidate'] = 0
+    metrics['package'].update(candidate=1, gained=1)
     assert not passes(metrics)
+    metrics['package'].update(candidate=5, gained=5)
+    assert passes(metrics)
+    extra = dict(small=Counter(total=10, scored=10, baseline=2, candidate=1))
+    metrics['small']['candidate'] = 3
+    assert not passes(metrics, extra)
+    metrics['markush']['scored'] = 9
+    assert not passes(metrics)
+    metrics['markush']['scored'] = 10
     del metrics['small']
     assert not passes(metrics)
 

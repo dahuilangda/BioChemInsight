@@ -26,20 +26,42 @@ def score(target, bonds, prediction, bins):
     expected = np.asarray(target['coords'])
     actual = np.asarray(found['coords']).reshape(-1, 2)
     distance = cdist(expected, actual) * (bins - 1)
-    same = elements(target['symbols'])[:, None] == elements(found['symbols'])[None, :]
+    labels = elements(target['symbols'])[:, None]
+    same = (labels >= 0) & (labels == elements(found['symbols'])[None, :])
     valid = same & (distance <= 1.5)
     rows, columns = linear_sum_assignment(np.where(valid, distance, 1e5))
     match = {i: j for i, j in zip(rows, columns, strict=True) if valid[i, j]}
     edges = np.asarray(prediction['edges'])
-    correct = sum(
-        int(edges[match[i], match[j]] == value)
-        for i, j, value in bonds if i in match and j in match
-    )
-    return Counter(
+    if not len(actual) and not edges.size:
+        edges = edges.reshape(0, 0)
+    if edges.shape != (len(actual), len(actual)):
+        raise ValueError('Atom and bond dimensions disagree')
+    counts = Counter(
+        images=1, decode_failures=int(bool(prediction.get('decode_quality_issue'))),
         atoms=len(expected), detected=len(actual), aligned=len(match),
-        bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))) if edges.size else 0,
-        correct_bonds=correct,
+        bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),
     )
+    for i, j, value in bonds:
+        if i not in match or j not in match:
+            counts['unaligned_endpoint'] += 1
+            continue
+        predicted = edges[match[i], match[j]]
+        if not predicted:
+            counts['missing_bond'] += 1
+            continue
+        counts['connected_pairs'] += 1
+        if predicted == value:
+            counts['correct_bonds'] += 1
+        elif predicted in (5, 6) and value in (5, 6):
+            counts['reversed_wedge'] += 1
+        elif value in (5, 6) and predicted == 1:
+            counts['missing_wedge'] += 1
+        elif predicted in (5, 6) and value == 1:
+            counts['extra_wedge'] += 1
+        else:
+            counts['wrong_order'] += 1
+    counts['extra_bonds'] = counts['predicted_bonds'] - counts['connected_pairs']
+    return counts
 
 
 @torch.inference_mode()
