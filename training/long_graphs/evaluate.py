@@ -1,10 +1,13 @@
 import argparse
 import csv
+import hashlib
 import json
 from collections import Counter
 from itertools import batched
+from pathlib import Path
 
 import cv2
+import numpy as np
 import torch
 from rdkit import Chem, rdBase
 
@@ -17,6 +20,16 @@ def canonical(smiles):
     return Chem.MolToSmiles(mol) if mol else None
 
 
+def read_image(row):
+    data = Path(row['file_path']).read_bytes()
+    if row.get('sha256') and hashlib.sha256(data).hexdigest() != row['sha256']:
+        raise ValueError(f"Image changed: {row['file_path']}")
+    image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError(f"Unreadable image: {row['file_path']}")
+    return image
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('model')
@@ -27,7 +40,7 @@ def main():
     counts = Counter()
     with open(args.data) as source, open(args.output, 'x') as output:
         for batch in batched(csv.DictReader(source), 16):
-            images = [cv2.imread(row['file_path']) for row in batch]
+            images = [read_image(row) for row in batch]
             results = model.predict_images(images, return_graph=True)
             for row, result in zip(batch, results, strict=True):
                 pred = canonical(result['predicted_smiles'])

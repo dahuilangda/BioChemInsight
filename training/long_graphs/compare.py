@@ -1,7 +1,7 @@
 import argparse
 import json
-from math import comb
 from collections import Counter, defaultdict
+from math import comb
 from pathlib import Path
 
 
@@ -11,9 +11,11 @@ def compare(baseline, candidate, *, seen=None):
         seen = set()
     for old, new in zip(baseline, candidate, strict=True):
         key = old['kind'], old['file_path'], old['SMILES'], old['target']
-        if key in seen or key != (new['kind'], new['file_path'], new['SMILES'], new['target']):
+        if old.get('sha256') != new.get('sha256'):
+            raise ValueError(f'Image checksum mismatch: {key[1]}')
+        if key[1] in seen or key != (new['kind'], new['file_path'], new['SMILES'], new['target']):
             raise ValueError(f'Unpaired evaluation row {key[:2]}')
-        seen.add(key)
+        seen.add(key[1])
         group = metrics[old['kind']]
         group['total'] += 1
         group['changed'] += old['prediction'] != new['prediction']
@@ -42,7 +44,8 @@ def passes(*cohorts):
     totals = defaultdict(Counter)
     for cohort in cohorts:
         for name, group in cohort.items():
-            if name not in ('small', 'markush', 'package', 'macrocycle'):
+            if name not in ('small', 'markush', 'package', 'macrocycle', 'defined_large',
+                            'defined_medium', 'rgroup_large', 'rgroup_medium'):
                 continue
             if not group['scored'] or group['scored'] != group['total']:
                 return False

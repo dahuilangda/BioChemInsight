@@ -49,6 +49,8 @@ def test_paired_regression():
         compare(old, [dict(new[0], file_path='b')])
     with pytest.raises(ValueError):
         compare(old * 2, new * 2)
+    with pytest.raises(ValueError):
+        compare(old, [dict(new[0], sha256='changed')])
 
 
 def test_release_requires_long_gain_and_both_controls():
@@ -62,6 +64,7 @@ def test_release_requires_long_gain_and_both_controls():
     extra = dict(small=Counter(total=10, scored=10, baseline=2, candidate=1))
     metrics['small']['candidate'] = 3
     assert not passes(metrics, extra)
+    assert not passes(metrics, dict(rgroup_large=extra['small']))
     metrics['markush']['scored'] = 9
     assert not passes(metrics)
     metrics['markush']['scored'] = 10
@@ -124,3 +127,19 @@ def test_corpus_excludes_seen_and_duplicate_structures(tmp_path):
     stats = Counter()
     assert list(select(source, [held], 10, stats)) == [b]
     assert stats == Counter(duplicate=2, selected=1, size=1)
+
+
+def test_real_panel_excludes_ambiguous_images_before_scoring(tmp_path):
+    from training.long_graphs.real_panel import select
+
+    path = tmp_path / 'a.png'
+    other = tmp_path / 'b.png'
+    path.write_bytes(b'a')
+    other.write_bytes(b'b')
+    smiles = 'NCC(=O)' * 21 + 'O'
+    row = dict(SMILES=smiles, file_path=str(path))
+    assert len(select([row, dict(row, file_path=str(other))])) == 1
+    assert not select([row, dict(row, SMILES='CC')])
+    assert not select([dict(row, SMILES='CC'), row])
+    group = select([dict(row, SMILES='NCC(=O)' * 32 + '*')])
+    assert group[0]['kind'] == 'rgroup_large'
