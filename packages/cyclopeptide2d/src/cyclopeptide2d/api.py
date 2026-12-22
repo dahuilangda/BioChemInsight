@@ -560,6 +560,20 @@ def render_linear_peptide(molecule: Chem.Mol, *, width: int, height: int, image_
     )
 
 
+def _fitted_bond_pixels(molecule: Chem.Mol, width: int, height: int, limit: float) -> float:
+    positions = molecule.GetConformer().GetPositions()[:, :2]
+    edges = [(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()) for bond in molecule.GetBonds()]
+    if not edges:
+        return limit
+    start, end = np.asarray(edges).T
+    lengths = np.linalg.norm(positions[start] - positions[end], axis=1)
+    lengths = lengths[lengths > 1e-6]
+    if not lengths.size:
+        return limit
+    span = np.ptp(positions, axis=0) / np.median(lengths)
+    return min(limit, 0.86 * width / (span[0] + 1), 0.86 * height / (span[1] + 1))
+
+
 def render_small_molecule(
     molecule: Chem.Mol,
     *,
@@ -584,7 +598,7 @@ def render_small_molecule(
     renderer = rdMolDraw2D.MolDraw2DSVG if image_format == "svg" else rdMolDraw2D.MolDraw2DCairo
     drawer = renderer(width, height)
     options = drawer.drawOptions()
-    _apply_drawing_style(options, bond_pixels)
+    _apply_drawing_style(options, _fitted_bond_pixels(work, width, height, bond_pixels))
     for atom in work.GetAtoms():
         if atom.HasProp("_source_render_label"):
             options.atomLabels[atom.GetIdx()] = atom.GetProp("_source_render_label")

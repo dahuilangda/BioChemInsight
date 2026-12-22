@@ -703,16 +703,14 @@ def render_smiles_to_image(
 
         if preserve_source_pose and (not mol.GetNumConformers() or mol.GetConformer().Is3D()):
             raise HTTPException(status_code=422, detail="source_pose_unavailable")
-        if not preserve_source_pose:
-            mol = _prepare_mol_for_render(mol)
+        mol = _prepare_mol_for_render(mol)
         conformer = mol.GetConformer()
         if conformer.Is3D():
             if any(abs(point[2]) > 1e-6 for point in conformer.GetPositions()):
                 rdDepictor.Compute2DCoords(mol)
             else:
                 conformer.Set3D(False)
-        if not preserve_source_pose:
-            optimize_2d_layout(mol)
+        optimize_2d_layout(mol)
         labels = {atom.GetIdx(): label for atom in mol.GetAtoms() if (label := get_atom_render_label(atom))}
         small_format = image_format or ("svg" if preserve_source_pose else "png")
         drawing = render_small_molecule(

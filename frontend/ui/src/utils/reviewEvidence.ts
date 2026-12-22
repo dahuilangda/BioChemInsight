@@ -19,6 +19,9 @@ export function sequenceSourceLabel(record: StructureRecord): string {
 }
 
 export function structureIdentityIssue(record: StructureRecord): string | null {
+  if (record.STRUCTURE_TYPE === 'complete_compound' && String(record.SMILES ?? '').includes('*')) {
+    return 'Unresolved atom (*). Check the source drawing.';
+  }
   return record.STRUCTURE_RECOVERY_STATUS === 'source_name_graph_conflict'
     ? 'The source drawing differs from the printed chemical name.'
     : null;
