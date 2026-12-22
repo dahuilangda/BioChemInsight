@@ -328,6 +328,17 @@
   font-size: 12px;
 }
 
+.capture-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.capture-progress .review-save-spinner { flex: none; color: #416e9d; }
+@media (prefers-reduced-motion: reduce) {
+  .capture-progress .review-save-spinner { animation: none; }
+}
+
 .cell-capture__info {
   flex: 1 1 164px;
   display: grid;

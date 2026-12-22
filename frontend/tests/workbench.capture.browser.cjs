@@ -30,6 +30,8 @@ let records = [{ RECORD_ID: 'record-A', COMPOUND_ID: 'A', PAGE_NUM: 1, SMILES: '
 records.push({ RECORD_ID: 'record-26', COMPOUND_ID: '26', RESULT_ONLY: 'true', PAGE_NUM: 1,
   BIOACTIVITY_OBSERVATIONS: JSON.stringify([{ subject_id: '26', column: 'EC50 (nM)', value: 'c' }]) });
 const operations = [];
+const recognition = Promise.withResolvers();
+const preview = Promise.withResolvers();
 (async () => {
  const browser = await chromium.launch();
  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
@@ -42,8 +44,12 @@ const operations = [];
   const task = { task_id: 'grid', can_manage: true, type: 'full_pipeline', status: 'completed', pdf_id: 'grid-pdf', params: { records_revision: String(revision) } };
   if (path.includes('/regions/')) {
     operations.push(path.split('/').pop());
+    await recognition.promise;
     json = operations.at(-1) === 'text' ? { text: '+++' } : { SMILES: 'CC', SEGMENT_FILE: '/fixture.png', COMPOUND_ID: '' };
-  } else if (path === '/api/chem/render') json = { image: figure };
+  } else if (path === '/api/chem/render') {
+    if (operations.length) await preview.promise;
+    json = { image: figure };
+  }
   else if (path === '/api/tasks/grid') json = task;
   else if (path.endsWith('/assays')) json = { records: [{ COMPOUND_ID: '27', 'EC50 (nM)': 'b', 'EC50 (nM)__structure_id_supported': 'false' }] };
   else if (path.endsWith('/structures')) {
@@ -110,7 +116,14 @@ const operations = [];
    assert.ok((await page.locator('.pdf-region-box').boundingBox()).width > 170);
    assert.deepEqual(operations, []);
    await recognize.click();
+   const progress = page.locator('.capture-progress');
+   await progress.filter({ hasText: 'Recognizing structure…' }).waitFor();
+   assert.equal(await button('Recognize').count(), 0);
+   recognition.resolve();
+   await progress.filter({ hasText: 'Rendering preview…' }).waitFor();
+   preview.resolve();
    await button('Apply').waitFor();
+   assert.equal(await progress.count(), 0);
    const target = page.locator('tr[data-row-index="1"] td[data-column="source"][aria-selected="true"]');
    await target.waitFor();
    const header = page.locator('th[data-column="source"]');

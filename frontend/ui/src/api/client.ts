@@ -189,8 +189,8 @@ async function waitForQueuedTask(queued: TaskStatus): Promise<TaskStatus> {
   return task;
 }
 
-export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements' | 'text', region: object) {
-  return api.post<T>(`/pdfs/${pdfId}/regions/${operation}`, region);
+export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements' | 'text', region: object, signal?: AbortSignal) {
+  return api.post<T>(`/pdfs/${pdfId}/regions/${operation}`, region, { signal });
 }
 
 export async function cancelTask(taskId: string): Promise<TaskStatus> {
@@ -396,14 +396,14 @@ export const getDownloadUrl = getTaskDownloadUrl;
 
 export async function renderSmiles(
   smiles: string,
-  options?: { width?: number; height?: number; molblock?: string },
+  options?: { width?: number; height?: number; molblock?: string; signal?: AbortSignal },
 ): Promise<string> {
   const response = await api.post<RenderSmilesResponse>('/chem/render', {
     smiles,
     width: options?.width,
     height: options?.height,
     molblock: options?.molblock,
-  });
+  }, { signal: options?.signal });
   return response.data.image;
 }
 

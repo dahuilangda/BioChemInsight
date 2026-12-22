@@ -11,23 +11,27 @@ interface Props {
   cancel: () => void;
 }
 
-async function readRegion(pdfId: string, region: CellRegion, kind: CellTarget['kind']): Promise<CellResult> {
-  const payload = { page: region.page, ...region.rect };
-  if (kind === 'text') {
-    const { data } = await extractPdfRegion<{ text: string }>(pdfId, 'text', payload);
-    return data;
-  }
-  const { data } = await extractPdfRegion<StructureRecord>(pdfId, 'recognize', payload);
-  const image = await renderSmiles(String(data.SMILES), {
-    width: 320, height: 150, molblock: String(data.MOLBLOCK || ''),
-  });
-  return { structure: data, image };
+function CaptureProgress({ label }: { label: string }) {
+  const [seconds, setSeconds] = React.useState(0);
+  React.useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return <span className="capture-progress">
+    <span className="review-save-spinner" aria-hidden="true" />
+    {label}
+    {seconds > 0 && <span aria-hidden="true">{seconds}s</span>}
+  </span>;
 }
 
 export default function CellCapture({ pdfId, target, region, apply, cancel }: Props) {
   const [result, setResult] = React.useState<CellResult>();
   const [error, setError] = React.useState('');
-  const [reading, setReading] = React.useState(false);
+  const [reading, setReading] = React.useState('');
+  const request = React.useRef<AbortController>();
+  React.useEffect(() => () => request.current?.abort(), []);
   const kind = target?.kind;
   const rect = region?.rect;
   const small = rect && (rect.w < .005 || rect.h < .005);
@@ -39,13 +43,28 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
     setError('');
     if (!result) {
       event.currentTarget.focus({ preventScroll: true });
-      setReading(true);
+      request.current = new AbortController();
+      const { signal } = request.current;
+      const payload = { page: region.page, ...region.rect };
       try {
-        setResult(await readRegion(pdfId, region, target.kind));
+        if (target.kind === 'text') {
+          setReading('Reading text…');
+          const { data } = await extractPdfRegion<{ text: string }>(pdfId, 'text', payload, signal);
+          setResult(data);
+        } else {
+          setReading('Recognizing structure…');
+          const { data } = await extractPdfRegion<StructureRecord>(pdfId, 'recognize', payload, signal);
+          setReading('Rendering preview…');
+          const image = await renderSmiles(String(data.SMILES), {
+            width: 320, height: 150, molblock: String(data.MOLBLOCK || ''), signal,
+          });
+          setResult({ structure: data, image });
+        }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Adjust the box and try again.');
       } finally {
-        setReading(false);
+        request.current = undefined;
+        setReading('');
       }
       return;
     }
@@ -60,7 +79,7 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
 
   const hint = !region ? (target ? 'Draw around one ' + subject + '.' : 'Draw around a structure or value.')
     : small ? 'Enlarge the box.' : !target ? 'Choose a structure column for a molecule or a text cell for a value.'
-    : reading ? (kind === 'structure' ? 'Reading structure…' : 'Reading text…')
+    : reading ? <CaptureProgress label={reading} />
     : result && target.value ? (kind === 'text' ? 'Current value · ' + target.value : 'Replace existing structure?') : '';
 
   return <form className="cell-capture" tabIndex={-1} onSubmit={submit}>
