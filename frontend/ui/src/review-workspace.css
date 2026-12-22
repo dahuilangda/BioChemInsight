@@ -339,7 +339,7 @@
 .cell-capture [role="alert"] { color: #a53830; }
 .cell-capture img { width: 100%; max-height: 110px; object-fit: contain; }
 .cell-capture input { flex: 1 1 110px; min-width: 0; padding: 7px; border: 1px solid #9bbfb3; border-radius: 5px; }
-.cell-capture button, .review-table .capture-link {
+.cell-capture button {
   min-height: 32px;
   border-radius: 6px;
   padding: 5px 10px;
@@ -351,7 +351,6 @@
 }
 .cell-capture button[type="submit"] { background: #17664f; color: white; border-color: #17664f; }
 .cell-capture button:disabled { opacity: .55; cursor: default; }
-.review-table .capture-link:hover { background: #e8f6ef; }
 .review-context-menu { max-width: min(360px, calc(100vw - 16px)); overflow-wrap: anywhere; }
 
 .region-actions {
