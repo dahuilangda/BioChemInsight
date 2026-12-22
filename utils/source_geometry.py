@@ -24,16 +24,24 @@ def measurement_box(box, region=(0, 0, 1, 1)):
     ]}}
 
 
-def page_anchors(page, clip=None):
+def _word_rects(page):
     import pymupdf
 
-    lines = []
-    words = []
     for word in page.get_text('words'):
         rect = pymupdf.Rect(word[:4]) * page.rotation_matrix
         rect &= page.rect
-        if not rect.is_empty and (clip is None or clip.contains(rect)):
-            words.append((rect, word[4]))
+        if not rect.is_empty:
+            yield rect, word[4]
+
+
+def page_words(page):
+    return [(source_box(list(rect), page.rect.width, page.rect.height), text)
+            for rect, text in _word_rects(page)]
+
+
+def page_anchors(page, clip=None):
+    lines = []
+    words = [(rect, token) for rect, token in _word_rects(page) if clip is None or clip.contains(rect)]
     for rect, token in sorted(words, key=lambda pair: pair[0].y0 + pair[0].y1):
         center = (rect.y0 + rect.y1) / 2
         if not lines or center - lines[-1][0] > rect.height * .4:
@@ -155,3 +163,20 @@ def validate_table_positions(table, anchors, gaps):
                 continue
             gaps.append(f"Inconsistent position: {row['compound_id']} · {table['columns'][i]['column']} · {row['values'][i]}")
             row['values'][i] = None
+
+
+def indexed_regions(anchors, words):
+    from bisect import bisect_left, bisect_right
+
+    centers = sorted(((t + b) / 2, (l + r) / 2, text) for (l, t, r, b), text in words)
+    heights = [y for y, _, _ in centers]
+    rows = []
+    for key, (left, top, right, bottom) in anchors.items():
+        x, y = (left + right) / 2, (top + bottom) / 2
+        if not rows or abs(y - rows[-1][0]) > (bottom - top) * .45:
+            rows.append((y, []))
+        band = centers[bisect_left(heights, top):bisect_right(heights, bottom)]
+        tokens = sorted((cx, text) for _, cx, text in band if left <= cx <= right)
+        label = ''.join(text for _, text in tokens) or '?'
+        rows[-1][1].append(f"[{key}]x{round(x * 1000)}={label}")
+    return '\n'.join(' '.join(row) for _, row in rows)

@@ -51,8 +51,8 @@ def test_assembly_sources_belong_to_each_component(tmp_path):
 def test_definition_location_survives_consensus():
     from pipeline import _vote_markush_definitions
     from utils.llm_utils import parse_read_markush_definitions_payload
-    payload = {"assignments": [{"variable": "R2", "substituent_text": "A", "source_box": [10,20,50,90]}]}
-    result = parse_read_markush_definitions_payload(json.dumps(payload))
+    payload = {"assignments": [{"variable": "R2", "substituent_text": "A", "source_id": 1}]}
+    result = parse_read_markush_definitions_payload(json.dumps(payload), {1: [0.01, 0.02, 0.05, 0.09]})
     item, = _vote_markush_definitions(lambda _: result, 3)
     assert item["source_box"] == [0.01, 0.02, 0.05, 0.09]
 
@@ -245,3 +245,29 @@ def test_sequence_positions_require_unique_source(tmp_path):
         csv.writer(stream).writerow(["9", "4", json.dumps({"4": {"box": [0.3, 0.4, 0.5, 0.6]}})])
     restore_sequences([record], tmp_path)
     assert "SEQUENCE_REGIONS" not in record
+
+
+def test_repeated_substituents_keep_distinct_regions():
+    from utils.llm_utils import parse_read_markush_definitions_payload
+
+    anchors = {1: [.2, .4, .22, .42], 2: [.3, .4, .32, .42]}
+    items = [dict(variable=site, compound_id='1', substituent_text='H', source_id=i)
+             for i, site in enumerate(['R5', 'R6'], 1)]
+    result = parse_read_markush_definitions_payload(json.dumps(dict(assignments=items)), anchors)
+    assert [item['source_box'] for item in result['assignments']] == list(anchors.values())
+    items[1]['source_id'] = 1
+    result = parse_read_markush_definitions_payload(json.dumps(dict(assignments=items)), anchors)
+    assert all('source_box' not in item for item in result['assignments'])
+
+
+def test_fragment_position_requires_consensus():
+    from pipeline import _vote_markush_definitions
+
+    boxes = [[.1, .4, .12, .42], [.2, .4, .22, .42], [.2, .4, .22, .42]]
+
+    def read(i):
+        return dict(assignments=[dict(variable_position='R5', substituent_text='H', compound_id='1', source_box=boxes[i])])
+
+    assert _vote_markush_definitions(read, 3)[0]['source_box'] == boxes[1]
+    boxes[2] = [.3, .4, .32, .42]
+    assert 'source_box' not in _vote_markush_definitions(read, 3)[0]

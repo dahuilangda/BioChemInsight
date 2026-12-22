@@ -1199,10 +1199,15 @@ def _example_regions(task_id: str, records: list[dict]) -> None:
         regions = example.get("fragmentRegions", {}).get(key)
         if regions:
             sources = json.loads(row.get("MARKUSH_FRAGMENT_SOURCES") or "[]")
+            if not sources:
+                refs = (row.get("MARKUSH_FRAGMENT_REFS") or "").split(",")
+                positions = (row.get("MARKUSH_VARIABLE_POSITIONS") or "").split(",")
+                if len(refs) == len(positions) and all(ref in regions for ref in refs):
+                    sources = [{"ref": ref, "position": site, **regions[ref]} for ref, site in zip(refs, positions)]
             for source in sources:
                 region = regions.get(source.get("ref"))
                 if region and source.get("page") == region["page"]:
-                    source.setdefault("box", region["box"])
+                    source["box"] = source.get("box") or region["box"]
             row["MARKUSH_FRAGMENT_SOURCES"] = json.dumps(sources)
 
 

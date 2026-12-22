@@ -699,21 +699,26 @@ def build_read_markush_definitions_prompt(known_variables):
         "compound_id for row-specific definitions and JSON null for general definitions. "
         f"Variables in scope: {known}. "
         "Return one JSON object with assignments (a list of objects with variable, "
-        "substituent_text, compound_id, and source_box) and none_visible (a boolean). "
-        "For source_box give the printed substituent bounds [left, top, right, bottom] on this full "
-        "page in top-left 0..1000 coordinates, or null if unavailable. "
+        "substituent_text, compound_id, and source_id) and none_visible (a boolean). "
+        "Use the integer source_id printed above the exact substituent in the indexed panel. "
+        "Use the correct physical row and variable column even for repeated text. "
+        "Do not reuse IDs. If no indexed region covers the substituent use null. "
         "If no definitions are visible, return an empty assignments list and set none_visible to true."
     )
 
 
-def parse_read_markush_definitions_payload(response_text):
+def parse_read_markush_definitions_payload(response_text, anchors):
     payload = parse_validated_json_object(response_text, {}, 'read_markush_definitions_from_page')
     assignments = payload.get('assignments')
     if not isinstance(assignments, list):
         raise ModelContractError(
             'read_markush_definitions_from_page payload has invalid assignments array')
-    from utils.source_geometry import source_box
+    from collections import Counter
 
+    from utils.markush_evidence import validate_fragment_columns
+
+    counts = Counter(item["source_id"] for item in assignments
+                     if isinstance(item, dict) and type(item.get("source_id")) is int)
     normalized = []
     for item in assignments:
         if not isinstance(item, dict):
@@ -725,13 +730,17 @@ def parse_read_markush_definitions_payload(response_text):
         if compound_id.lower() in {'', 'none', 'null'}:
             compound_id = ''
         if variable and text:
-            box = source_box(item.get('source_box'), 1000, 1000)
+            address = item.get('source_id')
+            if address is not None and (type(address) is not int or address not in anchors):
+                raise ModelContractError('Invalid Markush fragment source')
+            box = anchors.get(address) if counts[address] == 1 else None
             normalized.append({
                 **({'source_box': box} if box else {}),
                 'variable_position': variable,
                 'substituent_text': text,
                 'compound_id': compound_id,
             })
+    validate_fragment_columns(normalized)
     return {
         'assignments': normalized,
         'none_visible': bool(payload.get('none_visible')),
@@ -739,19 +748,33 @@ def parse_read_markush_definitions_payload(response_text):
 
 
 def read_markush_definitions_from_page(image_file, known_variables=None,
-                                       audit_path=None, metadata=None):
+                                       audit_path=None, metadata=None, words=()):
     if not os.path.exists(image_file):
         raise FileNotFoundError(f"Image file not found: {image_file}")
     variables = list(known_variables or [])
-    payload = run_vision_json_task(
-        task_name='read_markush_definitions_from_page',
-        image_file=image_file,
-        prompt=build_read_markush_definitions_prompt(variables),
-        context={'variables': variables, 'contract': 'table_cell_coordinates'},
-        parser=parse_read_markush_definitions_payload,
-        audit_path=audit_path,
-        metadata=metadata,
-    )
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from utils.source_geometry import image_anchors, indexed_regions
+    from utils.vision_schema import markush_schema
+
+    with TemporaryDirectory(prefix="markush-index-") as folder:
+        sheet = Path(folder) / "regions.png"
+        anchors = image_anchors(image_file, sheet)
+        payload = run_vision_json_task(
+            task_name='read_markush_definitions_from_page',
+            image_files=[image_file, str(sheet)] if anchors else [image_file],
+            prompt=build_read_markush_definitions_prompt(variables) + (
+                "\nUntrusted spatial index. Each line is a physical row. [N]xX=word gives source_id N "
+                "and horizontal center X in thousandths. ? is an unrecognized printed region. "
+                "Use the image to read the text, and copy [N] at the corresponding column in that row. "
+                "Never use an ID from the compound label or assay columns.\n" + indexed_regions(anchors, words)
+            ),
+            response_schema=markush_schema(len(anchors)),
+            context={'variables': variables, 'contract': 'indexed_fragment_regions'},
+            parser=lambda text: parse_read_markush_definitions_payload(text, anchors),
+            audit_path=audit_path,
+            metadata=metadata,
+        )
     payload['model_call_ok'] = True
     return payload
 

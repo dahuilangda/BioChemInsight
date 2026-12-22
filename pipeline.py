@@ -12,6 +12,7 @@ import json
 import hashlib
 import math
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import pandas as pd
@@ -24,7 +25,7 @@ import requests
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure, build_compound_id_alias_map, resolve_compound_id_alias, remap_assay_dict_to_official_ids, normalize_compound_id_text, canonicalize_record_compound_ids, resolve_compound_id_with_trace
 from utils.llm_utils import resolve_compound_id_alias as resolve_compound_id_alias_with_llm
 from utils.markush_text_substituent import normalize_variable_position
-from utils.source_geometry import source_box
+from utils.source_geometry import page_words, source_box
 from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
@@ -1932,6 +1933,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             doc = fitz.open(pdf_file)
             try:
                 image_array = _render_pdf_page_to_array(doc, page - 1, scale=2.0)
+                words = page_words(doc[page - 1]) if 1 <= page <= len(doc) else []
             finally:
                 doc.close()
             if image_array is None or image_array.size == 0:
@@ -1942,15 +1944,15 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
             print(f"Warning: page {page} render for R-definition reading failed: {exc}")
             continue
         target = scoped_work if multiple_scaffold_scopes else work
-        target.append((context, page, missing_variables, temp_path, definitions_cache_path))
+        target.append((context, page, missing_variables, temp_path, definitions_cache_path, words))
 
-    def read(context, page, missing_variables, temp_path, definitions_cache_path):
+    def read(context, page, missing_variables, temp_path, definitions_cache_path, words):
         try:
             from utils.llm_utils import read_markush_definitions_from_page
             assignments = _vote_markush_definitions(
                 lambda round_index: read_markush_definitions_from_page(
                     temp_path,
-                    known_variables=missing_variables,
+                    known_variables=missing_variables, words=words,
                     audit_path=audit_path,
                     metadata={'page': page, 'missing_variables': missing_variables,
                               'source': 'image_embedded_r_table',
@@ -2018,23 +2020,30 @@ def _vote_markush_definitions(read, rounds):
                 str(entry.get('compound_id') or '').strip(),
             )
             if key[0] and key[1]:
+                if key not in keys and entry.get('source_box'):
+                    regions.setdefault(key, Counter())[tuple(entry['source_box'])] += 1
                 keys.add(key)
-                if entry.get('source_box'):
-                    regions.setdefault(key, entry['source_box'])
         for key in keys:
             votes[key] = votes.get(key, 0) + 1
         remaining = rounds - index - 1
         if (
             none_visible + remaining < none_threshold
             and remaining < required_votes
+            and not any(max(hist.values()) < required_votes <= max(hist.values()) + remaining for hist in regions.values())
             and not any(count < required_votes <= count + remaining for count in votes.values())
         ):
             break
-    return [
-        {'variable_position': key[0], 'substituent_text': key[1], 'compound_id': key[2],
-         **({'source_box': regions[key]} if key in regions else {})}
-        for key, count in sorted(votes.items()) if count >= required_votes
-    ]
+    assignments = []
+    for key, count in sorted(votes.items()):
+        if count < required_votes:
+            continue
+        item = dict(variable_position=key[0], substituent_text=key[1], compound_id=key[2])
+        if key in regions:
+            box, support = regions[key].most_common(1)[0]
+            if support >= required_votes:
+                item['source_box'] = list(box)
+        assignments.append(item)
+    return assignments
 
 
 def _augment_merge_definitions(context, merged, assignments):

@@ -156,11 +156,11 @@
 .container--review .review-card__images--single { grid-template-columns: minmax(0, 1fr); }
 
 .assembly-sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,94px),1fr)); gap:5px; min-width:0; width:100%; }
-.container--review .assembly-sources > button { display:grid; grid-template-rows:76px auto; gap:3px; padding:4px; min-width:0; border:1px solid #dbe4ed; border-radius:6px; background:white; color:#365875; cursor:pointer; }
+.container--review .assembly-sources > button { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:76px auto; gap:3px; padding:4px; min-width:0; border:1px solid #dbe4ed; border-radius:6px; background:white; color:#365875; cursor:pointer; }
 .container--review .assembly-sources > button:hover:not(:disabled),
 .container--review .assembly-sources > button:focus-visible { border-color:#678db4; background:#f0f6fc; }
 .container--review .assembly-sources > button:disabled { cursor:default; color:#7c8894; }
 .container--review .assembly-sources > button > :first-child,
-.container--review .assembly-sources .pdf-thumbnail canvas { object-fit:contain; width:100%; height:76px; min-width:0; max-width:100%; overflow:hidden; }
+.container--review .assembly-sources .pdf-thumbnail canvas { object-fit:contain; width:100%; height:100%; min-height:0; min-width:0; max-width:100%; overflow:hidden; }
 .assembly-sources > button > span:last-child { display:flex; align-items:center; justify-content:space-between; gap:2px; font:500 11px/16px system-ui; }
 .assembly-sources small { color:#647992; font-size:10px; }

@@ -30,13 +30,13 @@ def measurement_schema(window, *, include_page, assays, anchor_count=0):
     return _object(tables=_array(table), gaps=_array(text), no_result_evidence=text)
 
 
-def markush_schema():
+def markush_schema(anchor_count=None):
     assignment = _object(
         variable={"type": "string", "minLength": 1},
         substituent_text={"type": "string", "minLength": 1},
         compound_id={"type": ["string", "null"]},
-        source_box={"type": ["array", "null"], "minItems": 4, "maxItems": 4,
-                    "items": {"type": "integer", "minimum": 0, "maximum": 1000}},
+        source_id={"type": ["integer", "null"], "minimum": 1,
+                   **({"maximum": anchor_count} if anchor_count else {})},
     )
     return _object(assignments=_array(assignment), none_visible={"type": "boolean"})
 

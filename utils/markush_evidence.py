@@ -29,3 +29,24 @@ def fragment_sources(assembly, candidates_by_ref):
                 "smiles": item.get("smiles"),
             })
     return sorted(sources, key=lambda source: source["position"])
+
+
+def validate_fragment_columns(assignments):
+    from collections import defaultdict
+    from statistics import median
+
+    columns = defaultdict(list)
+    for item in assignments:
+        if item.get("compound_id") and item.get("source_box"):
+            columns[item["variable_position"]].append(item)
+    for items in columns.values():
+        if len(items) < 4:
+            continue
+        boxes = [item["source_box"] for item in items]
+        center = median((left + right) / 2 for left, _, right, _ in boxes)
+        margin = median(right - left for left, _, right, _ in boxes) / 2
+        outside = [item for item, (left, _, right, _) in zip(items, boxes)
+                   if not left - margin <= center <= right + margin]
+        if len(outside) <= len(items) / 4:
+            for item in outside:
+                del item["source_box"]
