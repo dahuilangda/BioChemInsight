@@ -64,8 +64,6 @@ async def _run_job(job: dict) -> None:
         await main.launch_sar_recovery_task(task_id, *args, **kwargs)
     elif task_name == "full_pipeline":
         await main.launch_full_pipeline_task(task_id, *args, **kwargs)
-    elif task_name == "region_extraction":
-        await main.launch_region_extraction(task_id, *args, **kwargs)
     elif task_name == "patent_import":
         await main.launch_patent_import(task_id, *args, **kwargs)
     elif task_name == "results_export":

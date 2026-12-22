@@ -190,9 +190,7 @@ async function waitForQueuedTask(queued: TaskStatus): Promise<TaskStatus> {
 }
 
 export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements' | 'text', region: object) {
-  const { data: queued } = await api.post<TaskStatus>(`/pdfs/${pdfId}/regions/${operation}`, region);
-  const task = await waitForQueuedTask(queued);
-  return api.get<T>(`/tasks/${task.task_id}/region`);
+  return api.post<T>(`/pdfs/${pdfId}/regions/${operation}`, region);
 }
 
 export async function cancelTask(taskId: string): Promise<TaskStatus> {

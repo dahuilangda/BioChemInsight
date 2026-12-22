@@ -239,6 +239,7 @@ def limit_request_work(capacity: CapacityLimiter):
     return decorate
 
 
+region_capacity = CapacityLimiter(2)
 render_capacity = CapacityLimiter(2)
 upload_capacity = CapacityLimiter(2)
 search_capacity = CapacityLimiter(2)
@@ -1275,13 +1276,19 @@ def _require_editable_task(task_id: str) -> Task:
     return task
 
 
+def _submission_owner() -> str | None:
+    owner = workbench_owner(task_manager)
+    request = http_request.get()
+    if not owner and request and request.headers.get("x-task-session") == "workbench":
+        raise HTTPException(status_code=401, detail="The Workbench task session has expired")
+    return owner
+
+
 def _create_task(task_type: str, *, metadata: dict | None = None, **fields) -> Task:
     metadata = dict(metadata or {})
     if not (metadata.get("connection") or metadata.get("browser_owner")):
-        if owner := workbench_owner(task_manager):
+        if owner := _submission_owner():
             metadata["browser_owner"] = owner
-        elif (request := http_request.get()) and request.headers.get("x-task-session") == "workbench":
-            raise HTTPException(status_code=401, detail="The Workbench task session has expired")
     if metadata.get("connection") and task_type in {"auto_detect_plan", "full_pipeline", "structure_extraction"}:
         metadata["page_review_layout"] = 2
     return task_manager.create(task_type, metadata=metadata, **fields)
@@ -2640,19 +2647,11 @@ def recognize_structure_image(
     return result
 
 
-def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
-    import math
+def recognize_pdf_region(pdf_path: Path, payload: ManualRegionRequest) -> dict:
     import uuid
     from utils.api_harness import APIHarness
 
-    pdf_doc = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
-    values = (payload.x, payload.y, payload.w, payload.h)
-    if (not all(math.isfinite(value) for value in values)
-            or payload.x < 0 or payload.y < 0 or payload.w < .005 or payload.h < .005
-            or payload.x + payload.w > 1.000001 or payload.y + payload.h > 1.000001
-            or not 1 <= payload.page <= pdf_doc.total_pages):
-        raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
-    with fitz.open(pdf_doc.stored_path) as document:
+    with fitz.open(pdf_path) as document:
         page = document[payload.page - 1]
         bounds = page.rect
         clip = fitz.Rect(payload.x * bounds.width, payload.y * bounds.height,
@@ -2679,7 +2678,7 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
     smiles = result.get("smiles", "")
     if not isinstance(smiles, str) or not smiles.strip():
         raise HTTPException(status_code=422, detail="No structure recognized. Draw a tighter box around one molecule and retry")
-    evidence = pdf_doc.stored_path.parent / "manual_regions" / uuid.uuid4().hex
+    evidence = pdf_path.parent / "manual_regions" / uuid.uuid4().hex
     evidence.mkdir(parents=True, exist_ok=False)
     segment = evidence / "segment.png"
     segment.write_bytes(image_bytes)
@@ -2704,20 +2703,15 @@ def recognize_pdf_region(pdf_id: str, payload: ManualRegionRequest) -> dict:
             "STRUCTURE_MODEL_SHA256": str((result.get("model") or {}).get("model_sha256") or "")}
 
 
-def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
-    import math
+def parse_manual_measurement_region(pdf_path: Path, payload: ManualRegionRequest):
     import uuid
     from utils.measurement_evidence import parse_measurement_table, result_column
     from utils.source_geometry import image_anchors, measurement_source, page_anchors
     from utils.vision_schema import measurement_schema
     from utils.llm_utils import run_vision_json_task
     from utils.skill_prompt_loader import render_skill_reference
-    pdf = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
-    values = (payload.x, payload.y, payload.w, payload.h)
-    if not all(math.isfinite(value) for value in values) or min(payload.x, payload.y) < 0 or min(payload.w, payload.h) < .005 or payload.x + payload.w > 1.000001 or payload.y + payload.h > 1.000001 or not 1 <= payload.page <= pdf.total_pages:
-        raise HTTPException(status_code=422, detail="Select a valid table region inside the PDF page")
-    folder = pdf.stored_path.parent / "manual_regions" / uuid.uuid4().hex
-    with fitz.open(pdf.stored_path) as document:
+    folder = pdf_path.parent / "manual_regions" / uuid.uuid4().hex
+    with fitz.open(pdf_path) as document:
         page = document[payload.page - 1]
         bounds = page.rect
         clip = fitz.Rect(payload.x*bounds.width, payload.y*bounds.height, (payload.x+payload.w)*bounds.width, (payload.y+payload.h)*bounds.height)
@@ -2770,10 +2764,10 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     return {"records": records, "gaps": result['gaps']}
 
 
-def recognize_cell_text(pdf_id: str, payload: ManualRegionRequest) -> dict:
+def recognize_cell_text(pdf_path: Path, payload: ManualRegionRequest) -> dict:
     from .cell_text import read_cell
 
-    return read_cell(_ensure_pdf_or_404(pdf_id).stored_path, payload)
+    return read_cell(pdf_path, payload)
 
 
 REGION_OPERATIONS = {
@@ -2783,8 +2777,9 @@ REGION_OPERATIONS = {
 }
 
 
-@app.post("/api/pdfs/{pdf_id}/regions/{operation}", response_model=TaskStatusResponse, status_code=202)
-def queue_region_extraction(pdf_id: str, operation: str, payload: ManualRegionRequest):
+@app.post("/api/pdfs/{pdf_id}/regions/{operation}")
+@limit_request_work(region_capacity)
+def extract_pdf_region(pdf_id: str, operation: str, payload: ManualRegionRequest) -> dict:
     import math
 
     pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
@@ -2798,30 +2793,8 @@ def queue_region_extraction(pdf_id: str, operation: str, payload: ManualRegionRe
         or not 1 <= payload.page <= document.total_pages
     ):
         raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
-    params = {"operation": operation, "region": payload.model_dump()}
-    task = _create_task("region_extraction", pdf_id=pdf_id, params=params)
-    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
-    return _task_status_response(_get_task_or_404(task.id))
-
-
-async def launch_region_extraction(task_id: str, pdf_id: str, operation: str, region: dict):
-    task_manager.update(task_id, status="running", progress=.1, message="Extracting selected region")
-    try:
-        result = await _run_interruptible_step(
-            task_id, "Extracting selected region",
-            lambda: REGION_OPERATIONS[operation](pdf_id, ManualRegionRequest.model_validate(region)),
-        )
-        folder = task_directory(task_id)
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "region.json"
-        path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-        task_manager.update(task_id, status="completed", progress=1, result_path=str(path), message="Region extracted")
-    except TaskCanceledError:
-        _mark_task_canceled(task_id)
-    except HTTPException as exc:
-        task_manager.update(task_id, status="failed", progress=1, error=str(exc.detail), message="Region extraction failed")
-    except Exception as exc:
-        task_manager.update(task_id, status="failed", progress=1, error=str(exc), message="Region extraction failed")
+    _submission_owner()
+    return REGION_OPERATIONS[operation](document.stored_path, payload)
 
 
 @app.get("/api/tasks/{task_id}/region")
@@ -3429,9 +3402,6 @@ def platform_capabilities():
 
 
 TASK_KWARGS_BUILDERS = {
-    "region_extraction": lambda params, pdf_id: dict(
-        pdf_id=pdf_id, operation=params["operation"], region=params["region"],
-    ),
     "full_pipeline": lambda params, pdf_id: dict(
         pdf_id=pdf_id,
         structure_filter_strictness=params.get("structure_filter_strictness", "strict"),
@@ -3812,7 +3782,7 @@ def list_tasks(
     for summary in task_manager.user_summaries(workbench_owner(task_manager), bearer_digest()):
         if summary.get("status") == "deleted" or summary.get("archived_at"):
             continue
-        if summary["task_id"] in PROTECTED_EXAMPLE_TASKS:
+        if summary["type"] == "region_extraction" or summary["task_id"] in PROTECTED_EXAMPLE_TASKS:
             continue
         access = _access_fields(summary["task_id"], summary["type"], summary["status"], summary)
         if access["can_manage"]:

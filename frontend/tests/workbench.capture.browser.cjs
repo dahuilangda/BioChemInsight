@@ -42,8 +42,6 @@ const operations = [];
   const task = { task_id: 'grid', can_manage: true, type: 'full_pipeline', status: 'completed', pdf_id: 'grid-pdf', params: { records_revision: String(revision) } };
   if (path.includes('/regions/')) {
     operations.push(path.split('/').pop());
-    json = { task_id: 'capture', status: 'completed' };
-  } else if (path.endsWith('/capture/region')) {
     json = operations.at(-1) === 'text' ? { text: '+++' } : { SMILES: 'CC', SEGMENT_FILE: '/fixture.png', COMPOUND_ID: '' };
   } else if (path === '/api/chem/render') json = { image: figure };
   else if (path === '/api/tasks/grid') json = task;

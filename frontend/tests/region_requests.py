@@ -1,0 +1,53 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from fastapi.testclient import TestClient
+
+from frontend.backend.task_database import TaskDatabase
+from frontend.backend.task_connection import credential_digest
+
+
+def check_regions(root: Path):
+    database = TaskDatabase.initialize(root / "tasks.db")
+    os.environ["TASK_DATABASE_PATH"] = str(database.path)
+    os.environ["METER_DIR"] = str(root / "metering")
+    from frontend.backend import main
+
+    client = TestClient(main.app, base_url="https://testserver")
+    region = dict(page=1, x=0.1, y=0.2, w=0.3, h=0.4)
+    pdf = SimpleNamespace(stored_path=root / "input.pdf", total_pages=1)
+    endpoint = "/api/pdfs/example/regions/"
+    headers = {"X-Task-Session": "workbench"}
+    with patch.object(main, "_ensure_pdf_or_404", return_value=pdf):
+        assert client.post(endpoint + "text", json=region, headers=headers).status_code == 401
+        assert client.post("/api/task-sessions").status_code == 204
+        for operation in main.REGION_OPERATIONS:
+            reader = Mock(return_value={"result": operation})
+            with patch.dict(main.REGION_OPERATIONS, {operation: reader}):
+                response = client.post(endpoint + operation, json=region, headers=headers)
+                assert response.status_code == 200, response.text
+                assert response.json() == reader.return_value
+                assert client.post(endpoint + operation, json={**region, "x": 0.9}).status_code == 422
+                reader.assert_called_once_with(pdf.stored_path, main.ManualRegionRequest(**region))
+    with database.connect() as db:
+        for table in ("tasks", "queue_jobs"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+    owner = credential_digest(client.cookies[main.WORKBENCH_COOKIE])
+    manager = main.task_manager
+    with database.transaction() as db:
+        for kind in ("full_pipeline", "region_extraction", "region_extraction"):
+            task = manager.create(kind, metadata={"browser_owner": owner})
+            manager.save(task, db, create=True)
+    jobs = client.get("/api/tasks?limit=1").json()
+    assert jobs["total_count"] == jobs["pending_count"] == jobs["total_pages"] == 1
+    assert jobs["tasks"][0]["type"] == "full_pipeline"
+    assert client.get("/api/tasks?task_type=region_extraction").json()["tasks"] == []
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as directory:
+        check_regions(Path(directory))

@@ -50,7 +50,6 @@ WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.
 STRUCTURE_HEAVY_TASKS = {
     "structure_extraction",
     "full_pipeline",
-    "region_extraction",
     "sar_recovery",
 }
 task_manager = create_task_manager()
