@@ -4701,7 +4701,7 @@ const App: React.FC = () => {
     const kind = cellKind(key, record, editable);
     if (!kind || (key === 'id' && sequence) || (key === 'sample' && String(record.RESULT_ONLY).toLowerCase() !== 'true')) return;
     const id = row.id ? (/^compound\s/i.test(row.id) ? row.id : 'Compound ' + row.id) : 'Row ' + (index + 1);
-    const field = kind === 'structure' ? 'Structure' : gridColumnLabel(key);
+    const field = gridColumnLabel(key);
     const value = kind === 'structure' ? record.SMILES || record.SEGMENT_FILE
       : key.startsWith('assay:') ? row.assayData[key.slice(6)]
       : key.startsWith('meta:') ? record[key.slice(5)] : row.id;

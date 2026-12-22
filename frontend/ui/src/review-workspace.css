@@ -396,8 +396,4 @@
   .review-table td:not(:hover, :focus-within) .capture-value { opacity: 0; }
 }
 .capture-value:hover { background: #d1ebe1; }
-.review-table[data-picking="true"] td:is([data-column^="assay:"], [data-column="structure"], [data-column="source"], [data-column="id"]):hover {
-  outline: 2px solid #4e9983;
-  outline-offset: -2px;
-}
 .review-table[data-picking="true"] td :is(.review-inline-value, .structure-image-btn, .page-cell__id-input) { cursor: crosshair; }

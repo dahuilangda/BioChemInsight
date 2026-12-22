@@ -443,10 +443,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       setDrawing(true);
     };
     const actions = [];
-    if (!capture && onCapture) actions.push({ label: 'Draw box', run: () => onCapture({}) });
-    if (!capture && onCapture && selectedCell) actions.push({
-      label: 'Fill ' + selectedCell.label, run: () => onCapture({ target: selectedCell }),
-    });
+    if (!drawing && onCapture) actions.push({ label: 'Draw box', run: toggleDrawing });
     if (drawing) actions.push({ label: 'Cancel selection', run: cancelSelection });
     setMenu({ label: 'PDF actions', anchor: event.currentTarget, x: event.clientX, y: event.clientY, groups: [actions, [
       { label: 'Add new structure', run: () => start('structure') },
