@@ -1,3 +1,4 @@
+import { applyText, attachStructure, captureIndex, cellKind, cellSources, editMeasurement, type CaptureSession, type CellRegion, type CellResult, type CellTarget } from './utils/cellCapture';
 import ReviewContextMenu, { type MenuAction, type ReviewMenu } from './components/ReviewContextMenu';
 import { formatDuration, formatTaskState } from './utils/taskFormat';
 import { useVisiblePolling } from './utils/useVisiblePolling';
@@ -124,7 +125,7 @@ function hashPreviewInput(value: string): string {
 }
 
 const STRUCTURE_IGNORED_COLUMNS = new Set([
-  'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
+  'USER_CELL_SOURCES', 'REVIEW_ASSAY_SOURCE', 'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
   'PEPTIDE_NOTATION',
   'Structure',
   'Segment',
@@ -1330,20 +1331,27 @@ const App: React.FC = () => {
     });
     const ambiguousIds=new Set([...graphsById].filter(([,graphs]) => graphs.size>1).map(([id]) => id));
     const legacyLinkedIds=new Set<string>();
+    const assaySources = new Map<string, Record<string, unknown>>();
+    for (const [id, values] of assayDataMap) assaySources.set(JSON.stringify(['ambiguous_identity', id]), values);
+    for (const [id, values] of unverifiedAssayDataMap) assaySources.set(JSON.stringify(['identifier_unverified', id]), values);
+    const captured = new Set(moleculeRows.map(row => row.record.REVIEW_ASSAY_SOURCE).filter(Boolean));
     const rows = moleculeRows.map((row) => {
       const status=String(row.record.MEASUREMENT_LINK_STATUS || '');
       const canonicalId = String(row.record.CANONICAL_COMPOUND_ID || row.id).trim();
       const mayLink=!ambiguousIds.has(canonicalId) && !['identifier_unverified','ambiguous_identity'].includes(status) && !['needs_review','failed'].includes(String(row.record.LOCAL_EVIDENCE_STATUS || '')) && !['markush','fragment','text_substituent'].includes(String(row.record.STRUCTURE_TYPE || ''));
-      if(mayLink) legacyLinkedIds.add(row.id);
-      return {...row,assayData:{...(mayLink ? assayDataMap.get(row.id) ?? {} : {}),...measurementValues(row.record)} as Record<string,unknown>};
+      const linked = assaySources.get(String(row.record.REVIEW_ASSAY_SOURCE || ''));
+      if (mayLink && !linked) legacyLinkedIds.add(row.id);
+      return {...row,assayData:{...(linked ?? (mayLink ? assayDataMap.get(row.id) ?? {} : {})),...measurementValues(row.record)} as Record<string,unknown>};
     });
     const usedIds = new Set(rows.map((row) => row.id));
     const addAssayOnlyRow = (id: string, assayData: Record<string, unknown>, status: string) => {
+      const source = JSON.stringify([status, id]);
+      if (captured.has(source)) return;
       const pages = evidencePages([assayData]).sort((a, b) => a - b);
       rows.push({
         id,
         record: {
-          COMPOUND_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status,
+          COMPOUND_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status, REVIEW_ASSAY_SOURCE: source,
           PAGE_NUM: pages[0], source_pages: pages.join(', '),
         } as StructureRecord,
         index: editedStructures.length + rows.length,
@@ -1416,8 +1424,9 @@ const App: React.FC = () => {
   const showSequenceLabel = processedStructureRows.some(({ record }) => sequenceSourceLabel(record));
   const showChain = processedStructureRows.some(({ record }) => formatCellValue(record.CHAIN_ROLE));
   const showCompoundId = processedStructureRows.some(({ record }) => isMolecularReviewRow(record));
-  const showSourceStructure = processedStructureRows.some(hasSourceStructure);
-  const showExtractedStructure = processedStructureRows.some(hasExtractedStructure);
+  const canLinkStructure = Boolean(editableTaskId && processedStructureRows.some(row => String(row.record.RESULT_ONLY).toLowerCase() === 'true'));
+  const showSourceStructure = canLinkStructure || processedStructureRows.some(hasSourceStructure);
+  const showExtractedStructure = canLinkStructure || processedStructureRows.some(hasExtractedStructure);
   const hasSmiles = processedStructureRows.some(({ record }) =>
     isMolecularReviewRow(record) && formatCellValue(record.SMILES).trim(),
   );
@@ -3911,10 +3920,8 @@ const App: React.FC = () => {
     if (!activeSaveTaskRef.current) return;
     const current = editedStructuresRef.current;
     const index = rowIndex < current.length ? rowIndex : current.length;
-    const original = current[index] ?? record;
-    const changed: StructureRecord = { ...original, [column]: value,
-      USER_MEASUREMENT_EDITS: JSON.stringify({ ...measurementEdits(original), [column]: value }),
-      MEASUREMENT_REVIEW_SOURCE: 'user', MEASUREMENT_REVIEWED_AT: new Date().toISOString() };
+    const original = current[index] ?? { ...record, RECORD_ID: crypto.randomUUID() };
+    const changed = editMeasurement(original, column, value);
     const updated = index === current.length ? [...current, changed] : current.map((row, i) => i === index ? changed : row);
     editedStructuresRef.current = updated;
     setEditedStructures(updated);
@@ -3998,12 +4005,10 @@ const App: React.FC = () => {
 
   navigateReviewRowRef.current = (row) => {const keys=rowGroups(row as (typeof processedStructureRows)[number]);setCollapsedGroups(previous=>new Set([...previous].filter(key=>!keys.includes(key))));selectReviewRow(row, true);};
 
-  const recognizeManualRegion = async (page: number, rect: NonNullable<PdfTarget['rect']>, purpose: 'structure' | 'table' | 'fragment' = 'structure', replaceSelected = false) => {
+  const recognizeManualRegion = async (page: number, rect: NonNullable<PdfTarget['rect']>, purpose: 'structure' | 'table' | 'fragment' = 'structure') => {
     if (!pdfInfo?.pdf_id) throw new Error('Open a PDF first');
     const taskId = activeSaveTaskRef.current;
     const restoreEpoch=reviewRestoreEpoch.current;
-    let selectedIndex = replaceSelected ? activeReviewRowIndex : null;
-    let selectedRecord = selectedIndex === null ? null : editedStructuresRef.current[selectedIndex];
     if (purpose === 'table') {
       const response = await extractPdfRegion<{ records: StructureRecord[]; gaps: string[] }>(pdfInfo.pdf_id, 'measurements', { page, ...rect });
       if (!taskId || taskId !== activeSaveTaskRef.current || restoreEpoch!==reviewRestoreEpoch.current) throw new Error('The result set changed. Select the region again.');
@@ -4024,20 +4029,10 @@ const App: React.FC = () => {
     }
     const response = await extractPdfRegion<StructureRecord>(pdfInfo.pdf_id, 'recognize', { page, ...rect });
     if (!taskId || taskId !== activeSaveTaskRef.current || restoreEpoch!==reviewRestoreEpoch.current) throw new Error('The result set changed. Select the region again.');
-    if (selectedRecord) {
-      const latestIndex = selectedRecord.RECORD_ID
-        ? editedStructuresRef.current.findIndex(row => row.RECORD_ID === selectedRecord!.RECORD_ID)
-        : editedStructuresRef.current.indexOf(selectedRecord);
-      if(latestIndex < 0) throw new Error('The selected record was removed while parsing. Draw a new box to continue.');
-      selectedIndex = latestIndex;
-      selectedRecord = editedStructuresRef.current[latestIndex];
-    }
     const identified: StructureRecord = { ...response.data, RECORD_ID: response.data.RECORD_ID || crypto.randomUUID() };
     const record: StructureRecord = purpose === 'fragment' ? { ...identified, STRUCTURE_TYPE: 'fragment', ASSEMBLY_STATUS: 'pending' } : identified;
-    const index = selectedRecord && selectedIndex !== null ? selectedIndex : editedStructuresRef.current.length;
-    if (selectedRecord && record.COMPOUND_ID && selectedRecord.COMPOUND_ID && record.COMPOUND_ID !== selectedRecord.COMPOUND_ID) throw new Error('The detected compound ID differs from the selected row. Add it as a new record and check the source.');
-    const replacement = selectedRecord ? { ...selectedRecord, ...record, COMPOUND_ID: selectedRecord.COMPOUND_ID, RECORD_ID: selectedRecord.RECORD_ID, PREVIOUS_STRUCTURE_EVIDENCE: JSON.stringify({ SMILES: selectedRecord.SMILES, SEGMENT_FILE: selectedRecord.SEGMENT_FILE, BOX_COORDS_FILE: selectedRecord.BOX_COORDS_FILE }), BIOACTIVITY_OBSERVATIONS: selectedRecord.BIOACTIVITY_OBSERVATIONS, USER_MEASUREMENT_EDITS: selectedRecord.USER_MEASUREMENT_EDITS } : record;
-    const updated = selectedRecord ? editedStructuresRef.current.map((row, i) => i === index ? replacement : row) : [...editedStructuresRef.current, replacement];
+    const index = editedStructuresRef.current.length;
+    const updated = [...editedStructuresRef.current, record];
     editedStructuresRef.current = updated;
     setEditedStructures(updated);
     setStructures(updated);
@@ -4687,6 +4682,85 @@ const App: React.FC = () => {
     );
   };
 
+  const [selectedCell, setSelectedCell] = React.useState<CellTarget>();
+  const [capture, setCapture] = React.useState<CaptureSession>();
+  const canCapture = Boolean(currentStep === 4 && editableTaskId && pdfInfo && !reviewRestoring && reviewView === 'table');
+  React.useEffect(() => {
+    setSelectedCell(undefined);
+    setCapture(undefined);
+  }, [editableTaskId, pdfInfo?.pdf_id, canCapture]);
+
+  type ReviewRow = (typeof processedStructureRows)[number];
+  const cellTarget = (row: ReviewRow, key: string): CellTarget | undefined => {
+    if (!canCapture || (row.group && !row.group.expanded)) return;
+    const { record, index } = row;
+    const virtual = index >= editedStructures.length;
+    const sequence = record.STRUCTURE_TYPE === 'sequence_only';
+    const editable = key.startsWith('meta:') && key !== sequenceGridKey
+      ? !virtual && isEditableColumn(key.slice(5), record[key.slice(5)]) : sequence;
+    const kind = cellKind(key, record, editable);
+    if (!kind || (key === 'id' && sequence) || (key === 'sample' && String(record.RESULT_ONLY).toLowerCase() !== 'true')) return;
+    const id = row.id ? (/^compound\s/i.test(row.id) ? row.id : 'Compound ' + row.id) : 'Row ' + (index + 1);
+    const field = kind === 'structure' ? 'Structure' : gridColumnLabel(key);
+    const value = kind === 'structure' ? record.SMILES || record.SEGMENT_FILE
+      : key.startsWith('assay:') ? row.assayData[key.slice(6)]
+      : key.startsWith('meta:') ? record[key.slice(5)] : row.id;
+    return { record, key, kind, virtual, label: id + ' · ' + field, value: formatCellValue(value) };
+  };
+  const beginCapture = (session?: CaptureSession) => {
+    if (session) {
+      setDocumentCollapsed(false);
+      setSelectedCell(session.target);
+      pdfLocateSequenceRef.current += 1;
+    }
+    setCapture(session);
+  };
+  const chooseCell = (event: React.MouseEvent<HTMLTableElement>) => {
+    const cell = (event.target as Element).closest<HTMLElement>('td[data-column]');
+    if (!cell || !canCapture) return;
+    const row = processedStructureRows.find(item => item.index === Number(cell.closest('tr')?.dataset.rowIndex));
+    const target = row && cellTarget(row, cell.dataset.column!);
+    if (capture) {
+      event.stopPropagation();
+      event.preventDefault();
+      if (capture.target) return setToast('Apply or cancel the current selection first.');
+      if (!target) return setToast('Choose an editable value or structure cell.');
+      beginCapture({ target });
+    }
+    setSelectedCell(target);
+    if (!capture && row && target) {
+      const source = cellSources(row.record)[target.key];
+      if (source && !target.key.startsWith('assay:')) {
+        event.stopPropagation();
+        void locateRowInPdf(row, source);
+      }
+    }
+  };
+  const applyCell = (target: CellTarget, region: CellRegion, result: CellResult) => {
+    const rows = editedStructuresRef.current;
+    const index = captureIndex(rows, target);
+    const current = processedStructureRows.find(row => target.virtual
+      ? row.record.REVIEW_ASSAY_SOURCE === target.record.REVIEW_ASSAY_SOURCE && row.index >= rows.length
+      : row.index === index);
+    if (!canCapture || capture?.target !== target || index < 0 || !current || !displayedGridColumns.includes(target.key)
+        || cellTarget(current, target.key)?.value !== target.value) {
+      throw new Error('The destination changed. Select the cell again.');
+    }
+    const original = rows[index] ?? { ...target.record, RECORD_ID: crypto.randomUUID() };
+    const key = target.key;
+    const next = 'structure' in result
+      ? attachStructure(original, result.structure, region.page)
+      : applyText(original, key, result.text, region);
+    const updated = [...rows];
+    updated[index] = next;
+    editedStructuresRef.current = updated;
+    setEditedStructures(updated);
+    setActiveReviewRowIndex(index);
+    setPdfTarget({ ...region, requestId: ++pdfLocateSequenceRef.current });
+    setSelectedCell(undefined);
+    scheduleAutoSave();
+  };
+
   const [reviewMenu, setReviewMenu] = React.useState<ReviewMenu | null>(null);
   const closeReviewMenu = React.useCallback(() => setReviewMenu(null), []);
   React.useEffect(closeReviewMenu, [currentStep, reviewView, loadedStructureTaskId, queryKey, readOnlyReview, reviewRestoring, reviewPage]);
@@ -4716,6 +4790,8 @@ const App: React.FC = () => {
     };
     const value = row ? formatCellValue(getReviewColumnValue(row, column)) : '';
     if (row) {
+      const target = cellTarget(row, key);
+      if (target && !capture) actions.push({ label: 'Fill from PDF', run: () => beginCapture({ target }) });
       if (value) actions.push({ label: 'Copy cell', run: () => copy(value) });
       if (row.record.SMILES && key !== 'smiles') actions.push({ label: 'Copy SMILES', run: () => copy(String(row.record.SMILES)) });
       if (row.primaryPageNumber || measurement && value) {
@@ -4745,7 +4821,7 @@ const App: React.FC = () => {
     }
     layout.push({ label: gridLayout.frozen.includes(key) ? 'Unfreeze column' : 'Freeze column', run: () => toggleFrozenColumn(key) });
     if (measurement) layout.push({ label: 'Hide column', run: () => setHiddenMeasurements(previous => new Set([...previous, measurement])) });
-    setReviewMenu({ x: event.clientX, y: event.clientY, groups: [actions, query, layout].filter(group => group.length) });
+    setReviewMenu({ anchor: cell, x: event.clientX, y: event.clientY, groups: [actions, query, layout].filter(group => group.length) });
   };
 
   const cardLocate = useEventCallback(locateRowInPdf);
@@ -4753,6 +4829,8 @@ const App: React.FC = () => {
   const cardSaveId = useEventCallback(handleCompoundIdSave);
   const measurementCursor = React.useRef({ key: '', index: 0 });
   const locateMeasurement = useEventCallback((row: Parameters<typeof locateRowInPdf>[0] & { assayData: Record<string, unknown>; group?: { members: { record: Record<string, unknown> }[] } }, column: string) => {
+    const sourceCell = cellSources(row.record)['assay:' + column];
+    if (sourceCell) return void locateRowInPdf(row, { ...sourceCell, measurement: true });
     const members = row.group?.members ?? [row];
     let sources = members.flatMap(member => observationSources(member.record, column));
     if (!sources.some(source => source.rect)) {
@@ -5200,7 +5278,8 @@ const App: React.FC = () => {
             </div>
             <div id="source-document-body" className="workbench-document__body" hidden={documentCollapsed}>
             {pdfInfo?.pdf_id ? <React.Suspense fallback={<div className="pdf-pane pdf-pane--loading" role="status"><DocumentLoading pdfId={pdfInfo.pdf_id} /></div>}><PdfPane pdfId={pdfInfo.pdf_id} onDocumentMount={(id) => setPreparingPdfId(current => current === id ? null : current)} priorityPages={pdfPriorityPages} deferPage={currentStep === 4 && pendingResultRestores.size > 0}
-              selectedCompoundLabel={activeReviewRowIndex !== null ? String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID || "Selected row") : undefined}
+              selectedCell={canCapture ? selectedCell : undefined} capture={canCapture ? capture : undefined}
+              onCapture={canCapture ? beginCapture : undefined} onApplyCell={applyCell}
               onRecognizeRegion={currentStep === 4 && editableTaskId && !reviewRestoring ? recognizeManualRegion : undefined}
               target={currentStep === 4 && activeReviewRowIndex !== null && pdfTarget ? pdfTarget : { page: documentPage }}
               onUserNavigate={(action) => {
@@ -5752,7 +5831,9 @@ const App: React.FC = () => {
                 {reviewView !== 'cards' && (
                 <div className="table-wrapper" style={tableStyle as React.CSSProperties} ref={tableWrapperRef}>
                   {reviewMenu && <ReviewContextMenu menu={reviewMenu} close={closeReviewMenu} />}
-                  <table className="review-table" onContextMenu={openReviewMenu}>
+                  <table className="review-table" onMouseDownCapture={event => {
+                    if (capture && event.button === 0 && (event.target as Element).closest('td')) event.preventDefault();
+                  }} onClickCapture={chooseCell} onContextMenu={openReviewMenu}>
                     <thead>
                       <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} onMoveColumn={moveGridColumn}
                         onFreeze={toggleFrozenColumn}
@@ -5848,6 +5929,9 @@ const App: React.FC = () => {
                             : value || <span className="muted">—</span>;
                         const resultOnly = String(record.RESULT_ONLY).toLowerCase() === 'true';
                         const molecularRow = isMolecularReviewRow(record);
+                        const destination = selectedCell && (selectedCell.record === record || (selectedCell.virtual &&
+                          selectedCell.record.REVIEW_ASSAY_SOURCE === record.REVIEW_ASSAY_SOURCE)) ? selectedCell.key : undefined;
+                        const linkStructure = canCapture && !capture && (resultOnly || molecularRow && !hasExtractedStructure(row));
                         const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
 const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
@@ -5872,7 +5956,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                           </td>
                         );
                         return (
-                          <React.Fragment key={index}>{renderGroupHeaders(row,true)}{rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} data-row-index={index} data-kind={record.STRUCTURE_TYPE}
+                          <React.Fragment key={index}>{renderGroupHeaders(row,true)}{rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} captureColumn={destination} data-row-index={index} data-kind={record.STRUCTURE_TYPE}
                               onClick={(event) => { if (!(event.target as HTMLElement).closest('button,a,summary') && (!(event.target as HTMLElement).closest('input,textarea,select,[contenteditable="true"]') || activeReviewRowIndex !== index)) selectReviewRow(row); }}
                               onFocusCapture={(event) => { if ((event.target as HTMLElement).matches(".review-value-input")) return; if (activeReviewRowIndex !== index && (event.target as HTMLElement).matches('input,textarea,select,[contenteditable="true"]')) selectReviewRow(row); }}
                               aria-selected={activeReviewRowIndex === index}
@@ -5953,7 +6037,8 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </td>
                             )}
                             {showSourceStructure && <td data-column="source" className="review-table__cell review-table__cell--structure">
-                              {resultOnly && <span className="muted">No linked structure</span>}
+                              {linkStructure ? <button type="button" className="capture-link" onClick={() => beginCapture({ target: cellTarget(row, 'source') })}>Link from PDF</button>
+                                : resultOnly && <span className="muted">No linked structure</span>}
                               {hasSourceStructure(row) && (isMarkushAssembled ? (
                                 <AssemblySources record={record} pdfId={pdfInfo?.pdf_id}
                                   onLocate={source => void locateRowInPdf(row, source)}

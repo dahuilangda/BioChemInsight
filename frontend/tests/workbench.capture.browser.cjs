@@ -1,0 +1,136 @@
+const { chromium } = require('playwright');
+const assert = require('assert/strict');
+function makePdf(pageCount = 8, paddingPerPage = 0) {
+  const objects = [];
+  const fontId = 3 + pageCount * 2;
+  objects.push('<< /Type /Catalog /Pages 2 0 R >>');
+  objects.push(`<< /Type /Pages /Count ${pageCount} /Kids [${Array.from({ length: pageCount }, (_, index) => `${3 + index} 0 R`).join(' ')}] >>`);
+  for (let index = 0; index < pageCount; index++) {
+    const contentId = 3 + pageCount + index;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+  }
+  for (let index = 0; index < pageCount; index++) {
+    const content = `BT /F1 20 Tf 40 745 Td (Patent source - page ${index + 1}) Tj ET\n0.4 w 100 80 180 120 re S\n100 420 180 120 re S\n${paddingPerPage ? '%' + 'x'.repeat(paddingPerPage) + '\n' : ''}`;
+    objects.push(`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`);
+  }
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  let pdf = '%PDF-1.4\n'; const offsets = [0];
+  objects.forEach((object, index) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.slice(1).forEach((offset) => { pdf += `${String(offset).padStart(10, '0')} 00000 n \n`; });
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf);
+}
+const thumbnail = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l5sAAAAASUVORK5CYII=';
+const sourcePdf = makePdf(3);
+const figure = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"><path d="M20 70L60 30L100 70" stroke="#334155" fill="none"/></svg>').toString('base64');
+let revision = 0;
+let records = [{ RECORD_ID: 'record-A', COMPOUND_ID: 'A', PAGE_NUM: 1, SMILES: 'CCO', SEGMENT_FILE: '/fixture.png' }];
+records.push({ RECORD_ID: 'record-26', COMPOUND_ID: '26', RESULT_ONLY: 'true', PAGE_NUM: 1,
+  BIOACTIVITY_OBSERVATIONS: JSON.stringify([{ subject_id: '26', column: 'EC50 (nM)', value: 'c' }]) });
+const operations = [];
+(async () => {
+ const browser = await chromium.launch();
+ const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+ const page = await context.newPage(); page.setDefaultTimeout(12000);
+ const errors = []; page.on('pageerror', (error) => errors.push(error.message));
+ await page.route('**/api/**', async (route) => {
+  const url = new URL(route.request().url()), path = url.pathname; if (!path.startsWith('/api/')) return route.continue();
+  if (path.endsWith('/file')) return route.fulfill({ contentType: 'application/pdf', body: sourcePdf });
+  let json = {};
+  const task = { task_id: 'grid', can_manage: true, type: 'full_pipeline', status: 'completed', pdf_id: 'grid-pdf', params: { records_revision: String(revision) } };
+  if (path.includes('/regions/')) {
+    operations.push(path.split('/').pop());
+    json = { task_id: 'capture', status: 'completed' };
+  } else if (path.endsWith('/capture/region')) {
+    json = operations.at(-1) === 'text' ? { text: '+++' } : { SMILES: 'CC', SEGMENT_FILE: '/fixture.png', COMPOUND_ID: '' };
+  } else if (path === '/api/chem/render') json = { image: figure };
+  else if (path === '/api/tasks/grid') json = task;
+  else if (path.endsWith('/assays')) json = { records: [{ COMPOUND_ID: '27', 'EC50 (nM)': 'b', 'EC50 (nM)__structure_id_supported': 'false' }] };
+  else if (path.endsWith('/structures')) {
+   if (route.request().method() === 'PUT') { const body = route.request().postDataJSON(); assert.equal(body.base_revision, String(revision)); records = body.records; revision++; }
+   json = { task: { ...task, params: { records_revision: String(revision) } }, records, filtered_records: [] };
+  } else if (path === '/api/pdfs/grid-pdf') json = { pdf_id: 'grid-pdf', total_pages: 3, filename: 'Grid.pdf' };
+  else if (/\/pages\/\d+$/.test(path)) json = { page: Number(path.split('/').pop()), image: thumbnail, width:600, height:800 };
+  else if (path.includes('/previews/')) return route.fulfill({contentType:'image/png',body:Buffer.from(thumbnail,'base64')});
+  else if (path === '/api/chem/render-batch') json = { results: route.request().postDataJSON().items.map((item) => ({ ...item, image: figure })) };
+  else if (path === '/api/artifacts') json = { mime_type: 'image/svg+xml', content: figure.split(',')[1] };
+  else if (path.endsWith('/sar')) json = { coverage: {open_gaps:0,complete:true}, gaps:[], next_actions:[] };
+  else if (path === '/api/tasks') json = { tasks: [task], total_count:1, total_pages:1, revision:'grid' };
+  await route.fulfill({json});
+ });
+ const open = async () => { await page.goto(`${process.env.WORKBENCH_URL || 'http://127.0.0.1:5174'}/?pdf=grid-pdf&fullPipelineTask=grid&step=4`); await page.getByRole('button',{name:'Table',exact:true}).click(); await page.locator('tbody tr[data-row-index]').first().waitFor(); };
+ const saved = async count => {
+   for (let n = 0; n < 100 && revision < count; n++) await page.waitForTimeout(100);
+   assert.equal(revision, count);
+ };
+ const draw = async () => {
+   const box = await page.locator('.pdf-region-layer').first().boundingBox();
+   await page.mouse.move(box.x + 60, box.y + 100);
+   await page.mouse.down();
+   await page.mouse.move(box.x + 210, box.y + 190, { steps: 6 });
+   await page.mouse.up();
+ };
+ const button = name => page.getByRole('button', { name, exact: true });
+ const menu = name => page.getByRole('menuitem', { name });
+ try {
+   await open();
+   await page.locator('.pdf-pane__paper canvas').first().waitFor();
+   await page.getByText('Link from PDF').first().click();
+   await page.locator('.pdf-region-layer').first().waitFor();
+   await draw();
+   await button('Read structure').click();
+   await button('Apply').click();
+   await saved(1);
+   assert.equal(records.length, 2);
+   assert.equal(records[1].SMILES, 'CC');
+   assert.equal(records[1].COMPOUND_ID, '26');
+   assert.equal(records[1].RESULT_ONLY, 'false');
+   assert.equal(JSON.parse(records[1].BIOACTIVITY_OBSERVATIONS)[0].value, 'c');
+   const paper = page.locator('.pdf-pane__paper').first();
+   await paper.click({ button: 'right', position: { x: 90, y: 110 } });
+   await menu('Draw box, then choose cell').click();
+   await draw();
+   await page.locator('tbody tr[data-row-index="1"] td[data-column^="assay:"]').first().click();
+   await button('Read text').click();
+   const input = page.getByLabel('Recognized text');
+   assert.equal(await input.inputValue(), '+++');
+   await input.fill('++');
+   await button('Replace').click();
+   await saved(2);
+   assert.equal(JSON.parse(records[1].USER_MEASUREMENT_EDITS)['EC50 (nM)'], '++');
+   assert.deepEqual(operations, ['recognize', 'text']);
+   const row = page.locator('tbody tr').filter({ hasText: '27' }).last();
+   await row.locator('td[data-column="structure"]').click();
+   await paper.click({ button: 'right', position: { x: 75, y: 150 } });
+   await menu('Fill Compound 27').click();
+   await draw();
+   await button('Read structure').click();
+   await button('Apply').click();
+   await saved(3);
+   assert.equal(records.length, 3);
+   assert.equal(records[2].COMPOUND_ID, '27');
+   assert.equal(records[2].SMILES, 'CC');
+   await open();
+   assert.equal(await page.locator('tbody tr[data-row-index]').count(), 3);
+   assert.equal(await page.locator('tr[data-row-index="2"] td[data-column^="assay:"]').first().innerText(), 'b');
+   const cell = page.locator('tr[data-row-index="2"] td[data-column^="assay:"]').first();
+   await page.locator(".pdf-pane__paper canvas").first().waitFor();
+   await cell.scrollIntoViewIfNeeded();
+   await cell.click({ button: 'right' });
+   await menu('Fill from PDF').click();
+   await draw();
+   await button('Read text').click();
+   await input.waitFor();
+   await page.locator('.cell-capture').getByRole('button', { name: 'Cancel' }).click();
+   assert.equal(await cell.innerText(), 'b');
+   assert.equal(revision, 3);
+   assert.deepEqual(errors, []);
+ } catch (error) {
+   console.error(errors, (await page.locator('body').innerText()).slice(0, 900));
+   throw error;
+ } finally {
+   await browser.close();
+ }
+})();

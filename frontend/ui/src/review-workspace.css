@@ -316,3 +316,41 @@
 
 .review-card__image-surface:disabled:has(img),
 .structure-image-btn:disabled:has(img) { opacity: 1; cursor: default; }
+
+.cell-capture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #f0f9f6;
+  border-bottom: 1px solid #c5e1d8;
+  color: #386257;
+  font-size: 12px;
+}
+
+.cell-capture__info {
+  flex: 1 1 164px;
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.cell-capture__info strong { color: #174e3e; }
+.cell-capture [role="alert"] { color: #a53830; }
+.cell-capture img { width: min(220px, 100%); max-height: 110px; object-fit: contain; }
+.cell-capture input { flex: 1 1 110px; min-width: 0; padding: 7px; border: 1px solid #9bbfb3; border-radius: 5px; }
+.cell-capture button, .review-table .capture-link {
+  min-height: 32px;
+  border-radius: 6px;
+  padding: 5px 10px;
+  border: 1px solid #b6d3ca;
+  background: white;
+  color: #23624f;
+  font: inherit;
+  cursor: pointer;
+}
+.cell-capture button[type="submit"] { background: #17664f; color: white; border-color: #17664f; }
+.cell-capture button:disabled { opacity: .55; cursor: default; }
+.review-table .capture-link:hover { background: #e8f6ef; }
+.review-context-menu { max-width: min(360px, calc(100vw - 16px)); overflow-wrap: anywhere; }

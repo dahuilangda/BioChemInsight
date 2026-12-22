@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import './ReviewContextMenu.css';
 
 export type MenuAction = { label: string; run: () => void };
-export type ReviewMenu = { x: number; y: number; groups: MenuAction[][] };
+export type ReviewMenu = { anchor?: Element; label?: string; x: number; y: number; groups: MenuAction[][] };
 
 export default function ReviewContextMenu({ menu, close }: { menu: ReviewMenu; close: () => void }) {
   const ref = React.useRef<HTMLDivElement>(null);
@@ -17,6 +17,9 @@ export default function ReviewContextMenu({ menu, close }: { menu: ReviewMenu; c
     const outside = (event: Event) => {
       if (!element.contains(event.target as Node)) close();
     };
+    const onScroll = (event: Event) => {
+      if (!menu.anchor || (event.target instanceof Node && event.target.contains(menu.anchor))) outside(event);
+    };
     const dismiss = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
@@ -25,13 +28,13 @@ export default function ReviewContextMenu({ menu, close }: { menu: ReviewMenu; c
       }
     };
     document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('scroll', outside, true);
+    document.addEventListener('scroll', onScroll, true);
     document.addEventListener('focusin', outside);
     document.addEventListener('keydown', dismiss, true);
     window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('scroll', outside, true);
+      document.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('focusin', outside);
       document.removeEventListener('keydown', dismiss, true);
       window.removeEventListener('resize', close);
@@ -39,7 +42,7 @@ export default function ReviewContextMenu({ menu, close }: { menu: ReviewMenu; c
   }, [menu, close]);
 
   return createPortal(
-    <div className="review-context-menu" role="menu" aria-label="Table actions" ref={ref}
+    <div className="review-context-menu" role="menu" aria-label={menu.label || 'Table actions'} ref={ref}
       onContextMenu={event => event.preventDefault()}
       onKeyDown={event => {
         event.stopPropagation();

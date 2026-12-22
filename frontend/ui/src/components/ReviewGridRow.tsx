@@ -1,8 +1,9 @@
 import React from 'react';
 
 type CellProps = React.ThHTMLAttributes<HTMLTableCellElement> & { 'data-column'?: string };
-export default function ReviewGridRow({ order, widths, frozen = [], onFreeze, onMoveColumn, onResizeColumn, children, ...props }: React.HTMLAttributes<HTMLTableRowElement> & {
+export default function ReviewGridRow({ order, widths, captureColumn, frozen = [], onFreeze, onMoveColumn, onResizeColumn, children, ...props }: React.HTMLAttributes<HTMLTableRowElement> & {
   frozen?: string[];
+  captureColumn?: string;
   onFreeze?: (column: string) => void;
   order: string[]; widths: Record<string, number>;
   onMoveColumn?: (from: string, to: string, after?: boolean) => void;
@@ -38,6 +39,7 @@ export default function ReviewGridRow({ order, widths, frozen = [], onFreeze, on
     const width = widths[column] ?? (column.startsWith('assay:') ? 194 : undefined);
     const index = pinned.indexOf(column);
     const style: React.CSSProperties = { ...cell.props.style };
+    if (captureColumn === column) style.boxShadow = "inset 0 0 0 2px #278265";
     if (width) Object.assign(style, { width, minWidth: width, maxWidth: width });
     if (index >= 0) {
       style.left = `var(--frozen-${index}, 0px)`;

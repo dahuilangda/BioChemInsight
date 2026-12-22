@@ -189,7 +189,7 @@ async function waitForQueuedTask(queued: TaskStatus): Promise<TaskStatus> {
   return task;
 }
 
-export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements', region: object) {
+export async function extractPdfRegion<T>(pdfId: string, operation: 'recognize' | 'measurements' | 'text', region: object) {
   const { data: queued } = await api.post<TaskStatus>(`/pdfs/${pdfId}/regions/${operation}`, region);
   const task = await waitForQueuedTask(queued);
   return api.get<T>(`/tasks/${task.task_id}/region`);

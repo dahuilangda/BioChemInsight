@@ -2770,7 +2770,14 @@ def parse_manual_measurement_region(pdf_id: str, payload: ManualRegionRequest):
     return {"records": records, "gaps": result['gaps']}
 
 
+def recognize_cell_text(pdf_id: str, payload: ManualRegionRequest) -> dict:
+    from .cell_text import read_cell
+
+    return read_cell(_ensure_pdf_or_404(pdf_id).stored_path, payload)
+
+
 REGION_OPERATIONS = {
+    "text": recognize_cell_text,
     "recognize": recognize_pdf_region,
     "measurements": parse_manual_measurement_region,
 }
