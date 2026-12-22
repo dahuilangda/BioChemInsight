@@ -611,6 +611,11 @@ class MolnextrModel:
             raise ValueError('Incomplete local image bond weights')
         if any(key.startswith('decoder.edges.segment_head.') for key in missing):
             raise ValueError('MolNexTR bond segment weights are incomplete')
+        has_context = any('.long_context.' in key for key in states['decoder'])
+        if has_context != (getattr(args, 'long_context_start', None) is not None):
+            raise ValueError('Long-context configuration and weights disagree')
+        if any('.long_context.' in key for key in missing):
+            raise ValueError('Incomplete long-context decoder weights')
         if decoder.atom_pose is not None and any(key.startswith('atom_pose.') for key in missing):
             raise ValueError('Incomplete spatial atom pose weights')
 

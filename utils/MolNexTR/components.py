@@ -241,6 +241,7 @@ class TransformerDecoderBase(nn.Module):
             full_context_alignment=False,
             alignment_layer=0,
             alignment_heads=0,
+            long_context_start=getattr(args, 'long_context_start', None),
             pos_ffn_activation_fn='gelu'
         )
 

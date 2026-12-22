@@ -245,6 +245,25 @@ class TransformerDecoderBase(DecoderBase):
             layer.update_dropout(dropout, attention_dropout)
 
 
+class LongContext(nn.Module):
+    def __init__(self, width, start):
+        super().__init__()
+        self.start = start
+        self.update = nn.Sequential(
+            nn.LayerNorm(width), nn.Linear(width, width), nn.GELU(), nn.Linear(width, width)
+        )
+        nn.init.zeros_(self.update[-1].weight)
+        nn.init.zeros_(self.update[-1].bias)
+
+    def forward(self, hidden, step=None):
+        offset = max(0, self.start - (step or 0))
+        if offset >= hidden.size(1):
+            return hidden
+        tail = hidden[:, offset:]
+        updated = tail + self.update(tail)
+        return torch.cat((hidden[:, :offset], updated), dim=1) if offset else updated
+
+
 class TransformerDecoder(TransformerDecoderBase):
     def __init__(
         self,
@@ -262,11 +281,15 @@ class TransformerDecoder(TransformerDecoderBase):
         alignment_layer,
         alignment_heads,
         pos_ffn_activation_fn=ActivationFunction.relu,
+        long_context_start=None,
     ):
         super(TransformerDecoder, self).__init__(
             d_model, copy_attn, alignment_layer
         )
 
+        self.long_context = nn.ModuleList(
+            LongContext(d_model, long_context_start) for _ in range(num_layers)
+        ) if long_context_start is not None else None
         self.transformer_layers = nn.ModuleList(
             [
                 TransformerDecoderLayer(
@@ -323,6 +346,8 @@ class TransformerDecoder(TransformerDecoderBase):
                 with_align=with_align,
                 future=future
             )
+            if self.long_context is not None:
+                output = self.long_context[i](output, step)
             hiddens.append(output)
             if attn_align is not None:
                 attn_aligns.append(attn_align)

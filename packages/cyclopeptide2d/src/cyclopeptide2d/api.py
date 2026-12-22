@@ -509,15 +509,24 @@ def render_png(result: LayoutResult, *, width: int, height: int) -> bytes:
 def render_drawing(
     result: LayoutResult, *, width: int | None = 1000, height: int | None = 1000
 ) -> tuple[str, tuple[tuple[float, float], ...]]:
-    drawer, atom_count = _draw_molecule(result, width, height)
-    points = map(drawer.GetDrawCoords, range(atom_count))
+    drawer, molecule = _draw_molecule(result, width, height)
+    points = map(drawer.GetDrawCoords, range(molecule.GetNumAtoms()))
     return drawer.GetDrawingText(), tuple((float(point.x), float(point.y)) for point in points)
+
+
+def render_annotated_png(
+    result: LayoutResult, *, width: int, height: int
+) -> tuple[bytes, np.ndarray, Chem.Mol]:
+    drawer, molecule = _draw_molecule(result, width, height, image_format="png")
+    points = [drawer.GetDrawCoords(i) for i in range(molecule.GetNumAtoms())]
+    coordinates = np.array([(point.x, point.y) for point in points])
+    return drawer.GetDrawingText(), coordinates, molecule
 
 
 def _draw_molecule(
     result: LayoutResult, width: int | None, height: int | None, *,
     image_format: Literal["png", "svg"] = "svg",
-) -> tuple[rdMolDraw2D.MolDraw2D, int]:
+) -> tuple[rdMolDraw2D.MolDraw2D, Chem.Mol]:
     if not result.accepted:
         raise ValueError("layout_failed_geometry_qa")
     if width is None and height is None:
@@ -543,7 +552,7 @@ def _draw_molecule(
     _apply_drawing_style(options, bond_pixels)
     drawer.DrawMolecule(work)
     drawer.FinishDrawing()
-    return drawer, work.GetNumAtoms()
+    return drawer, work
 
 
 def render_linear_peptide(molecule: Chem.Mol, *, width: int, height: int, image_format: Literal["png", "svg"]):

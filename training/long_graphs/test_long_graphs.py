@@ -1,0 +1,101 @@
+from collections import Counter
+
+import cv2
+import numpy as np
+import pytest
+from rdkit import Chem
+from rdkit.Chem import rdDepictor
+
+from cyclopeptide2d import LayoutResult, render_annotated_png, render_png
+from training.long_graphs.audit import audit
+from training.long_graphs.compare import compare, passes
+from training.long_graphs.render import draw
+
+
+def test_rendered_coordinates_and_bond_directions():
+    molecule = Chem.MolFromSmiles('N[C@@H](C)C(=O)O')
+    rdDepictor.Compute2DCoords(molecule)
+    conformer = molecule.GetConformer()
+    for i, point in enumerate(conformer.GetPositions()):
+        conformer.SetAtomPosition(i, point * 20)
+    layout = LayoutResult(molecule, {'qa_pass': True})
+    image, points, prepared = render_annotated_png(layout, width=384, height=256)
+    assert image == render_png(layout, width=384, height=256)
+    raster = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert raster.shape == (256, 384)
+    assert points.shape == (molecule.GetNumAtoms(), 2)
+    for x, y in points.round().astype(int):
+        assert raster[y - 10:y + 11, x - 10:x + 11].min() < 128
+    assert any(b.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH)
+               for b in prepared.GetBonds())
+    assert all(b.GetBondDir() == Chem.BondDir.NONE for b in molecule.GetBonds())
+
+
+def test_unverified_pose_is_rejected(tmp_path):
+    path = tmp_path / 'in.mol'
+    Chem.MolToMolFile(Chem.MolFromSmiles('CCO'), str(path))
+    assert draw(path, tmp_path) == 'layout'
+    assert not list(tmp_path.glob('*.png'))
+
+
+def test_paired_regression():
+    old = [dict(kind='small', file_path='a', SMILES='CC', target='CC', prediction='CC')]
+    new = [dict(old[0], prediction='C')]
+    stats = compare(old, new)
+    assert stats['small']['lost'] == 1
+    with pytest.raises(ValueError):
+        compare(old, [])
+    with pytest.raises(ValueError):
+        compare(old, [dict(new[0], file_path='b')])
+    with pytest.raises(ValueError):
+        compare(old * 2, new * 2)
+
+
+def test_release_requires_long_gain_and_both_controls():
+    metrics = {name: Counter(total=2, scored=2, baseline=1, candidate=1)
+               for name in ('macrocycle', 'package', 'small', 'markush')}
+    assert not passes(metrics)
+    metrics['macrocycle']['candidate'] = 2
+    assert passes(metrics)
+    metrics['small']['candidate'] = 0
+    assert not passes(metrics)
+    del metrics['small']
+    assert not passes(metrics)
+
+
+def test_unlabelled_probe_does_not_count_as_exact():
+    row = dict(kind='probe', file_path='a', SMILES='', target=None, prediction=None)
+    assert compare([row], [row])['probe']['scored'] == 0
+
+
+def test_split_audit_rejects_stereo_siblings(tmp_path):
+    manifests = {}
+    for name, mark in [('train', '@'), ('test', '@@')]:
+        image = tmp_path / name
+        image.write_text(name)
+        manifest = tmp_path / f'{name}.csv'
+        manifest.write_text(f'file_path,SMILES\n{image},N[C{mark}H](C)C(=O)O\n')
+        manifests[name] = [manifest]
+    with pytest.raises(ValueError, match='Structure shared'):
+        audit(manifests)
+    (tmp_path / 'test').write_text('train')
+    with pytest.raises(ValueError, match='Duplicate image'):
+        audit(manifests)
+
+
+def test_markush_indices_are_significant():
+    old = dict(kind='markush', file_path='a', SMILES='[1*]C', target='[1*]C', prediction='[1*]C')
+    new = dict(old, prediction='[2*]C')
+    assert compare([old], [new])['markush']['lost'] == 1
+
+
+def test_rejected_layout_has_no_training_render():
+    with pytest.raises(ValueError, match='geometry_qa'):
+        render_annotated_png(LayoutResult(None, {'qa_pass': False}), width=384, height=384)
+
+
+def test_invalid_reference_is_reported():
+    row = dict(kind='markush', file_path='a', SMILES='[Ar]*C1CO1', target=None, prediction=None)
+    group = compare([row], [row])['markush']
+    assert group['invalid_reference'] == 1
+    assert group['scored'] == 0
