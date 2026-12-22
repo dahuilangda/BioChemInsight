@@ -10,6 +10,24 @@ from frontend.backend.task_database import TaskDatabase
 from frontend.backend.task_connection import credential_digest
 
 
+def check_coordinates(root: Path):
+    from rdkit import Chem
+    from rdkit.Chem import rdDepictor
+    from utils.pose_refinement import recover_source_coordinates
+
+    molecule = Chem.MolFromSmiles("CCO")
+    rdDepictor.Compute2DCoords(molecule)
+    block = Chem.MolToMolBlock(molecule)
+    crop = root / "crop.png"
+    aligned = recover_source_coordinates("OCC", crop, block)
+    assert Chem.MolToSmiles(Chem.MolFromMolBlock(aligned)) == "CCO"
+    crop.write_bytes(b"fixture")
+    with patch("utils.structure_recognition._load_molnextr") as load:
+        load.return_value.predict_image_files.return_value = [{"predicted_molfile": block}]
+        assert recover_source_coordinates("CCN", crop, block) is None
+        load.return_value.predict_image_files.assert_called_once()
+
+
 def check_regions(root: Path):
     database = TaskDatabase.initialize(root / "tasks.db")
     os.environ["TASK_DATABASE_PATH"] = str(database.path)
@@ -51,3 +69,4 @@ def check_regions(root: Path):
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         check_regions(Path(directory))
+        check_coordinates(Path(directory))

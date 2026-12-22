@@ -2640,6 +2640,8 @@ def recognize_structure_image(
     smiles = prediction.smiles or ""
     result = {"smiles": smiles, "ok": bool(smiles),
               "error": None if smiles else "recognition_failed"}
+    if include_image_pose and prediction.molblock:
+        result["source_molblock"] = prediction.molblock
     if include_image_pose and isinstance(prediction.raw, dict):
         pose = prediction.raw.get("input_pixel_projection")
         if pose is not None:
@@ -2671,13 +2673,12 @@ def recognize_pdf_region(pdf_path: Path, payload: ManualRegionRequest) -> dict:
             result = client.image(
                 'recognize', crop_path, {}, {'include_image_pose': 'true', 'unique_pose_cells': 'true'},
             )
-            candidate_smiles = result.get('smiles')
-            pose_block = recover_source_coordinates(candidate_smiles, crop_path) if isinstance(candidate_smiles, str) and candidate_smiles.strip() else None
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Structure recognition unavailable; keep the box and retry") from exc
-    smiles = result.get("smiles", "")
-    if not isinstance(smiles, str) or not smiles.strip():
-        raise HTTPException(status_code=422, detail="No structure recognized. Draw a tighter box around one molecule and retry")
+        smiles = result.get("smiles")
+        if not isinstance(smiles, str) or not smiles.strip():
+            raise HTTPException(422, "No structure recognized. Draw a tighter box around one molecule and retry")
+        pose_block = recover_source_coordinates(smiles, crop_path, result.get("source_molblock"))
     evidence = pdf_path.parent / "manual_regions" / uuid.uuid4().hex
     evidence.mkdir(parents=True, exist_ok=False)
     segment = evidence / "segment.png"

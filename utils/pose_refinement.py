@@ -390,26 +390,37 @@ _source_coordinate_cache = {}
 _source_coordinate_lock = threading.RLock()
 
 
-def recover_source_coordinates(smiles, image_path):
+def _aligned_molblock(smiles, molblock):
+    from rdkit import Chem
+    from utils.pose_preserving_render import mol_from_molblock_tolerant
+
+    reference = mol_from_molblock_tolerant(molblock)
+    target = Chem.MolFromSmiles(smiles)
+    if reference is None or target is None or Chem.MolToSmiles(target) != Chem.MolToSmiles(reference):
+        return None
+    aligned = transfer_source_pose(smiles, reference, minimum_coverage=1.0)
+    return Chem.MolToMolBlock(aligned) if aligned is not None else None
+
+
+def recover_source_coordinates(smiles, image_path, molblock=None):
     import hashlib
     from pathlib import Path
-    from rdkit import Chem
+
+    if molblock:
+        try:
+            if aligned := _aligned_molblock(smiles, molblock):
+                return aligned
+        except (ValueError, RuntimeError, TypeError):
+            pass
     digest = hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
     key = (smiles, digest)
     with _source_coordinate_lock:
         if key in _source_coordinate_cache: return _source_coordinate_cache[key]
         try:
             from utils.structure_recognition import _load_molnextr, extract_molblock
-            from utils.pose_preserving_render import mol_from_molblock_tolerant
             model = _load_molnextr()
             prediction = model.predict_image_files([str(image_path)], return_atoms_bonds=True, return_confidence=False, batch_size=1, beam_size=1, n_best=1)[0]
-            reference = mol_from_molblock_tolerant(extract_molblock(prediction))
-            target = Chem.MolFromSmiles(smiles)
-            same_graph = target is not None and reference is not None and (
-                Chem.MolToSmiles(target, isomericSmiles=True) == Chem.MolToSmiles(reference, isomericSmiles=True)
-            )
-            aligned = transfer_source_pose(smiles, reference, minimum_coverage=1.0) if same_graph else None
-            result = Chem.MolToMolBlock(aligned) if aligned is not None else None
+            result = _aligned_molblock(smiles, extract_molblock(prediction))
         except Exception:
             result = None
         if len(_source_coordinate_cache) >= 64: _source_coordinate_cache.pop(next(iter(_source_coordinate_cache)))
