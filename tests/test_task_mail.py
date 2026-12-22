@@ -118,7 +118,30 @@ def test_notification_links_do_not_grant_access(mail):
     task.status = "completed"
     mail.service.send_result(mail.address, task)
     address, subject, text, html = mail.outbox[-1]
-    assert address == mail.address and "completed" in subject
+    assert address == mail.address and "results are ready" in subject
     assert "report &lt;1&gt;.pdf" in html and "Assay records: 5" in text
     assert f"fullPipelineTask={task.id}&step=4#recover" in text
     assert all(secret not in text + html for secret in (mail.address, workbench_owner(mail.manager), "token="))
+
+
+@pytest.mark.parametrize("task_id, title", [("", "Verify your email"), ("first", "Restore editing access")])
+def test_code_message(mail, task_id, title):
+    mail.service.request_code(mail.address, task_id)
+    _, subject, text, html = mail.outbox[-1]
+    assert title in subject and mail.code() not in subject
+    for body in (text, html):
+        assert mail.code() in body
+        assert f"{mail.service.config.MAIL_CODE_SECONDS // 60} minutes" in body
+        assert "Never share" in body
+
+
+@pytest.mark.parametrize("status, title", [("failed", "couldn’t finish"), ("canceled", "was canceled")])
+def test_unfinished_message(mail, status, title):
+    task = mail.manager.create("full_pipeline", pdf_id="pdf")
+    task.status = status
+    mail.service.send_result(mail.address, task)
+    _, subject, text, html = mail.outbox[-1]
+    assert title in subject
+    for body in (text, html):
+        assert "Open task" in body and "step=1" in body
+        assert "#recover" not in body and "Open results" not in body

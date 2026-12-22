@@ -3680,9 +3680,9 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
     else:
         if payload.previous_task_id:
             raise HTTPException(status_code=422, detail="previous_task_id applies to agent extractions")
-        recipient = None
-        if payload.notification_email:
-            recipient = task_mail.verify(payload.notification_email, payload.email_code or "")
+        if not payload.notification_email or not payload.email_code:
+            raise HTTPException(422, "Enter your email address and verification code.")
+        recipient = task_mail.verify(payload.notification_email, payload.email_code)
         task = _queue_full_pipeline(pdf_id, params, recipient=recipient)
     return _task_status_response(task)
 

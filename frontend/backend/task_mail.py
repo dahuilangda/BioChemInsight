@@ -70,7 +70,7 @@ class TaskMail:
 
     def owner(self):
         if not self.enabled:
-            raise HTTPException(503, "Email is unavailable. You can submit without email.")
+            raise HTTPException(503, "Email verification is unavailable. Please try again later.")
         owner = workbench_owner(self.manager)
         if not owner:
             raise HTTPException(401, "Refresh the page and try again.")
@@ -95,6 +95,34 @@ class TaskMail:
             smtp.login(cfg.SMTP_USER, cfg.SMTP_PASS)
             smtp.send_message(message)
 
+    def send_message(self, address, title, intro, *, code="", details=(), links=(), note=""):
+        text = [title, intro]
+        body = [
+            '<div style="max-width:560px;margin:auto;padding:24px;font:16px/1.55 Arial,sans-serif;color:#25354c">',
+            '<strong style="color:#315e97">BioChemInsight</strong>',
+            f'<h1 style="font-size:22px">{escape(title)}</h1>',
+            f'<p>{escape(intro)}</p>',
+        ]
+        if code:
+            text.append(code)
+            body.append(f'<p style="font:bold 30px monospace;letter-spacing:5px;color:#315e97">{escape(code)}</p>')
+        if details:
+            text.append("\n".join(details))
+            lines = "<br>".join(escape(line) for line in details)
+            body.append(f'<p style="padding:14px;background:#f2f6fa;overflow-wrap:anywhere">{lines}</p>')
+        for index, (label, url) in enumerate(links):
+            text.append(f"{label}: {url}")
+            style = "color:#315e97" if index else (
+                "background:#315e97;color:white;padding:10px 16px;display:inline-block;"
+                "border-radius:6px;text-decoration:none"
+            )
+            body.append(f'<p><a style="{style}" href="{escape(url)}">{escape(label)}</a></p>')
+        if note:
+            text.append(note)
+            body.append(f'<p style="font-size:14px;color:#52647a">{escape(note)}</p>')
+        body.append("</div>")
+        self.send(address, f"{title} | BioChemInsight", "\n\n".join(text), "".join(body))
+
     def request_code(self, address, task_id=""):
         owner = self.owner()
         address = email_address(address)
@@ -116,11 +144,18 @@ class TaskMail:
                 db.execute("INSERT INTO mail_limits VALUES (?, ?)", (bucket, now))
             db.execute("INSERT OR REPLACE INTO mail_codes VALUES (?, ?, ?, ?)",
                        (scope, digest, self.config.MAIL_CODE_ATTEMPTS, now + self.config.MAIL_CODE_SECONDS))
-        purpose = f"restore editing for task {task_id}" if task_id else "confirm your email for extraction results"
+        if task_id:
+            title = "Restore editing access"
+            intro = "Enter this code in the browser where you requested access to edit your results."
+        else:
+            title = "Verify your email to start extraction"
+            intro = "Enter this code in BioChemInsight, then select Start extraction. We’ll email you when the task finishes."
+        minutes = self.config.MAIL_CODE_SECONDS // 60
         try:
-            self.send(address, "BioChemInsight verification code",
-                      f"Use {code} to {purpose}.\n\nThis code expires in {self.config.MAIL_CODE_SECONDS // 60} minutes. "
-                      "Do not share it. If you did not request it, ignore this email.")
+            self.send_message(address, title, intro, code=code, note=(
+                f"This code expires in {minutes} minutes. Never share it. "
+                "If you didn’t request it, you can ignore this email."
+            ))
         except (OSError, smtplib.SMTPException) as exc:
             with self.database.transaction() as db:
                 db.execute("DELETE FROM mail_codes WHERE digest=?", (digest,))
@@ -188,22 +223,26 @@ class TaskMail:
         complete = task.status == "completed"
         query = urlencode(dict(pdf=task.pdf_id, fullPipelineTask=task.id, step=4 if complete else 1))
         url = self.config.MAIL_PUBLIC_URL.rstrip("/") + "/workbench?" + query
-        subject = f"BioChemInsight extraction {task.status}"
-        summary = f"{filename}\nStatus: {task.status}"
+        details = [filename]
+        links = [("Open task", url)]
+        note = ""
         if complete:
+            title = "Your extraction results are ready"
+            intro = "Review the extracted records alongside the original PDF in BioChemInsight."
             for key, label in (("structure_records_count", "Structure and sequence records"),
                                ("assay_records_count", "Assay records")):
                 if key in task.params:
-                    summary += f"\n{label}: {task.params[key]}"
-        links = [("Open results" if complete else "Open task", url)]
-        if complete:
-            links.append(("Restore editing access", url + "#recover"))
-        text = summary + "\n\n" + "\n".join(f"{label}: {link}" for label, link in links)
-        style = ("background:#315e97;color:white;padding:10px 16px;display:inline-block;"
-                 "border-radius:6px;text-decoration:none")
-        buttons = "".join(f'<p><a style="{style}" href="{escape(link)}">{label}</a></p>' for label, link in links)
-        body = "<br>".join(escape(line) for line in summary.splitlines())
-        self.send(address, subject, text, f"<h2>{subject}</h2><p>{body}</p>{buttons}")
+                    details.append(f"{label}: {task.params[key]}")
+            links = [("Open results", url), ("Restore editing access", url + "#recover")]
+            note = "If the results open in read-only mode, restore editing access with a code sent to this email address."
+        elif task.status == "canceled":
+            title = "Your extraction was canceled"
+            intro = "No further processing is scheduled. Open the task to start a new extraction."
+        else:
+            title = "We couldn’t finish your extraction"
+            intro = "Open the task to check the details and try again."
+            details.append(f"Task ID: {task.id}")
+        self.send_message(address, title, intro, details=details, links=links, note=note)
 
     def run(self, stop):
         while not stop.is_set():

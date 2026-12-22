@@ -3677,8 +3677,11 @@ const App: React.FC = () => {
       (assayTask && (assayTask.status === 'running' || assayTask.status === 'pending')),
   );
 
+  const codeRequested = !!sentTo && sentTo === email.trim();
+  const canSubmitEmail = mailAvailable && !emailBusy && codeRequested && emailCode.length === 6;
+
   const handleStartFullPipeline = async (retryOf?: string) => {
-    if (fullPipelineSubmissionRef.current) return;
+    if (fullPipelineSubmissionRef.current || (!retryOf && !canSubmitEmail)) return;
     resetNotifications();
     if (!pdfInfo) { setError('Upload a PDF first.'); return; }
     if (!retryOf && !pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
@@ -3694,7 +3697,8 @@ const App: React.FC = () => {
       structurePagesAutoAdvancedRef.current = false;
       assayPagesAutoAdvancedRef.current = false;
       const request: FullPipelineRequest = {
-        ...(mailAvailable && email.trim() ? { notification_email: email.trim(), email_code: emailCode } : {}),
+        notification_email: email.trim(),
+        email_code: emailCode,
         pdf_id: pdfInfo.pdf_id,
         structure_filter_strictness: structureFilterStrictness,
         assemble_markush: assembleMarkush && assemblyAvailable,
@@ -5208,29 +5212,30 @@ const App: React.FC = () => {
                     onAvailabilityRetry={() => setAssemblyCheckAttempt((attempt) => attempt + 1)}
                   />
                   {mailAvailable && !automaticExtractionActive && <div className="result-email">
-                    <label htmlFor="result-email">Email address (optional)</label>
+                    <label htmlFor="result-email">Email address *</label>
                     <div>
-                      <input type="email" id="result-email" autoComplete="email" placeholder="you@example.com"
+                      <input type="email" required id="result-email" autoComplete="email" placeholder="you@example.com"
                         disabled={emailBusy} maxLength={254} value={email}
                         onChange={event => { setEmail(event.target.value); setEmailCode(''); }} />
                       {email.trim() && <button type="button" disabled={emailBusy} onClick={sendSubmissionCode}>
-                        {emailBusy ? 'Sending…' : sentTo === email.trim() ? 'Resend code' : 'Send code'}
+                        {emailBusy ? 'Sending…' : codeRequested ? 'Resend code' : 'Send code'}
                       </button>}
                     </div>
-                    {sentTo && sentTo === email.trim() ? <>
-                      <input aria-label="Email verification code" placeholder="6-digit code" inputMode="numeric"
+                    {codeRequested && (
+                      <input required aria-label="Email verification code" placeholder="6-digit code" inputMode="numeric"
                         autoComplete="one-time-code" value={emailCode} maxLength={6}
                         onChange={event => setEmailCode(event.target.value.replace(/[^0-9]/g, ''))} />
-                      <small>Enter the code sent to your email to start extraction.</small>
-                    </> : <small>Get a results link and recover editing access on another device.</small>}
+                    )}
                   </div>}
+                  {!automaticExtractionActive && !mailAvailable && assemblyAvailability !== 'checking' && (
+                    <div role="alert">Email verification is unavailable. Please try again later.</div>
+                  )}
                 </div>
                 <button
                   className={automaticExtractionActive ? 'button--cancel' : 'button--start'}
                   type="button"
                   onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : () => void handleStartFullPipeline()}
-                  disabled={isCanceling || (!automaticExtractionActive && (!pdfReadyForDetection || emailBusy ||
-                    (mailAvailable && !!email.trim() && (sentTo !== email.trim() || emailCode.length !== 6))))}
+                  disabled={isCanceling || (!automaticExtractionActive && (!pdfReadyForDetection || !canSubmitEmail))}
                 >
                   {automaticExtractionActive
                     ? (
