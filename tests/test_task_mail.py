@@ -204,10 +204,11 @@ def test_submission_limit_rolls_back_task(mail):
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
 
 
-def test_jobs_follow_browser_and_explicit_access(mail):
+@pytest.mark.parametrize("status", ["pending", "running", "completed"])
+def test_jobs_follow_browser_and_explicit_access(mail, status):
     manager = mail.manager
     owner = workbench_owner(manager)
-    task = register_task(mail, "completed")
+    task = register_task(mail, status)
     with manager.database.transaction() as db:
         other = manager.create("patent_import", metadata={"browser_owner": owner})
         manager.save(other, db, create=True)
@@ -235,6 +236,8 @@ def test_jobs_follow_browser_and_explicit_access(mail):
     assert can_manage_task(manager, None, owner, task.id)
     assert not manager.user_summaries(browser, None)
     remember_task(manager, task)
+    if status != "completed":
+        manager.update(task.id, status="completed")
     visit()
     assert can_manage_task(manager, None, owner, task.id)
     assert not can_manage_task(manager, None, owner, other.id)

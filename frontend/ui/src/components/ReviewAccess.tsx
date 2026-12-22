@@ -2,7 +2,8 @@ import React from 'react';
 import ReviewPopover from './ReviewPopover';
 import { authorizeReview, recoverTask, requestRecoveryCode } from '../api/client';
 
-export default function ReviewAccess({ taskId, readOnly, onUnlock, emailRecovery, recover }: {
+export default function ReviewAccess({ taskId, readOnly, onUnlock, emailRecovery, recover, ready, launch }: {
+  ready: boolean; launch: boolean;
   taskId?: string; emailRecovery?: boolean; recover?: boolean; readOnly: boolean; onUnlock: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -30,22 +31,23 @@ export default function ReviewAccess({ taskId, readOnly, onUnlock, emailRecovery
     }
   };
   const anchor = React.useRef<HTMLButtonElement>(null);
-  const label = readOnly ? 'Shared task · Read-only' : 'Editing enabled';
+  const label = readOnly ? 'Shared task · Read-only' : ready ? 'Editing enabled' : 'Task access granted';
   const close = () => {
     setOpen(false);
     setError('');
   };
   return <>
-    <button type="button" ref={anchor} aria-label={label} title={label} className="review-command review-lock" data-locked={readOnly}
+    <button type="button" ref={anchor} aria-label={launch ? 'Unlock task' : label} title={label} className={launch ? 'button--start' : 'review-command review-lock'} data-locked={readOnly}
       aria-expanded={open} aria-haspopup="dialog" onClick={() => open ? close() : setOpen(true)}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
         <rect x="5" y="10" width="14" height="11" rx="2.5" />
         <path d={readOnly ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M8 10V7a4 4 0 0 1 8 0'} />
         <path d="M12 14v3" />
       </svg>
+      {launch && <span>Unlock task</span>}
     </button>
     {open && <ReviewPopover anchor={anchor.current} title={label} onClose={close} width={320}>
-      {!readOnly ? <span>You can edit and save changes to this task.</span> :
+      {!readOnly ? <span>{ready ? 'You can edit and save changes to this task.' : 'You have access. Editing will be available when results are ready.'}</span> :
        !taskId ? <span>These results are read-only.</span> :
       <form className="review-access" onSubmit={async event => {
         event.preventDefault();

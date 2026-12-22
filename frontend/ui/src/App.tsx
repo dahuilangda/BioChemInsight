@@ -3712,6 +3712,26 @@ const App: React.FC = () => {
 
   const runningTask = [fullPipelineTask, structureTask, assayTask, autoDetectTask, structureAddonTask, assayAddonTask]
     .find(isTaskInFlight);
+  const accessTask = reviewTask ?? (loadedStructureTaskId ? undefined :
+    runningTask ?? fullPipelineTask ?? structureTask ?? assayTask);
+  const taskAccess = (task: TaskStatus | null | undefined, launch = false) => {
+    const id = task?.task_id;
+    const ready = task?.status === 'completed';
+    const locked = !task?.can_manage || isPublicExampleTask(id);
+    return (
+      <ReviewAccess key={id || 'workspace'} taskId={id} readOnly={locked} ready={ready} launch={launch}
+        emailRecovery={ready && task?.email_recovery} recover={recoverId === id}
+        onUnlock={() => {
+          if (!id) return;
+          const grant = (current: TaskStatus | null) =>
+            current?.task_id === id ? { ...current, can_manage: true } : current;
+          for (const update of [setFullPipelineTask, setStructureTask, setAssayTask, setAutoDetectTask,
+            setStructureAddonTask, setAssayAddonTask]) update(grant);
+          void loadJobs({ force: true });
+          setToast('Access granted. Task added to My jobs.');
+        }} />
+    );
+  };
   const waitingForPerception = runningTask?.status === 'awaiting_perception';
   const perceptionTask = waitingForPerception && runningTask.perception_pending !== 0 ? runningTask : null;
   const runningTaskLabel = fullPipelineTask === runningTask && runningTask ? 'Pipeline'
@@ -5191,33 +5211,35 @@ const App: React.FC = () => {
                     <div role="alert">Email delivery is unavailable. Please try again later.</div>
                   )}
                 </div>
-                <button
-                  className={automaticExtractionActive ? 'button--cancel' : 'button--start'}
-                  type="button"
-                  onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : () => void handleStartFullPipeline()}
-                  disabled={isCanceling || (!automaticExtractionActive && (!pdfReadyForDetection || !canSubmitEmail))}
-                >
-                  {automaticExtractionActive
-                    ? (
-                      <>
-                        <Icon name="cancel" className="button-icon" />
-                        {isCanceling ? 'Canceling…' : 'Cancel'}
-                      </>
-                    )
-                    : pdfReadyForDetection
-                    ? (
-                      <>
-                        <Icon name="play" className="button-icon" />
-                        Start extraction
-                      </>
-                    )
-                    : (
-                      <>
-                        <Icon name="play" className="button-icon" />
-                        Preparing…
-                      </>
-                    )}
-                </button>
+                {runningTask?.can_manage === false ? taskAccess(runningTask, true) : (
+                  <button
+                    className={automaticExtractionActive ? 'button--cancel' : 'button--start'}
+                    type="button"
+                    onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : () => void handleStartFullPipeline()}
+                    disabled={isCanceling || (!automaticExtractionActive && (!pdfReadyForDetection || !canSubmitEmail))}
+                  >
+                    {automaticExtractionActive
+                      ? (
+                        <>
+                          <Icon name="cancel" className="button-icon" />
+                          {isCanceling ? 'Canceling…' : 'Cancel'}
+                        </>
+                      )
+                      : pdfReadyForDetection
+                      ? (
+                        <>
+                          <Icon name="play" className="button-icon" />
+                          Start extraction
+                        </>
+                      )
+                      : (
+                        <>
+                          <Icon name="play" className="button-icon" />
+                          Preparing…
+                        </>
+                      )}
+                  </button>
+                )}
               </div>
 
               {(fullPipelineTask || autoDetectTask || structureTask || assayTask) && (
@@ -5624,16 +5646,7 @@ const App: React.FC = () => {
                     {hasSmiles && <label className="review-smiles-option"><input type="checkbox" checked={showReviewSmiles} onChange={(event) => setShowReviewSmiles(event.target.checked)} /> SMILES</label>}
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>
-                <ReviewAccess key={reviewTaskId || 'workspace'} readOnly={readOnlyReview}
-                  taskId={reviewTaskId} emailRecovery={reviewTask?.email_recovery}
-                  recover={recoverId === reviewTaskId}
-                  onUnlock={() => {
-                    if (!reviewTask) return;
-                    const update = reviewTask.type === 'full_pipeline' ? setFullPipelineTask : setStructureTask;
-                    update(current => current?.task_id === reviewTask.task_id ? { ...current, can_manage: true } : current);
-                    void loadJobs({ force: true });
-                    setToast('Editing enabled. Task added to My jobs.');
-                  }} />
+                {taskAccess(accessTask)}
                 <div className="review-toolbar__views" role="group" aria-label="Result view">
                     <button type="button"
                             className={reviewView === 'table' ? 'is-active' : ''}
