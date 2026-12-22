@@ -51,3 +51,43 @@ class GraphMetricsTest(unittest.TestCase):
         self.assertEqual(result['atoms'], 2)
         self.assertEqual(result['bonds'], 1)
         self.assertEqual(result['aligned'], 0)
+
+
+class EmbeddingTest(unittest.TestCase):
+    def test_batch_matches_individual_decoding(self):
+        from types import SimpleNamespace
+        from utils.MolNexTR.components import TransformerDecoderAR
+
+        args = SimpleNamespace(encoder_dim=16, dec_hidden_size=16, enc_pos_emb=False,
+                               dec_num_layers=1, dec_attn_heads=2, hidden_dropout=0.,
+                               attn_dropout=0., max_relative_positions=0)
+        decoder = TransformerDecoderAR(args, range(16)).eval()
+        tokens = torch.tensor([[[1], [2]], [[3], [4]], [[5], [6]]])
+        individual = torch.cat([decoder.dec_embedding(row[None])[0] for row in tokens])
+        args.batch_invariant_embedding = True
+        full, mask = decoder.dec_embedding(tokens)
+        self.assertEqual(mask.shape, (3, 1, 2))
+        torch.testing.assert_close(full, individual)
+        torch.testing.assert_close(decoder.dec_embedding(tokens.flip(0))[0], full.flip(0))
+        torch.testing.assert_close(decoder.dec_embedding(tokens[:, 1:])[0], full[:, 1:])
+
+
+class PatchTest(unittest.TestCase):
+    def test_expansion_preserves_native_grid(self):
+        from utils.MolNexTR.models.transformers import PatchEmbed
+
+        patch = PatchEmbed(img_size=32, patch_size=4, embed_dim=16)
+        image = torch.randn(2, 3, 96, 96)
+        native, h, w = patch(image[:, :, 1::3, 1::3])
+        patch.expand_resolution(3)
+        actual, rows, columns = patch(image)
+        self.assertEqual((h, w), (rows, columns))
+        torch.testing.assert_close(native, actual)
+        actual.square().mean().backward()
+        self.assertGreater(patch.proj.weight.grad[:, :, ::3, ::3].abs().sum(), 0)
+
+    def test_even_scale_is_rejected(self):
+        from utils.MolNexTR.models.transformers import PatchEmbed
+
+        with self.assertRaises(ValueError):
+            PatchEmbed().expand_resolution(2)

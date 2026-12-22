@@ -1,0 +1,139 @@
+import argparse
+import csv
+import json
+import random
+from itertools import batched
+from pathlib import Path
+
+import cv2
+import torch
+import torch.nn.functional as F
+from torch.nn.utils.rnn import pad_sequence
+
+from training.long_graphs.train import digest, prepare, supervised
+from utils.MolNexTR.dataset import get_transforms
+from utils.MolNexTR.model import MolnextrModel, resize_small_image_to_long_edge
+from utils.MolNexTR.tokenization import PAD_ID, SOS_ID
+
+
+def images(model, paths):
+    batch = []
+    for path in paths:
+        image = cv2.imread(path)
+        if image is None:
+            raise ValueError(path)
+        image = resize_small_image_to_long_edge(image, model.preprocess_long_edge)
+        batch.append(model.transform(image=image, keypoints=[])['image'])
+    return torch.stack(batch).cuda()
+
+
+@torch.no_grad()
+def references(model, manifest, batch_size):
+    replay = []
+    with manifest.open() as stream:
+        for rows in batched(csv.DictReader(stream), 16):
+            paths = [row['file_path'] for row in rows]
+            features, hiddens = model.encoder(images(model, paths))
+            graphs = model.decoder.decode(features, hiddens)
+            for path, feature, graph in zip(paths, features, graphs, strict=True):
+                tokens = graph['chartok_coords']['_token_sequence']
+                if tokens and not graph.get('decode_quality_issue'):
+                    replay.append((path, feature.cpu(), torch.tensor([SOS_ID, *tokens])))
+    head = model.decoder.decoder['chartok_coords']
+    head.decoder.state['cache'] = None
+    if not replay:
+        raise ValueError('Empty replay set')
+    replay.sort(key=lambda entry: len(entry[2]))
+    batches = []
+    for group in batched(replay, batch_size):
+        paths, vectors, tokens = zip(*group)
+        labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID)
+        logits, target, _ = head(torch.stack(vectors).cuda(), labels.cuda(), None)
+        probs = F.softmax(logits[target != PAD_ID] / 2, dim=-1)
+        batches.append((paths, labels, probs.cpu()))
+    return batches
+
+
+def retention(model, group):
+    paths, labels, reference = group
+    features, _ = model.encoder(images(model, paths))
+    logits, target, _ = model.decoder.decoder['chartok_coords'](features, labels.cuda(), None)
+    output = F.log_softmax(logits[target != PAD_ID].float() / 2, dim=-1)
+    return F.kl_div(output, reference.cuda(), reduction='batchmean') * 4
+
+
+def expand(model):
+    args = model._args
+    if getattr(args, 'patch_scale', 1) != 1 or args.input_size != 384:
+        raise ValueError('Expected a native 384px checkpoint')
+    args.patch_scale = 3
+    args.input_size *= args.patch_scale
+    args.batch_invariant_embedding = True
+    model.encoder.transformer.patch_embed.expand_resolution(args.patch_scale)
+    model.transform = get_transforms(args.input_size, None, augment=False)
+
+
+def train(args):
+    torch.manual_seed(args.seed)
+    rng = random.Random(args.seed)
+    model = MolnextrModel(args.model, torch.device('cuda'))
+    with args.data.open() as stream:
+        samples = list(csv.DictReader(stream))
+    if not samples or any(row.get('split', 'train') != 'train' for row in samples):
+        raise ValueError('Expected training examples only')
+    args.output.mkdir(parents=True)
+    config = dict(base=digest(args.model), data=digest(args.data), replay=digest(args.replay),
+                  examples=len(samples), epochs=args.epochs, seed=args.seed, lr=args.lr,
+                  batch=args.batch, retention=args.retention)
+    (args.output / 'run.json').write_text(json.dumps(config, indent=2))
+    replay = references(model, args.replay, args.batch)
+    expand(model)
+    encoder = model.encoder
+    decoder = model.decoder
+    optimizer = torch.optim.AdamW([
+        dict(params=encoder.parameters(), lr=args.lr / 4),
+        dict(params=decoder.parameters(), lr=args.lr),
+    ])
+    steps = (len(samples) + args.batch - 1) // args.batch
+    schedule = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer, [args.lr / 4, args.lr], epochs=args.epochs, steps_per_epoch=steps, pct_start=0.1)
+    print(json.dumps(dict(steps=steps, replay_batches=len(replay))), flush=True)
+    for epoch in range(args.epochs):
+        order = rng.sample(samples, len(samples))
+        for step, batch in enumerate(batched(order, args.batch)):
+            index = (epoch * steps + step) % len(replay)
+            if index == 0:
+                rng.shuffle(replay)
+            optimizer.zero_grad(set_to_none=True)
+            inputs, targets = zip(*(prepare(model, row) for row in batch))
+            with torch.autocast('cuda', dtype=torch.bfloat16):
+                features, _ = encoder(torch.stack(inputs).cuda())
+                loss = supervised(decoder.decoder, [(f, *t) for f, t in zip(features, targets, strict=True)])
+            loss.backward()
+            with torch.autocast('cuda', dtype=torch.bfloat16):
+                kl = retention(model, replay[index])
+            (args.retention * kl).backward()
+            norm = torch.nn.utils.clip_grad_norm_(
+                [*encoder.parameters(), *decoder.parameters()], 1., error_if_nonfinite=True)
+            optimizer.step()
+            schedule.step()
+            if step % 50 == 0:
+                print(json.dumps(dict(epoch=epoch + 1, step=step, supervised=loss.item(),
+                                      retention=kl.item(), norm=norm.item())), flush=True)
+        state = dict(encoder=encoder.state_dict(), decoder=decoder.state_dict(),
+                     args=vars(model._args), epoch=epoch + 1)
+        path = args.output / f'epoch-{epoch + 1}.pth'
+        torch.save(state, path.with_suffix('.tmp'))
+        path.with_suffix('.tmp').rename(path)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    for name in ['model', 'data', 'replay', 'output']:
+        parser.add_argument(name, type=Path)
+    parser.add_argument('--epochs', type=int, default=12)
+    parser.add_argument('--batch', type=int, default=6)
+    parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--lr', type=float, default=2e-5)
+    parser.add_argument('--retention', type=float, default=5.)
+    train(parser.parse_args())

@@ -325,6 +325,22 @@ class PatchEmbed(nn.Module):
         self.proj = nn.Conv2d(in_chans, embed_dim, kernel_size=patch_size, stride=patch_size)
         self.norm = norm_layer(embed_dim) if norm_layer else nn.Identity()
 
+    def expand_resolution(self, scale):
+        if not isinstance(scale, int) or scale < 3 or scale % 2 == 0:
+            raise ValueError('Expected an odd scale of at least three')
+        source = self.proj
+        size = tuple(dim * scale for dim in self.patch_size)
+        projection = nn.Conv2d(source.in_channels, source.out_channels, size, stride=size,
+                               device=source.weight.device, dtype=source.weight.dtype)
+        center = scale // 2
+        with torch.no_grad():
+            projection.weight.zero_()
+            projection.weight[:, :, center::scale, center::scale].copy_(source.weight)
+            projection.bias.copy_(source.bias)
+        self.proj = projection
+        self.patch_size = size
+        self.img_size = tuple(dim * scale for dim in self.img_size)
+
     def forward(self, x):
         B, C, H, W = x.shape
         if W % self.patch_size[1] != 0:

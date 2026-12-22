@@ -164,6 +164,9 @@ class Encoder(nn.Module):
             self.model_type = 'vision_transformer'
             self.transformer = timm.create_model(model_name, pretrained=pretrained, pretrained_strict=False,
                                                  use_checkpoint=args.use_checkpoint)
+            scale = getattr(args, 'patch_scale', 1)
+            if scale != 1:
+                self.transformer.patch_embed.expand_resolution(scale)
             self.n_features = self.transformer.num_features
             self.transformer.head = nn.Identity()
         else:
@@ -277,6 +280,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
         tgt_pad_mask = tgt.data.eq(pad_idx).transpose(1, 2)
         if self.decoder_token_positions:
             emb = self.embeddings(tgt.transpose(0, 1), step=step).transpose(0, 1)
+        elif getattr(self.args, 'batch_invariant_embedding', False):
+            emb = self.embeddings(tgt.reshape(1, -1, 1)).reshape(*tgt.shape[:2], -1)
         else:
             emb = self.embeddings(tgt, step=step)
         assert emb.dim() == 3
