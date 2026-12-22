@@ -78,6 +78,21 @@ class StereoTest(unittest.TestCase):
 
 
 class GraphMetricsTest(unittest.TestCase):
+    def test_adjacent_coordinates_exclude_axis_boundaries_and_padding(self):
+        from types import SimpleNamespace
+        from training.long_graphs.graph_metrics import token_errors
+
+        tokenizer = SimpleNamespace(offset=5, maxx=3, maxy=3)
+        predictions = torch.tensor([[5, 8, 6, 10, 2, 3]])
+        targets = torch.tensor([[4, 7, 5, 9, 2, 0]])
+        logits = torch.nn.functional.one_hot(predictions, 11)
+        counts = token_errors(logits, targets, tokenizer)
+        self.assertEqual(counts['tokens'], 5)
+        self.assertEqual(counts['token_errors'], 4)
+        self.assertEqual(counts['coordinates'], 3)
+        self.assertEqual(counts['coordinate_errors'], 3)
+        self.assertEqual(counts['adjacent_errors'], 2)
+
     def test_alignment_is_one_to_one(self):
         from training.long_graphs.graph_metrics import score
 

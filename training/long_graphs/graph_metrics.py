@@ -10,8 +10,11 @@ import torch
 from rdkit import Chem, rdBase
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
+from torch.nn.utils.rnn import pad_sequence
 
+from utils.MolNexTR.components import get_edge_prediction
 from utils.MolNexTR.model import MolnextrModel
+from utils.MolNexTR.tokenization import PAD_ID
 from training.long_graphs.train import prepare
 
 
@@ -64,19 +67,60 @@ def score(target, bonds, prediction, bins):
     return counts
 
 
+def token_errors(logits, targets, tokenizer):
+    predicted = logits.argmax(-1)
+    valid = targets.ne(PAD_ID)
+    errors = predicted.ne(targets) & valid
+    offset = tokenizer.offset
+    limit = offset + tokenizer.maxx + tokenizer.maxy
+    coords = (targets >= offset) & (targets < limit)
+    same_axis = ((predicted >= offset) & (predicted < limit)
+                 & ((predicted < offset + tokenizer.maxx) == (targets < offset + tokenizer.maxx)))
+    adjacent = coords & same_axis & (predicted - targets).abs().eq(1)
+    return Counter(tokens=int(valid.sum()), token_errors=int(errors.sum()),
+                   coordinates=int(coords.sum()), coordinate_errors=int((coords & errors).sum()),
+                   adjacent_errors=int(adjacent.sum()))
+
+
+def forced_scores(model, features, refs):
+    decoder = model.decoder.decoder
+    graph = decoder['edges']
+    if graph.local_image is not None:
+        raise ValueError('Expected a hidden-state bond head')
+    labels = pad_sequence([r[0] for r in refs], batch_first=True, padding_value=PAD_ID)
+    logits, targets, hidden = decoder['chartok_coords'](features, labels.to(features.device), None)
+    counts = token_errors(logits, targets, model.tokenizer['chartok_coords'])
+    for i, (_, indices, truth) in enumerate(refs):
+        prediction = graph(hidden[i:i + 1], indices[None].to(features.device))
+        scores = prediction['edges'][0].movedim(0, -1)
+        edges, _ = get_edge_prediction(scores.softmax(-1).cpu().numpy())
+        predicted = np.triu(edges, 1)
+        expected = np.triu(truth.numpy(), 1)
+        counts.update(
+            forced_exact=int(np.array_equal(predicted, expected)),
+            forced_bonds=int(np.count_nonzero(predicted)),
+            forced_correct=int(np.count_nonzero((predicted == expected) & (expected != 0))),
+        )
+    return counts
+
+
 @torch.inference_mode()
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('model')
     parser.add_argument('data', type=Path)
+    parser.add_argument('--teacher-forcing', action='store_true')
+    parser.add_argument('--syntax-atoms', type=int)
     args = parser.parse_args()
     model = MolnextrModel(args.model, torch.device('cuda'))
     tokenizer = model.tokenizer['chartok_coords']
     counts = Counter()
     with args.data.open() as stream:
         for batch in batched(csv.DictReader(stream), 16):
-            images, refs = zip(*(prepare(model, row) for row in batch))
+            images, refs = zip(*(prepare(model, row, syntax_atoms=args.syntax_atoms) for row in batch))
             features, hiddens = model.encoder(torch.stack(images).cuda())
+            if args.teacher_forcing:
+                counts.update(forced_scores(model, features, refs))
             results = model.decoder.decode(features, hiddens)
             for row, ref, pred in zip(batch, refs, results, strict=True):
                 target = tokenizer.sequence_to_smiles(ref[0][1:].tolist())
@@ -86,6 +130,8 @@ def main():
                 counts.update(score(target, bonds, pred, model._args.coord_bins))
     counts['atom_f1'] = 2 * counts['aligned'] / (counts['atoms'] + counts['detected'])
     counts['bond_f1'] = 2 * counts['correct_bonds'] / (counts['bonds'] + counts['predicted_bonds'])
+    if args.teacher_forcing:
+        counts['forced_bond_f1'] = 2 * counts['forced_correct'] / (counts['bonds'] + counts['forced_bonds'])
     print(json.dumps(counts))
 
 
