@@ -16,7 +16,7 @@ export interface PdfTarget {
 }
 type Region = NonNullable<PdfTarget['rect']>;
 const NO_MATCHES: PdfMatch[] = [];
-interface PdfPaneProps { onUserNavigate?: () => void; onDocumentMount?: (pdfId: string) => void; priorityPages?: number[]; deferPage?: boolean; selectedCompoundLabel?: string; pdfId: string; target: PdfTarget | null; onPageChange?: (page: number) => void; onRecognizeRegion?: (page: number, rect: Region, purpose?: 'structure' | 'table' | 'fragment', replaceSelected?: boolean) => Promise<void> }
+interface PdfPaneProps { onUserNavigate?: (action: 'scroll' | 'search' | 'page') => void; onDocumentMount?: (pdfId: string) => void; priorityPages?: number[]; deferPage?: boolean; selectedCompoundLabel?: string; pdfId: string; target: PdfTarget | null; onPageChange?: (page: number) => void; onRecognizeRegion?: (page: number, rect: Region, purpose?: 'structure' | 'table' | 'fragment', replaceSelected?: boolean) => Promise<void> }
 
 interface PageProps {
   document: pdfjsLib.PDFDocumentProxy;
@@ -324,7 +324,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     jump(page, target.rect);
   }, [document, pdfId, target?.page, target?.requestId, target?.rect?.x, target?.rect?.y, target?.rect?.w, target?.rect?.h, jump]);
   const navigateMatch = React.useCallback((match: PdfMatch) => {
-    userNavigateRef.current?.();
+    userNavigateRef.current?.('search');
     jump(match.page, match.rects[0]);
     pageChangeRef.current?.(match.page);
   }, [jump]);
@@ -339,7 +339,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     commandedScroll.current = null;
     if (command && Math.abs(viewport.scrollTop - command.top) <= 1 && Math.abs(viewport.scrollLeft - command.left) <= 1) return;
 
-    userNavigateRef.current?.();
+    userNavigateRef.current?.('scroll');
     prioritizeReader();
     window.clearTimeout(scrollTimer.current);
     scrollTimer.current = window.setTimeout(() => {
@@ -371,7 +371,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const changePage = (next: number) => {
     if (!document || !Number.isFinite(next) || recognizing) return;
     const page = Math.min(document.numPages, Math.max(1, Math.round(next)));
-    userNavigateRef.current?.();
+    userNavigateRef.current?.('page');
     jump(page); onPageChange?.(page); setDraft(null); setDrawing(false); setRegionError('');
   };
   const commitPage = () => pageDraft.trim() ? changePage(Number(pageDraft)) : setPageDraft(String(pageNumber));

@@ -1,0 +1,36 @@
+.review-context-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: min(196px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 5px;
+  background: white;
+  border: 1px solid #dce4ee;
+  border-radius: 10px;
+  box-shadow: 0 8px 28px #213d5c21, 0 2px 5px #213d5c0a;
+}
+.review-context-menu > div + div {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid #e7ecf2;
+}
+.review-context-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 12px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  border-radius: 5px;
+  color: #33465e;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.review-context-menu button:is(:hover, :focus-visible) {
+  color: #25558b;
+  background: #edf4fc;
+  outline: none;
+}

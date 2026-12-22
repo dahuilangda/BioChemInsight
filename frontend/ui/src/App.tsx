@@ -1,3 +1,4 @@
+import ReviewContextMenu, { type MenuAction, type ReviewMenu } from './components/ReviewContextMenu';
 import { formatDuration, formatTaskState } from './utils/taskFormat';
 import { useVisiblePolling } from './utils/useVisiblePolling';
 import { featuredRecordId, isPublicExampleTask } from './publicExamples';
@@ -1131,29 +1132,31 @@ const App: React.FC = () => {
     return true;
   }, [editableTaskId, performAutoSave, saveStatus]);
 
+  const [rejectedPoses, setRejectedPoses] = React.useState(() => new Set<string>());
+  const getStructurePreviewKey = React.useCallback((smilesValue: string, molblockValue: string, type?: unknown, preservePose = false) => {
+    const prefix = preservePose ? 'source:' : type === 'complete_compound' ? 'complete:' : '';
+    if (molblockValue) {
+      return `${prefix}molblock:${molblockValue.length}:${hashPreviewInput(JSON.stringify([molblockValue, smilesValue, type]))}`;
+    }
+    return smilesValue ? `${prefix}smiles:${smilesValue.length}:${hashPreviewInput(smilesValue)}` : '';
+  }, []);
   const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
     if (preferSource && record.STRUCTURE_RECOVERY_STATUS !== 'source_graph_verified' && typeof record.SOURCE_MOLBLOCK === 'string') {
       const source = record.SOURCE_MOLBLOCK.trimEnd();
-      if (source) return source;
+      const smiles = String(record.SMILES || record.SEQUENCE_SMILES || '').trim();
+      if (source && !rejectedPoses.has(getStructurePreviewKey(smiles, source, record.STRUCTURE_TYPE, true))) return source;
     }
     const raw =
       (record.MOLBLOCK as string | null | undefined) ??
       (record.molblock as string | null | undefined) ??
       (record.Molblock as string | null | undefined);
     return typeof raw === 'string' ? raw.trimEnd() : '';
-  }, []);
+  }, [getStructurePreviewKey, rejectedPoses]);
   const requiresSourcePose = (record: StructureRecord) => Boolean(
     record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
     (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
       !record.STRUCTURE_TYPE)
   );
-  const getStructurePreviewKey = React.useCallback((smilesValue: string, molblockValue: string, type?: unknown, preservePose = false) => {
-    const prefix = preservePose ? 'source:' : type === 'complete_compound' ? 'complete:' : '';
-    if (molblockValue) {
-      return `${prefix}molblock:${molblockValue.length}:${hashPreviewInput(molblockValue)}`;
-    }
-    return smilesValue ? `${prefix}smiles:${smilesValue.length}:${hashPreviewInput(smilesValue)}` : '';
-  }, []);
   const structureRows = React.useMemo(
     () =>
       editedStructures
@@ -1883,6 +1886,8 @@ const App: React.FC = () => {
       })),
     )
       .then((results) => {
+        const mismatches = results.filter(result => result.error === 'source_graph_mismatch').map(result => result.key);
+        if (mismatches.length) setRejectedPoses(previous => new Set([...previous, ...mismatches]));
         const resultMap = new Map(results.map((result) => [result.key, result]));
         setStructurePreviewCache((prev) => {
           const next = { ...prev };
@@ -4682,6 +4687,67 @@ const App: React.FC = () => {
     );
   };
 
+  const [reviewMenu, setReviewMenu] = React.useState<ReviewMenu | null>(null);
+  const closeReviewMenu = React.useCallback(() => setReviewMenu(null), []);
+  React.useEffect(closeReviewMenu, [currentStep, reviewView, loadedStructureTaskId, queryKey, readOnlyReview, reviewRestoring, reviewPage]);
+  const toggleFrozenColumn = (key: string) => gridLayout.update({
+    frozen: gridLayout.frozen.includes(key) ? gridLayout.frozen.filter(column => column !== key) : [...gridLayout.frozen, key],
+  });
+  const openReviewMenu = (event: React.MouseEvent<HTMLTableElement>) => {
+    const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-column]');
+    const key = cell?.dataset.column;
+    if (!cell || !key || reviewRestoring) return;
+    event.preventDefault();
+    const index = Number(cell.closest('tr')?.dataset.rowIndex);
+    const row = processedStructureRows.find(item => item.index === index);
+    const fields: Record<string, string> = {
+      id: 'COMPOUND_ID', sample: 'COMPOUND_ID', smiles: 'SMILES', 'seq-id': 'structure:SEQUENCE_REF', chain: 'structure:CHAIN_ROLE',
+    };
+    const column = fields[key] ?? key.replace(/^meta:/, 'structure:');
+    const measurement = key.startsWith('assay:') ? key.slice(6) : '';
+    const actions: MenuAction[] = [];
+    const query: MenuAction[] = [];
+    const layout: MenuAction[] = [];
+    const copy = async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setToast('Copied');
+      } catch { setToast('Clipboard access denied.'); }
+    };
+    const value = row ? formatCellValue(getReviewColumnValue(row, column)) : '';
+    if (row) {
+      if (value) actions.push({ label: 'Copy cell', run: () => copy(value) });
+      if (row.record.SMILES && key !== 'smiles') actions.push({ label: 'Copy SMILES', run: () => copy(String(row.record.SMILES)) });
+      if (row.primaryPageNumber || measurement && value) {
+        actions.push({ label: 'Show in PDF', run: () => measurement && value ? locateMeasurement(row, measurement) : void locateRowInPdf(row) });
+      }
+      const input = cell.querySelector<HTMLInputElement>('input:not(:disabled):not([readonly])');
+      const inline = cell.querySelector<HTMLButtonElement>('button.review-inline-value:enabled');
+      if (inline && !readOnlyReview) actions.push({ label: 'Edit cell', run: () => inline.click() });
+      if (input && !readOnlyReview) actions.push({ label: 'Edit cell', run: () => { input.focus(); input.select(); } });
+      if (key === 'structure' && index < editedStructures.length && isMolecularReviewRow(row.record) && !readOnlyReview) {
+        actions.push({ label: 'Edit structure', run: () => handleOpenStructureEditor(index) });
+      }
+    }
+    if (reviewColumnFilterOptions.some(field => field.value === column)) {
+      if (row) query.push({ label: value ? 'Filter by this value' : 'Filter by empty cells', run: () => gridLayout.update({
+        query: { ...reviewQuery, filters: [...reviewQuery.filters.filter(rule => rule.column !== column), { column, operator: value ? 'equals' : 'empty', value }] },
+      }) });
+      if (reviewQuery.filters.some(rule => rule.column === column)) query.push({ label: 'Clear column filter', run: () => gridLayout.update({
+        query: { ...reviewQuery, filters: reviewQuery.filters.filter(rule => rule.column !== column) },
+      }) });
+      for (const descending of [false, true]) query.push({ label: descending ? 'Sort descending' : 'Sort ascending', run: () => gridLayout.update({
+        query: { ...reviewQuery, sorts: [{ column, descending }, ...reviewQuery.sorts.filter(rule => rule.column !== column)] },
+      }) });
+      if (reviewQuery.sorts.some(rule => rule.column === column)) query.push({ label: 'Clear column sort', run: () => gridLayout.update({
+        query: { ...reviewQuery, sorts: reviewQuery.sorts.filter(rule => rule.column !== column) },
+      }) });
+    }
+    layout.push({ label: gridLayout.frozen.includes(key) ? 'Unfreeze column' : 'Freeze column', run: () => toggleFrozenColumn(key) });
+    if (measurement) layout.push({ label: 'Hide column', run: () => setHiddenMeasurements(previous => new Set([...previous, measurement])) });
+    setReviewMenu({ x: event.clientX, y: event.clientY, groups: [actions, query, layout].filter(group => group.length) });
+  };
+
   const cardLocate = useEventCallback(locateRowInPdf);
   const cardSelect = useEventCallback(selectReviewRow);
   const cardSaveId = useEventCallback(handleCompoundIdSave);
@@ -5137,7 +5203,13 @@ const App: React.FC = () => {
               selectedCompoundLabel={activeReviewRowIndex !== null ? String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID || "Selected row") : undefined}
               onRecognizeRegion={currentStep === 4 && editableTaskId && !reviewRestoring ? recognizeManualRegion : undefined}
               target={currentStep === 4 && activeReviewRowIndex !== null && pdfTarget ? pdfTarget : { page: documentPage }}
-              onUserNavigate={() => { landingRef.current.navigated = true; pdfLocateSequenceRef.current += 1; setActiveReviewRowIndex(null); setPdfTarget(null); }}
+              onUserNavigate={(action) => {
+                landingRef.current.navigated = true;
+                pdfLocateSequenceRef.current += 1;
+                if (action === 'scroll' && pdfTarget?.rect) return;
+                setActiveReviewRowIndex(null);
+                setPdfTarget(null);
+              }}
               onPageChange={(page) => { landingRef.current.navigated = true; setDocumentPage(page); }} /></React.Suspense> : (
               <div className="upload-document__empty"><span className="upload-document__paper" aria-hidden="true"><StepGlyph type="upload" /><i /><i /><i /></span><h2>PDF preview</h2></div>
             )}
@@ -5679,11 +5751,11 @@ const App: React.FC = () => {
                 {renamingMeasurement && <form ref={columnRenameRef} className="review-column-rename" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setRenamingMeasurement(null);}}} onSubmit={(event) => { event.preventDefault(); const name = measurementNameDraft.trim(); if (!name || name === renamingMeasurement) { setRenamingMeasurement(null); return; } if (assayColumnNames.includes(name)) { setError('A column with this name already exists.'); return; } if(isReservedMeasurementName(name)){setError('This name is reserved for structure or review data.');return;} const old = renamingMeasurement; const columnOrder = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))]; const widths = { ...gridLayout.widths }; if (widths[`assay:${old}`]) { widths[`assay:${name}`] = widths[`assay:${old}`]; delete widths[`assay:${old}`]; } gridLayout.update({ frozen: gridLayout.frozen.map(key => key === `assay:${old}` ? `assay:${name}` : key), columns: columnOrder.map((key) => key === `assay:${old}` ? `assay:${name}` : key), widths }); gridLayout.update({hidden:[...hiddenMeasurements].map(key=>key===old?name:key),query:{...reviewQuery,filters:reviewQuery.filters.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),sorts:reviewQuery.sorts.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),groups:reviewQuery.groups.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule)}}); const updated = editedStructuresRef.current.map((record) => { const value = measurementValues(record)[old] ?? record[old] ?? processedStructureRows.find((row) => row.record === record)?.assayData[old] ?? ''; let removed: string[] = []; try { removed = JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')); } catch {} const edits = measurementEdits(record); delete edits[old]; return { ...record, USER_MEASUREMENT_EDITS: JSON.stringify({ ...edits, [name]: String(value) }), USER_REMOVED_MEASUREMENTS: JSON.stringify([...new Set([...removed, old])].filter((column) => column !== name)) }; }); editedStructuresRef.current = updated; setEditedStructures(updated); setRenamingMeasurement(null); scheduleAutoSave(); }}><label>Column name<input autoFocus aria-label="Column name" value={measurementNameDraft} onChange={(event) => setMeasurementNameDraft(event.target.value)} /></label><button type="submit" className="primary">Save name</button><button type="button" className="secondary" onClick={() => setRenamingMeasurement(null)}>Cancel</button></form>}
                 {reviewView !== 'cards' && (
                 <div className="table-wrapper" style={tableStyle as React.CSSProperties} ref={tableWrapperRef}>
-                  <table className="review-table">
+                  {reviewMenu && <ReviewContextMenu menu={reviewMenu} close={closeReviewMenu} />}
+                  <table className="review-table" onContextMenu={openReviewMenu}>
                     <thead>
                       <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} onMoveColumn={moveGridColumn}
-                        onFreeze={key => gridLayout.update({ frozen: gridLayout.frozen.includes(key)
-                          ? gridLayout.frozen.filter(column => column !== key) : [...gridLayout.frozen, key] })}
+                        onFreeze={toggleFrozenColumn}
                         onResizeColumn={(column, width) => gridLayout.update({ widths: { ...gridLayout.widths, [column]: width } })}>
                         <th data-column="page">Page</th>
                         <th data-column="preview" className="review-column--page-preview">PDF preview</th>
@@ -5774,6 +5846,7 @@ const App: React.FC = () => {
                             ? <ReviewValueInput value={value} label={`${field} for row ${index + 1}`}
                                 onSave={next => saveSequenceField(index, field, next)} />
                             : value || <span className="muted">—</span>;
+                        const resultOnly = String(record.RESULT_ONLY).toLowerCase() === 'true';
                         const molecularRow = isMolecularReviewRow(record);
                         const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
@@ -5857,6 +5930,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </div>
                             </td>
                             {showCompoundId && <td data-column="id" className="review-table__cell review-table__cell--id">
+                              {resultOnly && <strong className="review-result-id">{compoundIdValue}</strong>}
                               {molecularRow && <CompoundIdInput
                                 initialValue={compoundIdValue}
                                 rowIndex={index}
@@ -5867,7 +5941,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{sequenceField("SEQUENCE_REF", formatCellValue(record.SEQUENCE_REF))}</td>}
                             {showSequenceLabel && <td data-column="sequence-label">{sequenceField("COMPOUND_ID", sequenceSourceLabel(record))}</td>}
-                            {showSampleColumn && <td data-column="sample">{String(record.RESULT_ONLY).toLowerCase() === 'true' && compoundIdValue}</td>}
+                            {showSampleColumn && <td data-column="sample">{resultOnly && compoundIdValue}</td>}
                             {showChain && <td data-column="chain">{sequenceField("CHAIN_ROLE", formatCellValue(record.CHAIN_ROLE))}</td>}
                             {showPeptideSequence && (
                               <td data-column={sequenceGridKey} className="review-table__cell review-table__cell--sequence">
@@ -5879,6 +5953,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </td>
                             )}
                             {showSourceStructure && <td data-column="source" className="review-table__cell review-table__cell--structure">
+                              {resultOnly && <span className="muted">No linked structure</span>}
                               {hasSourceStructure(row) && (isMarkushAssembled ? (
                                 <AssemblySources record={record} pdfId={pdfInfo?.pdf_id}
                                   onLocate={source => void locateRowInPdf(row, source)}
@@ -5900,6 +5975,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               ))}
                             </td>}
                             {showExtractedStructure && <td data-column="structure" className="review-table__cell review-table__cell--structure">
+                              {resultOnly && <span className="muted">—</span>}
                               {hasExtractedStructure(row) && <div className="structure-cell-content">
                                 <button
                                   type="button"
