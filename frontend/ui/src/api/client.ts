@@ -57,7 +57,7 @@ export const api = axios.create({
 });
 
 const taskSubmissionPaths = new Set([
-  '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
+  '/task-sessions/email-code', '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
   '/tasks/merge', '/patents/fetch', '/workspaces/import',
 ]);
 
@@ -66,7 +66,7 @@ let taskSession: Promise<void> | undefined;
 api.interceptors.request.use(async (request) => {
   const path = request.url ?? '';
   const taskAction = path.startsWith('/tasks/') &&
-    ['/retry', '/exports', '/sar/recover'].some(action => path.endsWith(action));
+    ['/retry', '/exports', '/sar/recover', '/email-code', '/email-recovery'].some(action => path.endsWith(action));
   const pdfRegion = path.startsWith('/pdfs/') && path.includes('/regions/');
   if (request.method === 'post' && (taskSubmissionPaths.has(path) || taskAction || pdfRegion)) {
     taskSession ??= Promise.resolve(navigator.locks.request('biocheminsight-task-session', async () => {
@@ -532,3 +532,15 @@ api.interceptors.request.use(request => {
   }
   return request;
 });
+
+export async function requestSubmissionCode(email: string) {
+  await api.post('/task-sessions/email-code', { email });
+}
+
+export async function requestRecoveryCode(id: string) {
+  await api.post(`/tasks/${encodeURIComponent(id)}/email-code`);
+}
+
+export async function recoverTask(id: string, code: string) {
+  await api.post(`/tasks/${encodeURIComponent(id)}/email-recovery`, { code });
+}

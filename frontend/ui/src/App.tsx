@@ -50,6 +50,7 @@ import {
   queueAutoDetectTask,
   queueAssayTask,
   queueFullPipelineTask,
+  requestSubmissionCode,
   retryMeasurementReview,
   queueStructureTask,
   renderSmiles,
@@ -772,6 +773,31 @@ const App: React.FC = () => {
   const [structureAddonTask, setStructureAddonTask] = React.useState<TaskStatus | null>(null);
   const [assayAddonTask, setAssayAddonTask] = React.useState<TaskStatus | null>(null);
   const [autoDetectTask, setAutoDetectTask] = React.useState<TaskStatus | null>(null);
+  const [mailAvailable, setMailAvailable] = React.useState(false);
+  const [email, setEmail] = React.useState('');
+  const [emailCode, setEmailCode] = React.useState('');
+  const [emailBusy, setEmailBusy] = React.useState(false);
+  const [sentTo, setSentTo] = React.useState('');
+  const [recoverId] = React.useState(() => window.location.hash === '#recover'
+    ? new URLSearchParams(window.location.search).get('fullPipelineTask') : null);
+  React.useEffect(() => {
+    setEmail('');
+    setEmailCode('');
+    setSentTo('');
+  }, [pdfInfo?.pdf_id]);
+  const sendSubmissionCode = async () => {
+    setEmailBusy(true);
+    resetNotifications();
+    try {
+      await requestSubmissionCode(email.trim());
+      setSentTo(email.trim());
+      setEmailCode('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send a code.');
+    } finally {
+      setEmailBusy(false);
+    }
+  };
   const [fullPipelineTask, setFullPipelineTask] = React.useState<TaskStatus | null>(null);
   const [isFullPipelineSubmitting, setIsFullPipelineSubmitting] = React.useState(false);
   const [structureFilterStrictness, setStructureFilterStrictness] = React.useState<StructureFilterStrictness>('strict');
@@ -864,6 +890,7 @@ const App: React.FC = () => {
     setAssemblyAvailability('checking');
     void api.get('/capabilities').then(({ data }) => {
       if (!active) return;
+      setMailAvailable(data?.task_email?.available === true);
       const available = data?.markush_assembly?.available;
       setAssemblyAvailability(available === true ? 'available' : available === false ? 'unavailable' : 'error');
     }).catch(() => { if (active) setAssemblyAvailability('error'); });
@@ -3667,11 +3694,15 @@ const App: React.FC = () => {
       structurePagesAutoAdvancedRef.current = false;
       assayPagesAutoAdvancedRef.current = false;
       const request: FullPipelineRequest = {
+        ...(mailAvailable && email.trim() ? { notification_email: email.trim(), email_code: emailCode } : {}),
         pdf_id: pdfInfo.pdf_id,
         structure_filter_strictness: structureFilterStrictness,
         assemble_markush: assembleMarkush && assemblyAvailable,
       };
       const taskStatus = await (retryOf ? retryMeasurementReview(retryOf) : queueFullPipelineTask(request));
+      setEmail('');
+      setSentTo('');
+      setEmailCode('');
       clearJobResultState();
       setSelectedJobId(taskStatus.task_id);
       suppressAutoStepUntilNextJobRef.current = false;
@@ -5176,12 +5207,30 @@ const App: React.FC = () => {
                     onMarkushChange={setAssembleMarkush}
                     onAvailabilityRetry={() => setAssemblyCheckAttempt((attempt) => attempt + 1)}
                   />
+                  {mailAvailable && !automaticExtractionActive && <div className="result-email">
+                    <label htmlFor="result-email">Email address (optional)</label>
+                    <div>
+                      <input type="email" id="result-email" autoComplete="email" placeholder="you@example.com"
+                        disabled={emailBusy} maxLength={254} value={email}
+                        onChange={event => { setEmail(event.target.value); setEmailCode(''); }} />
+                      {email.trim() && <button type="button" disabled={emailBusy} onClick={sendSubmissionCode}>
+                        {emailBusy ? 'Sending…' : sentTo === email.trim() ? 'Resend code' : 'Send code'}
+                      </button>}
+                    </div>
+                    {sentTo && sentTo === email.trim() ? <>
+                      <input aria-label="Email verification code" placeholder="6-digit code" inputMode="numeric"
+                        autoComplete="one-time-code" value={emailCode} maxLength={6}
+                        onChange={event => setEmailCode(event.target.value.replace(/[^0-9]/g, ''))} />
+                      <small>Enter the code sent to your email to start extraction.</small>
+                    </> : <small>Get a results link and recover editing access on another device.</small>}
+                  </div>}
                 </div>
                 <button
                   className={automaticExtractionActive ? 'button--cancel' : 'button--start'}
                   type="button"
                   onClick={automaticExtractionActive ? handleCancelAutomaticExtraction : () => void handleStartFullPipeline()}
-                  disabled={isCanceling || (!automaticExtractionActive && !pdfReadyForDetection)}
+                  disabled={isCanceling || (!automaticExtractionActive && (!pdfReadyForDetection || emailBusy ||
+                    (mailAvailable && !!email.trim() && (sentTo !== email.trim() || emailCode.length !== 6))))}
                 >
                   {automaticExtractionActive
                     ? (
@@ -5611,7 +5660,8 @@ const App: React.FC = () => {
                     <label><input type="checkbox" checked={showAssemblyEvidence} onChange={(event) => setShowAssemblyEvidence(event.target.checked)} /> Markush and fragment evidence</label>
 </>} view={<>
                 <ReviewAccess key={reviewTaskId || 'workspace'} readOnly={readOnlyReview}
-                  taskId={reviewTaskId}
+                  taskId={reviewTaskId} emailRecovery={reviewTask?.email_recovery}
+                  recover={recoverId === reviewTaskId}
                   onUnlock={() => {
                     if (!reviewTask) return;
                     const update = reviewTask.type === 'full_pipeline' ? setFullPipelineTask : setStructureTask;

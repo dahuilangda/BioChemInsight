@@ -41,6 +41,7 @@ export interface TaskStatus {
   private?: boolean;
   can_view_details?: boolean;
   can_manage?: boolean;
+  email_recovery?: boolean;
   elapsed_seconds?: number | null;
   work_progress?: {
     completed: number;
@@ -135,6 +136,8 @@ export interface AssayResult {
 }
 
 export interface FullPipelineRequest {
+  notification_email?: string;
+  email_code?: string;
   pdf_id: string;
   assemble_markush?: boolean;
   structure_filter_strictness?: 'strict' | 'balanced' | 'permissive';

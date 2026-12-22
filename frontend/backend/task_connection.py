@@ -107,13 +107,24 @@ def redeem_review_link(manager, task_id: str, code: str) -> str:
     return session
 
 
-def can_manage_task(manager, owner: str | None, browser_owner: str | None) -> bool:
+def can_manage_task(manager, owner: str | None, browser_owner: str | None, task_id: str | None = None) -> bool:
     request = http_request.get()
     if request is None:
         return True
     if browser_owner is not None:
         current = workbench_owner(manager)
-        return bool(current and compare_digest(current, browser_owner))
+        if not current:
+            return False
+        if compare_digest(current, browser_owner):
+            return True
+        if not task_id:
+            return False
+        if not hasattr(request.state, "mail_grants"):
+            with manager.database.connect() as db:
+                rows = db.execute("SELECT scope FROM task_credentials WHERE kind='mail_edit' AND digest=? AND expires_at>?",
+                                  (current, time()))
+                request.state.mail_grants = {row["scope"] for row in rows}
+        return task_id in request.state.mail_grants
     if owner is None:
         return True
     digest = bearer_digest(request)
@@ -124,7 +135,7 @@ def can_manage_task(manager, owner: str | None, browser_owner: str | None) -> bo
     return request.state.connection_valid
 
 
-def can_access_task(manager, owner: str | None, browser_owner: str | None) -> bool:
+def can_access_task(manager, owner: str | None, browser_owner: str | None, task_id: str | None = None) -> bool:
     request = http_request.get()
     if request is not None and "perception" not in request.url.path.split("/"):
         if request.method in {"GET", "HEAD"}:
@@ -132,4 +143,4 @@ def can_access_task(manager, owner: str | None, browser_owner: str | None) -> bo
         route = getattr(request.scope.get("route"), "path", None)
         if request.method == "POST" and route in {"/api/tasks/{task_id}/exports", "/api/tasks/{task_id}/workspace"}:
             return True
-    return can_manage_task(manager, owner, browser_owner)
+    return can_manage_task(manager, owner, browser_owner, task_id)

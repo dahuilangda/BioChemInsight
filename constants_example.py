@@ -93,3 +93,26 @@ STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE = 2.0
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH = 1400
 DOCUMENT_AUTO_DETECT_CACHE_ENABLED = True
 DOCUMENT_AUTO_DETECT_CACHE_DIR = ''
+
+from os import getenv as _getenv
+from pathlib import Path as _Path
+
+_mail_file = _Path("/run/secrets/biocheminsight-mail")
+_mail_values = dict(line.split("=", 1) for line in _mail_file.read_text().splitlines() if "=" in line) if _mail_file.is_file() else {}
+
+SMTP_ADMIN_EMAIL = _getenv("SMTP_ADMIN_EMAIL", "")
+SMTP_HOST = _getenv("SMTP_HOST", "")
+SMTP_PORT = int(_getenv("SMTP_PORT", "465"))
+SMTP_USER = _getenv("SMTP_USER", SMTP_ADMIN_EMAIL)
+SMTP_PASS = _mail_values.get("SMTP_PASS", _getenv("SMTP_PASS", ""))
+SMTP_SENDER_NAME = "BioChemInsight"
+SMTP_TIMEOUT_SECONDS = 12
+MAIL_SECRET = _mail_values.get("MAIL_SECRET", _getenv("MAIL_SECRET", ""))
+MAIL_PUBLIC_URL = "https://www.biocheminsight.top"
+MAIL_CODE_SECONDS = 600
+MAIL_CODE_ATTEMPTS = 5
+MAIL_RESEND_SECONDS = 60
+MAIL_HOURLY_LIMITS = {"address": 6, "browser": 10, "network": 60}
+MAIL_RETRY_SECONDS = (60, 180, 540, 1620, 4860)
+MAIL_POLL_SECONDS = 15
+MAIL_LEASE_SECONDS = 180

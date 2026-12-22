@@ -337,3 +337,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   color: inherit;
   text-decoration: none;
 }
+
+.result-email { display: grid; gap: 6px; min-width: 0; color: #365875; font-size: 13px; }
+.result-email label { font-weight: 600; }
+.result-email > div { display: flex; gap: 8px; }
+.result-email input { min-width: 0; flex: 1; border: 1px solid #cbd8e6; border-radius: 6px; padding: 8px; }
+.result-email small { font-size: 12px; color: #556a81; }
+.result-email button { border: 1px solid #cad8e5; background: #f2f6fa; color: #315e97; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+.review-access .review-access__switch { background: transparent; color: #315e97; padding: 4px 0; }
+.review-access p { margin: 0; flex-basis: 100%; color: #425b73; }

@@ -119,6 +119,7 @@ from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
 from utils.review_sources import restore_sequences
 from utils.extraction_contract import Extraction, extraction, extraction_gaps
+from .task_mail import TaskMail
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -248,7 +249,11 @@ metering_capacity = CapacityLimiter(1)
 async def _lifespan(_: FastAPI):
     threading.Thread(target=_perception_resume_sweeper,
                      name="perception-resume-sweeper", daemon=True).start()
-    yield
+    stop_mail = task_mail.start()
+    try:
+        yield
+    finally:
+        stop_mail.set()
 
 
 app = FastAPI(title="BioChemInsight API", version="0.1.0", lifespan=_lifespan)
@@ -1162,6 +1167,9 @@ def _resolve_task_filename(task: Dict[str, Any]) -> Optional[str]:
         return None
 
 
+task_mail = TaskMail(task_manager, project_constants, _resolve_task_filename)
+
+
 def _ensure_usable_identifier(value: str, label: str) -> str:
     if not value or value.strip() in {"undefined", "null"}:
         raise HTTPException(status_code=400, detail=f"{label} is missing")
@@ -1241,7 +1249,8 @@ def _access_fields(task_id: str, task_type: str, status: str, metadata: dict) ->
     locked = task_id in PROTECTED_EXAMPLE_TASKS or (review and not owner and not browser_owner)
     return {
         "private": bool(owner),
-        "can_manage": not locked and can_manage_task(task_manager, owner, browser_owner),
+        "can_manage": not locked and can_manage_task(task_manager, owner, browser_owner, task_id),
+        "email_recovery": bool(not locked and browser_owner and metadata.get("email_recovery")),
     }
 
 
@@ -1253,7 +1262,7 @@ def _get_task_or_404(task_id: str) -> Task:
     task_id = _ensure_usable_identifier(task_id, "Task ID")
     task = task_manager.get(task_id)
     if task is None or not can_access_task(
-        task_manager, task.metadata.get("connection"), task.metadata.get("browser_owner"),
+        task_manager, task.metadata.get("connection"), task.metadata.get("browser_owner"), task.id,
     ):
         raise HTTPException(status_code=404, detail="Task not found")
     return task
@@ -1451,11 +1460,16 @@ def _work_partition(task: Task) -> str:
     return f"pdf:{document.content_sha256}"
 
 
-def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None) -> None:
+def _enqueue_work_item(task: Task, task_name: str, args: list, kwargs: Optional[dict] = None,
+                       *, recipient: str | None = None) -> None:
     partition = _work_partition(task)
     task.metadata["queue_partition"] = partition
     with task_manager.database.transaction() as db:
+        if recipient:
+            task.metadata["email_recovery"] = True
         task_manager.save(task, db, create=True)
+        if recipient:
+            db.execute("INSERT INTO task_mail(task_id, address) VALUES (?, ?)", (task.id, recipient))
         enqueue_task(task.id, task_name, partition, args=args, kwargs=kwargs, transaction=db)
 
 
@@ -3350,7 +3364,10 @@ def metering_summary(since_ts: Optional[float] = None):
 @app.get("/api/capabilities")
 def platform_capabilities():
     from utils.structure_mode import markush_assembly_enabled
-    return {"markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True}}
+    return {
+        "markush_assembly": {"available": markush_assembly_enabled(), "requires_review": True},
+        "task_email": {"available": task_mail.enabled},
+    }
 
 
 TASK_KWARGS_BUILDERS = {
@@ -3530,9 +3547,10 @@ def submit_perception_answers(task_id: str, payload: PerceptionAnswerBatch):
 _FULL_PIPELINE_SETTINGS = ("structure_filter_strictness", "assemble_markush", "lang", "assay_names")
 
 
-def _queue_full_pipeline(pdf_id: str, params: dict, *, metadata: dict | None = None) -> Task:
+def _queue_full_pipeline(pdf_id: str, params: dict, *, metadata: dict | None = None,
+                         recipient: str | None = None) -> Task:
     task = _create_task("full_pipeline", pdf_id=pdf_id, params=params, metadata=metadata)
-    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
+    _enqueue_work_item(task, task.type, args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id), recipient=recipient)
     return _get_task_or_404(task.id)
 
 
@@ -3584,6 +3602,37 @@ def create_workbench_task_session():
     return response
 
 
+class EmailCodeRequest(BaseModel):
+    email: str = Field(max_length=254, repr=False)
+
+
+class EmailRecoveryRequest(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
+
+
+@app.post("/api/task-sessions/email-code", status_code=204)
+def request_submission_code(payload: EmailCodeRequest):
+    task_mail.request_code(payload.email)
+
+
+def _recovery_address(task_id: str):
+    task = task_manager.get(_ensure_usable_identifier(task_id, "Task ID"))
+    if (not task or task.archived_at or task.id in PROTECTED_EXAMPLE_TASKS or task.status != "completed"
+            or not task.metadata.get("email_recovery") or not task.metadata.get("browser_owner")):
+        raise HTTPException(404, "Email recovery is not enabled for this task.")
+    return task_mail.recipient(task.id)
+
+
+@app.post("/api/tasks/{task_id}/email-code", status_code=204)
+def request_recovery_code(task_id: str):
+    task_mail.request_code(_recovery_address(task_id), task_id)
+
+
+@app.post("/api/tasks/{task_id}/email-recovery", status_code=204)
+def recover_task_access(task_id: str, payload: EmailRecoveryRequest):
+    task_mail.verify(_recovery_address(task_id), payload.code, task_id)
+
+
 @app.post("/api/task-connections", status_code=201)
 def create_task_connection():
     return JSONResponse({"key": issue_connection(task_manager)}, status_code=201,
@@ -3625,11 +3674,16 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
         "perception_provider": payload.perception_provider or "deployment",
     }
     if params["perception_provider"] == "agent":
+        if payload.notification_email or payload.email_code:
+            raise HTTPException(422, "Email recovery requires a Workbench submission.")
         task = _queue_agent_full_pipeline(pdf_id, params, require_connection(task_manager), payload.previous_task_id)
     else:
         if payload.previous_task_id:
             raise HTTPException(status_code=422, detail="previous_task_id applies to agent extractions")
-        task = _queue_full_pipeline(pdf_id, params)
+        recipient = None
+        if payload.notification_email:
+            recipient = task_mail.verify(payload.notification_email, payload.email_code or "")
+        task = _queue_full_pipeline(pdf_id, params, recipient=recipient)
     return _task_status_response(task)
 
 
@@ -3665,7 +3719,9 @@ def retry_measurement_review(task_id: str) -> TaskStatusResponse:
         if not connection:
             raise HTTPException(status_code=409, detail="This task predates private task connections")
         return resume_agent_task(source.id)
-    task = _queue_full_pipeline(source.pdf_id, params, metadata={"browser_owner": source.metadata.get("browser_owner")})
+    recipient = task_mail.recipient(source.id) if source.metadata.get("email_recovery") else None
+    task = _queue_full_pipeline(source.pdf_id, params, metadata={"browser_owner": workbench_owner(task_manager)},
+                                recipient=recipient)
     return _task_status_response(task)
 
 

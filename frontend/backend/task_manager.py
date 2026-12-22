@@ -138,6 +138,7 @@ def _task_summary_payload(task: Task) -> Dict[str, Any]:
         "work_progress": task.work_progress,
         "connection": task.metadata.get("connection"),
         "browser_owner": task.metadata.get("browser_owner"),
+        "email_recovery": bool(task.metadata.get("email_recovery")),
         "review_task_id": task.metadata.get("review_task_id"),
     }
 
