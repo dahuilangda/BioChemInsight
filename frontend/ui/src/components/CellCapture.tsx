@@ -27,32 +27,29 @@ async function readRegion(pdfId: string, region: CellRegion, kind: CellTarget['k
 export default function CellCapture({ pdfId, target, region, apply, cancel }: Props) {
   const [result, setResult] = React.useState<CellResult>();
   const [error, setError] = React.useState('');
-  const [attempt, setAttempt] = React.useState(0);
+  const [reading, setReading] = React.useState(false);
   const kind = target?.kind;
-  const page = region?.page;
   const rect = region?.rect;
   const small = rect && (rect.w < .005 || rect.h < .005);
   const subject = kind === 'structure' ? 'structure' : 'value';
 
-  React.useEffect(() => {
-    if (!kind || !page || !rect || small) return;
-    let active = true;
-    const timer = window.setTimeout(async () => {
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!target || !region || small || reading) return;
+    setError('');
+    if (!result) {
+      event.currentTarget.focus({ preventScroll: true });
+      setReading(true);
       try {
-        const reading = await readRegion(pdfId, { page, rect }, kind);
-        if (active) setResult(reading);
+        setResult(await readRegion(pdfId, region, target.kind));
       } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : 'Adjust the box and try again.');
+        setError(cause instanceof Error ? cause.message : 'Adjust the box and try again.');
+      } finally {
+        setReading(false);
       }
-    }, 250);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [pdfId, page, rect, kind, small, attempt]);
-
-  const submit = () => {
-    if (!target || !region || !result || ('text' in result && !result.text.trim())) return;
+      return;
+    }
+    if ('text' in result && !result.text.trim()) return;
     try {
       apply(target, region, result);
       cancel();
@@ -63,10 +60,10 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
 
   const hint = !region ? (target ? 'Draw around one ' + subject + '.' : 'Draw around a structure or value.')
     : small ? 'Enlarge the box.' : !target ? 'Choose a structure column for a molecule or a text cell for a value.'
-    : !result ? (kind === 'structure' ? 'Reading structure…' : 'Reading text…')
-    : target.value ? (kind === 'text' ? 'Current value · ' + target.value : 'Replace existing structure?') : '';
+    : reading ? (kind === 'structure' ? 'Reading structure…' : 'Reading text…')
+    : result && target.value ? (kind === 'text' ? 'Current value · ' + target.value : 'Replace existing structure?') : '';
 
-  return <form className="cell-capture" onSubmit={event => { event.preventDefault(); submit(); }}>
+  return <form className="cell-capture" tabIndex={-1} onSubmit={submit}>
     <div className="cell-capture__info" aria-live="polite">
       <strong>{target?.label || 'Fill from PDF'}</strong>
       {error ? <span role="alert">{error}</span> : hint}
@@ -75,8 +72,10 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
       ? <input aria-label="Recognized text" value={result.text} onChange={event => setResult({ text: event.target.value })} />
       : <img src={result.image} alt="Recognized structure" />)}
     <div className="cell-capture__buttons">
+      {target && region && !small && !result && !reading && (
+        <button type="submit" data-recognize title="Recognize selection (Enter)">{error ? 'Retry' : 'Recognize'}</button>
+      )}
       <button type="button" onClick={cancel}>Cancel</button>
-      {error && !result && <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1); }}>Retry</button>}
       {result && <button type="submit" title="Save to cell (Ctrl/⌘ Enter)" disabled={'text' in result && !result.text.trim()}>
         {target?.value ? 'Replace' : 'Apply'}
       </button>}

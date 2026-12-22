@@ -464,6 +464,16 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       if (!recognizing) cancelSelection();
       return;
     }
+    if (capture && event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey &&
+        viewportRef.current?.contains(event.target as Node)) {
+      const confirm = paneRef.current?.querySelector<HTMLButtonElement>('[data-recognize]');
+      if (confirm) {
+        event.preventDefault();
+        event.stopPropagation();
+        confirm.click();
+      }
+      return;
+    }
     if (capture && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
       paneRef.current?.querySelector<HTMLFormElement>('.cell-capture')?.requestSubmit();
