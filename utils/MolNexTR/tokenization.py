@@ -432,13 +432,14 @@ class CharTokenizer(NodeTokenizer):
                 i += 1
         return {'coords': coords, 'symbols': symbols}
 
-    def smiles_to_sequence(self, smiles, coords=None, mask_ratio=0, atom_only=False):
+    def smiles_to_sequence(self, smiles, coords=None, mask_ratio=0, atom_only=False, syntax_atoms=None):
         tokens = atomwise_tokenizer(smiles)
         labels = [SOS_ID]
         indices = []
         atom_idx = -1
         for token in tokens:
-            if atom_only and not self.is_atom_token(token):
+            compact = atom_only or (syntax_atoms is not None and len(indices) >= syntax_atoms)
+            if compact and not self.is_atom_token(token):
                 continue
             for c in token:
                 if c in self.stoi:

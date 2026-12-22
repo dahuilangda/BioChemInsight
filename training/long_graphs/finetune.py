@@ -108,7 +108,7 @@ def train(args):
     args.output.mkdir(parents=True)
     config = dict(base=digest(args.model), data=digest(args.data), replay=digest(args.replay),
                   examples=len(samples), epochs=args.epochs, seed=args.seed, lr=args.lr,
-                  batch=args.batch, retention=args.retention)
+                  batch=args.batch, retention=args.retention, syntax_atoms=args.syntax_atoms)
     if args.initial:
         config['initial'] = digest(args.initial)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))
@@ -137,7 +137,7 @@ def train(args):
             if index == 0:
                 rng.shuffle(replay)
             optimizer.zero_grad(set_to_none=True)
-            inputs, targets = zip(*(prepare(model, row) for row in batch))
+            inputs, targets = zip(*(prepare(model, row, syntax_atoms=args.syntax_atoms) for row in batch))
             with torch.autocast('cuda', dtype=torch.bfloat16):
                 features, _ = encoder(torch.stack(inputs).cuda())
                 loss = supervised(decoder.decoder, [(f, *t) for f, t in zip(features, targets, strict=True)])
@@ -169,4 +169,8 @@ if __name__ == '__main__':
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--lr', type=float, default=2e-5)
     parser.add_argument('--retention', type=float, default=5.)
-    train(parser.parse_args())
+    parser.add_argument('--syntax-atoms', type=int)
+    args = parser.parse_args()
+    if args.syntax_atoms is not None and args.syntax_atoms < 0:
+        parser.error('--syntax-atoms must be nonnegative')
+    train(args)

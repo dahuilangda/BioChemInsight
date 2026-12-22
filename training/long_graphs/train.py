@@ -18,7 +18,7 @@ from utils.MolNexTR.tokenization import PAD_ID, UNK_ID
 from utils.MolNexTR.utils import FORMAT_INFO
 
 
-def prepare(model, row):
+def prepare(model, row, *, syntax_atoms=None):
     raw = Path(row['file_path']).read_bytes()
     if row.get('sha256') and hashlib.sha256(raw).hexdigest() != row['sha256']:
         raise ValueError(row['file_path'])
@@ -31,7 +31,8 @@ def prepare(model, row):
     coords = np.asarray(data['keypoints']) / model._args.input_size
     if not np.all((coords >= 0) & (coords <= 1)):
         raise ValueError(row['file_path'])
-    labels, indices = model.tokenizer['chartok_coords'].smiles_to_sequence(row['SMILES'], coords)
+    labels, indices = model.tokenizer['chartok_coords'].smiles_to_sequence(
+        row['SMILES'], coords, syntax_atoms=syntax_atoms)
     if len(indices) != len(points) or UNK_ID in labels or len(labels) > FORMAT_INFO['chartok_coords']['max_len']:
         raise ValueError(row['file_path'])
     edges = torch.zeros(len(indices), len(indices), dtype=torch.long)

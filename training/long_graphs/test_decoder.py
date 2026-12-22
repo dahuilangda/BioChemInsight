@@ -29,6 +29,26 @@ class LongContextTest(unittest.TestCase):
             self.assertEqual(torch.count_nonzero(parameter.grad).item(), 0)
 
 
+class CompactLabelsTest(unittest.TestCase):
+    def test_compaction_preserves_atoms_and_coordinates(self):
+        from utils.MolNexTR.tokenization import CharTokenizer
+
+        tokenizer = CharTokenizer(input_size=64, sep_xy=True)
+        smiles = 'C1NC(=O)[C@@H](Cl)C1'
+        tokenizer.fit_atom_symbols(smiles)
+        coords = [[i / 8, 0.5] for i in range(7)]
+        full, positions = tokenizer.smiles_to_sequence(smiles, coords)
+        self.assertEqual(tokenizer.smiles_to_sequence(smiles, coords, syntax_atoms=8), (full, positions))
+        compact, indices = tokenizer.smiles_to_sequence(smiles, coords, syntax_atoms=3)
+        self.assertLess(len(compact), len(full))
+        self.assertEqual(compact[:indices[2] + 1], full[:positions[2] + 1])
+        expected = tokenizer.sequence_to_smiles(full[1:])
+        decoded = tokenizer.sequence_to_smiles(compact[1:])
+        self.assertEqual(decoded['indices'], indices)
+        self.assertEqual(decoded['symbols'], expected['symbols'])
+        self.assertEqual(decoded['coords'], expected['coords'])
+
+
 class StereoTest(unittest.TestCase):
     def test_wedge_belongs_to_declared_endpoint_in_both_atom_orders(self):
         from rdkit import Chem
