@@ -39,13 +39,12 @@ export default function ReviewGridRow({ order, widths, captureColumn, frozen = [
     const width = widths[column] ?? (column.startsWith('assay:') ? 194 : undefined);
     const index = pinned.indexOf(column);
     const style: React.CSSProperties = { ...cell.props.style };
-    if (captureColumn === column) style.boxShadow = "inset 0 0 0 2px #278265";
     if (width) Object.assign(style, { width, minWidth: width, maxWidth: width });
     if (index >= 0) {
       style.left = `var(--frozen-${index}, 0px)`;
       cell = React.cloneElement(cell, { 'data-frozen': index } as CellProps);
     }
-    if (!onMoveColumn) return React.cloneElement(cell, { style });
+    if (!onMoveColumn) return React.cloneElement(cell, { style, 'aria-selected': captureColumn === column || undefined });
     const label = typeof cell.props.children === 'string' ? cell.props.children : column.replace(/^(assay|meta):/, '');
     return React.cloneElement(cell, {
       style, draggable: true, tabIndex: 0, title: `${label} · Drag to reorder · Alt + ← / → to move`,

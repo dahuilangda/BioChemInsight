@@ -85,6 +85,16 @@ const operations = [];
    await draw();
    await page.locator('tr[data-row-index="1"]').getByRole('button', { name: 'Use selection' }).click();
    await button('Apply').waitFor();
+   const target = page.locator('tr[data-row-index="1"] td[data-column="source"][aria-selected="true"]');
+   await target.waitFor();
+   assert.equal(await target.locator('.capture-link').count(), 0);
+   const header = page.locator('th[data-column="source"]');
+   const bounds = await target.boundingBox();
+   const divider = await header.locator('.review-column-resizer').evaluate(el => {
+     const line = getComputedStyle(el, '::after');
+     return el.getBoundingClientRect().right - parseFloat(line.right) - parseFloat(line.width) / 2;
+   });
+   assert.ok(Math.abs(divider - bounds.x - bounds.width) <= 1);
    assert.equal(await page.locator('.cell-capture strong').innerText(), 'Compound 26 · Structure');
    const panel = await page.locator('.region-actions').boundingBox();
    const selection = await page.locator('.pdf-region-box').boundingBox();

@@ -5932,6 +5932,7 @@ const App: React.FC = () => {
                         const destination = selectedCell && (selectedCell.record === record || (selectedCell.virtual &&
                           selectedCell.record.REVIEW_ASSAY_SOURCE === record.REVIEW_ASSAY_SOURCE)) ? selectedCell.key : undefined;
                         const linkStructure = canCapture && !grouped && (resultOnly || molecularRow && !hasExtractedStructure(row));
+                        const structureTarget = capture && (destination === 'source' || destination === 'structure');
                         const identityIssue = structureIdentityIssue(record);
                         const isRowVisible = visibleRowIndices.has(index);
 const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
@@ -6037,12 +6038,11 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </td>
                             )}
                             {showSourceStructure && <td data-column="source" className="review-table__cell review-table__cell--structure">
-                              {linkStructure ? <button type="button" className="capture-link"
-                                aria-pressed={capture ? destination === 'source' || destination === 'structure' : undefined}
+                              {linkStructure && !structureTarget && <button type="button" className="capture-link"
                                 onClick={() => beginCapture({ target: cellTarget(row, 'source') })}>
-                                {capture ? (destination === 'source' || destination === 'structure' ? 'Selected' : 'Use selection') : 'Link from PDF'}
-                              </button>
-                                : resultOnly && <span className="muted">No linked structure</span>}
+                                {capture ? 'Use selection' : 'Link from PDF'}
+                              </button>}
+                              {!linkStructure && resultOnly && <span className="muted">No linked structure</span>}
                               {hasSourceStructure(row) && (isMarkushAssembled ? (
                                 <AssemblySources record={record} pdfId={pdfInfo?.pdf_id}
                                   onLocate={source => void locateRowInPdf(row, source)}

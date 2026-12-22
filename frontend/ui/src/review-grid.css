@@ -123,7 +123,7 @@
 .review-grid-heading .review-column-name, .measurement-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .review-grid-heading .measurement-info, .review-card__assays .measurement-info { flex:none; border:1px solid currentColor; color:#526f91; background:transparent; border-radius:50%; width:15px; height:15px; padding:0; font:600 11px/13px system-ui; cursor:help; }
 .measurement-tooltip { position:fixed; z-index:10000; width:min(360px, calc(100vw - 16px)); box-sizing:border-box; padding:10px 12px; background:#23374e; color:white; font:13px/1.5 system-ui; border-radius:6px; overflow-wrap:anywhere; pointer-events:none; }
-.review-column-resizer::after { content:''; position:absolute; inset:20% 3px; background:#c3cfdd; }
+.review-column-resizer::after { content:''; position:absolute; inset:20% 0 20% auto; width:1px; background:#c3cfdd; }
 .review-column-resizer:hover::after { background:#416e9d; }
 .review-table td[data-column^="assay:"], .review-table td.review-table__cell--sequence { cursor:pointer; overflow-wrap:anywhere; }
 
@@ -133,6 +133,10 @@
 .container--review .review-table tr[aria-selected=true] td[data-frozen] { background:#edf3f9; }
 .container--review .review-table th[data-frozen] { z-index:5; background:#eaf1f9; }
 .review-table [data-frozen] { box-shadow:1px 0 #d4dfed; }
+.container--review .review-table td[aria-selected="true"] {
+  background: #edf4fc;
+  box-shadow: inset 0 0 0 1px #5483bc;
+}
 .review-table .review-pin, .container--review .review-delete {
   display:inline-grid; place-items:center; border:0; background:transparent; color:#708299;
   width:22px; min-width:22px; height:24px; padding:0; border-radius:4px; cursor:pointer;
