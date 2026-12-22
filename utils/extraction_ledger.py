@@ -6,11 +6,11 @@ import tempfile
 import time
 from pathlib import Path
 
-TERMINAL_STATES = {'accepted', 'filtered', 'failed'}
+TERMINAL_STATES = {'accepted', 'source_only', 'filtered', 'failed'}
 KNOWN_STATES = {
     'detected', 'classified', 'gate_passed', 'gate_rejected',
     'recognizing', 'recognized', 'identifying', 'identified',
-    'correcting', 'accepted', 'filtered', 'failed',
+    'correcting', 'accepted', 'source_only', 'filtered', 'failed',
 }
 
 
@@ -98,19 +98,20 @@ class ExtractionLedger:
                 except (TypeError, ValueError):
                     page = None
                 seg = os.path.basename(str(row.get('SEGMENT_FILE') or ''))
+                final_state = 'source_only' if state == 'accepted' and row.get('STRUCTURE_TYPE') == 'source_only' else state
                 unit_id = index.get((page, seg))
                 if unit_id is None:
                     unit_id = f'p{page}s{seg}'
                     self.units[unit_id] = {
                         'unit_id': unit_id, 'page': page, 'segment': seg,
-                        'bbox': None, 'segment_file': seg, 'state': state,
-                        'history': [{'state': state,
+                        'bbox': None, 'segment_file': seg, 'state': final_state,
+                        'history': [{'state': final_state,
                                      'ts': time.strftime('%Y-%m-%dT%H:%M:%S')}],
                         'smiles': '', 'compound_id': '', 'visual_role': '',
                         'corrections': [],
                     }
                 self.transition(
-                    unit_id, state, persist=False,
+                    unit_id, final_state, persist=False,
                     detail=str(row.get('STRUCTURE_FILTER_REASON') or '')[:280],
                     compound_id=row.get('COMPOUND_ID'),
                     visual_role=row.get('VISUAL_ROLE'),
@@ -133,6 +134,7 @@ class ExtractionLedger:
             'units_total': detected,
             'units_by_state': counts,
             'accepted': accepted,
+            'source_only': counts.get('source_only', 0),
             'filtered': counts.get('filtered', 0),
             'failed': counts.get('failed', 0),
             'non_terminal': missed,

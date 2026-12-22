@@ -31,6 +31,18 @@ from .image_pose import project_atoms, transform_with_pose
 from .stereo_head import accepts_stereo_extension, chartok_stereo_extension, load_stereo_head, propose_stereo
 
 
+def long_graph_issue(prediction, smiles):
+    count = prediction.get("decode_atom_count") or 0
+    if count <= 128 or prediction.get("decode_quality_issue"):
+        return None
+    graph = Chem.MolFromSmiles(smiles) if smiles else None
+    if graph is None:
+        return "molnextr_invalid_long_graph"
+    if len(Chem.GetMolFrags(graph)) > 1:
+        return "molnextr_disconnected_long_graph"
+    return None
+
+
 def _markush_config_enabled(config):
     if not isinstance(config, dict):
         return False
@@ -945,6 +957,10 @@ class MolnextrModel:
             for item_index, pred in enumerate(batch_predictions):
                 smiles = smiles_by_index[item_index]
                 molfile = molblock_by_index[item_index]
+                issue = long_graph_issue(pred, smiles)
+                if issue:
+                    pred["decode_quality_issue"] = issue
+                    smiles, molfile = "", ""
                 recovered = None
                 if recover_chartok_stereo and smiles and not pred.get("decode_quality_issue"):
                     recovered = chartok_stereo_extension(smiles, molfile, pred["chartok_coords"]["smiles"])

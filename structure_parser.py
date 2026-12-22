@@ -108,105 +108,6 @@ _NON_FATAL_QUALITY_ISSUE_PREFIXES = (
 )
 
 
-STRUCTURE_TTA_SECOND_PASS_ENABLED = bool(
-    getattr(project_constants, 'STRUCTURE_TTA_SECOND_PASS_ENABLED', True))
-STRUCTURE_TTA_VIEWS = ('identity', 'scale110', 'scale90', 'blur', 'rot2', 'pad10')
-STRUCTURE_TTA_VOTE_MIN_WIN = 2
-
-
-def _tta_augmented_views(image):
-    views = []
-    height, width = image.shape[:2]
-
-    def _white_border(img, m):
-        return cv2.copyMakeBorder(img, m, m, m, m, cv2.BORDER_CONSTANT,
-                                  value=(255, 255, 255))
-
-    for kind in STRUCTURE_TTA_VIEWS:
-        try:
-            if kind == 'identity':
-                views.append((kind, image))
-            elif kind == 'scale110':
-                views.append((kind, cv2.resize(
-                    image, (int(width * 1.1), int(height * 1.1)),
-                    interpolation=cv2.INTER_CUBIC)))
-            elif kind == 'scale90':
-                views.append((kind, cv2.resize(
-                    image, (max(32, int(width * 0.9)), max(32, int(height * 0.9))),
-                    interpolation=cv2.INTER_CUBIC)))
-            elif kind == 'blur':
-                views.append((kind, cv2.GaussianBlur(image, (3, 3), 0)))
-            elif kind == 'rot2':
-                matrix = cv2.getRotationMatrix2D((width / 2, height / 2), 2, 1.0)
-                views.append((kind, cv2.warpAffine(
-                    image, matrix, (width, height), flags=cv2.INTER_CUBIC,
-                    borderValue=(255, 255, 255))))
-            elif kind == 'pad10':
-                views.append((kind, _white_border(image, 10)))
-        except Exception:
-            continue
-    return views
-
-
-def _tta_vote_smiles(candidate_smiles):
-    try:
-        from rdkit import Chem
-        votes = {}
-        for candidate in candidate_smiles:
-            mol = Chem.MolFromSmiles(candidate)
-            if mol is None:
-                continue
-            key = Chem.MolToSmiles(mol)
-            votes[key] = votes.get(key, 0) + 1
-        if not votes:
-            return ''
-        return max(votes.items(), key=lambda kv: kv[1])[0]
-    except Exception:
-        return ''
-
-
-def _tta_second_pass_smiles(recognizer, page_image, segment_bbox,
-                            structure_type, idx=None, page_num=None):
-    try:
-        import os
-        import tempfile
-        x1, y1, x2, y2 = bbox_yxyx_to_xyxy(segment_bbox)
-        height, width = page_image.shape[:2]
-        x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(width, x2), min(height, y2)
-        base_crop = page_image[y1:y2, x1:x2]
-        if base_crop.size == 0:
-            return ''
-        candidate_smiles = []
-        for view_index, (kind, view) in enumerate(_tta_augmented_views(base_crop)):
-            if view.size == 0:
-                continue
-            temp_path = os.path.join(
-                tempfile.gettempdir(), f'tta_{os.getpid()}_{idx}_{page_num}_{view_index}.png')
-            if not cv2.imwrite(temp_path, view):
-                continue
-            try:
-                prediction = recognizer.predict_segment_files(
-                    [temp_path],
-                    batch_size=1,
-                    return_confidence=True,
-                    expected_structure_types=[structure_type],
-                )[0]
-                candidate = str(getattr(prediction, 'smiles', '') or '').strip()
-                if candidate:
-                    candidate_smiles.append(candidate)
-            except Exception:
-                continue
-            finally:
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-        return _tta_vote_smiles(candidate_smiles)
-    except Exception:
-        return ''
-
-
 FRAGMENT_OVERRULED = 'fragment verdict overruled: recognition found no attachment'
 GATE_OVERRULED = 'box gate overruled: recognition read a complete molecule in the box'
 
@@ -309,7 +210,7 @@ def bbox_yxyx_to_xyxy(bbox):
     return x1, y1, x2, y2
 
 
-def padded_segment_retry_crop(page, bbox, page_num, idx, segmented_dir, pad_frac=0.2):
+def padded_segment_crop(page, bbox, page_num, idx, segmented_dir, pad_frac=0.2):
     try:
         x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bbox)
     except (ValueError, TypeError):
@@ -324,9 +225,10 @@ def padded_segment_retry_crop(page, bbox, page_num, idx, segmented_dir, pad_frac
     crop = page[y1:y2, x1:x2]
     if crop.size == 0:
         return None
-    path = os.path.join(segmented_dir, f'segment_{page_num}_{idx}_pad.png')
+    path = os.path.join(segmented_dir, f'segment_{page_num}_{idx}_pad_{pad_frac:g}.png')
     try:
-        cv2.imwrite(path, crop)
+        if not cv2.imwrite(path, crop):
+            return None
     except Exception:
         return None
     return path
@@ -1078,8 +980,14 @@ def process_segment(
         if not os.path.exists(segment_name):
             return None
 
+        classification_image = segment_name
+        if page_image is not None and segment_bbox is not None:
+            classification_image = padded_segment_crop(
+                page_image, segment_bbox, i, idx, segmented_dir, pad_frac=0.02)
+            if not classification_image:
+                raise ValueError(f"Invalid segment bounds on page {i}, segment {idx}")
         classification = classify_segment_image(
-            segment_name,
+            classification_image,
             idx,
             i,
             structure_filter_strictness=structure_filter_strictness,
@@ -1185,7 +1093,7 @@ def process_segment(
                             and structure_type in ('fragment', 'markush')
                             and not str(prediction.smiles or '').strip()):
                         try:
-                            padded_path = padded_segment_retry_crop(
+                            padded_path = padded_segment_crop(
                                 page_image, segment_bbox, i, idx, segmented_dir)
                             if padded_path:
                                 retry_prediction = recognizer.predict_segment_files(
@@ -1289,7 +1197,7 @@ def process_segment(
                 and gate_status == 'partial_or_truncated'
                 and page_image is not None and segment_bbox is not None):
             try:
-                padded_path = padded_segment_retry_crop(
+                padded_path = padded_segment_crop(
                     page_image, segment_bbox, i, idx, segmented_dir)
                 if padded_path:
                     with predict_lock_guard():
@@ -1358,24 +1266,8 @@ def process_segment(
                         if structure_filter_reason else quality_reason
                     )
                 if _molnextr_has_fatal_quality_issue(prediction):
-                    tta_smiles = ''
-                    if (STRUCTURE_TTA_SECOND_PASS_ENABLED
-                            and page_image is not None and segment_bbox is not None):
-                        try:
-                            tta_smiles = _tta_second_pass_smiles(
-                                recognizer, page_image, segment_bbox,
-                                structure_type)
-                        except Exception as tta_error:
-                            print(f"Warning: TTA second pass failed for segment {idx} on page {i}: {tta_error}")
-                    if tta_smiles:
-                        smiles = tta_smiles
-                        molblock = ''
-                        structure_filter_reason = (
-                            f"{structure_filter_reason}; tta_second_pass_recovered"
-                            if structure_filter_reason else 'tta_second_pass_recovered')
-                    else:
-                        smiles = ''
-                        molblock = ''
+                    smiles = ''
+                    molblock = ''
                 else:
                     smiles = prediction.smiles
                     molblock = prediction.molblock
@@ -1384,7 +1276,7 @@ def process_segment(
                         ledger.transition(unit_id, 'recognized', smiles=smiles)
                     else:
                         ledger.transition(unit_id, 'recognized',
-                                          detail='fatal decode; recovery attempted')
+                                          detail=quality_reason or 'empty structure prediction')
                 print(
                     f"Structure recognition finished segment {idx} on page {i} in "
                     f"{prediction.elapsed_seconds:.2f}s"
@@ -2046,7 +1938,15 @@ def extract_structures_from_pdf(
         if str(row.get('STRUCTURE_TYPE') or '').strip() == 'markush':
             final_data_list.append(row)
             continue
+        should_drop, policy_reason = role_filter_should_drop(
+            row.get('VISUAL_ROLE'), row.get('COMPOUND_ID'), structure_filter_strictness)
         if not str(row.get('SMILES') or '').strip():
+            if (not should_drop and row.get('IS_COMPLETE_COMPOUND') and row.get('SEGMENT_FILE')
+                    and is_usable_final_compound_id(row.get('COMPOUND_ID'))):
+                row.update(STRUCTURE_TYPE='source_only', IS_COMPLETE_COMPOUND=False,
+                           STRUCTURE_RECOVERY_STATUS='recognition_failed', FILTERED_OUT=False)
+                final_data_list.append(row)
+                continue
             filtered_row = dict(row)
             filtered_row['FILTERED_OUT'] = True
             filtered_row['IS_COMPLETE_COMPOUND'] = False
@@ -2058,9 +1958,6 @@ def extract_structures_from_pdf(
             )
             filtered_data_list.append(filtered_row)
             continue
-        should_drop, policy_reason = role_filter_should_drop(
-            row.get('VISUAL_ROLE'), row.get('COMPOUND_ID'),
-            structure_filter_strictness)
         if should_drop:
             filtered_row = dict(row)
             filtered_row['FILTERED_OUT'] = True
@@ -2084,6 +1981,7 @@ def extract_structures_from_pdf(
                 'event': 'extraction_coverage',
                 'units': report['units_total'],
                 'accepted': report['accepted'],
+                'source_only': report['source_only'],
                 'filtered': report['filtered'],
                 'failed': report['failed'],
                 'failed_pages': report['failed_pages'],

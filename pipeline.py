@@ -57,8 +57,6 @@ STRUCTURE_AUTO_DETECT_VISION_RENDER_SCALE = float(getattr(_constants, 'STRUCTURE
 STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH', 640)) if _constants else 640
 STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_MAX_RETRIES', 1)) if _constants else 1
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED = bool(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED', True)) if _constants else True
-STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE = int(os.environ.get('STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE') or getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE', 1)) if _constants else 1
-STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS', 1)) if _constants else 1
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE = float(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE', 2.0)) if _constants else 2.0
 STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH = int(getattr(_constants, 'STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH', 1400)) if _constants else 1400
 MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS = int(getattr(_constants, 'MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS', 3)) if _constants else 3
@@ -224,10 +222,11 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH,
             'schema': VISION_MODEL_OUTPUT_SCHEMAS.get('structure_page_detection'),
         }
+        review_batch, review_columns = _structure_review_layout()
         cache_payload['structure_review'] = {
             'enabled': STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED,
-            'batch_size': STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE,
-            'columns': STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS,
+            'batch_size': review_batch,
+            'columns': review_columns,
             'render_scale': STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
         }
@@ -641,6 +640,15 @@ def detect_structure_pages_with_vision_contact_sheets(
     return sorted(detected_pages), decisions_by_page
 
 
+def _structure_review_layout():
+    from utils.perception_provider import bounded_page_review, sheet_layout
+
+    if bounded_page_review():
+        return 4, 2
+    batch, columns = sheet_layout(1, 2)
+    return batch, min(columns, batch)
+
+
 def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
     from utils.perception_provider import PerceptionPromptNeeded, bounded_page_review
 
@@ -650,12 +658,9 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
 
     reviewed_pages = set()
     decisions_by_page = {}
-    batch_size = STRUCTURE_AUTO_DETECT_VISION_REVIEW_BATCH_SIZE or 1
-    columns = STRUCTURE_AUTO_DETECT_VISION_REVIEW_COLUMNS
-    thumb_width = STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH
+    batch_size, columns = _structure_review_layout()
     bounded = bounded_page_review()
-    if bounded:
-        batch_size, columns, thumb_width = 4, 2, 800
+    thumb_width = 800 if bounded else STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_structure_review_') as tmp_dir:
         def review_batch(batch):

@@ -34,7 +34,7 @@ from .tokenization import SOS_ID, EOS_ID, PAD_ID, MASK_ID
 from .decoding import GreedySearch
 from .models import TransformerDecoder, Embeddings
 
-MAX_DECODE_ATOMS = 128
+MAX_DECODE_ATOMS = 240
 MAX_DECODE_BONDS = 160
 MAX_DECODE_BOND_RATIO = 2.5
 MAX_DECODE_SYMBOL_LEN = 24
@@ -924,7 +924,7 @@ class Decoder(nn.Module):
                     args.dec_hidden_size,
                     coords=args.continuous_coords,
                     compact=local_image_edges and (
-                        (getattr(args, 'chartok_max_len', None) or 0) > FORMAT_INFO['chartok_coords']['max_len']
+                        (getattr(args, 'chartok_max_len', None) or 0) > FORMAT_INFO['chartok_coords']['compact_threshold']
                     ),
                     image_width=args.encoder_dim // 4 if local_image_edges else None,
                     segment_neighbors=getattr(args, 'bond_segment_neighbors', 0),
@@ -1010,8 +1010,8 @@ class Decoder(nn.Module):
             if format_ in ['atomtok', 'atomtok_coords', 'chartok_coords']:
                 max_len = FORMAT_INFO[format_]['max_len']
                 atom_limit = MAX_DECODE_ATOMS
-                if format_ == 'chartok_coords' and self.atom_pose is not None:
-                    max_len = getattr(self.args, 'chartok_max_len', None) or max_len
+                if format_ == 'chartok_coords' and getattr(self.args, 'chartok_max_len', None):
+                    max_len = self.args.chartok_max_len
                     atom_limit = max(atom_limit, min(512, max_len // 3))
                 results[format_] = self.decoder[format_].decode(
                     encoder_out,

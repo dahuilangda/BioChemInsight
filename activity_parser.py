@@ -4,7 +4,6 @@ import json
 import re
 import tempfile
 from collections import Counter, OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from threading import Lock
 from typing import Dict, Optional
@@ -21,18 +20,13 @@ from utils.paddleocr_client import (
 )
 from utils.llm_utils import (
     build_review_assay_values_prompt,
-    content_to_dict,
     content_to_multi_assay_dict,
     identify_assay_visual_review_requests,
     parse_review_assay_values_payload,
-    plan_assay_extraction_context,
     reconcile_assay_values_with_visual_report,
     resolve_compound_id_alias,
-    route_assays_for_content,
     run_vision_json_task,
-    text_model_capacity,
 )
-from utils import perception_provider
 from utils.model_harness import ModelCapacityError, classify_exception
 from utils.perception_provider import PerceptionPromptNeeded
 from utils.file_utils import file_sha256, write_json_file
@@ -2081,299 +2075,37 @@ def extract_activity_data_multi(
     chunk_count = (len(content_list) + pages_per_chunk - 1) // max(1, pages_per_chunk)
     if by_page:
         report_progress(0, total_pages, f"Extracting {len(assay_names)} assays across {total_pages} pages")
-        print(f"Processing {len(content_list)} pages with assay-scoped model calls for {len(assay_names)} assays.")
+        print(f"Reading indexed measurements from {len(content_list)} pages.")
     else:
         report_progress(0, total_pages, f"Extracting assays in {chunk_count} page groups")
         print(f"Total {chunk_count} shared chunks to process for {len(assay_names)} assays.")
     model_audit_path = os.path.join(output_dir, 'model_calls.jsonl')
 
     if by_page:
-        page_content_chunks = [
-            _split_assay_content_for_model(page_content)
-            for page_content in content_list
-        ]
-        page_numbers = list(range(assay_page_start, assay_page_end + 1))
-        document_context = _build_assay_document_context(content_list, page_numbers=page_numbers)
-        header_context_by_page = {
-            page_number: _extract_assay_table_header_context(
-                page_content,
-                max_chars=ASSAY_EXTRACTION_STICKY_TABLE_HEADER_CONTEXT_CHARS,
-            )
-            for page_number, page_content in zip(page_numbers, content_list)
-        }
-        structure_anchors_by_page = _build_structure_anchors_by_page(structure_records)
-        planner_decisions_by_page = {}
-        try:
-            planner_page_contexts, pre_decided_non_assay = _build_assay_planner_page_contexts(
-                content_list,
-                page_numbers,
-                structure_records=structure_records,
-            )
-            extraction_context_plan = {}
-            if planner_page_contexts and perception_provider.resampling_enabled():
-                extraction_context_plan = plan_assay_extraction_context(
-                    planner_page_contexts,
-                    assay_names,
-                    retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
-                    timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
-                    audit_path=model_audit_path,
-                    metadata={
-                        'scope': 'assay_context_planner',
-                        'pages': page_numbers,
-                        'planner_input_pages': len(planner_page_contexts),
-                        'pre_decided_non_assay_pages': len(pre_decided_non_assay),
-                    },
-                )
-            planner_decisions_by_page = {
-                int(item.get('page')): item
-                for item in extraction_context_plan.get('pages', [])
-                if isinstance(item, dict) and item.get('page') is not None
-            }
-            for page_number in pre_decided_non_assay:
-                planner_decisions_by_page.setdefault(page_number, {
-                    'page': page_number,
-                    'role': 'non_assay',
-                    'use_prior_context': False,
-                    'context_source_page': None,
-                    'entity_anchor_strategy': 'unknown',
-                    'confidence': 'high',
-                })
-        except Exception as exc:
-            print(f"Warning: assay context planner failed; falling back to sticky header heuristic: {exc}")
-            extraction_warnings.append({
-                'scope': 'assay_context_planner',
-                'pages': page_numbers,
-                'error_type': classify_exception(exc),
-                'error': str(exc),
-            })
-        total_model_calls = max(1, sum(len(chunks) for chunks in page_content_chunks) * len(assay_names))
-
-        def merge_page_assays(page_results, names, page_content, candidate_ids, *, flag_unlinked=False):
-            for assay_name in names:
-                page_assay_dict = page_results.get(assay_name, {}) or {}
-                if not page_assay_dict:
-                    continue
-                context_by_key = {
-                    raw_key: build_alias_resolution_context(page_content, assay_name, raw_key, raw_value)
-                    for raw_key, raw_value in page_assay_dict.items()
+        subjects = list(compound_id_list or [])
+        official = {normalize_compound_id_text(name) for name in subjects}
+        for offset, page_content in enumerate(content_list):
+            if check_cancel:
+                check_cancel()
+            page_number = assay_page_start + offset
+            report_progress(offset, total_pages, f"Reading measurements on page {page_number}")
+            tables = _read_page_tables(
+                pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
+            for name, values in (tables or {}).items():
+                contexts = {
+                    key: build_alias_resolution_context(page_content, name, key, value)
+                    for key, value in values.items()
                 }
-                page_assay_dict = remap_assay_dict_to_official_ids(
-                    page_assay_dict,
-                    candidate_ids,
-                    resolver_fn=resolve_compound_id_alias,
-                    context_by_key=context_by_key,
-                    preserve_unresolved=True,
+                records = remap_assay_dict_to_official_ids(
+                    values, subjects, resolver_fn=resolve_compound_id_alias,
+                    context_by_key=contexts, preserve_unresolved=True,
                 )
-                for value in page_assay_dict.values():
-                    if isinstance(value, dict):
-                        value.setdefault("source_page", page_number)
-                if flag_unlinked:
-                    official = {normalize_compound_id_text(name) for name in candidate_ids}
-                    for subject, value in page_assay_dict.items():
-                        if normalize_compound_id_text(subject) not in official:
-                            value['assay_match']['structure_id_supported'] = False
-                merge_assay_results(assay_dicts.setdefault(assay_name, {}), page_assay_dict)
-        completed_model_calls = 0
-        chunk_workers = min(ASSAY_CHUNK_WORKERS, text_model_capacity())
-        sticky_header_context = ''
-        sticky_header_page = None
-        for page_offset, page_content in enumerate(content_list):
-            page_number = assay_page_start + page_offset
-            chunks_for_page = page_content_chunks[page_offset]
-            current_header_context = header_context_by_page.get(page_number, '')
-            planner_decision = planner_decisions_by_page.get(page_number, {})
-            use_prior_context = planner_decision.get('use_prior_context')
-            planned_context_source_page = None
-            planned_inherited_context = ''
-            local_continuation_context = ''
-            if use_prior_context is True:
-                source_page = planner_decision.get('context_source_page')
-                if source_page in header_context_by_page and source_page < page_number:
-                    planned_context_source_page = source_page
-                    planned_inherited_context = header_context_by_page[source_page]
-                    if not planned_inherited_context:
-                        source_content = content_list[source_page - assay_page_start]
-                        planned_inherited_context = _strip_assay_tables_for_context(source_content)[
-                            :ASSAY_EXTRACTION_STICKY_TABLE_HEADER_CONTEXT_CHARS
-                        ].rstrip()
-            elif use_prior_context is None:
-                planned_context_source_page = sticky_header_page
-                planned_inherited_context = sticky_header_context
-                local_continuation_context = _build_assay_continuation_context(
-                    content_list,
-                    page_numbers,
-                    page_offset,
-                )
-            if current_header_context and planner_decision.get('role') != 'non_assay':
-                sticky_header_context = current_header_context
-                sticky_header_page = page_number
-            context_packet = _build_assay_context_packet(
-                current_page_number=page_number,
-                planner_decision=planner_decision,
-                context_source_page=planned_context_source_page,
-                inherited_context=planned_inherited_context,
-                local_continuation_context=local_continuation_context,
-                same_page_structure_anchors=structure_anchors_by_page.get(page_number, []),
-            )
-            continuation_context = _format_assay_context_packet(context_packet)
-            page_results = {assay_name: {} for assay_name in assay_names}
-            page_candidate_ids = list(compound_id_list or [])
-            def extract_chunk(item):
-                chunk_index, chunk_content = item
-                chunk_results = {}
-                chunk_warnings = []
-                contextual_chunk_content = _attach_assay_runtime_contexts(
-                    chunk_content,
-                    document_context,
-                    continuation_context,
-                    page_number,
-                )
-                model_chunk_content = _build_assay_model_content(contextual_chunk_content)
-                candidate_ids = _build_page_candidate_compound_ids(
-                    chunk_content,
-                    compound_id_list,
-                    max_candidates=ASSAY_EXTRACTION_MAX_PAGE_CANDIDATE_IDS,
-                )
-                chunk_label = (
-                    f" chunk {chunk_index}/{len(chunks_for_page)}"
-                    if len(chunks_for_page) > 1
-                    else ""
-                )
-                try:
-                    assay_route = route_assays_for_content(
-                        model_chunk_content,
-                        assay_names,
-                        retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
-                        timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
-                        audit_path=model_audit_path,
-                        metadata={
-                            'scope': 'page_assay_route',
-                            'page': page_number,
-                            'chunk_index': chunk_index,
-                            'chunk_count': len(chunks_for_page),
-                            'candidate_id_count': len(candidate_ids or compound_id_list or []),
-                            'chunk_chars': len(str(chunk_content or '')),
-                            'model_chunk_chars': len(str(model_chunk_content or '')),
-                            'continuation_context_chars': len(str(continuation_context or '')),
-                            'current_page': page_number,
-                            'planner_role': planner_decision.get('role', ''),
-                            'planned_context_source_page': planned_context_source_page,
-                            'entity_anchor_strategy': planner_decision.get('entity_anchor_strategy', ''),
-                            'same_page_structure_anchor_count': len(structure_anchors_by_page.get(page_number, [])),
-                        },
-                    )
-                except Exception as exc:
-                    return candidate_ids, chunk_results, [{
-                        'scope': 'page_assay_route',
-                        'page': page_number,
-                        'chunk_index': chunk_index,
-                        'chunk_count': len(chunks_for_page),
-                        'error_type': classify_exception(exc),
-                        'error': str(exc),
-                    }]
-                for assay_name in assay_names:
-                    if assay_route.get(assay_name) is False:
-                        continue
-                    try:
-                        assay_result = content_to_dict(
-                            model_chunk_content,
-                            assay_name,
-                            compound_id_list=candidate_ids or compound_id_list,
-                            assay_context_names=assay_names,
-                            retry=ASSAY_EXTRACTION_LLM_MAX_RETRIES,
-                            timeout_seconds=ASSAY_EXTRACTION_LLM_TIMEOUT_SECONDS,
-                            audit_path=model_audit_path,
-                            metadata={
-                                'scope': 'page_assay',
-                                'page': page_number,
-                                'chunk_index': chunk_index,
-                                'chunk_count': len(chunks_for_page),
-                                'candidate_id_count': len(candidate_ids or compound_id_list or []),
-                                'chunk_chars': len(str(chunk_content or '')),
-                                'model_chunk_chars': len(str(model_chunk_content or '')),
-                                'continuation_context_chars': len(str(continuation_context or '')),
-                                'current_page': page_number,
-                                'planner_role': planner_decision.get('role', ''),
-                                'planned_context_source_page': planned_context_source_page,
-                                'entity_anchor_strategy': planner_decision.get('entity_anchor_strategy', ''),
-                                'same_page_structure_anchor_count': len(structure_anchors_by_page.get(page_number, [])),
-                            },
-                        )
-                        normalized_assay_result = _normalize_multi_assay_payload(
-                            {assay_name: assay_result},
-                            [assay_name],
-                        ).get(assay_name, {})
-                        if normalized_assay_result:
-                            chunk_results[assay_name] = normalized_assay_result
-                    except Exception as exc:
-                        print(
-                            f"Warning: assay extraction failed for page {page_number}"
-                            f"{chunk_label}, assay {assay_name}: {exc}"
-                        )
-                        chunk_warnings.append({
-                            'scope': 'page_assay',
-                            'page': page_number,
-                            'chunk_index': chunk_index,
-                            'chunk_count': len(chunks_for_page),
-                            'assay_name': assay_name,
-                            'error_type': classify_exception(exc),
-                            'error': str(exc),
-                        })
-                        if isinstance(exc, ModelCapacityError):
-                            break
-
-                return candidate_ids, chunk_results, chunk_warnings
-
-            chunks = list(enumerate(chunks_for_page, 1))
-            report_progress(page_offset, total_pages, f"Extracting assays from page {page_number}")
-            if not assay_names or not perception_provider.resampling_enabled():
-                table_results = _read_page_tables(
-                    pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
-                if table_results is not None:
-                    merge_page_assays(table_results, list(table_results), page_content,
-                                      list(compound_id_list or []), flag_unlinked=True)
-                    report_progress(page_offset + 1, total_pages, f"Read result tables on page {page_number}")
-                    continue
-            if not assay_names:
-                continue
-            if len(chunks) > 1 and chunk_workers > 1:
-                with ThreadPoolExecutor(max_workers=min(len(chunks), chunk_workers)) as executor:
-                    chunk_outputs = list(executor.map(extract_chunk, chunks))
-            else:
-                chunk_outputs = list(map(extract_chunk, chunks))
-
-            for candidate_ids, chunk_results, chunk_warnings in chunk_outputs:
-                page_candidate_ids.extend(candidate_ids or [])
-                extraction_warnings.extend(chunk_warnings)
-                for assay_name, values in chunk_results.items():
-                    page_results[assay_name].update(values)
-            page_candidate_ids = list(dict.fromkeys(page_candidate_ids))
-            completed_model_calls += len(chunks) * len(assay_names)
-            report_progress(
-                page_offset + 1,
-                total_pages,
-                f"Processed assay chunks on page {page_number} ({completed_model_calls}/{total_model_calls})",
-            )
-
-            reviewed_page_results = page_results
-            if _has_any_assay_records(page_results):
-                reviewed_page_results = _apply_visual_value_review(
-                    pdf_file=pdf_file,
-                    page_numbers=[page_number],
-                    assay_dicts=page_results,
-                    ocr_context=page_content,
-                    audit_path=model_audit_path,
-                )
-            if ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
-                reviewed_page_results = _check_grouped_assay_table(
-                    pdf_file, page_number, reviewed_page_results, page_content, model_audit_path,
-                    known_subjects=page_candidate_ids, warnings=extraction_warnings,
-                )
-            if not _has_any_assay_records(reviewed_page_results):
-                print(f"Page {page_number} produced no assay records.")
-                continue
-
-            merge_page_assays(reviewed_page_results, assay_names, page_content, page_candidate_ids)
+                for subject, value in records.items():
+                    value['source_page'] = page_number
+                    if normalize_compound_id_text(subject) not in official:
+                        value['assay_match']['structure_id_supported'] = False
+                merge_assay_results(assay_dicts.setdefault(name, {}), records)
+            report_progress(offset + 1, total_pages, f"Read measurements on page {page_number}")
 
         artifact_stems = assay_artifact_stems(list(assay_dicts))
         for assay_name, assay_dict in assay_dicts.items():

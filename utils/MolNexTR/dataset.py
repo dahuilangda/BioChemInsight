@@ -1037,7 +1037,7 @@ class TrainDataset(Dataset):
         return backbone_smiles, backbone_coords, backbone_edges, anchor
 
     def _process_chartok_coords(self, idx, ref, smiles, coords=None, edges=None, mask_ratio=0):
-        max_len = FORMAT_INFO['chartok_coords']['max_len']
+        max_len = getattr(self.args, 'chartok_max_len', None) or FORMAT_INFO['chartok_coords']['max_len']
         tokenizer = self.tokenizer['chartok_coords']
         if smiles is None or type(smiles) is not str:
             smiles = ""
@@ -1066,12 +1066,9 @@ class TrainDataset(Dataset):
         label, indices = tokenizer.smiles_to_sequence(smiles, coords, mask_ratio=mask_ratio)
         if extension_ids and getattr(tokenizer, "sep_id", None) is not None:
             label = label[:-1] + [tokenizer.sep_id] + extension_ids + [EOS_ID]
-            if len(label) > max_len:
-                raise ValueError(
-                    f"phase2 fragment row {idx} target length {len(label)} exceeds {max_len}"
-                )
-        ref['chartok_coords'] = torch.LongTensor(label[:max_len])
-        indices = [i for i in indices if i < max_len]
+        if len(label) > max_len:
+            raise ValueError(f"chartok row {idx} target length {len(label)} exceeds {max_len}")
+        ref['chartok_coords'] = torch.LongTensor(label)
         ref['atom_indices'] = torch.LongTensor(indices)
         if tokenizer.continuous_coords:
             if coords is not None:

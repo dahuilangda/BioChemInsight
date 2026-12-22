@@ -51,7 +51,11 @@ const preview = Promise.withResolvers();
     json = { image: figure };
   }
   else if (path === '/api/tasks/grid') json = task;
-  else if (path.endsWith('/assays')) json = { records: [{ COMPOUND_ID: '27', 'EC50 (nM)': 'b', 'EC50 (nM)__structure_id_supported': 'false' }] };
+  else if (path.endsWith('/assays')) json = { records: [{
+   COMPOUND_ID: '27', 'EC50 (nM)': 'b', 'EC50 (nM)__structure_id_supported': 'false',
+   'EC50 (nM)__source_page': '1',
+   'EC50 (nM)__source_cell': JSON.stringify({ page: 1, row: 'R2', column: 'C1', box: [.4, .3, .6, .35] }),
+  }] };
   else if (path.endsWith('/structures')) {
    if (route.request().method() === 'PUT') { const body = route.request().postDataJSON(); assert.equal(body.base_revision, String(revision)); records = body.records; revision++; }
    json = { task: { ...task, params: { records_revision: String(revision) } }, records, filtered_records: [] };
@@ -158,6 +162,11 @@ const preview = Promise.withResolvers();
    assert.equal(JSON.parse(records[1].USER_MEASUREMENT_EDITS)['EC50 (nM)'], '++');
    assert.deepEqual(operations, ['recognize', 'text']);
    const row = page.locator('tbody tr').filter({ hasText: '27' }).last();
+   await row.locator('td[data-column^="assay:"]').first().click();
+   const highlight = page.getByLabel('Selected source region');
+   await highlight.waitFor();
+   assert.equal(await highlight.evaluate(el => el.style.top), '30%');
+   assert.equal(await highlight.evaluate(el => el.style.left), '40%');
    await row.locator('td[data-column="structure"]').click();
    await paper.click({ button: 'right', position: { x: 75, y: 150 } });
    await menu('Draw box').click();

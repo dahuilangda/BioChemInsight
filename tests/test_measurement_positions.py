@@ -118,3 +118,36 @@ def test_restore_decimal_requires_matching_digit_counts_and_position():
         assert complete_decimal_box(page, suffix, '12.34') == suffix
         adjacent = [170/400, .5, 179/400, .58]
         assert complete_decimal_box(page, adjacent, '123.4') == adjacent
+
+
+def test_named_assay_preserves_grid_addresses_without_structures(tmp_path, monkeypatch):
+    import activity_parser
+    from utils import llm_utils
+    from utils.measurement_evidence import assay_source_columns
+
+    pdf = tmp_path / 'table.pdf'
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=400)
+        for x in (50, 200, 350):
+            page.draw_line((x, 50), (x, 350))
+        for y in (50, 150, 250, 350):
+            page.draw_line((50, y), (350, y))
+        document.save(pdf)
+
+    def read(*, parser, **kwargs):
+        column = dict(grid='C1', endpoint='IC50', unit='µM', target='', conditions='',
+                      source_kind='experimental', header_evidence='IC50', assay='IC50')
+        rows = [dict(grid=f'R{i}', compound_id=str(i), sequence_ref='', sequence_reference_evidence='',
+                     row_evidence=str(i), parameter='', values=[dict(value='4.2', source_id=None)])
+                for i in (2, 1)]
+        table = dict(caption='', notes=[], columns=[column], rows=rows)
+        return parser(json.dumps(dict(tables=[table], gaps=[], no_result_evidence='')))
+
+    monkeypatch.setattr(activity_parser, 'load_assay_page_contents', lambda **kwargs: [''])
+    monkeypatch.setattr(llm_utils, 'run_vision_json_task', read)
+    results = activity_parser.extract_activity_data_multi(str(pdf), 1, 1, ['IC50'], [], str(tmp_path))
+    for i in (1, 2):
+        fields = assay_source_columns('IC50', results['IC50'][str(i)])
+        cell = json.loads(fields['IC50__source_cell'])
+        assert (cell['page'], cell['row'], cell['column']) == (1, f'R{i}', 'C1')
+        assert cell['box'][1] == pytest.approx((50 + 100 * i) / 400, abs=.003)
