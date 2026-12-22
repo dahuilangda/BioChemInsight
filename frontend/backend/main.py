@@ -120,6 +120,7 @@ from .workspace_archive import WorkspaceView
 from utils.review_sources import restore_sequences
 from utils.extraction_contract import Extraction, extraction, extraction_gaps
 from .task_mail import TaskMail, email_address
+from .task_paths import TASK_OUTPUT_ROOT, artifact_task_id, task_directory
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
@@ -129,7 +130,6 @@ from .task_connection import (
 BASE_DIR = Path(__file__).resolve().parent
 DATA_ROOT = BASE_DIR / "data"
 PDF_STORAGE = DATA_ROOT / "pdfs"
-TASK_OUTPUT_ROOT = DATA_ROOT / "tasks"
 DEFAULT_OCR_LANG = str(getattr(project_constants, "PADDLEOCR_LANG", "auto") or "auto")
 
 for path in (DATA_ROOT, PDF_STORAGE, TASK_OUTPUT_ROOT):
@@ -379,7 +379,7 @@ async def _run_interruptible_step(
     _raise_if_task_canceled(task_id)
     started_at_ms = time.time_ns() // 1_000_000
     started = time.monotonic()
-    step_log = TASK_OUTPUT_ROOT / task_id / "task_steps.jsonl"
+    step_log = task_directory(task_id) / "task_steps.jsonl"
     step = {"step": label, "started_at_ms": started_at_ms}
     append_jsonl(step_log, {**step, "status": "running"})
     threading.Thread(target=target, name=f"task-step-{task_id[:8]}-{label[:24]}", daemon=True).start()
@@ -1003,13 +1003,13 @@ def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
 def _get_filtered_structures_csv_path(task: Task) -> Path:
     if task.result_path:
         return Path(task.result_path).with_name("filtered_structures.csv")
-    return TASK_OUTPUT_ROOT / task.id / "filtered_structures.csv"
+    return task_directory(task.id, task.created_at) / "filtered_structures.csv"
 
 
 def _get_markush_relationships_path(task: Task) -> Path:
     if task.result_path:
         return Path(task.result_path).with_name("markush_relationships.json")
-    return TASK_OUTPUT_ROOT / task.id / "markush_relationships.json"
+    return task_directory(task.id, task.created_at) / "markush_relationships.json"
 
 
 def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
@@ -1138,7 +1138,7 @@ def _task_status_response(task: Task, *, compact_params: bool = False, include_e
     item.update(elapsed_seconds=elapsed, estimated_remaining_seconds=None if item.get("perception_pending") else remaining)
     item["retry_pages"] = _measurement_retry_pages(task) or None
     if include_execution:
-        item["execution"] = execution_status(task, TASK_OUTPUT_ROOT / task.id)
+        item["execution"] = execution_status(task, task_directory(task.id, task.created_at))
     item.update(_task_access_fields(task))
     return TaskStatusResponse(**item)
 
@@ -1687,7 +1687,7 @@ async def launch_auto_detect_task(
         detected_structure_pages: List[int] = []
         detected_assay_pages: List[int] = []
         detected_assay_names: List[str] = []
-        output_dir = TASK_OUTPUT_ROOT / task_id
+        output_dir = task_directory(task_id)
         output_dir.mkdir(parents=True, exist_ok=True)
         model_audit_path = output_dir / "model_calls.jsonl"
 
@@ -1868,7 +1868,7 @@ async def launch_structure_task(
             task_manager.update(task_id, status="running", progress=0.05, message="Preparing extraction")
             pdf_doc = _ensure_pdf_or_404(pdf_id)
 
-            output_dir = TASK_OUTPUT_ROOT / task_id
+            output_dir = task_directory(task_id)
             output_dir.mkdir(parents=True, exist_ok=True)
 
             selected_pages = list(pages or [])
@@ -2007,7 +2007,7 @@ async def launch_assay_task(
             task_manager.update(task_id, status="running", progress=0.05, message="Preparing assay extraction")
             pdf_doc = _ensure_pdf_or_404(pdf_id)
 
-            output_dir = TASK_OUTPUT_ROOT / task_id
+            output_dir = task_directory(task_id)
             output_dir.mkdir(parents=True, exist_ok=True)
             selected_pages = list(pages or [])
             selected_assay_names = list(assay_names or [])
@@ -2258,7 +2258,7 @@ async def launch_merge_task(
             )
             return
 
-        output_dir = TASK_OUTPUT_ROOT / task_id
+        output_dir = task_directory(task_id)
         output_dir.mkdir(parents=True, exist_ok=True)
 
         try:
@@ -2804,7 +2804,7 @@ async def launch_region_extraction(task_id: str, pdf_id: str, operation: str, re
             task_id, "Extracting selected region",
             lambda: REGION_OPERATIONS[operation](pdf_id, ManualRegionRequest.model_validate(region)),
         )
-        folder = TASK_OUTPUT_ROOT / task_id
+        folder = task_directory(task_id)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "region.json"
         path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
@@ -3012,7 +3012,7 @@ async def launch_full_pipeline_task(
 ) -> None:
     async with task_semaphore, structure_task_semaphore:
         pdf_doc = _ensure_pdf_or_404(pdf_id)
-        output_dir = TASK_OUTPUT_ROOT / task_id
+        output_dir = task_directory(task_id)
         output_dir.mkdir(parents=True, exist_ok=True)
 
         try:
@@ -3987,7 +3987,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
-    output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
+    output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
     if task.type == "full_pipeline":
         csv_path = Path(task.result_path) if task.result_path else (output_dir / "structures.csv")
         records = _load_csv_records(csv_path, output_dir)
@@ -4022,7 +4022,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
     if task.type == "full_pipeline":
-        output_dir = Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
+        output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
@@ -4112,7 +4112,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     from utils.measurement_evidence import observation_values, structure_result_fields, user_measurement_edits
 
     records = [structure_result_fields({**row, **observation_values(row), **user_measurement_edits(row)}) for row in records]
-    csv_path = Path(task.result_path or (TASK_OUTPUT_ROOT / task_id / "structures.csv"))
+    csv_path = Path(task.result_path or (task_directory(task_id) / "structures.csv"))
     filtered_csv_path = _get_filtered_structures_csv_path(task)
     import uuid
     revision = uuid.uuid4().hex
@@ -4326,7 +4326,7 @@ def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
         "assemble_markush": bool(source_params.get("assemble_markush", True)),
         "perception_provider": provider,
     }, metadata={"connection": connection} if connection else {"browser_owner": source.metadata.get("browser_owner")})
-    output = TASK_OUTPUT_ROOT / task.id
+    output = task_directory(task.id, task.created_at)
     output.mkdir(parents=True, exist_ok=True)
     (output / "source_records.json").write_text(json.dumps(_structure_records_for_task(source), ensure_ascii=False))
     _enqueue_work_item(task, "sar_recovery", args=[task_id, payload.max_actions])
@@ -4337,7 +4337,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
     async with task_semaphore:
         source = _get_task_or_404(source_task_id)
         pdf = _ensure_pdf_or_404(source.pdf_id)
-        folder = TASK_OUTPUT_ROOT / task_id
+        folder = task_directory(task_id)
         try:
             records = json.loads((folder / "source_records.json").read_text())
             from utils.sar_harness import new_recovery_session
@@ -4465,7 +4465,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
 
 
 def _task_output_dir(task) -> Path:
-    return Path(task.result_path).parent if task.result_path else (TASK_OUTPUT_ROOT / task.id)
+    return Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
 
 
 def _annotation_artifact_path(value: str, task_dir: Path) -> str:
@@ -4655,7 +4655,7 @@ def delete_task(task_id: str) -> TaskStatusResponse:
     if updated is None or updated.status != "deleted":
         raise HTTPException(status_code=409, detail="An active task cannot be deleted")
     try:
-        shutil.rmtree(TASK_OUTPUT_ROOT / task.id)
+        shutil.rmtree(task_directory(task.id, task.created_at))
     except FileNotFoundError:
         pass
     return _task_reference(updated)
@@ -4969,7 +4969,7 @@ async def launch_results_export(task_id: str, source_task_id: str) -> None:
     try:
         path = await _run_interruptible_step(task_id, "Packaging results", lambda: _prepare_results_export(source_task_id))
         _raise_if_task_canceled(task_id)
-        folder = TASK_OUTPUT_ROOT / task_id
+        folder = task_directory(task_id)
         folder.mkdir(parents=True, exist_ok=True)
         artifact = folder / "results.zip"
         temporary = folder / ".results.zip"
@@ -5019,7 +5019,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                 or assays.status != "completed" or assays.pdf_id != task.pdf_id):
             raise HTTPException(status_code=409, detail="The activity results must belong to the same PDF")
     artifacts = [
-        TASK_OUTPUT_ROOT / summary["task_id"] for summary in task_manager.list_summaries()
+        task_directory(summary["task_id"], summary["created_at"]) for summary in task_manager.list_summaries()
         if summary["pdf_id"] == pdf.id and summary["status"] == "completed" and summary["type"] in types
     ]
     writer = archive.ArchiveWriter(artifacts)
@@ -5090,7 +5090,7 @@ def import_workspace(file: UploadFile = File(...), pdf_id: str | None = Form(def
     else:
         raise HTTPException(status_code=401, detail="A task session is required")
     task = _create_task("workspace_import", metadata=owner)
-    folder = TASK_OUTPUT_ROOT / task.id
+    folder = task_directory(task.id, task.created_at)
     registered = None
     with tempfile.TemporaryDirectory(dir=TASK_OUTPUT_ROOT) as directory:
         staging = Path(directory)
@@ -5172,6 +5172,7 @@ def import_workspace(file: UploadFile = File(...), pdf_id: str | None = Form(def
             try:
                 with task_manager.database.transaction() as db:
                     task_manager.save(task, db, create=True)
+                    folder.parent.mkdir(parents=True, exist_ok=True)
                     content.rename(folder)
             except BaseException:
                 if folder.is_dir():
@@ -5280,7 +5281,7 @@ def get_artifact(path: str) -> dict:
     if artifact_path.is_relative_to(task_root):
         owner_path = artifact_path.relative_to(task_root)
         if owner_path.parts:
-            _get_task_or_404(owner_path.parts[0])
+            _get_task_or_404(artifact_task_id(owner_path))
 
     if not artifact_path.exists():
         raise HTTPException(status_code=404, detail="Artifact not found")

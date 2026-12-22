@@ -6,18 +6,18 @@ import time
 import uuid
 from collections import defaultdict, deque
 from datetime import datetime
-from pathlib import Path
 
 from utils.model_harness import append_jsonl
 
 from .task_database import task_database
+from .task_paths import task_directory
 
 
 TASK_EXECUTION_LOCK_SECONDS = int(os.getenv("QUEUE_TASK_EXECUTION_LOCK_SECONDS", "60"))
 
 
 def record_queue_event(task_id: str, event: str, **fields) -> None:
-    path = Path(__file__).resolve().parent / "data" / "tasks" / task_id / "task_queue.jsonl"
+    path = task_directory(task_id) / "task_queue.jsonl"
     append_jsonl(path, {"event": event, "at_ms": time.time_ns() // 1_000_000, **fields})
 
 
