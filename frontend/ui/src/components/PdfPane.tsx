@@ -1,3 +1,4 @@
+import RegionActions from './RegionActions';
 import ReviewContextMenu, { type ReviewMenu } from './ReviewContextMenu';
 import CellCapture from './CellCapture';
 import type { CaptureSession, CellTarget, CellRegion, CellResult } from '../utils/cellCapture';
@@ -15,6 +16,7 @@ import {adjustRegion, type RegionAction} from '../utils/pdfRegion';
 export interface PdfTarget {
   page: number;
   requestId?: number;
+  preserveViewport?: boolean;
   rect?: { x: number; y: number; w: number; h: number };
 }
 type Region = NonNullable<PdfTarget['rect']>;
@@ -187,6 +189,8 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const [width, setWidth] = React.useState(0);
   const [zoom, setZoom] = React.useState<number | 'fit'>('fit');
   const [renderCount, setRenderCount] = React.useState(0);
+  const [release, setRelease] = React.useState<{ x: number; y: number }>();
+  const [dragging, setDragging] = React.useState(false);
   const [manualDrawing, setDrawing] = React.useState(false);
   const drawing = manualDrawing || Boolean(capture);
   const [menu, setMenu] = React.useState<ReviewMenu | null>(null);
@@ -207,6 +211,9 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const [regionError, setRegionError] = React.useState('');
   const paneRef = React.useRef<HTMLDivElement>(null);
   const viewportRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (capture) viewportRef.current?.focus({ preventScroll: true });
+  }, [capture]);
   const pagesRef = React.useRef(new Map<number, HTMLDivElement>());
   const navigationRef = React.useRef('');
   const viewportMetricsRef = React.useRef({ width: 0, height: 0 });
@@ -347,10 +354,11 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     const key = `${pdfId}|${page}|${target.requestId ?? ''}|${JSON.stringify(target.rect ?? null)}`;
     if (navigationRef.current === key) return;
     navigationRef.current = key;
-    if (target.requestId && !recognizing && !capture) { setDrawing(false); setDraft(null); setRegionError(''); }
+    if (target.preserveViewport) return;
+    if (target.requestId && !recognizing) { setDrawing(false); setDraft(null); setRegionError(''); }
     if (page === currentPageRef.current && !target.rect && !target.requestId && viewportRef.current?.scrollTop) return;
     jump(page, target.rect);
-  }, [document, pdfId, target?.page, target?.requestId, target?.rect?.x, target?.rect?.y, target?.rect?.w, target?.rect?.h, jump]);
+  }, [document, pdfId, target?.page, target?.requestId, target?.preserveViewport, target?.rect?.x, target?.rect?.y, target?.rect?.w, target?.rect?.h, jump]);
   const navigateMatch = React.useCallback((match: PdfMatch) => {
     userNavigateRef.current?.('search');
     jump(match.page, match.rects[0]);
@@ -489,7 +497,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       </div>
       <div className="pdf-pane__zoom-controls">
         <button type="button" className="pdf-pane__zoom-btn" data-pdf-search aria-label="Search PDF" title="Search PDF (Ctrl/⌘ F within PDF)" aria-expanded={searchOpen} disabled={!document} onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg></button>
-        {onRecognizeRegion && <button type="button" className="pdf-pane__zoom-btn" data-draw-box aria-keyshortcuts="B" aria-pressed={drawing} disabled={!document || recognizing} title={selectedCell ? 'Fill ' + selectedCell.label + ' from PDF (B)' : 'Draw a box or right-click the PDF for options (B)'} onClick={toggleDrawing}>Draw box</button>}
+        {onRecognizeRegion && <button type="button" className="pdf-pane__zoom-btn" data-draw-box aria-keyshortcuts="B" aria-pressed={drawing} disabled={!document || recognizing} title={drawing ? 'Cancel selection (Esc)' : selectedCell ? 'Fill ' + selectedCell.label + ' from PDF (B)' : 'Draw a box or right-click the PDF for options (B)'} onClick={toggleDrawing}>{drawing ? 'Cancel box' : 'Draw box'}</button>}
         <button type="button" className="pdf-pane__zoom-btn" aria-label="Zoom out" disabled={!document || scale <= .25} onClick={() => changeZoom(Math.max(.25, scale - .2))}>−</button>
         <span className="pdf-pane__zoom-level">{Math.round(scale * 100)}%</span>
         <button type="button" className="pdf-pane__zoom-btn" aria-label="Zoom in" disabled={!document || scale >= 4} onClick={() => changeZoom(Math.min(4, scale + .2))}>+</button>
@@ -499,17 +507,28 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     </div>
     {searchOpen && document && <PdfSearch key={pdfId} pdfId={pdfId} count={document.numPages} currentPage={pageNumber} onMatches={setMatches} onNavigate={navigateMatch} onClose={closeSearch} />}
     {menu && <ReviewContextMenu menu={menu} close={closeMenu} />}
-    {capture && onApplyCell && <CellCapture key={JSON.stringify([pdfId, draft, capture.target?.label])}
-      pdfId={pdfId} target={capture.target} region={draft?.rect ? { page: draft.page, rect: draft.rect } : undefined}
-      apply={onApplyCell} cancel={cancelSelection} busy={recognizing} setBusy={setRecognizing} />}
-    {!capture && (drawing || draft || regionError || recognizing) && <div className="pdf-region-actions" role="status">
-      <select aria-label="Selection purpose" value={selectionPurpose} disabled={recognizing} onChange={(event) => setSelectionPurpose(event.target.value as 'structure' | 'table' | 'fragment')}><option value="structure">Structure</option><option value="table">Result table</option><option value="fragment">Scaffold / fragment</option></select>
-      {selectionPurpose !== 'table' && <small className="pdf-region-destination-hint">Adds a new record</small>}
-      <span role={regionError ? 'alert' : undefined}>{recognizing ? (selectionPurpose === 'table' ? 'Extracting result rows…' : 'Recognizing structure…') : regionError || (draft?.rect ? (selectionPurpose === 'table' ? 'Check that the green box includes headers and row identifiers.' : 'Drag the box or its corners to adjust. Recognize when ready.') : (selectionPurpose === 'table' ? 'Include the result columns, headers and compound identifiers.' : 'Drag around one structure. Your box is green; source evidence is amber.'))}</span>
-      {draft?.rect && <button type="button" title="Parse this selection (Ctrl/⌘ Enter)" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={recognizing || draft.rect.w < .005 || draft.rect.h < .005} onClick={() => void recognize()}>{selectionPurpose === 'table' ? 'Extract rows' : 'Recognize'}</button>}
-      <button type="button" disabled={recognizing} title="Cancel selection (Esc)" onClick={cancelSelection}>Cancel</button>
-    </div>}
-    <div className="pdf-pane__viewport" onContextMenu={openMenu} ref={viewportRef} tabIndex={0} aria-label="PDF page contents" onScroll={onScroll}>
+    {!dragging && (drawing || draft || regionError || recognizing) && <RegionActions
+      key={JSON.stringify([pdfId, draft, capture?.target?.kind, Boolean(capture)])} viewport={viewportRef} release={release}>
+      {capture && onApplyCell && <CellCapture
+        pdfId={pdfId} target={capture.target} region={draft?.rect ? { page: draft.page, rect: draft.rect } : undefined}
+        apply={onApplyCell} cancel={cancelSelection} />}
+      {!capture && <div className="pdf-region-actions" role="status">
+        <select aria-label="Selection purpose" value={selectionPurpose} disabled={recognizing} onChange={(event) => setSelectionPurpose(event.target.value as 'structure' | 'table' | 'fragment')}><option value="structure">Structure</option><option value="table">Result table</option><option value="fragment">Scaffold / fragment</option></select>
+        {selectionPurpose !== 'table' && <small className="pdf-region-destination-hint">Adds a new record</small>}
+        <span role={regionError ? 'alert' : undefined}>{recognizing ? (selectionPurpose === 'table' ? 'Extracting result rows…' : 'Recognizing structure…') : regionError || (draft?.rect ? (selectionPurpose === 'table' ? 'Check that the green box includes headers and row identifiers.' : 'Drag the box or its corners to adjust. Recognize when ready.') : (selectionPurpose === 'table' ? 'Include the result columns, headers and compound identifiers.' : 'Drag around one structure. Your box is green; source evidence is amber.'))}</span>
+        {draft?.rect && <button type="button" title="Parse this selection (Ctrl/⌘ Enter)" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={recognizing || draft.rect.w < .005 || draft.rect.h < .005} onClick={() => void recognize()}>{selectionPurpose === 'table' ? 'Extract rows' : 'Recognize'}</button>}
+        <button type="button" disabled={recognizing} title="Cancel selection (Esc)" onClick={cancelSelection}>Cancel</button>
+      </div>}
+    </RegionActions>}
+    <div className="pdf-pane__viewport"
+      onGotPointerCapture={event => {
+        if ((event.target as Element).closest('.pdf-region-layer')) setDragging(true);
+      }}
+      onPointerUpCapture={event => {
+        if ((event.target as Element).closest('.pdf-region-layer')) setRelease({ x: event.clientX, y: event.clientY });
+      }}
+      onLostPointerCapture={() => setDragging(false)}
+      onContextMenu={openMenu} ref={viewportRef} tabIndex={0} aria-label="PDF page contents" onScroll={onScroll}>
       {error && <div className="pdf-pane__message" role="status">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div>}
       {!document && !error && <DocumentLoading pdfId={pdfId} />}
       {document && Array.from({ length: document.numPages }, (_, index) => index + 1).map((number) => <ContinuousPage key={`${pdfId}-${number}`} document={document} pdfId={pdfId} number={number} width={width} zoom={zoom} root={viewportRef} onSize={onSize} onPaint={onPaint} onRegister={onRegister}

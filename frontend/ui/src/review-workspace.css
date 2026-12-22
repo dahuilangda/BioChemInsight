@@ -323,9 +323,8 @@
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  background: #f0f9f6;
-  border-bottom: 1px solid #c5e1d8;
-  color: #386257;
+  color: #586a7f;
+  line-height: 1.45;
   font-size: 12px;
 }
 
@@ -338,7 +337,7 @@
 
 .cell-capture__info strong { color: #174e3e; }
 .cell-capture [role="alert"] { color: #a53830; }
-.cell-capture img { width: min(220px, 100%); max-height: 110px; object-fit: contain; }
+.cell-capture img { width: 100%; max-height: 110px; object-fit: contain; }
 .cell-capture input { flex: 1 1 110px; min-width: 0; padding: 7px; border: 1px solid #9bbfb3; border-radius: 5px; }
 .cell-capture button, .review-table .capture-link {
   min-height: 32px;
@@ -354,3 +353,51 @@
 .cell-capture button:disabled { opacity: .55; cursor: default; }
 .review-table .capture-link:hover { background: #e8f6ef; }
 .review-context-menu { max-width: min(360px, calc(100vw - 16px)); overflow-wrap: anywhere; }
+
+.region-actions {
+  position: absolute;
+  z-index: 12;
+  width: 320px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #b9d3ca;
+  border-radius: 10px;
+  background: white;
+  box-shadow: 0 4px 20px #20395124, 0 1px 4px #20395112;
+}
+
+.cell-capture__buttons { margin-left: auto; display: flex; gap: 6px; }
+.cell-capture__buttons button { font-weight: 600; }
+.cell-capture__buttons button:hover:not(:disabled) { background: #e8f4ef; }
+.cell-capture__buttons button[type="submit"]:hover:not(:disabled) { background: #104936; }
+.cell-capture:has(input, img) .cell-capture__info { flex-basis: 100%; }
+.cell-capture input { font-size: 14px; color: #24374e; }
+.cell-capture :focus-visible { outline: 2px solid #3376b1; outline-offset: 2px; }
+
+.pdf-pane:not(:has(.pdf-region-box)) .region-actions:has(.cell-capture) {
+  pointer-events: none;
+  opacity: .94;
+}
+.pdf-pane .region-actions button { pointer-events: auto; }
+.capture-value {
+  float: right;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: #e7f3ef;
+  color: #19644d;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .review-table td:not(:hover, :focus-within) .capture-value { opacity: 0; }
+}
+.capture-value:hover { background: #d1ebe1; }
+.review-table[data-picking="true"] td:is([data-column^="assay:"], [data-column="structure"], [data-column="source"], [data-column="id"]):hover {
+  outline: 2px solid #4e9983;
+  outline-offset: -2px;
+}
+.review-table[data-picking="true"] td :is(.review-inline-value, .structure-image-btn, .page-cell__id-input) { cursor: crosshair; }

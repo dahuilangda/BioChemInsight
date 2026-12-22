@@ -4723,12 +4723,12 @@ const App: React.FC = () => {
     if (capture) {
       event.stopPropagation();
       event.preventDefault();
-      if (capture.target) return setToast('Apply or cancel the current selection first.');
       if (!target) return setToast('Choose an editable value or structure cell.');
       beginCapture({ target });
+      return;
     }
     setSelectedCell(target);
-    if (!capture && row && target) {
+    if (row && target) {
       const source = cellSources(row.record)[target.key];
       if (source && !target.key.startsWith('assay:')) {
         event.stopPropagation();
@@ -4756,7 +4756,7 @@ const App: React.FC = () => {
     editedStructuresRef.current = updated;
     setEditedStructures(updated);
     setActiveReviewRowIndex(index);
-    setPdfTarget({ ...region, requestId: ++pdfLocateSequenceRef.current });
+    setPdfTarget({ ...region, preserveViewport: true, requestId: ++pdfLocateSequenceRef.current });
     setSelectedCell(undefined);
     scheduleAutoSave();
   };
@@ -5831,7 +5831,7 @@ const App: React.FC = () => {
                 {reviewView !== 'cards' && (
                 <div className="table-wrapper" style={tableStyle as React.CSSProperties} ref={tableWrapperRef}>
                   {reviewMenu && <ReviewContextMenu menu={reviewMenu} close={closeReviewMenu} />}
-                  <table className="review-table" onMouseDownCapture={event => {
+                  <table className="review-table" data-picking={Boolean(capture)} onMouseDownCapture={event => {
                     if (capture && event.button === 0 && (event.target as Element).closest('td')) event.preventDefault();
                   }} onClickCapture={chooseCell} onContextMenu={openReviewMenu}>
                     <thead>
@@ -6115,6 +6115,18 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   locateMeasurement(row, column);
                                 }}
                               >
+                                {canCapture && !capture && !grouped && !formatCellValue(assayData[column]).trim() && (
+                                  <button type="button" className="capture-value" title="Fill from PDF"
+                                    aria-label={`Fill ${column} for ${compoundIdValue || index + 1} from PDF`}
+                                    onClick={event => {
+                                      event.stopPropagation();
+                                      beginCapture({ target: cellTarget(row, 'assay:' + column) });
+                                    }}>
+                                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+                                      <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4M5 8h6M8 5v6" />
+                                    </svg>
+                                  </button>
+                                )}
                                 <ReviewValueInput value={assayData[column]} onActivate={() => locateMeasurement(row, column)} label={`${column} for compound ${compoundIdValue || index + 1}`} disabled={!editableTaskId || grouped}
                                   onSave={(value) => handleMeasurementSave(index, record, column, value)} />
                               </td>
