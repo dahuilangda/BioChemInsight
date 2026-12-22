@@ -80,7 +80,6 @@
 .container--review .review-layout--smiles .review-column--smiles, .container--review .review-layout--smiles .review-table__cell--smiles { display: table-cell; }
 .container--review .review-table__cell--actions { min-width: 42px; width: 42px; }
 .container--review .review-table__cell--actions .small-btn { font-size: 10px; padding: 3px 5px; color: #a68888; background: transparent; border-color: transparent; }
-.container--review > .jobs-panel { position: fixed; z-index: 60; top: 52px; right: 16px; width: min(980px, calc(100vw - 32px)); max-height: calc(100dvh - 80px); overflow: auto; box-shadow: 0 16px 48px #24354b26; border: 1px solid #dce4ed; }
 .container--review > .error-notice, .container--review > .status-banner { position: fixed; right: 18px; bottom: 16px; z-index: 70; width: max-content; max-width: min(600px, calc(100vw - 36px)); margin: 0; box-shadow: 0 8px 24px #25375014; font-size: 12px; }
 .container--review .scroll-top { display: none; }
 .container--review-focus { grid-template-rows: minmax(0, 1fr); padding: 5px; }

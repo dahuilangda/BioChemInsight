@@ -250,11 +250,11 @@ const StepGlyph: React.FC<{ type: StepKey; className?: string }> = ({ type, clas
 };
 
 const Icon: React.FC<{
-  name: 'first' | 'previous' | 'next' | 'last' | 'open' | 'cancel' | 'download' | 'play' | 'go' | 'search' | 'table' | 'cards' | 'filter' | 'check';
+  name: 'first' | 'previous' | 'next' | 'last' | 'open' | 'close' | 'cancel' | 'download' | 'play' | 'go' | 'search' | 'table' | 'cards' | 'filter' | 'check';
   className?: string;
 }> = ({ name, className }) => {
-  if (name === 'table' || name === 'cards' || name === 'filter' || name === 'check') {
-    const paths = {table: 'M3 3h18v18H3z M3 9h18 M9 9v12 M3 15h18', cards: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', filter: 'M4 6h16 M7 12h10 M10 18h4', check: 'm5 12 4 4 10-10'};
+  if (name === 'close' || name === 'table' || name === 'cards' || name === 'filter' || name === 'check') {
+    const paths = {close: 'M5 5l14 14M19 5 5 19', table: 'M3 3h18v18H3z M3 9h18 M9 9v12 M3 15h18', cards: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', filter: 'M4 6h16 M7 12h10 M10 18h4', check: 'm5 12 4 4 10-10'};
     return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
   }
   if (name === 'search') {
@@ -4819,8 +4819,10 @@ const App: React.FC = () => {
                 ) : jobsRefreshedAt && <span>Last checked {formatTaskTime(jobsRefreshedAt)}</span>}
               </div>
             </div>
+            <button type="button" className="jobs-panel__close" aria-label="Close jobs" onClick={() => setJobsOpen(false)}>
+              <Icon name="close" />
+            </button>
           </div>
-          <button type="button" className="jobs-panel__close" aria-label="Close jobs" onClick={() => setJobsOpen(false)}>×</button>
           <div className="jobs-toolbar">
             <label className="jobs-search">
               <span>Search</span>
