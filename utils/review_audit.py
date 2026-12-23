@@ -12,7 +12,7 @@ _SET_FIELDS = {"USER_LOCKED_FIELDS", "USER_REMOVED_MEASUREMENTS"}
 def comparable_value(field, value):
     if value is None or value == "" or isinstance(value, float) and math.isnan(value):
         return None
-    if field == "MOLBLOCK" and isinstance(value, str):
+    if field in {"MOLBLOCK", "DRAFT_MOLBLOCK"} and isinstance(value, str):
         lines = value.replace("\r\n", "\n").splitlines()
         return (
             "\n".join(line.rstrip() for line in lines[3:]).rstrip()
@@ -145,7 +145,7 @@ def restore_records(
         raise ValueError(
             "This field cannot be restored independently; restore the record instead"
         )
-    if field in {"SMILES", "MOLBLOCK"} or field.startswith("USER_"):
+    if field in {"SMILES", "MOLBLOCK", "DRAFT_MOLBLOCK"} or field.startswith("USER_"):
         raise ValueError(
             "Restore the record to keep structure and correction metadata consistent"
         )

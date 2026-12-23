@@ -18,7 +18,7 @@ import SequenceReadings, { groupSequences } from './components/SequenceReadings'
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import { AssemblySources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
+import { draftBlock, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewPopover from './components/ReviewPopover';
@@ -142,6 +142,7 @@ const STRUCTURE_IGNORED_COLUMNS = new Set([
   'PAGE_IMAGE_FILE',
   'MOLBLOCK',
   'SOURCE_MOLBLOCK',
+  'DRAFT_MOLBLOCK',
   'molblock',
   'Molblock',
   'STRUCTURE_TYPE',
@@ -907,6 +908,7 @@ const App: React.FC = () => {
     rowIndex: number | null;
     smiles: string;
     molblock: string;
+    replacement?: StructureRecord;
   }>({ open: false, rowIndex: null, smiles: '', molblock: '' });
   const autoAdvanceRef = React.useRef(false);
   const suppressAutoStepUntilNextJobRef = React.useRef(false);
@@ -1142,6 +1144,8 @@ const App: React.FC = () => {
     return smilesValue ? `${prefix}smiles:${smilesValue.length}:${hashPreviewInput(smilesValue)}` : '';
   }, []);
   const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
+    const draft = draftBlock(record);
+    if (draft) return draft;
     if (preferSource && record.STRUCTURE_RECOVERY_STATUS !== 'source_graph_verified' && typeof record.SOURCE_MOLBLOCK === 'string') {
       const source = record.SOURCE_MOLBLOCK.trimEnd();
       const smiles = String(record.SMILES || record.SEQUENCE_SMILES || '').trim();
@@ -1154,7 +1158,7 @@ const App: React.FC = () => {
     return typeof raw === 'string' ? raw.trimEnd() : '';
   }, [getStructurePreviewKey, rejectedPoses]);
   const requiresSourcePose = (record: StructureRecord) => Boolean(
-    record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
+    !draftBlock(record) && record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
     (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
       !record.STRUCTURE_TYPE)
   );
@@ -1869,7 +1873,7 @@ const App: React.FC = () => {
           smiles: smilesValue,
           molblock: molblockValue,
           previewKey,
-          structureType: String(record.STRUCTURE_TYPE || ''),
+          structureType: draftBlock(record) ? 'draft' : String(record.STRUCTURE_TYPE || ''),
           preserveSourcePose: preservePose,
         });
       }
@@ -4046,7 +4050,7 @@ const App: React.FC = () => {
     const record = editedStructures[rowIndex];
     if (!record) return;
     void locateRowInPdf({ index: rowIndex, record });
-    const smiles = String(record.SMILES || record.NAME_STRUCTURE_CANDIDATE || '');
+    const smiles = draftBlock(record) ? '' : String(record.SMILES || record.NAME_STRUCTURE_CANDIDATE || '');
     const molblock = getMolblockValue(record, requiresSourcePose(record));
     setEditorState({ open: true, rowIndex, smiles, molblock });
   };
@@ -4072,8 +4076,7 @@ const App: React.FC = () => {
     setEditedStructures((prev) =>
       prev.map((row, idx) => {
         if (idx !== editorState.rowIndex) return row;
-        const updated: StructureRecord = { ...row, SMILES: smiles, MOLBLOCK: molblockValue, STRUCTURE_REVIEW_SOURCE: 'user', USER_LOCKED_FIELDS: JSON.stringify(['SMILES', 'MOLBLOCK']) };
-        return updated;
+        return saveStructure(editorState.replacement ?? row, smiles, molblockValue);
       }),
     );
     if (image) {
@@ -4109,8 +4112,7 @@ const App: React.FC = () => {
     setEditedStructures((prev) =>
       prev.map((row, idx) => {
         if (idx !== modalRowIndex) return row;
-        const updated: StructureRecord = { ...row, SMILES: smiles, MOLBLOCK: molblockValue, STRUCTURE_REVIEW_SOURCE: 'user', USER_LOCKED_FIELDS: JSON.stringify(['SMILES', 'MOLBLOCK']) };
-        return updated;
+        return saveStructure(row, smiles, molblockValue);
       }),
     );
     if (image) {
@@ -4751,10 +4753,17 @@ const App: React.FC = () => {
     const next = 'structure' in result
       ? attachStructure(original, result.structure, region.page)
       : applyText(original, key, result.text, region);
+    if ('structure' in result && draftBlock(next) && original.SMILES) {
+      setEditorState({ open: true, rowIndex: index, smiles: '', molblock: draftBlock(next), replacement: next });
+      return;
+    }
     const updated = [...rows];
     updated[index] = next;
     editedStructuresRef.current = updated;
     setEditedStructures(updated);
+    if ('structure' in result && draftBlock(next)) {
+      setEditorState({ open: true, rowIndex: index, smiles: '', molblock: draftBlock(next) });
+    }
     setActiveReviewRowIndex(index);
     setPdfTarget({ ...region, preserveViewport: true, requestId: ++pdfLocateSequenceRef.current });
     setSelectedCell(undefined);
@@ -5929,6 +5938,7 @@ const App: React.FC = () => {
                             : value || <span className="muted">—</span>;
                         const resultOnly = String(record.RESULT_ONLY).toLowerCase() === 'true';
                         const molecularRow = isMolecularReviewRow(record);
+                        const draft = draftBlock(record);
                         const destination = selectedCell && (selectedCell.record === record || (selectedCell.virtual &&
                           selectedCell.record.REVIEW_ASSAY_SOURCE === record.REVIEW_ASSAY_SOURCE)) ? selectedCell.key : undefined;
                         const identityIssue = structureIdentityIssue(record);
@@ -6063,13 +6073,15 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <button
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
-                                  title={molecularRow ? "Open in JSME" : "Sequence-derived structure"}
+                                  data-draft={draft ? 'true' : undefined}
+                                  title={draft ? 'Correct draft in JSME' : molecularRow ? "Open in JSME" : "Sequence-derived structure"}
                                   disabled={molecularRow ? !canOpenStructure : !structurePreview}
                                   onClick={() => molecularRow ? handleOpenStructureEditor(index) : void openArtifact(structurePreview, 'Sequence-derived structure')}
                                 >
+                                  {draft && <span className="structure-draft-label">Needs correction</span>}
                                   {structurePreview ? (
-                                    <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" />
-                                  ) : isStructurePreviewLoading ? (
+                                    <img src={structurePreview} alt={draft ? 'Draft structure' : 'Extracted structure'} loading="lazy" decoding="async" />
+                                  ) : draft ? null : isStructurePreviewLoading ? (
                                     'Rendering…'
                                   ) : previewFailed ? (
                                     'Review structure'
@@ -6318,6 +6330,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                 </label>
                 <StructureEditorInline
                   ref={modalInlineEditorRef}
+                  draft={modalRowCanEdit && Boolean(draftBlock(editedStructures[modalRowIndex!]))}
                   smiles={modalRowCanEdit ? String(editedStructures[modalRowIndex!]?.SMILES || '') : ''}
                   molblock={modalRowCanEdit ? getMolblockValue(editedStructures[modalRowIndex!]) : ''}
                   onSave={handleInlineStructureSave}
@@ -6343,13 +6356,17 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         readOnly={readOnlyReview}
         initialSmiles={editorState.smiles}
         initialMolblock={editorState.molblock}
+        draft={Boolean(editorState.replacement || (editorRow && draftBlock(editorRow.record)))}
         onCancel={handleStructureEditorCancel}
-        proposalName={editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
-        sourceImage={editorRow?.segmentImage ?? undefined}
-        sourceReference={editorRow?.boxCoordsPath && !editorRow.segmentImage
+        proposalName={!editorState.replacement && editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
+        sourceImage={editorState.replacement ? undefined : editorRow?.segmentImage ?? undefined}
+        sourceReference={editorState.replacement
+          ? renderPdfPreview(Number(editorState.replacement.PAGE_NUM), 'Original structure reference',
+              String(editorState.replacement.BOX_COORDS_FILE), null, String(editorState.replacement.SEGMENT_FILE))
+          : editorRow?.boxCoordsPath && !editorRow.segmentImage
           ? renderPdfPreview(editorRow.primaryPageNumber, 'Original structure reference', editorRow.boxCoordsPath, null, editorRow.segmentSource)
           : undefined}
-        extractedImage={editorRow?.structurePreview ?? undefined}
+        extractedImage={editorState.replacement ? undefined : editorRow?.structurePreview ?? undefined}
         showExtractedReference
         compoundLabel={editorState.rowIndex !== null ? String(editedStructures[editorState.rowIndex]?.COMPOUND_ID || '') : ''}
         onSave={handleStructureEditorSave}

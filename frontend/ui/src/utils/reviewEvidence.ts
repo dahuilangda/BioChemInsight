@@ -10,6 +10,27 @@ interface ReviewEvidenceRow {
   isMarkushAssembled: boolean;
 }
 
+export function draftBlock(record: StructureRecord): string {
+  if (record.SMILES || record.SEQUENCE_SMILES || typeof record.DRAFT_MOLBLOCK !== 'string') return '';
+  return record.DRAFT_MOLBLOCK.trimEnd();
+}
+
+export function saveStructure(record: StructureRecord, smiles: string, molblock: string): StructureRecord {
+  const updated: StructureRecord = {
+    ...record, SMILES: smiles, MOLBLOCK: molblock, STRUCTURE_REVIEW_SOURCE: 'user',
+    USER_LOCKED_FIELDS: JSON.stringify(['SMILES', 'MOLBLOCK']),
+  };
+  if (draftBlock(record)) {
+    delete updated.DRAFT_MOLBLOCK;
+    updated.STRUCTURE_RECOVERY_STATUS = 'corrected';
+    if (record.STRUCTURE_TYPE === 'source_only') {
+      updated.STRUCTURE_TYPE = 'complete_compound';
+      updated.IS_COMPLETE_COMPOUND = 'true';
+    }
+  }
+  return updated;
+}
+
 export function isMolecularReviewRow(record: StructureRecord): boolean {
   return record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true';
 }
@@ -37,12 +58,12 @@ export function hasSourceStructure(row: ReviewEvidenceRow): boolean {
 export function hasExtractedStructure(row: ReviewEvidenceRow): boolean {
   if (row.record.STRUCTURE_TYPE === 'sequence_only') return Boolean(row.structurePreviewKey);
   return isMolecularReviewRow(row.record) && Boolean(
-    row.structurePreview || row.structurePreviewKey || formatCellValue(row.record.SMILES || row.record.NAME_STRUCTURE_CANDIDATE).trim(),
+    draftBlock(row.record) || row.structurePreview || row.structurePreviewKey || formatCellValue(row.record.SMILES || row.record.NAME_STRUCTURE_CANDIDATE).trim(),
   );
 }
 
 export function structureReviewIssue(record: StructureRecord): string | null {
-  if (record.STRUCTURE_REVIEW_SOURCE === 'user') return null;
+  if (draftBlock(record) || record.STRUCTURE_REVIEW_SOURCE === 'user') return null;
   if (record.STRUCTURE_CONFIDENCE_REVIEW === 'source_graph_rejected') {
     return 'The extracted graph disagrees with the source drawing.';
   }

@@ -1,5 +1,6 @@
 import React from 'react';
 import { extractPdfRegion, renderSmiles } from '../api/client';
+import { draftBlock } from '../utils/reviewEvidence';
 import type { StructureRecord } from '../types';
 import type { CellRegion, CellResult, CellTarget } from '../utils/cellCapture';
 
@@ -32,6 +33,7 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
   const [reading, setReading] = React.useState('');
   const request = React.useRef<AbortController>();
   React.useEffect(() => () => request.current?.abort(), []);
+  const draft = result && 'structure' in result && draftBlock(result.structure);
   const kind = target?.kind;
   const rect = region?.rect;
   const small = rect && (rect.w < .005 || rect.h < .005);
@@ -55,8 +57,9 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
           setReading('Recognizing structure…');
           const { data } = await extractPdfRegion<StructureRecord>(pdfId, 'recognize', payload, signal);
           setReading('Rendering preview…');
-          const image = await renderSmiles(String(data.SMILES), {
-            width: 320, height: 150, molblock: String(data.MOLBLOCK || ''), signal,
+          const block = draftBlock(data);
+          const image = await renderSmiles(String(data.SMILES || ''), {
+            width: 320, height: 150, molblock: block || String(data.MOLBLOCK || ''), draft: Boolean(block), signal,
           });
           setResult({ structure: data, image });
         }
@@ -80,6 +83,7 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
   const hint = !region ? (target ? 'Draw around one ' + subject + '.' : 'Draw around a structure or value.')
     : small ? 'Enlarge the box.' : !target ? 'Choose a structure column for a molecule or a text cell for a value.'
     : reading ? <CaptureProgress label={reading} />
+    : draft ? 'Needs correction'
     : result && target.value ? (kind === 'text' ? 'Current value · ' + target.value : 'Replace existing structure?') : '';
 
   return <form className="cell-capture" tabIndex={-1} onSubmit={submit}>
@@ -96,7 +100,7 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
       )}
       <button type="button" onClick={cancel}>Cancel</button>
       {result && <button type="submit" title="Save to cell (Ctrl/⌘ Enter)" disabled={'text' in result && !result.text.trim()}>
-        {target?.value ? 'Replace' : 'Apply'}
+        {draft ? target?.record.SMILES ? 'Edit before replacing' : 'Save draft' : target?.value ? 'Replace' : 'Apply'}
       </button>}
     </div>
   </form>;

@@ -29,6 +29,8 @@ let revision = 0;
 let records = [{ RECORD_ID: 'record-A', COMPOUND_ID: 'A', PAGE_NUM: 1, SMILES: 'CCO', SEGMENT_FILE: '/fixture.png' }];
 records.push({ RECORD_ID: 'record-26', COMPOUND_ID: '26', RESULT_ONLY: 'true', PAGE_NUM: 1,
   BIOACTIVITY_OBSERVATIONS: JSON.stringify([{ subject_id: '26', column: 'EC50 (nM)', value: 'c' }]) });
+let recognitionResult = { SMILES: 'CC', SEGMENT_FILE: '/fixture.png', COMPOUND_ID: '' };
+let validationCount = 0;
 const operations = [];
 const recognition = Promise.withResolvers();
 const preview = Promise.withResolvers();
@@ -45,7 +47,13 @@ const preview = Promise.withResolvers();
   if (path.includes('/regions/')) {
     operations.push(path.split('/').pop());
     await recognition.promise;
-    json = operations.at(-1) === 'text' ? { text: '+++' } : { SMILES: 'CC', SEGMENT_FILE: '/fixture.png', COMPOUND_ID: '' };
+    json = operations.at(-1) === 'text' ? { text: '+++' } : recognitionResult;
+  } else if (path === '/api/chem/validate-correction') {
+    const { smiles, molblock } = route.request().postDataJSON();
+    assert.ok(smiles);
+    assert.match(molblock, /V2000/);
+    if (++validationCount === 1) return route.fulfill({ status: 422, json: { detail: 'Check bond orders' } });
+    return route.fulfill({ status: 204 });
   } else if (path === '/api/chem/render') {
     if (operations.length) await preview.promise;
     json = { image: figure };
@@ -238,6 +246,57 @@ const preview = Promise.withResolvers();
    await page.keyboard.press('Escape');
    await floating.waitFor({state: 'hidden'});
    assert.equal(revision, 4);
+   const block = `Draft
+  Workbench
+
+  3  2  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    2.5980    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0
+  2  3  1  0
+M  END`;
+   recognitionResult = { SMILES: '', MOLBLOCK: '', DRAFT_MOLBLOCK: block, SEGMENT_FILE: '/draft.png',
+     STRUCTURE_TYPE: 'source_only', STRUCTURE_RECOVERY_STATUS: 'needs_correction' };
+   records.push({ RECORD_ID: 'record-28', COMPOUND_ID: '28', RESULT_ONLY: 'true', PAGE_NUM: 1 });
+   await open();
+   const captureStructure = async (index) => {
+     await canvas.waitFor();
+     await page.locator(`tr[data-row-index="${index}"] td[data-column="structure"]`).click({button:'right'});
+     await menu('Fill from PDF').click();
+     await draw();
+     await recognize.click();
+   };
+   await captureStructure(0);
+   await button('Edit before replacing').click();
+   await page.getByRole('dialog').getByLabel('Close structure editor').click();
+   assert.equal(records[0].SMILES, 'CCO');
+   assert.equal(revision, 4);
+   await captureStructure(3);
+   await button('Save draft').click();
+   await saved(5);
+   await page.getByRole('dialog').getByLabel('Close structure editor').click();
+   assert.equal(records[3].DRAFT_MOLBLOCK, block);
+   assert.equal(records[3].SMILES, '');
+   assert.equal(records[3].SEGMENT_FILE, '/draft.png');
+   await open();
+   const draft = page.locator('button[data-draft="true"]');
+   await draft.locator('img[alt="Draft structure"]').waitFor();
+   await draft.click();
+   const saveCorrection = button('Save correction');
+   await saveCorrection.click();
+   await page.getByText('Check bond orders', { exact: false }).waitFor();
+   assert.equal(revision, 5);
+   await saveCorrection.click();
+   await saved(6);
+   assert.equal(validationCount, 2);
+   assert.equal(records[3].DRAFT_MOLBLOCK, undefined);
+   assert.ok(['CCO', 'OCC'].includes(records[3].SMILES));
+   assert.equal(records[3].STRUCTURE_TYPE, 'complete_compound');
+   assert.equal(records[3].STRUCTURE_RECOVERY_STATUS, 'corrected');
+   assert.equal(records[3].SEGMENT_FILE, '/draft.png');
+   await open();
+   assert.equal(await draft.count(), 0);
    assert.deepEqual(errors, []);
  } catch (error) {
    console.error(errors, (await page.locator('body').innerText()).slice(0, 900));

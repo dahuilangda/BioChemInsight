@@ -14,6 +14,31 @@
   display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%;
   object-fit: contain; border-radius: 0; box-shadow: none; transform: none;
 }
+.structure-draft-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #90500b;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+}
+.structure-draft-label::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #cf831b;
+}
+.container--review .review-table .structure-image-btn[data-draft] {
+  flex-direction: column;
+  gap: 3px;
+}
+.container--review .review-table .structure-image-btn[data-draft] img {
+  height: 0;
+  min-height: 0;
+  flex: 1;
+}
 .container--review .review-table .structure-image-btn .pdf-thumbnail,
 .container--review .review-table .structure-image-btn .pdf-thumbnail canvas {
   width: 100%; height: 100%; min-width: 0; min-height: 0; max-height: 100%;

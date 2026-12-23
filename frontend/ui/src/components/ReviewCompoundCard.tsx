@@ -5,7 +5,7 @@ import DeleteRow from './DeleteRow';
 import type { StructureRecord } from '../types';
 import { formatCellValue } from '../utils/format';
 import { peptideSequence, peptideSequenceLabel } from '../utils/peptideSequence';
-import { hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from '../utils/reviewEvidence';
+import { draftBlock, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from '../utils/reviewEvidence';
 import { evidencePages } from '../utils/pdfEvidence';
 import { measurementEdits } from '../utils/measurements';
 import CompoundIdInput from './CompoundIdInput';
@@ -103,6 +103,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   const sampleOnly = String(record.RESULT_ONLY).toLowerCase() === 'true' && !record.SMILES;
   const showSource = hasSourceStructure(row);
   const showExtracted = hasExtractedStructure(row);
+  const draft = draftBlock(record);
   const sequencePages = evidencePages([{
     source_pages: sequenceOnly ? record.source_pages : undefined,
     SEQUENCE_EVIDENCE_PAGES: record.SEQUENCE_EVIDENCE_PAGES,
@@ -188,14 +189,16 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
           )}
         </figure>}
         {showExtracted && <figure className="review-card__figure">
-          <figcaption className="review-card__figure-heading">Extracted structure</figcaption>
+          <figcaption className="review-card__figure-heading">
+            {draft ? <span className="structure-draft-label">Needs correction</span> : 'Extracted structure'}
+          </figcaption>
           <button type="button" className={`review-card__image-surface${structurePreview ? '' : ' review-card__image-surface--empty'}`}
             title={sequenceOnly ? 'Enlarge structure' : 'Open in JSME'}
             aria-label={`Open extracted structure for compound ${label}`} disabled={sequenceOnly ? !structurePreview : !canOpenStructure}
             onClick={() => sequenceOnly ? onOpenArtifact(structurePreview, 'Sequence-derived structure') : onEdit(index)}>
-            {structurePreview ? <img src={structurePreview} alt="Extracted structure" loading="lazy" decoding="async" /> : (
+            {structurePreview ? <img src={structurePreview} alt={draft ? 'Draft structure' : 'Extracted structure'} loading="lazy" decoding="async" /> : (
               <span className="review-card__empty-structure"><span aria-hidden="true">＋</span>
-                {record.SMILES || record.SEQUENCE_SMILES ? previewUnavailable ? 'Review structure' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}
+                {draft ? 'Edit draft' : record.SMILES || record.SEQUENCE_SMILES ? previewUnavailable ? 'Review structure' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}
               </span>
             )}
           </button>

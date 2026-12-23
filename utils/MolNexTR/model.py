@@ -981,6 +981,8 @@ class MolnextrModel:
                     if recovered is not None:
                         smiles, molfile = recovered
                 pred_dict = {"predicted_smiles": smiles, "predicted_molfile": molfile}
+                if not smiles and molblock_by_index[item_index]:
+                    pred_dict["draft_molblock"] = molblock_by_index[item_index]
                 if recovered is not None:
                     pred_dict["chartok_stereo_recovered"] = True
                 if quality_issues_by_index[item_index]:

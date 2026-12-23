@@ -91,6 +91,7 @@ from utils.measurement_evidence import MeasurementDiscoveryIncompleteError
 from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
+from utils.structure_drafts import normalize_draft, read_draft, validate_correction
 from utils.pose_refinement import recover_source_coordinates
 
 from .pdf_manager import PDFManager
@@ -653,6 +654,21 @@ def render_smiles_to_image(
             _RENDER_IMAGE_CACHE.move_to_end(cache_key)
             return cached
 
+    if structure_type == "draft":
+        from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
+
+        mol = read_draft(molblock)
+        if mol is None or normalized_smiles:
+            raise HTTPException(status_code=422, detail="Invalid draft structure")
+        labels = {a.GetIdx(): label for a in mol.GetAtoms() if (label := get_atom_render_label(a))}
+        fmt = image_format or "png"
+        try:
+            drawing = render_small_molecule(mol, width=normalized_width, height=normalized_height,
+                                            atom_labels=labels, image_format=fmt)
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=422, detail="Cannot render draft structure") from exc
+        return _image_data_url(drawing, fmt)
+
     if structure_type == "complete_compound" and normalized_smiles:
         graph = Chem.MolFromSmiles(normalized_smiles)
         if graph is None or any(atom.GetNumRadicalElectrons() for atom in graph.GetAtoms()):
@@ -830,6 +846,20 @@ def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse
     return RenderSmilesResponse(smiles=payload.smiles.strip(), image=image)
 
 
+def _validate_correction(smiles: str, molblock: str) -> None:
+    try:
+        validate_correction(smiles, molblock)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/chem/validate-correction", status_code=204)
+@limit_request_work(render_capacity)
+def validate_structure_correction(payload: NormalizeMolblockRequest) -> Response:
+    _validate_correction(payload.smiles, payload.molblock)
+    return Response(status_code=204)
+
+
 @app.post("/api/chem/normalize-molblock", response_model=NormalizeMolblockResponse)
 @limit_request_work(render_capacity)
 def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
@@ -973,6 +1003,7 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
                     normalized[key] = value
             else:
                 normalized[key] = value
+        normalize_draft(normalized, item.get("MOLNEXTR_RAW_MOLBLOCK"))
         if with_record_ids and not str(normalized.get("RECORD_ID") or "").strip():
             import uuid
             normalized["RECORD_ID"] = uuid.uuid5(uuid.NAMESPACE_URL, f"biocheminsight:{base_dir.resolve()}:{record_index}").hex
@@ -2625,7 +2656,7 @@ class ManualRegionRequest(BaseModel):
 def recognize_structure_image(
     file: UploadFile = File(...), include_image_pose: bool = False, unique_pose_cells: bool = False,
 ) -> dict:
-    from structure_parser import predict_lock_guard
+    from structure_parser import predict_lock_guard, prediction_draft, _molnextr_has_fatal_quality_issue
     from utils.structure_recognition import StructureRecognizer
 
     with tempfile.NamedTemporaryFile(suffix=".png") as crop:
@@ -2637,10 +2668,13 @@ def recognize_structure_image(
                 return_image_pose=include_image_pose,
                 unique_pose_cells=unique_pose_cells,
             )
-    smiles = prediction.smiles or ""
+    smiles = "" if _molnextr_has_fatal_quality_issue(prediction) else prediction.smiles or ""
     result = {"smiles": smiles, "ok": bool(smiles),
               "error": None if smiles else "recognition_failed"}
-    if include_image_pose and prediction.molblock:
+    if include_image_pose and not smiles:
+        if draft := prediction_draft(prediction):
+            result["draft_molblock"] = draft
+    elif include_image_pose and prediction.molblock:
         result["source_molblock"] = prediction.molblock
     if include_image_pose and isinstance(prediction.raw, dict):
         pose = prediction.raw.get("input_pixel_projection")
@@ -2673,14 +2707,22 @@ def recognize_pdf_region(pdf_path: Path, payload: ManualRegionRequest) -> dict:
             result = client.image(
                 'recognize', crop_path, {}, {'include_image_pose': 'true', 'unique_pose_cells': 'true'},
             )
+        except HarnessResultError as exc:
+            if exc.code != "recognition_failed":
+                raise HTTPException(503, "Structure recognition unavailable. Retry later.") from exc
+            result = exc.result
         except Exception as exc:
-            if isinstance(exc, HarnessResultError) and exc.code == "recognition_failed":
-                raise HTTPException(422, "No reliable structure recognized. Check the selection.") from exc
             raise HTTPException(503, "Structure recognition unavailable. Retry later.") from exc
-        smiles = result.get("smiles")
-        if not isinstance(smiles, str) or not smiles.strip():
+        smiles = result.get("smiles") if not result.get("error") else ""
+        draft_fields = {}
+        if isinstance(smiles, str) and smiles.strip():
+            pose_block = recover_source_coordinates(smiles, crop_path, result.get("source_molblock"))
+        elif read_draft(result.get("draft_molblock")) is not None:
+            smiles, pose_block = "", ""
+            draft_fields = {"DRAFT_MOLBLOCK": result["draft_molblock"], "STRUCTURE_TYPE": "source_only",
+                            "STRUCTURE_RECOVERY_STATUS": "needs_correction"}
+        else:
             raise HTTPException(422, "No reliable structure recognized. Check the selection.")
-        pose_block = recover_source_coordinates(smiles, crop_path, result.get("source_molblock"))
     evidence = pdf_path.parent / "manual_regions" / uuid.uuid4().hex
     evidence.mkdir(parents=True, exist_ok=False)
     segment = evidence / "segment.png"
@@ -2695,7 +2737,7 @@ def recognize_pdf_region(pdf_path: Path, payload: ManualRegionRequest) -> dict:
             and (source_pose.get("width"), source_pose.get("height")) == (pixmap.width, pixmap.height)
             and source_pose.get("rgb_sha256") == hashlib.sha256(pixmap.samples).hexdigest()):
         pose_fields["STRUCTURE_IMAGE_POSE"] = json.dumps(source_pose, allow_nan=False)
-    return {**pose_fields, "COMPOUND_ID": "", "SMILES": smiles, "MOLBLOCK": pose_block or "",
+    return {**draft_fields, **pose_fields, "COMPOUND_ID": "", "SMILES": smiles, "MOLBLOCK": pose_block or "",
             "SOURCE_MOLBLOCK": pose_block or "",
             "STRUCTURE_POSE_SOURCE": "source_image_coordinate_graph_mapping" if pose_block else "source_coordinates_unavailable", "page_num": payload.page,
             "source_pages": str(payload.page), "SEGMENT_FILE": str(segment),
@@ -4112,6 +4154,8 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     previous = {row["RECORD_ID"]: row for row in previous_records}
     for row in records:
         prior = previous.get(row["RECORD_ID"], {})
+        if prior.get("DRAFT_MOLBLOCK") and row.get("SMILES") and row.get("SEGMENT_FILE") == prior.get("SEGMENT_FILE"):
+            _validate_correction(row["SMILES"], row.get("MOLBLOCK", ""))
         if row.get("SEQUENCE_REVIEW_SOURCE") != "user" or row.get("STRUCTURE_TYPE") != "sequence_only":
             continue
         if row.get("SEQUENCE_TEXT") == prior.get("SEQUENCE_TEXT"):
@@ -4831,8 +4875,12 @@ def _full_pipeline_zip_key(task: Task, directory: Path) -> bytes:
         except OSError:
             return b''
         artifacts.append((str(path.relative_to(directory)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    payload = json.dumps((7, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
+    payload = json.dumps((8, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest().encode('ascii')
+
+
+def _export_record(row: dict) -> dict:
+    return {key: value for key, value in row.items() if key.split("__", 1)[0] != "DRAFT_MOLBLOCK"}
 
 
 def _export_result_table(path: Path) -> bytes | None:
@@ -4842,7 +4890,7 @@ def _export_result_table(path: Path) -> bytes | None:
         reader = csv.DictReader(source)
         if not reader.fieldnames:
             return None
-        fields = list(result_fields(dict.fromkeys(reader.fieldnames)))
+        fields = list(_export_record(result_fields(dict.fromkeys(reader.fieldnames))))
         output = io.StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
@@ -4850,7 +4898,7 @@ def _export_result_table(path: Path) -> bytes | None:
         for row in reader:
             result = {
                 key: "'" + value if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES) else value
-                for key, value in structure_result_fields(row).items()
+                for key, value in _export_record(structure_result_fields(row)).items()
             }
             changed |= result != row
             writer.writerow(result)
@@ -4881,7 +4929,8 @@ def _build_results_zip(
                     return
                 if arcname in written_arcnames:
                     return
-                result_tables = {"structures.csv", "filtered_structures.csv", "bioactivity.csv", "merged_results.csv"}
+                result_tables = {"structures.csv", "filtered_structures.csv", "bioactivity.csv",
+                                 "merged_results.csv", "audit/structure_candidates.csv"}
                 contents = _export_result_table(path) if arcname in result_tables else None
                 if contents is None:
                     archive.write(path, arcname)
@@ -4913,10 +4962,8 @@ def _build_results_zip(
                 write_file(path, arcname)
 
             if task.data:
-                archive.writestr(
-                    "raw_task_records.json",
-                    json.dumps(task.data, ensure_ascii=False, indent=2),
-                )
+                records = [_export_record(row) for row in task.data]
+                archive.writestr("raw_task_records.json", json.dumps(records, ensure_ascii=False, indent=2))
 
             for json_path in sorted([*task_output_dir.rglob("*assay_data.json"), *task_output_dir.rglob("assay_results.json")]):
                 if json_path.is_file():

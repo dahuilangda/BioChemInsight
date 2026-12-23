@@ -117,7 +117,15 @@ def _recognize_file(
         return {"smiles": "", "ok": False, "error": "recognition_unavailable"}
     if primary["ok"] and _valid_smiles(primary["smiles"]):
         return primary
-    return {"smiles": "", "ok": False, "error": "recognition_failed"}
+    failure = {"smiles": "", "ok": False, "error": "recognition_failed"}
+    if include_image_pose:
+        block = primary.get("draft_molblock") or primary.get("source_molblock")
+        if block:
+            failure["draft_molblock"] = block
+            for field in ("input_pixel_projection", "model"):
+                if field in primary:
+                    failure[field] = primary[field]
+    return failure
 
 
 @app.get("/healthz")

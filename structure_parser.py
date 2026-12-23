@@ -152,6 +152,15 @@ def _molnextr_has_fatal_quality_issue_from_dict(row_data: dict) -> bool:
     )
 
 
+def prediction_draft(prediction):
+    from utils.structure_drafts import read_draft
+
+    raw = getattr(prediction, 'raw', None)
+    block = raw.get('draft_molblock') if isinstance(raw, dict) else None
+    block = block or getattr(prediction, 'molblock', '')
+    return block if read_draft(block) is not None else ''
+
+
 def _molnextr_metadata_fields(prediction):
     if prediction is None:
         return {}
@@ -1265,9 +1274,11 @@ def process_segment(
                         f"{structure_filter_reason}; {quality_reason}"
                         if structure_filter_reason else quality_reason
                     )
-                if _molnextr_has_fatal_quality_issue(prediction):
+                if _molnextr_has_fatal_quality_issue(prediction) or not prediction.smiles:
                     smiles = ''
                     molblock = ''
+                    if draft := prediction_draft(prediction):
+                        molnextr_meta['DRAFT_MOLBLOCK'] = draft
                 else:
                     smiles = prediction.smiles
                     molblock = prediction.molblock
@@ -1944,7 +1955,8 @@ def extract_structures_from_pdf(
             if (not should_drop and row.get('IS_COMPLETE_COMPOUND') and row.get('SEGMENT_FILE')
                     and is_usable_final_compound_id(row.get('COMPOUND_ID'))):
                 row.update(STRUCTURE_TYPE='source_only', IS_COMPLETE_COMPOUND=False,
-                           STRUCTURE_RECOVERY_STATUS='recognition_failed', FILTERED_OUT=False)
+                           STRUCTURE_RECOVERY_STATUS='needs_correction' if row.get('DRAFT_MOLBLOCK') else 'recognition_failed',
+                           FILTERED_OUT=False)
                 final_data_list.append(row)
                 continue
             filtered_row = dict(row)

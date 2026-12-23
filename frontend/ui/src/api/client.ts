@@ -396,15 +396,20 @@ export const getDownloadUrl = getTaskDownloadUrl;
 
 export async function renderSmiles(
   smiles: string,
-  options?: { width?: number; height?: number; molblock?: string; signal?: AbortSignal },
+  options?: { width?: number; height?: number; molblock?: string; draft?: boolean; signal?: AbortSignal },
 ): Promise<string> {
   const response = await api.post<RenderSmilesResponse>('/chem/render', {
     smiles,
     width: options?.width,
     height: options?.height,
     molblock: options?.molblock,
+    structure_type: options?.draft ? 'draft' : undefined,
   }, { signal: options?.signal });
   return response.data.image;
+}
+
+export async function validateCorrection(smiles: string, molblock: string): Promise<void> {
+  await api.post('/chem/validate-correction', { smiles, molblock });
 }
 
 export async function prepareJSMEMolblock(molblock: string, smiles = ''): Promise<string> {

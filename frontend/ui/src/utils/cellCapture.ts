@@ -1,3 +1,4 @@
+import { draftBlock } from './reviewEvidence';
 import { measurementEdits } from './measurements';
 import { peptideSequence, peptideSequenceColumn } from './peptideSequence';
 import type { StructureRecord } from '../types';
@@ -74,14 +75,16 @@ export function applyText(record: StructureRecord, key: string, text: string, re
 }
 
 export function attachStructure(original: StructureRecord, structure: StructureRecord, page: number): StructureRecord {
-  if (!structure.SMILES) throw new Error('No structure recognized. Adjust the box and retry.');
+  const draft = draftBlock(structure);
+  if (!structure.SMILES && !draft) throw new Error('No structure recognized. Adjust the box and retry.');
   if (structure.COMPOUND_ID && original.COMPOUND_ID && structure.COMPOUND_ID !== original.COMPOUND_ID) {
     throw new Error('The compound ID does not match this row.');
   }
   return {
-    ...original, STRUCTURE_IMAGE_POSE: '', Segment: '', Structure: '', PAGE_IMAGE_FILE: '', IMAGE_FILE: '', ...structure,
+    ...original, DRAFT_MOLBLOCK: '', STRUCTURE_RECOVERY_STATUS: '', STRUCTURE_IMAGE_POSE: '', Segment: '', Structure: '', PAGE_IMAGE_FILE: '', IMAGE_FILE: '', ...structure,
     RECORD_ID: original.RECORD_ID, COMPOUND_ID: original.COMPOUND_ID || structure.COMPOUND_ID,
-    PAGE_NUM: page, RESULT_ONLY: 'false', STRUCTURE_TYPE: 'complete_compound',
+    PAGE_NUM: page, RESULT_ONLY: 'false', STRUCTURE_TYPE: draft ? 'source_only' : 'complete_compound',
+    IS_COMPLETE_COMPOUND: draft ? 'false' : 'true',
     STRUCTURE_REVIEW_SOURCE: 'user', MEASUREMENT_LINK_STATUS: 'user_linked',
     PREVIOUS_STRUCTURE_EVIDENCE: JSON.stringify({
       SMILES: original.SMILES, SEGMENT_FILE: original.SEGMENT_FILE, BOX_COORDS_FILE: original.BOX_COORDS_FILE,

@@ -1,5 +1,5 @@
 import React from 'react';
-import { prepareJSMEMolblock, renderSmiles } from '../api/client';
+import { prepareJSMEMolblock, renderSmiles, validateCorrection } from '../api/client';
 import {
   buildJSMEInitOptions,
   getJSMEMolfile,
@@ -12,6 +12,7 @@ import './structure-editor.css';
 interface StructureEditorInlineProps {
   smiles: string;
   molblock?: string;
+  draft?: boolean;
   disabled?: boolean;
   onSave: (payload: { smiles: string; molblock?: string; image?: string }) => void | Promise<void>;
   onReset?: () => void;
@@ -25,6 +26,7 @@ export interface StructureEditorInlineHandle {
 const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, StructureEditorInlineProps>(({
   smiles,
   molblock,
+  draft = false,
   disabled = false,
   onSave,
   onReset,
@@ -86,7 +88,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
 
         mountRef.current.innerHTML = '';
         mountRef.current.id = editorIdRef.current;
-        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblockRef.current || '', initialSmilesRef.current || '').catch((err) => {
+        const initialMolblockForEditor = draft ? initialMolblockRef.current : await prepareJSMEMolblock(initialMolblockRef.current || '', initialSmilesRef.current || '').catch((err) => {
           console.warn('Molblock normalization failed; loading raw block.', err);
           return initialMolblockRef.current || '';
         });
@@ -128,7 +130,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         mount.innerHTML = '';
       }
     };
-  }, [applyEditorSize, editorVersion]);
+  }, [applyEditorSize, draft, editorVersion]);
 
   React.useEffect(() => {
     const host = hostRef.current;
@@ -175,6 +177,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         setErrorMessage('Draw or import a structure before saving.');
         return;
       }
+      if (draft) await validateCorrection(nextSmiles, nextMolblock);
       let image: string | undefined;
       try {
         image = await renderSmiles(nextSmiles, { width: 240, height: 180, molblock: nextMolblock });
@@ -196,7 +199,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
     } finally {
       setIsSaving(false);
     }
-  }, [disabled, onSave]);
+  }, [disabled, draft, onSave]);
 
   React.useImperativeHandle(ref, () => ({
     save: () => {

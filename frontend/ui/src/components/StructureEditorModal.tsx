@@ -1,5 +1,5 @@
 import React from 'react';
-import { prepareJSMEMolblock, renderSmiles } from '../api/client';
+import { prepareJSMEMolblock, renderSmiles, validateCorrection } from '../api/client';
 import {
   buildJSMEInitOptions,
   getJSMEMolfile,
@@ -13,6 +13,7 @@ interface StructureEditorModalProps {
   open: boolean;
   initialSmiles: string;
   initialMolblock?: string;
+  draft?: boolean;
   sourceImage?: string;
   sourceReference?: React.ReactNode;
   extractedImage?: string;
@@ -49,6 +50,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   open,
   initialSmiles,
   initialMolblock,
+  draft = false,
   sourceImage,
   sourceReference,
   extractedImage,
@@ -95,13 +97,13 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   React.useEffect(() => {
     if (!open || !showExtractedReference || extractedImage || (!initialSmiles && !initialMolblock)) return;
     let active = true;
-    void renderSmiles(initialSmiles, { width: 360, height: 260, molblock: initialMolblock })
+    void renderSmiles(initialSmiles, { width: 360, height: 260, molblock: initialMolblock, draft })
       .then(image => {
         if (active) setRenderedReference({ smiles: initialSmiles, molblock: initialMolblock, image });
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [open, showExtractedReference, extractedImage, initialSmiles, initialMolblock]);
+  }, [open, showExtractedReference, extractedImage, initialSmiles, initialMolblock, draft]);
 
   const applyEditorSize = React.useCallback(() => {
     const host = editorHostRef.current;
@@ -156,7 +158,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         editorMountRef.current.innerHTML = '';
         editorMountRef.current.id = editorIdRef.current;
         const smilesForMolblock = !initialMolblock && initialSmiles.includes('*') ? initialSmiles : '';
-        const initialMolblockForEditor = demo
+        const initialMolblockForEditor = demo || draft
           ? initialMolblock
           : await prepareJSMEMolblock(initialMolblock ?? '', smilesForMolblock);
         if (cancelled || !editorMountRef.current) return;
@@ -197,7 +199,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         mount.innerHTML = '';
       }
     };
-  }, [applyEditorSize, demo, initialMolblock, initialSmiles, open]);
+  }, [applyEditorSize, demo, draft, initialMolblock, initialSmiles, open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -326,6 +328,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         setErrorMessage('Draw or import a structure before saving.');
         return;
       }
+      if (draft) await validateCorrection(smiles, molblock);
       let image: string | undefined;
       if (!demo) {
         try {
@@ -347,7 +350,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     } finally {
       setIsSaving(false);
     }
-  }, [demo, initialMolblock, initialSmiles, onSave, readOnly]);
+  }, [demo, draft, initialMolblock, initialSmiles, onSave, readOnly]);
 
   React.useEffect(() => {
     if (!open) return undefined;
@@ -438,7 +441,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
               )}
               {referenceImage && (
                 <figure>
-                  <figcaption>Extracted 2D structure</figcaption>
+                  <figcaption>{draft ? 'Draft · Needs correction' : 'Extracted 2D structure'}</figcaption>
                   <img src={referenceImage} alt="Extracted 2D structure reference" />
                   {initialSmiles.includes('*') && <p>Attachment points may be unresolved.</p>}
                 </figure>
@@ -462,11 +465,11 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           </div>
           <div className="floating-panel__footer">
             <span className={`structure-editor__hint${readOnly ? ' structure-editor__hint--readonly' : ''}`}>
-              {readOnly ? 'Changes are discarded when you close this editor.' : demo ? 'Edits stay on this page until you refresh.' : 'Save changes to this compound.'}
+              {readOnly ? 'Changes are discarded when you close this editor.' : demo ? 'Edits stay on this page until you refresh.' : draft ? 'Check the drawing against the source before saving.' : 'Save changes to this compound.'}
             </span>
             <span className="structure-editor__save" title={readOnly ? 'Saving requires write access.' : undefined}>
               <button className="primary" type="button" onClick={handleSave} disabled={readOnly || isSaving || isLoading}>
-                {isSaving ? 'Saving…' : 'Save structure'}
+                {isSaving ? 'Saving…' : draft ? 'Save correction' : 'Save structure'}
               </button>
             </span>
             <button className="secondary" type="button" onClick={onCancel}>

@@ -30,6 +30,7 @@ class HarnessResultError(RuntimeError):
     def __init__(self, result):
         super().__init__(json.dumps(result, ensure_ascii=False)[:1000])
         self.code = result.get('error')
+        self.result = result
 
 
 class APIHarness:
