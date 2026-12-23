@@ -360,6 +360,26 @@ M  END`;
      assert.equal(record.PAGE_NUM, undefined);
      assert.equal(record.REVIEW_ASSAY_SOURCE, undefined);
    }
+   const recordHeader = key => page.locator(`th[data-column="${key}"]`);
+   for (const key of ['page', 'sample']) {
+     await recordHeader(key).click({ button: 'right' });
+     await menu('Hide column').click();
+     await recordHeader(key).waitFor({ state: 'detached' });
+     assert.equal(await page.locator(`td[data-column="${key}"]`).count(), 0);
+   }
+   await open();
+   assert.equal(await recordHeader('page').count(), 0);
+   assert.equal(await samples.count(), 0);
+   const temporary = await insert(assay.first(), 'below');
+   await temporary.press('Escape');
+   assert.equal(await recordHeader('sample').count(), 0);
+   await button('Columns').click();
+   for (const name of ['Page', 'Sample']) {
+     await page.getByRole('checkbox', { name, exact: true }).check();
+   }
+   await page.keyboard.press('Escape');
+   assert.deepEqual(await sampleOrder(), ['001-A', '1002', '1003', '1004']);
+   await recordHeader('page').waitFor();
    canManage = false;
    await open();
    await samples.first().click({ button: 'right' });

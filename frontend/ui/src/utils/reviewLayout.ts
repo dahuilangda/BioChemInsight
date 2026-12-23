@@ -1,6 +1,7 @@
 import React from 'react';
 import { emptyQuery, readQuery, type ReviewQuery } from './reviewQuery';
 export const reviewPageSizes = [25, 50, 100, 200];
+export const recordColumns = ['page', 'sample'];
 interface Layout {
   pageSize: number;
   query: ReviewQuery;
@@ -9,6 +10,7 @@ interface Layout {
   frozen: string[];
   rows: string[];
   hidden: string[];
+  hiddenColumns: string[];
   widths: Record<string, number>;
 }
 export type ReviewLayout = Omit<Layout, 'scope'>;
@@ -25,6 +27,7 @@ function read(scope: string): Layout {
       scope,
       pageSize: reviewPageSizes.includes(value.pageSize) ? value.pageSize : 25,
       query: readQuery(value.query),
+      hiddenColumns: recordColumns.filter(key => Array.isArray(value.hiddenColumns) && value.hiddenColumns.includes(key)),
       hidden: Array.isArray(value.hidden)
         ? value.hidden.filter((v: unknown) => typeof v === 'string')
         : [],
@@ -48,7 +51,7 @@ function read(scope: string): Layout {
       query: emptyQuery,
       columns: [], frozen: [],
       rows: [],
-      hidden: [],
+      hidden: [], hiddenColumns: [],
       widths: {},
     };
   }
@@ -82,6 +85,6 @@ export function useReviewLayout(scope: string) {
     ...layout,
     update,
     reset: () =>
-      update({ pageSize: 25, query: emptyQuery, columns: [], frozen: [], rows: [], hidden: [], widths: {} }),
+      update({ pageSize: 25, query: emptyQuery, columns: [], frozen: [], rows: [], hidden: [], hiddenColumns: [], widths: {} }),
   };
 }

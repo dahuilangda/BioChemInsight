@@ -6,7 +6,7 @@ import { featuredRecordId, isPublicExampleTask } from './publicExamples';
 import React from 'react';
 import ReviewGridRow from './components/ReviewGridRow';
 import ReviewRowHandle from './components/ReviewRowHandle';
-import { moveBefore, storeReviewLayout, useReviewLayout, reviewPageSizes as REVIEW_PAGE_SIZE_OPTIONS } from './utils/reviewLayout';
+import { moveBefore, recordColumns, storeReviewLayout, useReviewLayout, reviewPageSizes as REVIEW_PAGE_SIZE_OPTIONS } from './utils/reviewLayout';
 import ErrorNotice from './components/ErrorNotice';
 import ExtractionOptions, { type AssemblyAvailability } from './components/ExtractionOptions';
 import ReviewAccess from './components/ReviewAccess';
@@ -1447,7 +1447,11 @@ const App: React.FC = () => {
     ...(hasSmiles ? ['smiles'] : []),
     ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF').map((column) => `meta:${column}`),
     ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
-  const displayedGridColumns = gridColumnKeys.filter((key) => key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true);
+  const [insertion, setInsertion] = React.useState<{ anchor: string; after: boolean; column: string }>();
+  const displayedGridColumns = gridColumnKeys.filter(key => {
+    if (gridLayout.hiddenColumns.includes(key)) return insertion?.column === key;
+    return key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true;
+  });
   const arrangedGridColumns = [...gridLayout.columns.filter((key) => displayedGridColumns.includes(key)), ...displayedGridColumns.filter((key) => !gridLayout.columns.includes(key))];
   const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', 'sequence-label': 'Source label', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
   const moveGridColumn = (from: string, to: string, after = false) => {
@@ -4252,9 +4256,9 @@ const App: React.FC = () => {
   const workspaceExportTaskId = reviewTaskId ?? completedActivityId;
 
   const downloadWorkspace = (includeSource: boolean) => {
-    const { pageSize, query, hidden, columns, rows, widths, frozen } = gridLayout;
+    const { pageSize, query, hidden, hiddenColumns, columns, rows, widths, frozen } = gridLayout;
     const view: WorkspaceView = {
-      layout: { pageSize, query, hidden, columns, rows, widths, frozen },
+      layout: { pageSize, query, hidden, hiddenColumns, columns, rows, widths, frozen },
       search: reviewSearch, view: reviewView, metadataColumns: [...activeMetadataColumns],
       collapsedGroups: [...collapsedGroups], density: reviewDensity, smiles: showReviewSmiles,
       thumbnails: showPageThumbnails, assemblyEvidence: showAssemblyEvidence, rowHeight, page: boundedReviewPage,
@@ -4771,7 +4775,6 @@ const App: React.FC = () => {
     scheduleAutoSave();
   };
 
-  const [insertion, setInsertion] = React.useState<{ anchor: string; after: boolean }>();
   React.useEffect(() => setInsertion(undefined), [reviewLayoutScope, reviewView, reviewRestoring, readOnlyReview]);
   const insertReviewRow = (anchor: ReviewRow, after: boolean, value: string) => {
     setInsertion(undefined);
@@ -4804,6 +4807,12 @@ const App: React.FC = () => {
   const toggleFrozenColumn = (key: string) => gridLayout.update({
     frozen: gridLayout.frozen.includes(key) ? gridLayout.frozen.filter(column => column !== key) : [...gridLayout.frozen, key],
   });
+  const setRecordColumnVisible = (key: string, visible: boolean) => {
+    if (!visible && selectedCell?.key === key) setSelectedCell(undefined);
+    const hiddenColumns = gridLayout.hiddenColumns.filter(column => column !== key);
+    if (!visible) hiddenColumns.push(key);
+    gridLayout.update({ hiddenColumns });
+  };
   const openReviewMenu = (event: React.MouseEvent<HTMLTableElement>) => {
     const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-column]');
     const key = cell?.dataset.column;
@@ -4846,7 +4855,8 @@ const App: React.FC = () => {
         const anchor = reviewRowKey(row);
         const start = (after: boolean) => {
           setSelectedCell(undefined);
-          setInsertion({ anchor, after });
+          const column = String(row.record.RESULT_ONLY).toLowerCase() === 'true' ? 'sample' : 'id';
+          setInsertion({ anchor, after, column });
         };
         insert.push(
           { label: 'Insert row above', run: () => start(false) },
@@ -4869,6 +4879,9 @@ const App: React.FC = () => {
       }) });
     }
     layout.push({ label: gridLayout.frozen.includes(key) ? 'Unfreeze column' : 'Freeze column', run: () => toggleFrozenColumn(key) });
+    if (recordColumns.includes(key) && key !== capture?.target?.key) {
+      layout.push({ label: 'Hide column', run: () => setRecordColumnVisible(key, false) });
+    }
     if (measurement) layout.push({ label: 'Hide column', run: () => setHiddenMeasurements(previous => new Set([...previous, measurement])) });
     setReviewMenu({ anchor: cell, x: event.clientX, y: event.clientY, groups: [actions, insert, query, layout].filter(group => group.length) });
   };
@@ -5789,6 +5802,14 @@ const App: React.FC = () => {
                   pager={renderReviewPagination('top')} columns={<>                        <input type="search" className="review-field-search" aria-label="Find a field" placeholder="Find a field…" value={columnSearch} onChange={(event) => setColumnSearch(event.target.value)} />
                         <p className="review-field-hint">Drag headers or use Arrange columns to change field order. Drag a header edge to resize.</p>
                         <details className="review-field-order"><summary>Arrange columns</summary><div>{arrangedGridColumns.filter((key) => gridColumnLabel(key).toLowerCase().includes(columnSearch.trim().toLowerCase())).map((key) => <div key={key}><span title={gridColumnLabel(key)}>{gridColumnLabel(key)}</span><button type="button" disabled={arrangedGridColumns.indexOf(key) === 0} aria-label={`Move ${gridColumnLabel(key)} left`} onClick={() => moveGridColumn(key, arrangedGridColumns[arrangedGridColumns.indexOf(key) - 1])}>‹</button><button type="button" disabled={arrangedGridColumns.indexOf(key) === arrangedGridColumns.length - 1} aria-label={`Move ${gridColumnLabel(key)} right`} onClick={() => moveGridColumn(key, arrangedGridColumns[arrangedGridColumns.indexOf(key) + 1], true)}>›</button></div>)}</div></details>
+                        <div className="columns-picker__hint">Record fields</div>
+                        {recordColumns.filter(key => gridColumnKeys.includes(key) && gridColumnLabel(key).toLowerCase().includes(columnSearch.trim().toLowerCase())).map(key => (
+                          <label key={key} className="columns-picker__option">
+                            <input type="checkbox" checked={!gridLayout.hiddenColumns.includes(key)} disabled={capture?.target?.key === key}
+                              onChange={event => setRecordColumnVisible(key, event.target.checked)} />
+                            <span>{gridColumnLabel(key)}</span>
+                          </label>
+                        ))}
                         <div className="review-field-actions"><button type="button" onClick={() => setHiddenMeasurements(new Set())}>Show measurements</button><button type="button" onClick={() => setHiddenMeasurements(new Set(assayColumnNames))}>Hide measurements</button></div>
                         <div className="columns-picker__hint">Measurement columns</div>
                         {assayColumnNames.filter((column) => column.toLowerCase().includes(columnSearch.trim().toLowerCase())).map((column) => <label key={column} className="columns-picker__option"><input type="checkbox" checked={!hiddenMeasurements.has(column)} onChange={() => setHiddenMeasurements((previous) => { const next = new Set(previous); if (next.has(column)) next.delete(column); else next.add(column); return next; })} /><span>{column}</span></label>)}
@@ -5887,12 +5908,12 @@ const App: React.FC = () => {
                       <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} onMoveColumn={moveGridColumn}
                         onFreeze={toggleFrozenColumn}
                         onResizeColumn={(column, width) => gridLayout.update({ widths: { ...gridLayout.widths, [column]: width } })}>
-                        <th data-column="page">Page</th>
+                        {displayedGridColumns.includes('page') && <th data-column="page">Page</th>}
                         <th data-column="preview" className="review-column--page-preview">PDF preview</th>
                         {showCompoundId && <th data-column="id">Compound ID</th>}
                         {showSequenceId && <th data-column="seq-id">Seq ID</th>}
                         {showSequenceLabel && <th data-column="sequence-label">Source label</th>}
-                        {showSampleColumn && <th data-column="sample">Sample</th>}
+                        {displayedGridColumns.includes('sample') && <th data-column="sample">Sample</th>}
                         {showChain && <th data-column="chain">Chain</th>}
                         {showPeptideSequence && <th data-column={sequenceGridKey}>{gridColumnLabel(sequenceGridKey)}</th>}
                         {showSourceStructure && <th data-column="source">Source structure</th>}
@@ -5928,7 +5949,7 @@ const App: React.FC = () => {
                         <tr>
                           <td
                             className="review-table__cell review-table__cell--empty"
-                            colSpan={7 + activeStructureColumns.length + assayColumnNames.length}
+                            colSpan={displayedGridColumns.length}
                           >
                             {structures.length === 0
                               ? (loadedStructureTaskId
@@ -5979,11 +6000,10 @@ const App: React.FC = () => {
                         const resultOnly = String(record.RESULT_ONLY).toLowerCase() === 'true';
                         const molecularRow = isMolecularReviewRow(record);
                         const inserting = insertion?.anchor === reviewRowKey(row);
-                        const insertColumn = resultOnly ? 'sample' : 'id';
                         const newRow = inserting && <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths}
-                          frozen={gridLayout.frozen} captureColumn={insertColumn} className="review-insert-row">
+                          frozen={gridLayout.frozen} captureColumn={insertion.column} className="review-insert-row">
                           {displayedGridColumns.map(column => <td key={column} data-column={column}>
-                            {column === insertColumn && <RowIdentifierInput label={gridColumnLabel(column)}
+                            {column === insertion.column && <RowIdentifierInput label={gridColumnLabel(column)}
                               onCancel={() => setInsertion(undefined)}
                               onSave={value => insertReviewRow(row, insertion.after, value)} />}
                           </td>)}
@@ -6022,7 +6042,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               onFocusCapture={(event) => { if ((event.target as HTMLElement).matches(".review-value-input")) return; if (activeReviewRowIndex !== index && (event.target as HTMLElement).matches('input,textarea,select,[contenteditable="true"]')) selectReviewRow(row); }}
                               aria-selected={activeReviewRowIndex === index}
                               className={`review-row${activeReviewRowIndex === index ? ' review-row--active' : ''}`}>
-                            {(!normalizedPrimaryPage || showPageCell) && pageCell}
+                            {displayedGridColumns.includes('page') && (!normalizedPrimaryPage || showPageCell) && pageCell}
                             <td data-column="preview" className="review-table__cell review-table__cell--preview">
                               <div className="page-cell">
                                 <div className="page-cell__media" style={isMarkushAssembled ? { display: 'flex', gap: 6, alignItems: 'flex-start' } : undefined}>
@@ -6086,7 +6106,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{sequenceField("SEQUENCE_REF", formatCellValue(record.SEQUENCE_REF))}</td>}
                             {showSequenceLabel && <td data-column="sequence-label">{sequenceField("COMPOUND_ID", sequenceSourceLabel(record))}</td>}
-                            {showSampleColumn && <td data-column="sample" onDoubleClick={event => {
+                            {displayedGridColumns.includes('sample') && <td data-column="sample" onDoubleClick={event => {
                               if (event.target === event.currentTarget) event.currentTarget.querySelector('button')?.click();
                             }}>
                               {resultOnly && <ReviewValueInput value={compoundIdValue} label={`Sample for row ${index + 1}`}

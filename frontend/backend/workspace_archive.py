@@ -53,6 +53,7 @@ class ViewLayout(ArchiveModel):
     columns: list[str]
     rows: list[str]
     hidden: list[str]
+    hiddenColumns: list[Literal["page", "sample"]] = Field(default_factory=list)
     widths: dict[str, int | float]
     frozen: list[str] = Field(default_factory=list)
 
