@@ -1,8 +1,8 @@
 import argparse
 import csv
 import json
-from collections import Counter
-from itertools import batched
+from collections import Counter, defaultdict
+from itertools import batched, combinations
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +39,32 @@ def revisits(coords, bins):
     return counts
 
 
+def branch_order(bonds, match, edges):
+    parents = {}
+    for i, j, _ in bonds:
+        low, high = sorted((i, j))
+        parents[high] = max(parents.get(high, -1), low)
+    children = defaultdict(list)
+    for atom, parent in parents.items():
+        children[parent].append(atom)
+    counts = Counter()
+    for parent, neighbors in children.items():
+        for a, b in combinations(sorted(neighbors), 2):
+            counts['branch_pairs'] += 1
+            if any(k not in match for k in (parent, a, b)):
+                continue
+            p, i, j = (match[k] for k in (parent, a, b))
+            if p >= min(i, j):
+                continue
+            counts['aligned_branches'] += 1
+            if j < i:
+                counts['swapped_branches'] += 1
+                counts['swapped_connected'] += int(bool(edges[p, i] and edges[p, j]))
+    counts['images_with_swaps'] = int(counts['swapped_branches'] > 0)
+    counts['images_with_connected_swaps'] = int(counts['swapped_connected'] > 0)
+    return counts
+
+
 def score(target, bonds, prediction, bins):
     found = prediction['chartok_coords']
     expected = np.asarray(target['coords'])
@@ -65,6 +91,7 @@ def score(target, bonds, prediction, bins):
         competing_detections=int(valid.any(axis=0).sum()) - len(match),
         bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),
     )
+    counts.update(branch_order(bonds, match, edges))
     counts.update(revisits(actual, bins))
     counts['reference_revisits'] = revisits(expected, bins)['revisits']
     for i, j, value in bonds:
