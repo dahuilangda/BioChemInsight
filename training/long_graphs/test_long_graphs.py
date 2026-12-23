@@ -143,6 +143,18 @@ def test_split_audit_rejects_stereo_siblings(tmp_path):
         audit(manifests)
 
 
+def test_split_audit_rejects_shared_compositions(tmp_path):
+    manifests = {}
+    for name, smiles in [('train', 'CCO'), ('test', 'COC')]:
+        image = tmp_path / name
+        image.write_text(name)
+        manifest = tmp_path / f'{name}.csv'
+        manifest.write_text(f'file_path,SMILES,composition_group\n{image},{smiles},group\n')
+        manifests[name] = [manifest]
+    with pytest.raises(ValueError, match='Composition shared'):
+        audit(manifests)
+
+
 def test_markush_indices_are_significant():
     old = dict(kind='markush', file_path='a', SMILES='[1*]C', target='[1*]C', prediction='[1*]C')
     new = dict(old, prediction='[2*]C')

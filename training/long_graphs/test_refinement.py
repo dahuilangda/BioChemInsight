@@ -6,6 +6,7 @@ import torch
 
 from training.long_graphs.features import load, save_points
 from training.long_graphs.frontier import position_loss
+from training.long_graphs.oracle import coordinate_errors
 from training.long_graphs.train import digest
 from utils.MolNexTR.atom_refinement import AtomRefinement, bond_geometry
 
@@ -59,6 +60,13 @@ def test_subcell_loss_uses_emitted_positions_and_excludes_padding():
     assert loss.item() == pytest.approx(.45)
     loss.backward()
     assert refiner.output[-1].bias.grad[0] > 0
+
+
+def test_coordinate_errors_use_grid_units():
+    truth = torch.tensor([[0., 0.], [.5, .05]])
+    moved = torch.tensor([[.3, .4], [.5, 0.]])
+    errors = coordinate_errors(moved, truth, 10)
+    assert errors == dict(atoms=2, distance=pytest.approx(5.5), beyond_half=1)
 
 
 def test_coordinates_are_bound_to_feature_manifest(tmp_path):

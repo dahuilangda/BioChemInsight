@@ -17,6 +17,7 @@ def identity(smiles):
 
 def audit(groups):
     structures = {}
+    compositions = {}
     images = {}
     summary = {}
     for split, paths in groups.items():
@@ -44,6 +45,9 @@ def audit(groups):
                         continue
                     if structures.setdefault(key, split) != split:
                         raise ValueError(f'Structure shared by {structures[key]} and {split}: {image}')
+                    group = row.get('composition_group')
+                    if group and compositions.setdefault(group, split) != split:
+                        raise ValueError(f'Composition shared by {compositions[group]} and {split}: {group}')
                     families.add(key)
         summary[split] = dict(images=count, structures=len(families), invalid=invalid)
     return summary
