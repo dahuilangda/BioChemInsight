@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 
-from training.long_graphs.finetune import images, references
+from training.long_graphs.finetune import images, reference_model, references
 from training.long_graphs.train import digest
 from utils.MolNexTR.model import MolnextrModel
 
@@ -13,7 +13,7 @@ from utils.MolNexTR.model import MolnextrModel
 @torch.no_grad()
 def cache(args):
     args.output.mkdir(parents=True)
-    teacher = MolnextrModel(args.reference, torch.device('cuda'))
+    teacher = reference_model(args.reference, torch.device('cuda'))
     batches = references(teacher, args.data, args.batch)
     del teacher
     model = MolnextrModel(args.model, torch.device('cuda'))
@@ -28,7 +28,7 @@ def cache(args):
         files.append(path.name)
         print(path.name, len(samples), flush=True)
     info = dict(model=digest(args.model), reference=digest(args.reference),
-                data=digest(args.data), count=len(batches), files=files)
+                data=digest(args.data), count=len(batches), files=files, reference_batch_invariant=True)
     (args.output / 'manifest.json').write_text(json.dumps(info, indent=2))
 
 

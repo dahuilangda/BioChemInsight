@@ -7,7 +7,7 @@ from pathlib import Path
 
 import torch
 
-from training.long_graphs.features import check_encoder, load
+from training.long_graphs.features import check_encoder, load, load_replay
 from training.long_graphs.revisits import load_prefixes, revisit_loss
 from training.long_graphs.train import configure_length, digest
 from utils.MolNexTR.model import MolnextrModel
@@ -49,7 +49,7 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
             raise ValueError('Duplicate training set')
         datasets[info['data']] = additional
     samples = [sample for dataset in datasets.values() for sample in dataset]
-    replay, replay_info = load(args.replay, feature_model)
+    replay, replay_info = load_replay(args.replay, feature_model)
     model = MolnextrModel(args.model, torch.device('cuda'))
     model.encoder.cpu()
     if feature_model != args.model:
@@ -64,7 +64,8 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
                   with_points=with_points, learning_rates=rates,
                   data=train_info['data'], additional_data=list(datasets)[1:], replay=replay_info['data'],
                   max_tokens=max_tokens, max_atoms=max_atoms,
-                  reference=replay_info['reference'], examples=len(samples), replay_batches=len(replay),
+                  reference=replay_info['reference'], reference_batch_invariant=True,
+                  examples=len(samples), replay_batches=len(replay),
                   steps=steps, epochs=args.epochs, seed=args.seed, batch=args.batch, lr=args.lr,
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
     if hasattr(args, 'span_weight'):

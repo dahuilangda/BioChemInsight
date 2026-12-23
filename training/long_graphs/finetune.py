@@ -16,6 +16,12 @@ from utils.MolNexTR.model import MolnextrModel, resize_small_image_to_long_edge
 from utils.MolNexTR.tokenization import PAD_ID, SOS_ID
 
 
+def reference_model(path, device):
+    model = MolnextrModel(path, device, max_inference_batch_size=16)
+    model._args.batch_invariant_embedding = True
+    return model
+
+
 def images(model, paths):
     batch = []
     for path in paths:
@@ -50,6 +56,8 @@ def references(model, manifest, batch_size):
     replay = []
     with manifest.open() as stream:
         for rows in batched(csv.DictReader(stream), 16):
+            if any(row.get('split', 'train') != 'train' for row in rows):
+                raise ValueError('Expected training examples only')
             paths = [row['file_path'] for row in rows]
             features, hiddens = model.encoder(images(model, paths))
             graphs = model.decoder.decode(features, hiddens)
@@ -103,7 +111,7 @@ def expand(model):
 def train(args):
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    model = MolnextrModel(args.model, torch.device('cuda'))
+    model = reference_model(args.model, torch.device('cuda'))
     with args.data.open() as stream:
         samples = list(csv.DictReader(stream))
     if not samples or any(row.get('split', 'train') != 'train' for row in samples):
@@ -112,7 +120,7 @@ def train(args):
     config = dict(base=digest(args.model), data=digest(args.data), replay=digest(args.replay),
                   examples=len(samples), epochs=args.epochs, seed=args.seed, lr=args.lr,
                   batch=args.batch, retention=args.retention, syntax_atoms=args.syntax_atoms,
-                  coordinate_sampling=args.coordinate_sampling)
+                  coordinate_sampling=args.coordinate_sampling, reference_batch_invariant=True)
     if args.initial:
         config['initial'] = digest(args.initial)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))

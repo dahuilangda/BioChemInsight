@@ -8,12 +8,12 @@ from pathlib import Path
 import torch
 
 from training.long_graphs.evaluate import canonical, read_image
-from training.long_graphs.features import load
+from training.long_graphs.features import load_replay
+from training.long_graphs.finetune import reference_model
 from training.long_graphs.revisits import repeated_points
 from training.long_graphs.train import digest
 from utils.MolNexTR.chemical import _convert_graph_to_smiles, _repaired_edges
 from utils.MolNexTR.components import get_edge_prediction
-from utils.MolNexTR.model import MolnextrModel
 from utils.MolNexTR.tokenization import EOS_ID, PAD_ID, SOS_ID
 
 
@@ -77,11 +77,11 @@ def verify(cache, tokenizer, image, prediction, target):
 
 
 def export(args):
-    data, info = load(args.replay, args.feature_model)
+    data, info = load_replay(args.replay, args.feature_model)
     if digest(args.source) != info['data'] or digest(args.reference) != info['reference']:
         raise ValueError('Replay source or checkpoint changed')
     cache = index_features(data)
-    model = MolnextrModel(args.reference, torch.device('cuda'), max_inference_batch_size=16)
+    model = reference_model(args.reference, torch.device('cuda'))
     tokenizer = model.tokenizer['chartok_coords']
     excluded = set()
     for path in args.exclude:
@@ -134,7 +134,7 @@ def export(args):
     if samples:
         save()
     meta = dict(data=digest(accepted), model=info['model'], count=len(used), files=files,
-                reference=info['reference'], source=info['data'], quality=stats)
+                reference=info['reference'], source=info['data'], quality=stats, reference_batch_invariant=True)
     (args.output / 'manifest.json').write_text(json.dumps(meta, indent=2))
     print(dict(stats))
 

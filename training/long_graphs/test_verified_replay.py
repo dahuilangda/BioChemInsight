@@ -1,12 +1,47 @@
+import json
 from types import SimpleNamespace
 
 import pytest
 import torch
 from torch import nn
 
+from training.long_graphs import finetune
+from training.long_graphs.features import load_replay
 from training.long_graphs.frontier import attach
+from training.long_graphs.train import digest
 from training.long_graphs.verified_replay import cached_edges, index_features, verify
 from utils.MolNexTR.tokenization import NodeTokenizer
+
+
+def test_reference_positions_match_single_image_decoding(monkeypatch):
+    from utils.MolNexTR.components import TransformerDecoderAR
+
+    args = SimpleNamespace(encoder_dim=16, dec_hidden_size=16, enc_pos_emb=False,
+                           dec_num_layers=1, dec_attn_heads=2, hidden_dropout=0.,
+                           attn_dropout=0., max_relative_positions=0)
+    head = TransformerDecoderAR(args, range(16)).eval()
+    model = SimpleNamespace(_args=args)
+    monkeypatch.setattr(finetune, 'MolnextrModel', lambda *a, **kw: model)
+    memory = torch.randn(3, 4, 16)
+    labels = torch.tensor([[1, 4, 8, 2], [1, 5, 7, 2], [1, 6, 9, 2]])
+    single = torch.cat([head(m[None], t[None], None)[0] for m, t in zip(memory, labels, strict=True)])
+    finetune.reference_model('reference.pth', torch.device('cpu'))
+    logits = head(memory.flip(0), labels.flip(0), None)[0]
+    torch.testing.assert_close(logits.flip(0), single)
+
+
+def test_replay_rejects_batch_dependent_targets(tmp_path):
+    model = tmp_path / 'model.pt'
+    model.write_bytes(b'model')
+    torch.save([torch.tensor(1)], tmp_path / 'batch.pt')
+    meta = dict(model=digest(model), files=['batch.pt'], count=1, reference='original')
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match='batch-independent'):
+        load_replay(tmp_path, model)
+    manifest.write_text(json.dumps(dict(meta, reference_batch_invariant=True)))
+    batches, info = load_replay(tmp_path, model)
+    assert len(batches) == info['count'] == 1
 
 
 def example():

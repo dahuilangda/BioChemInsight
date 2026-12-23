@@ -87,6 +87,13 @@ def load(directory, model, *, with_points=False):
     return examples, info
 
 
+def load_replay(directory, model):
+    batches, info = load(directory, model)
+    if not info.get('reference_batch_invariant'):
+        raise ValueError('Rebuild replay with batch-independent reference positions')
+    return batches, info
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for name in ('model', 'data', 'output'):
