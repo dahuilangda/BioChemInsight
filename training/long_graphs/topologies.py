@@ -14,7 +14,7 @@ from rdkit import Chem
 
 from training.long_graphs.audit import identity
 from training.long_graphs.corpus import group_partition
-from training.long_graphs.render import render_layout
+from training.long_graphs.render import DEFAULT_MAX_TOKENS, render_layout
 
 
 def select(records, excluded, groups):
@@ -31,10 +31,12 @@ def select(records, excluded, groups):
         yield record
 
 
-def draw_record(record, output):
+def draw_record(record, output, *, max_tokens=DEFAULT_MAX_TOKENS):
     peptide = from_helm(record['helm'])
     if peptide.smiles != record['chemical_record']['smiles']:
         raise ValueError(record['id'])
+    if len(peptide.smiles) + 2 * peptide.molecule.GetNumAtoms() + 2 > max_tokens:
+        return 'length'
     seed = int(record['id'][:8], 16) & 0x7fffffff
     layout = depict_record(peptide, seed=seed, time_budget=20)
     if not layout.accepted:
@@ -51,8 +53,8 @@ def draw_record(record, output):
 
 
 def build(args):
-    if args.workers < 1:
-        raise ValueError('Expected a positive worker count')
+    if args.workers < 1 or args.max_tokens < 1:
+        raise ValueError('Expected a positive worker count and token limit')
     excluded = set()
     groups = set()
     sources = {}
@@ -73,11 +75,12 @@ def build(args):
     counts = Counter(total=len(records), excluded=len(records) - len(jobs))
     hashes = set()
     fields = ['split', 'kind', 'id', 'composition_group', 'file_path', 'SMILES', 'node_coords', 'edges', 'sha256']
+    draw = partial(draw_record, output=output, max_tokens=args.max_tokens)
     with ProcessPoolExecutor(args.workers) as pool, (output / 'candidates.csv').open('x') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for batch in batched(jobs, 128):
-            for row in pool.map(partial(draw_record, output=output), batch):
+            for row in pool.map(draw, batch):
                 if isinstance(row, str):
                     counts[row] += 1
                     continue
@@ -88,7 +91,8 @@ def build(args):
                 counts[row['split']] += 1
             stream.flush()
             print(dict(counts), flush=True)
-    summary = dict(design=hashlib.sha256(design).hexdigest(), exclusions=sources, counts=counts)
+    summary = dict(design=hashlib.sha256(design).hexdigest(), exclusions=sources,
+                   max_tokens=args.max_tokens, counts=counts)
     (output / 'summary.json').write_text(json.dumps(summary, indent=2))
 
 
@@ -98,4 +102,5 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--exclude', type=Path, nargs='+', required=True)
     parser.add_argument('--workers', type=int, default=4)
+    parser.add_argument('--max-tokens', type=int, default=DEFAULT_MAX_TOKENS)
     build(parser.parse_args())

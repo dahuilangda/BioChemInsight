@@ -6,13 +6,14 @@ from pathlib import Path
 
 import torch
 
-from training.long_graphs.train import digest, prepare
+from training.long_graphs.train import configure_length, digest, prepare
 from utils.MolNexTR.model import MolnextrModel
 
 
 @torch.no_grad()
 def cache(args):
     model = MolnextrModel(args.model, torch.device('cuda'))
+    max_tokens, _ = configure_length(model, args.max_tokens)
     with args.data.open() as stream:
         rows = list(csv.DictReader(stream))
     if not rows or any(row.get('split', 'train') != 'train' for row in rows):
@@ -31,7 +32,7 @@ def cache(args):
         torch.save(samples, path)
         files.append(path.name)
         print(path.name, len(samples), flush=True)
-    info = dict(model=digest(args.model), data=digest(args.data), count=len(rows), files=files)
+    info = dict(model=digest(args.model), data=digest(args.data), count=len(rows), files=files, max_tokens=max_tokens)
     (args.output / 'manifest.json').write_text(json.dumps(info, indent=2))
 
 
@@ -51,4 +52,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for name in ('model', 'data', 'output'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--max-tokens', type=int)
     cache(parser.parse_args())

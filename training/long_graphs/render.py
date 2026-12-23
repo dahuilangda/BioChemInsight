@@ -15,6 +15,9 @@ from cyclopeptide2d import depict, depict_source_pose, render_annotated_png, ren
 from training.peptide_data.svg_quality import drawing_report
 
 
+DEFAULT_MAX_TOKENS = 960
+
+
 def draw(source, output):
     if isinstance(source, Path):
         molecule = Chem.MolFromMolFile(str(source))
@@ -27,6 +30,8 @@ def draw(source, output):
         return 'invalid'
     if isinstance(source, str) and Chem.MolToSmiles(molecule) != source:
         return 'roundtrip'
+    if len(Chem.MolToSmiles(molecule)) + 2 * molecule.GetNumAtoms() + 2 > DEFAULT_MAX_TOKENS:
+        return 'length'
     return render_layout(depict_source_pose(molecule), output)
 
 
@@ -36,8 +41,6 @@ def render_layout(layout, output):
     molecule = layout.molecule
     smiles = Chem.MolToSmiles(molecule)
     order = json.loads(molecule.GetProp('_smilesAtomOutputOrder'))
-    if len(smiles) + 2 * len(order) + 2 > 960:
-        return 'length'
     remap = {atom: i for i, atom in enumerate(order)}
     image, points, drawing = render_annotated_png(layout, width=1024, height=1024)
     if len(points) != len(order) or not np.all((points >= 0) & (points < 1024)):

@@ -43,6 +43,8 @@ def test_linear_peptide_preserves_atom_order_and_stereo(tmp_path):
     smiles = from_helm(helm).smiles
     record = dict(id='38c5e21a', stratum='linear_short', helm=helm,
                   composition_group='qp', chemical_record={'smiles': smiles})
+    assert draw_record(record, tmp_path, max_tokens=8) == 'length'
+    assert not list(tmp_path.glob('*.png'))
     row = draw_record(record, tmp_path)
     assert row['split'] == group_partition('qp')
     assert row['SMILES'] == smiles

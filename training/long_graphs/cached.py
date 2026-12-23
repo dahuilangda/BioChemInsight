@@ -1,14 +1,16 @@
 import argparse
 import json
 import random
+from collections import defaultdict
 from itertools import batched
 from pathlib import Path
 
 import torch
 
 from training.long_graphs.features import load
-from training.long_graphs.train import digest
+from training.long_graphs.train import configure_length, digest
 from utils.MolNexTR.model import MolnextrModel
+from utils.MolNexTR.utils import FORMAT_INFO
 
 
 def check_encoder(encoder, checkpoint):
@@ -18,20 +20,53 @@ def check_encoder(encoder, checkpoint):
         raise ValueError('Cached features require the same encoder')
 
 
+def batch_groups(samples, batch, max_tokens, max_atoms):
+    if not samples:
+        raise ValueError('Empty feature set')
+    groups = defaultdict(list)
+    budget = batch * FORMAT_INFO['chartok_coords']['max_len'] ** 2
+    for sample in samples:
+        length, atoms = len(sample[2]), len(sample[3])
+        if not length or length > max_tokens or atoms > max_atoms:
+            raise ValueError(f'Unsupported graph with {length} tokens and {atoms} atoms')
+        size = max(1, min(batch, budget // length ** 2))
+        groups[size].append(sample)
+    return groups
+
+
+def batches(groups, rng):
+    result = []
+    for size, samples in groups.items():
+        result.extend(batched(rng.sample(samples, len(samples)), size))
+    if len(groups) > 1:
+        rng.shuffle(result)
+    return result
+
+
 def train(args, attach, update):
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     feature_model = getattr(args, 'feature_model', args.model)
     samples, train_info = load(args.data, feature_model)
+    sources = [train_info['data']]
+    for path in args.additional_data:
+        additional, info = load(path, feature_model)
+        if info['data'] in sources:
+            raise ValueError('Duplicate training set')
+        sources.append(info['data'])
+        samples.extend(additional)
     replay, replay_info = load(args.replay, feature_model)
     model = MolnextrModel(args.model, torch.device('cuda'))
     model.encoder.cpu()
     if feature_model != args.model:
         check_encoder(model.encoder, feature_model)
     module = attach(model)
-    steps = (len(samples) + args.batch - 1) // args.batch
+    max_tokens, max_atoms = configure_length(model, args.max_tokens)
+    groups = batch_groups(samples, args.batch, max_tokens, max_atoms)
+    steps = sum((len(rows) + size - 1) // size for size, rows in groups.items())
     config = dict(model=digest(args.model), feature_model=train_info['model'],
-                  data=train_info['data'], replay=replay_info['data'],
+                  data=sources[0], additional_data=sources[1:], replay=replay_info['data'],
+                  max_tokens=max_tokens, max_atoms=max_atoms,
                   reference=replay_info['reference'], examples=len(samples), replay_batches=len(replay),
                   steps=steps, epochs=args.epochs, seed=args.seed, batch=args.batch, lr=args.lr,
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
@@ -42,8 +77,7 @@ def train(args, attach, update):
         optimizer, args.lr, epochs=args.epochs, steps_per_epoch=steps, pct_start=0.1)
     print(json.dumps(config), flush=True)
     for epoch in range(args.epochs):
-        order = rng.sample(samples, len(samples))
-        for step, batch in enumerate(batched(order, args.batch)):
+        for step, batch in enumerate(batches(groups, rng)):
             index = (epoch * steps + step) % len(replay)
             if index == 0:
                 rng.shuffle(replay)
@@ -70,6 +104,8 @@ def arguments(*, epochs, lr, retention, feature_model=False):
         parser.add_argument('feature_model', type=Path)
     for name in ('data', 'replay', 'output'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--additional-data', type=Path, nargs='+', default=[])
+    parser.add_argument('--max-tokens', type=int)
     parser.add_argument('--epochs', type=int, default=epochs)
     parser.add_argument('--batch', type=int, default=12)
     parser.add_argument('--seed', type=int, default=113)

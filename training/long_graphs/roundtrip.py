@@ -9,7 +9,7 @@ import torch
 from rdkit import rdBase
 
 from training.long_graphs.evaluate import canonical
-from training.long_graphs.train import prepare
+from training.long_graphs.train import configure_length, prepare
 from utils.MolNexTR.chemical import _convert_graph_to_smiles
 from utils.MolNexTR.model import MolnextrModel
 
@@ -35,8 +35,10 @@ def main():
     parser.add_argument('model')
     parser.add_argument('data', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--max-tokens', type=int)
     args = parser.parse_args()
     model = MolnextrModel(args.model, torch.device('cpu'))
+    configure_length(model, args.max_tokens)
     counts = Counter()
     with args.data.open() as stream, args.output.open('x') as output, rdBase.BlockLogs():
         for row in csv.DictReader(stream):

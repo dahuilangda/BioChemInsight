@@ -41,6 +41,14 @@ MAX_DECODE_BOND_RATIO = 2.5
 MAX_DECODE_SYMBOL_LEN = 24
 ELEMENT_SET = set(ELEMENTS)
 
+
+def decode_limits(args, format_='chartok_coords'):
+    limit = getattr(args, 'chartok_max_len', None)
+    if format_ == 'chartok_coords' and limit:
+        return limit, max(MAX_DECODE_ATOMS, min(512, limit // 3))
+    return FORMAT_INFO[format_]['max_len'], MAX_DECODE_ATOMS
+
+
 class _PositionAttentionModule(nn.Module):
     def __init__(self, in_channels, **kwargs):
         super(_PositionAttentionModule, self).__init__()
@@ -1034,11 +1042,7 @@ class Decoder(nn.Module):
         decode_constraints = decode_constraints or {}
         for format_ in self.formats:
             if format_ in ['atomtok', 'atomtok_coords', 'chartok_coords']:
-                max_len = FORMAT_INFO[format_]['max_len']
-                atom_limit = MAX_DECODE_ATOMS
-                if format_ == 'chartok_coords' and getattr(self.args, 'chartok_max_len', None):
-                    max_len = self.args.chartok_max_len
-                    atom_limit = max(atom_limit, min(512, max_len // 3))
+                max_len, atom_limit = decode_limits(self.args, format_)
                 results[format_] = self.decoder[format_].decode(
                     encoder_out,
                     beam_size,

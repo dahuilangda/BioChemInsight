@@ -12,10 +12,19 @@ import torch
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_sequence
 
+from utils.MolNexTR.components import decode_limits
 from utils.MolNexTR.model import MolnextrModel, resize_small_image_to_long_edge
 from utils.MolNexTR.models.decoder import LongContext
 from utils.MolNexTR.tokenization import PAD_ID, UNK_ID
 from utils.MolNexTR.utils import FORMAT_INFO
+
+
+def configure_length(model, max_tokens):
+    if max_tokens is not None:
+        if max_tokens < 1:
+            raise ValueError('Expected a positive token limit')
+        model._args.chartok_max_len = max_tokens
+    return decode_limits(model._args)
 
 
 def prepare(model, row, *, syntax_atoms=None):
@@ -33,7 +42,8 @@ def prepare(model, row, *, syntax_atoms=None):
         raise ValueError(row['file_path'])
     labels, indices = model.tokenizer['chartok_coords'].smiles_to_sequence(
         row['SMILES'], coords, syntax_atoms=syntax_atoms)
-    if len(indices) != len(points) or UNK_ID in labels or len(labels) > FORMAT_INFO['chartok_coords']['max_len']:
+    max_tokens, max_atoms = decode_limits(model._args)
+    if len(indices) != len(points) or UNK_ID in labels or len(labels) > max_tokens or len(indices) > max_atoms:
         raise ValueError(row['file_path'])
     edges = torch.zeros(len(indices), len(indices), dtype=torch.long)
     for i, j, bond in json.loads(row['edges']):
