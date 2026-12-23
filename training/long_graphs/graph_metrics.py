@@ -24,13 +24,29 @@ def elements(symbols):
     return np.asarray([atom.GetAtomicNum() if atom else -1 for atom in atoms])
 
 
+def revisits(coords, bins):
+    points = np.rint(np.asarray(coords) * (bins - 1)).astype(int)
+    seen = set()
+    counts = Counter()
+    for i, point in enumerate(points):
+        quarter = i * 4 // len(points) + 1
+        counts[f'atoms_q{quarter}'] += 1
+        key = tuple(point)
+        if key in seen:
+            counts[f'revisits_q{quarter}'] += 1
+        seen.add(key)
+    counts['revisits'] = len(points) - len(seen)
+    return counts
+
+
 def score(target, bonds, prediction, bins):
     found = prediction['chartok_coords']
     expected = np.asarray(target['coords'])
     actual = np.asarray(found['coords']).reshape(-1, 2)
     distance = cdist(expected, actual) * (bins - 1)
     labels = elements(target['symbols'])[:, None]
-    same = (labels >= 0) & (labels == elements(found['symbols'])[None, :])
+    detected = elements(found['symbols'])
+    same = (labels >= 0) & (labels == detected[None, :])
     valid = same & (distance <= 1.5)
     rows, columns = linear_sum_assignment(np.where(valid, distance, 1e5))
     match = {i: j for i, j in zip(rows, columns, strict=True) if valid[i, j]}
@@ -42,8 +58,15 @@ def score(target, bonds, prediction, bins):
     counts = Counter(
         images=1, decode_failures=int(bool(prediction.get('decode_quality_issue'))),
         atoms=len(expected), detected=len(actual), aligned=len(match),
+        undercount=int(len(actual) < len(expected)), overcount=int(len(actual) > len(expected)),
+        same_count=int(len(actual) == len(expected)),
+        same_composition=int(np.all(labels >= 0) and Counter(labels[:, 0]) == Counter(detected)),
+        fully_aligned=int(len(expected) == len(match) == len(actual)),
+        competing_detections=int(valid.any(axis=0).sum()) - len(match),
         bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),
     )
+    counts.update(revisits(actual, bins))
+    counts['reference_revisits'] = revisits(expected, bins)['revisits']
     for i, j, value in bonds:
         if i not in match or j not in match:
             counts['unaligned_endpoint'] += 1
@@ -64,6 +87,9 @@ def score(target, bonds, prediction, bins):
         else:
             counts['wrong_order'] += 1
     counts['extra_bonds'] = counts['predicted_bonds'] - counts['connected_pairs']
+    indices = list(match.values())
+    aligned_edges = np.count_nonzero(np.triu(edges[np.ix_(indices, indices)], 1))
+    counts['extra_aligned_bonds'] = int(aligned_edges) - counts['connected_pairs']
     return counts
 
 
@@ -113,6 +139,7 @@ def main():
     model = MolnextrModel(args.model, torch.device('cuda'))
     tokenizer = model.tokenizer['chartok_coords']
     counts = Counter()
+    failures = Counter()
     with args.data.open() as stream:
         for batch in batched(csv.DictReader(stream), 16):
             images, refs = zip(*(prepare(model, row, syntax_atoms=args.syntax_atoms) for row in batch))
@@ -125,12 +152,15 @@ def main():
                 bonds = json.loads(row['edges'])
                 if len(target['coords']) != len(ref[1]):
                     raise ValueError(row['file_path'])
-                counts.update(score(target, bonds, pred, model._args.coord_bins))
+                metrics = score(target, bonds, pred, model._args.coord_bins)
+                counts.update(metrics)
+                if metrics['decode_failures']:
+                    failures.update(metrics)
     counts['atom_f1'] = 2 * counts['aligned'] / (counts['atoms'] + counts['detected'])
     counts['bond_f1'] = 2 * counts['correct_bonds'] / (counts['bonds'] + counts['predicted_bonds'])
     if args.teacher_forcing:
         counts['forced_bond_f1'] = 2 * counts['forced_correct'] / (counts['bonds'] + counts['forced_bonds'])
-    print(json.dumps(counts))
+    print(json.dumps(dict(counts, failed_decode_metrics=failures)))
 
 
 if __name__ == '__main__':

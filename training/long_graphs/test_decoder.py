@@ -135,6 +135,9 @@ class GraphMetricsTest(unittest.TestCase):
         result = score(target, [[0, 1, 5]], pred, 64)
         self.assertEqual(result['aligned'], 2)
         self.assertEqual(result['detected'], 3)
+        self.assertEqual(result['competing_detections'], 1)
+        self.assertEqual(result['overcount'], 1)
+        self.assertEqual(result['fully_aligned'], 0)
         self.assertEqual(result['correct_bonds'], 1)
         self.assertEqual(score(target, [[0, 1, 6]], pred, 64)['correct_bonds'], 0)
 
@@ -173,6 +176,9 @@ class GraphMetricsTest(unittest.TestCase):
         result = score(target, [[0, 1, 1]], pred, 64)
         self.assertEqual(result['aligned'], 1)
         self.assertEqual(result['extra_bonds'], 1)
+        self.assertEqual(result['extra_aligned_bonds'], 0)
+        self.assertEqual(result['same_count'], 1)
+        self.assertEqual(result['same_composition'], 0)
         pred['edges'] = []
         with self.assertRaises(ValueError):
             score(target, [], pred, 64)
@@ -265,3 +271,49 @@ class BondReplayTest(unittest.TestCase):
         self.assertLess(abs(bond_loss(logits, reference).item()), 1e-5)
         self.assertGreater(bond_loss(logits.flip(0), reference), 1)
         self.assertEqual(bond_loss(logits[:0], reference[:0]), 0)
+
+
+class GraphOracleTest(unittest.TestCase):
+    def test_permutation_preserves_pairs_and_syntax(self):
+        from training.long_graphs.oracle import permute_points
+
+        labels = torch.tensor([[1, 7, 10, 20, 8, 9, 11, 21, 2, 0]])
+        refs = [(labels[0], torch.tensor([3, 7]), None)]
+        result = permute_points(labels, refs, torch.Generator().manual_seed(1))
+        self.assertEqual(result.tolist(), [[1, 7, 11, 21, 8, 9, 10, 20, 2, 0]])
+        self.assertEqual(labels[0, 2].item(), 10)
+
+    def test_bonds_count_once_by_sequence_distance(self):
+        from training.long_graphs.oracle import compare
+
+        edges = torch.zeros(12, 12, dtype=torch.long)
+        edges[0, 1], edges[1, 0] = 5, 6
+        edges[0, 11] = edges[11, 0] = 1
+        predicted = edges.T.clone()
+        predicted[0, 10] = predicted[10, 0] = 1
+        counts = compare(edges.numpy(), predicted.tolist())
+        self.assertEqual(counts['next_incorrect'], 1)
+        self.assertEqual(counts['branch_extra'], 1)
+        self.assertEqual(counts['far'], 1)
+        self.assertEqual(counts['far_incorrect'], 0)
+        self.assertEqual(counts['matrix_exact'], 0)
+
+    def test_revisits_span_quarters(self):
+        from training.long_graphs.graph_metrics import revisits
+
+        counts = revisits([[0, 0], [0, 1], [1, 0], [0.001, 0.001]], 64)
+        self.assertEqual(counts['revisits'], 1)
+        self.assertEqual(counts['revisits_q4'], 1)
+        self.assertEqual(revisits([], 64)['revisits'], 0)
+
+    def test_rotation_preserves_directed_edges(self):
+        from training.long_graphs.consistency import compare
+
+        original = dict(chartok_coords=dict(coords=[[0, 0], [1, 0]], symbols=['N', 'C']),
+                        edges=[[0, 5], [6, 0]])
+        rotated = dict(chartok_coords=dict(coords=[[0, 0], [0, 1]], symbols=['C', 'N']),
+                       edges=[[0, 6], [5, 0]])
+        counts = compare(original, rotated, 1, 64)
+        self.assertEqual(counts['correct_bonds'], 1)
+        self.assertEqual(counts['fully_aligned'], 1)
+        self.assertEqual(original['chartok_coords']['coords'], [[0, 0], [1, 0]])
