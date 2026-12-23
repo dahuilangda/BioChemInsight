@@ -59,11 +59,14 @@ def frontier_loss(logits, tokenizer, labels, inputs, indices, edges):
     return ((x + y) * active).sum() / active.sum().clamp_min(1)
 
 
-def attach(model):
+def attach(model, *, refine=False):
     decoder = model.decoder.decoder
     if decoder['chartok_coords'].history is None:
         raise ValueError('Expected an atom history checkpoint')
-    return decoder.requires_grad_(True)
+    decoder.requires_grad_(True)
+    if 'atom_refinement' in decoder:
+        decoder['atom_refinement'].requires_grad_(refine)
+    return decoder
 
 
 def position_loss(refinement, tokenizer, grid, inputs, hidden, indices, scores, points):
@@ -82,7 +85,8 @@ def position_loss(refinement, tokenizer, grid, inputs, hidden, indices, scores, 
 def update(decoder, batch, replay, sampling, retention):
     head = decoder['chartok_coords']
     features, local, tokens, positions, bonds, *targets = zip(*batch, strict=True)
-    if bool(targets) != ('atom_refinement' in decoder):
+    refine = 'atom_refinement' in decoder and any(p.requires_grad for p in decoder['atom_refinement'].parameters())
+    if bool(targets) != refine:
         raise ValueError('Refinement requires continuous coordinate targets')
     labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
     indices = pad_sequence(positions, batch_first=True).cuda()

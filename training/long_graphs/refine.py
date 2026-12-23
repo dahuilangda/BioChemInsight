@@ -6,7 +6,7 @@ from utils.MolNexTR.atom_refinement import AtomRefinement
 
 
 def attach(model):
-    decoder = frontier.attach(model)
+    decoder = frontier.attach(model, refine=True)
     args = model._args
     if 'atom_refinement' not in decoder:
         args.atom_refinement = True
