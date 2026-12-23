@@ -1,9 +1,11 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from training.long_graphs.bonds import pair_nll
 from training.long_graphs.frontier import coordinate_support, frontier_loss, remaining_neighbors, span_weights
+from training.long_graphs.span_metrics import score, validate_series
 
 
 def test_returns_to_branch_parent_and_excludes_seen_ring_neighbors():
@@ -22,7 +24,7 @@ def test_returns_to_branch_parent_and_excludes_seen_ring_neighbors():
 
 
 def example():
-    tokenizer = SimpleNamespace(offset=5, maxx=8, maxy=8)
+    tokenizer = SimpleNamespace(offset=5, maxx=8, maxy=8, sep_xy=True)
     labels = torch.tensor([[1, 3, 8, 16, 3, 8, 17, 3, 11, 19, 2, 0]])
     positions = torch.tensor([[3, 6, 9, 0]])
     edges = torch.tensor([[[0, 5, 1, 0], [6, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]]])
@@ -92,3 +94,34 @@ def test_span_weights_preserve_bond_directions_and_exclude_padding():
     torch.testing.assert_close(gradient[1, 0, 2], gradient[5, 0, 1] * weights[0, 0, 2])
     assert gradient[0, 1, 2] < 0
     assert not gradient[:, 3].any() and not gradient[:, :, 3].any()
+
+def test_span_scores_separate_coordinate_and_bond_errors():
+    tokenizer, labels, indices, truth = example()
+    row = dict(a=0, b=2)
+    target = labels[0], indices[0, :3], truth[0, :3, :3]
+    tokens = labels[0, 1:].clone()
+    edges = target[-1].clone()
+    result = score(row, target, tokens, edges, tokenizer)
+    assert result['local_coord'] == result['correct'] == result['full'] == 1
+    tokens[7] -= 2
+    result = score(row, target, tokens, edges, tokenizer)
+    assert not result['local_coord'] and result['full']
+    tokens[7] += 1
+    edges[0, 2] = edges[2, 0] = 2
+    result = score(row, target, tokens, edges, tokenizer)
+    assert result['local_coord'] and result['connected'] and not result['correct']
+    assert not result['full'] and result['matched'] == 1 and result['bonds'] == 2
+    with pytest.raises(ValueError, match='bonded'):
+        score(dict(a=1, b=2), target, tokens, edges, tokenizer)
+
+
+def test_span_metrics_require_complete_matched_groups():
+    row = dict(source='s1', split='dev', SMILES='CCC', a=0, b=1, factor=1.)
+    pair = [row, dict(row, factor=2.)]
+    validate_series(pair)
+    with pytest.raises(ValueError, match='duplicate'):
+        validate_series([*pair, row])
+    with pytest.raises(ValueError, match='matched'):
+        validate_series([*pair, dict(row, source='s2')])
+    with pytest.raises(ValueError, match='endpoints'):
+        validate_series([row, dict(row, factor=2., a=2)])
