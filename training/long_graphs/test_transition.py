@@ -1,0 +1,70 @@
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch.nn import functional as F
+
+from training.long_graphs import density, pointer, transition
+from training.long_graphs.test_history import Tokenizer
+from utils.MolNexTR.components import TransformerDecoderAR
+
+
+def test_transition_targets_follow_branches_and_ring_closures():
+    labels = torch.tensor([[1, 5, 12, 29, 5, 11, 30, 6, 7, 13, 31, 5, 14, 27, 2, 0]])
+    indices = torch.tensor([[3, 6, 10, 13, 0]])
+    edges = torch.zeros(1, 5, 5, dtype=torch.long)
+    for i, j in [(0, 1), (0, 2), (0, 3), (2, 3)]:
+        edges[0, i, j] = edges[0, j, i] = 1
+    parents, cells = transition.targets(Tokenizer(), labels, indices, edges)
+    assert parents.tolist() == [[0, 0, -100, 3, 3, -100, 3, 3, 3, -100, 10, 10, -100, -100, -100, -100]]
+    assert cells.tolist() == [[35, 35, -100, 20, 20, -100, 53, 53, 53, -100, 65, 65, -100, -100, -100, -100]]
+
+
+def test_transition_training_and_incremental_decode_agree():
+    torch.manual_seed(87)
+    args = SimpleNamespace(
+        encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
+        dec_num_layers=2, dec_attn_heads=2, hidden_dropout=0., attn_dropout=0.,
+        max_relative_positions=0, batch_invariant_embedding=True,
+    )
+    head = TransformerDecoderAR(args, Tokenizer()).eval()
+    decoder = torch.nn.ModuleDict({'chartok_coords': head})
+    model = SimpleNamespace(_args=args, decoder=SimpleNamespace(decoder=decoder), device='cpu')
+    features = torch.randn(2, 4, 32)
+    local = torch.randn(2, 8, 8, 8)
+    labels = torch.tensor([[1, 5, 12, 29, 2, 0, 0, 0], [1, 5, 13, 31, 6, 14, 32, 2]])
+    indices = torch.tensor([[3, 0], [3, 6]])
+    edges = torch.tensor([[[0, 0], [0, 0]], [[0, 1], [1, 0]]])
+    with pytest.raises(ValueError, match='atom pointer'):
+        transition.attach(model)
+    density.attach(model)
+    pointer.attach(model)
+    base = head(features, labels, None, local_features=local)
+    module = transition.attach(model)
+    assert set(module.parameters()) == {p for p in decoder.parameters() if p.requires_grad}
+    initial = head(features, labels, None, local_features=local)
+    torch.testing.assert_close(initial, base, atol=0, rtol=0)
+    with torch.no_grad():
+        module.output[-1].weight.normal_(std=.1)
+    restored = TransformerDecoderAR(args, Tokenizer()).eval()
+    restored.load_state_dict(head.state_dict())
+    logits, _, hidden, parents, cells = restored(features, labels, None, local_features=local, return_transition=True)
+    torch.testing.assert_close(logits[..., 10:], base[0][..., 10:])
+    assert not torch.equal(logits[..., :10], base[0][..., :10])
+    assert not torch.equal(hidden, base[2])
+    assert parents[1, 4].isfinite().nonzero().flatten().tolist() == [0, 3]
+    parent, cell = transition.targets(Tokenizer(), labels, indices, edges)
+    loss = F.cross_entropy(parents.transpose(1, 2), parent) + F.cross_entropy(cells.transpose(1, 2), cell)
+    (loss + logits.square().mean() + hidden.square().mean()).backward()
+    for param in restored.transition.parameters():
+        assert torch.isfinite(param.grad).all() and param.grad.abs().sum() > 0
+    steps = []
+    hook = restored.transition.register_forward_hook(lambda _, args, result: steps.append(result))
+    restored.decode(features, beam_size=1, n_best=1, labels=labels, max_length=7, local_features=local)
+    hook.remove()
+    assert [len(s[0]) for s in steps] == [2] * 4 + [1] * 3
+    for i, expected in enumerate((logits, hidden, parents, cells)):
+        for step, result in enumerate(steps):
+            observed = result[i][:, 0]
+            target = expected[-len(observed):, step, :observed.size(-1)]
+            torch.testing.assert_close(observed, target, atol=1e-5, rtol=1e-5)

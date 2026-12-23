@@ -11,10 +11,13 @@ from training.long_graphs.train import coordinate_inputs
 from utils.MolNexTR.tokenization import PAD_ID
 
 
-def remaining_neighbors(edges):
+def previous_neighbor(edges):
     order = torch.arange(edges.size(-1), device=edges.device)
-    earlier = edges.ne(0).tril(-1)
-    parent = torch.where(earlier, order, -1).amax(-1)
+    return torch.where(edges.ne(0).tril(-1), order, -1).amax(-1)
+
+
+def remaining_neighbors(edges):
+    parent = previous_neighbor(edges)
     neighbors = edges.gather(1, parent.clamp_min(0).unsqueeze(-1).expand_as(edges))
     return neighbors.ne(0).triu() & parent.unsqueeze(-1).ge(0)
 

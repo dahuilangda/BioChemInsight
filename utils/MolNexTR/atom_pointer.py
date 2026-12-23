@@ -7,6 +7,13 @@ from torch.nn import functional as F
 from .image_pose import ImageAtomPose
 
 
+def atom_cells(tokens, start, nx, ny):
+    x = F.pad(tokens[:, :-1], (1, 0)) - start
+    y = tokens - (start + nx)
+    valid = (x >= 0) & (x < nx) & (y >= 0) & (y < ny)
+    return (x * ny + y).masked_fill(~valid, 0), valid
+
+
 class AtomPointer(nn.Module):
     channels = 64
 
@@ -43,10 +50,7 @@ class AtomPointer(nn.Module):
         return keys.flatten(2).to(local.dtype), atoms.flatten(2).clamp_min(1e-6).log()
 
     def visits(self, tokens, incremental):
-        x = F.pad(tokens[:, :-1], (1, 0)) - self.start
-        y = tokens - self.boundary
-        valid = (x >= 0) & (x < self.nx) & (y >= 0) & (y < self.ny)
-        cells = (x * self.ny + y).masked_fill(~valid, 0)
+        cells, valid = atom_cells(tokens, self.start, self.nx, self.ny)
         if incremental:
             seen = torch.zeros(len(tokens), self.nx * self.ny, device=tokens.device)
             return seen.scatter_add_(1, cells, valid.float()).unsqueeze(1)

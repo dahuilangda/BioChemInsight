@@ -1,0 +1,68 @@
+from functools import partial
+
+import torch
+from torch.nn import functional as F
+from torch.nn.utils.rnn import pad_sequence
+
+from training.long_graphs.bonds import pair_nll, pair_targets
+from training.long_graphs.cached import arguments, train
+from training.long_graphs.finetune import retention_loss
+from training.long_graphs.frontier import previous_neighbor, span_weights
+from training.long_graphs.train import coordinate_inputs
+from utils.MolNexTR.atom_transition import AtomTransition
+from utils.MolNexTR.tokenization import PAD_ID
+
+
+def attach(model):
+    decoder = model.decoder.decoder
+    head = decoder['chartok_coords']
+    if head.pointer is None or head.transition is not None:
+        raise ValueError('Expected an atom pointer checkpoint without transitions')
+    args = model._args
+    args.atom_transition = True
+    decoder.requires_grad_(False)
+    head.transition = AtomTransition(head.tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
+    return head.transition.to(model.device)
+
+
+def targets(tokenizer, labels, indices, edges):
+    previous = previous_neighbor(edges)
+    parent = F.pad(indices, (1, 0)).gather(1, previous + 1)
+    completed = torch.zeros_like(labels).scatter_(1, indices, indices.ne(0).long()).cumsum(1)
+    atom = completed.clamp_max(indices.size(1) - 1)
+    end = indices.gather(1, atom)
+    active = torch.arange(labels.size(1), device=labels.device) <= end - 2
+    x = labels.gather(1, (end - 1).clamp_min(0)) - tokenizer.offset
+    y = labels.gather(1, end) - tokenizer.offset - tokenizer.maxx
+    cells = x * tokenizer.maxy + y
+    return parent.gather(1, atom).masked_fill(~active, -100), cells.masked_fill(~active, -100)
+
+
+def update(decoder, batch, replay, sampling, retention, *, span_weight):
+    head = decoder['chartok_coords']
+    features, local, tokens, positions, bonds = zip(*batch, strict=True)
+    labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
+    indices = pad_sequence(positions, batch_first=True).cuda()
+    memory, grid = torch.stack(features).cuda(), torch.stack(local).cuda()
+    edges, pairs = pair_targets(bonds, indices.size(1), indices.device)
+    weights = span_weights(labels, indices, edges, span_weight) if span_weight else None
+    parent, cell = targets(head.tokenizer, labels, indices, edges)
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        inputs = coordinate_inputs(head, memory, labels, sampling, local_features=grid) if sampling else labels
+        logits, _, hidden, parents, cells = head(memory, inputs, None, local_features=grid, return_transition=True)
+        scores = decoder['edges'](hidden, indices)['edges']
+        symbols = F.cross_entropy(logits.transpose(1, 2), labels[:, 1:], ignore_index=PAD_ID)
+        links = F.cross_entropy(parents.transpose(1, 2), parent)
+        locations = F.cross_entropy(cells.transpose(1, 2), cell)
+        loss = symbols + pair_nll(scores, edges, pairs, weights) + .1 * (links + locations)
+    loss.backward()
+    memory, local, *reference = replay
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        kl = retention_loss(decoder, memory.cuda(), *reference, local_features=local.cuda())
+    (retention * kl).backward()
+    return loss.detach(), kl.detach()
+
+
+if __name__ == '__main__':
+    args = arguments(epochs=4, lr=4e-4, retention=2., feature_model=True, spans=True)
+    train(args, attach, partial(update, span_weight=args.span_weight))

@@ -1,0 +1,69 @@
+import math
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .atom_pointer import atom_cells
+from .image_pose import ImageAtomPose
+
+
+class AtomTransition(nn.Module):
+    channels = 64
+    max_lag = 64
+
+    def __init__(self, tokenizer, width, image_width):
+        super().__init__()
+        self.start = tokenizer.offset
+        self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
+        size = self.channels
+        self.image = nn.Sequential(nn.LayerNorm(image_width), nn.Linear(image_width, size))
+        self.local = nn.Sequential(
+            nn.Conv2d(size, size, 3, padding=1), nn.GELU(), nn.Conv2d(size, size, 3, padding=1)
+        )
+        self.column = nn.Parameter(torch.randn(size, self.nx, 1) * .1)
+        self.row = nn.Parameter(torch.randn(size, 1, self.ny) * .1)
+        self.root = nn.Parameter(torch.zeros(size))
+        self.parent_query = nn.Linear(width, size + self.max_lag + 1)
+        self.cell_query = nn.Sequential(
+            nn.Linear(width + size, width), nn.GELU(), nn.Linear(width, size + self.nx + self.ny)
+        )
+        self.prior_weight = nn.Parameter(torch.tensor(.25))
+        self.output = nn.Sequential(
+            nn.Linear(width + 3 * size, width), nn.GELU(), nn.Linear(width, self.start + width)
+        )
+        nn.init.zeros_(self.output[-1].weight)
+        nn.init.zeros_(self.output[-1].bias)
+
+    def project(self, features, positions):
+        local = self.image(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
+        values = F.grid_sample(self.local(local).float(), positions.expand(len(local), -1, -1, -1),
+                               padding_mode='border', align_corners=False)
+        return (values + self.column + self.row).flatten(2).to(local.dtype)
+
+    def parents(self, hidden, tokens, image):
+        cells, valid = atom_cells(tokens, self.start, self.nx, self.ny)
+        visits = image.transpose(1, 2).gather(1, cells[..., None].expand(-1, -1, self.channels))
+        visits = torch.where(valid[..., None], visits, self.root.to(visits.dtype))
+        steps = torch.arange(tokens.size(1), device=tokens.device)
+        lag = steps[-hidden.size(1):, None] - steps
+        allowed = (valid | steps.eq(0))[:, None] & lag.ge(0)
+        query, bias = self.parent_query(hidden).split((self.channels, self.max_lag + 1), -1)
+        scores = torch.bmm(query, visits.transpose(1, 2)) / math.sqrt(self.channels)
+        scores = scores + bias.gather(2, lag.clamp(0, self.max_lag).expand_as(scores))
+        scores = scores.masked_fill(~allowed, -torch.inf)
+        return scores, torch.bmm(scores.softmax(-1), visits), visits[:, -hidden.size(1):]
+
+    def forward(self, logits, hidden, tokens, image, prior, scale):
+        parents, context, current = self.parents(hidden, tokens, image)
+        query = self.cell_query(torch.cat((hidden, context), -1))
+        query, x, y = query.split((self.channels, self.nx, self.ny), -1)
+        scores = torch.bmm(query, image) / math.sqrt(self.channels)
+        scores = scores + (x.unsqueeze(-1) + y.unsqueeze(-2)).flatten(2)
+        scores = scores + self.prior_weight * prior.flatten(2)
+        visual = torch.bmm(scores.softmax(-1).to(image.dtype), image.transpose(1, 2))
+        delta = self.output(torch.cat((hidden, context, current, visual), -1)) * scale
+        symbols, bonds = delta.split((self.start, hidden.size(-1)), -1)
+        symbols = logits[..., :self.start] + symbols.to(logits.dtype)
+        updated = torch.cat((symbols, logits[..., self.start:]), -1)
+        return updated, hidden + bonds.to(hidden.dtype), parents, scores

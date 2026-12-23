@@ -635,6 +635,11 @@ class MolnextrModel:
             raise ValueError('Atom pointer configuration and weights disagree')
         if any('.pointer.' in key for key in missing):
             raise ValueError('Incomplete atom pointer weights')
+        has_transition = any('.transition.' in key for key in states['decoder'])
+        if has_transition != bool(getattr(args, 'atom_transition', False)):
+            raise ValueError('Atom transition configuration and weights disagree')
+        if any('.transition.' in key for key in missing):
+            raise ValueError('Incomplete atom transition weights')
         has_context = any('.long_context.' in key for key in states['decoder'])
         if has_context != (getattr(args, 'long_context_start', None) is not None):
             raise ValueError('Long-context configuration and weights disagree')

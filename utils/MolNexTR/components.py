@@ -25,6 +25,7 @@ def _label_classifier():
 is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
 from .atom_pointer import AtomPointer
+from .atom_transition import AtomTransition
 from .graph_density import GraphDensity
 from .atom_refinement import AtomRefinement
 from .bond_segments import BondSegmentHead
@@ -294,6 +295,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
             if self.density is None:
                 raise ValueError('Atom pointer requires graph density')
             self.pointer = AtomPointer(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
+        self.transition = None
+        if getattr(args, 'atom_transition', False):
+            if self.pointer is None:
+                raise ValueError('Atom transitions require an atom pointer')
+            self.transition = AtomTransition(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(
@@ -322,8 +328,25 @@ class TransformerDecoderAR(TransformerDecoderBase):
         delta, scale, maps = self.density(encoder_out, local_features)
         return memory + (delta * scale).to(memory.dtype), scale, maps
 
+    def project_atoms(self, features, maps):
+        if self.pointer is None:
+            return None
+        image = self.pointer.project(features, maps)
+        if self.transition is not None:
+            image = (*image, self.transition.project(features, self.pointer.positions))
+        return image
+
+    def predict_atoms(self, hidden, tokens, image, scale):
+        logits = self.output_layer(hidden)
+        scores = parents = cells = None
+        if self.pointer is not None:
+            logits, scores = self.pointer(logits, hidden, tokens, image[:2], scale)
+        if self.transition is not None:
+            logits, hidden, parents, cells = self.transition(logits, hidden, tokens, image[2], scores, scale)
+        return logits, hidden, scores, parents, cells
+
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
-                ocr_memory=None, local_features=None, return_spatial=False):
+                ocr_memory=None, local_features=None, return_spatial=False, return_transition=False):
         mem_pad_mask = None
         if ocr_memory is not None:
             ocr_mem, mem_pad_mask = ocr_memory
@@ -349,14 +372,13 @@ class TransformerDecoderAR(TransformerDecoderBase):
                                    tgt_pad_mask=tgt_pad_mask,
                                    src_pad_mask=src_pad_mask, context_scale=scale)
 
-        logits = self.output_layer(dec_out)
-        scores = None
-        if self.pointer is not None:
-            image = self.pointer.project(local_features, maps)
-            logits, scores = self.pointer(logits, dec_out, labels, image, scale)
+        image = self.project_atoms(local_features, maps)
+        logits, dec_out, scores, parents, cells = self.predict_atoms(dec_out, labels, image, scale)
         if logit_bias is not None:
             logits = logits + logit_bias.to(logits.device, dtype=logits.dtype).unsqueeze(1)
         result = logits[:, :-1], labels[:, 1:], dec_out
+        if return_transition:
+            return *result, parents, cells
         return (*result, maps, scores) if return_spatial else result
 
     def decode(
@@ -388,7 +410,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
             beam_size = 1
         batch_size, max_len, _ = encoder_out.size()
         memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
-        image = self.pointer.project(local_features, maps) if self.pointer is not None else None
+        image = self.project_atoms(local_features, maps)
         orig_labels = labels
 
         decode_strategy = GreedySearch(
@@ -476,9 +498,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
             attn = dec_attn.get("std", None)
 
-            dec_logits = self.output_layer(dec_out)
-            if self.pointer is not None:
-                dec_logits, _ = self.pointer(dec_logits, dec_out, tokens, image, scale)
+            dec_logits, dec_out, *_ = self.predict_atoms(
+                dec_out, tokens if self.history is not None else None, image, scale
+            )
             dec_logits = dec_logits.squeeze(1)
             if (
                 not allow_sep
