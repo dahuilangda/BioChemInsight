@@ -1,3 +1,4 @@
+import json
 from collections import Counter
 
 import cv2
@@ -29,6 +30,40 @@ def test_rendered_coordinates_and_bond_directions():
     assert any(b.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH)
                for b in prepared.GetBonds())
     assert all(b.GetBondDir() == Chem.BondDir.NONE for b in molecule.GetBonds())
+
+
+def test_linear_peptide_preserves_atom_order_and_stereo(tmp_path):
+    from peptidecore import from_helm
+
+    from training.long_graphs.corpus import group_partition
+    from training.long_graphs.markush import aligned
+    from training.long_graphs.topologies import draw_record
+
+    helm = 'PEPTIDE1{Q.P}$$$$V2.0'
+    smiles = from_helm(helm).smiles
+    record = dict(id='38c5e21a', stratum='linear_short', helm=helm,
+                  composition_group='qp', chemical_record={'smiles': smiles})
+    row = draw_record(record, tmp_path)
+    assert row['split'] == group_partition('qp')
+    assert row['SMILES'] == smiles
+    mol = Chem.MolFromSmiles(smiles)
+    assert not any(len(ring) > 5 for ring in mol.GetRingInfo().AtomRings())
+    assert aligned(row, mol)
+    assert sum(edge[2] in (5, 6) for edge in json.loads(row['edges'])) == 2
+    record['chemical_record']['smiles'] = 'CC'
+    with pytest.raises(ValueError, match=record['id']):
+        draw_record(record, tmp_path)
+
+
+def test_topology_selection_excludes_compositions_and_stereo_siblings():
+    from training.long_graphs.topologies import select
+
+    def record(group, smiles):
+        return dict(composition_group=group, chemical_record={'smiles': smiles})
+
+    first = record('a', 'C[C@H](O)N')
+    rows = [first, record('b', 'C[C@@H](O)N'), record('held', 'CCO'), record('d', 'CC')]
+    assert list(select(rows, {'CC'}, {'held'})) == [first]
 
 
 def test_unverified_pose_is_rejected(tmp_path):

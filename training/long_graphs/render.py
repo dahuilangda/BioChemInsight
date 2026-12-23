@@ -27,9 +27,13 @@ def draw(source, output):
         return 'invalid'
     if isinstance(source, str) and Chem.MolToSmiles(molecule) != source:
         return 'roundtrip'
-    layout = depict_source_pose(molecule)
+    return render_layout(depict_source_pose(molecule), output)
+
+
+def render_layout(layout, output):
     if not layout.accepted:
         return 'layout'
+    molecule = layout.molecule
     smiles = Chem.MolToSmiles(molecule)
     order = json.loads(molecule.GetProp('_smilesAtomOutputOrder'))
     if len(smiles) + 2 * len(order) + 2 > 960:

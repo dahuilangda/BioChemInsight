@@ -46,7 +46,11 @@ def select(source, exclusions, count, stats):
 
 
 def partition(smiles):
-    digest = hashlib.sha256(identity(smiles).encode()).digest()
+    return group_partition(identity(smiles))
+
+
+def group_partition(key):
+    digest = hashlib.sha256(key.encode()).digest()
     bucket = int.from_bytes(digest[:4], 'big') % 20
     return {0: 'test', 1: 'dev'}.get(bucket, 'train')
 
