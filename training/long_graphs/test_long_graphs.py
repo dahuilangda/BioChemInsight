@@ -1,4 +1,5 @@
 import json
+import xml.etree.ElementTree as ET
 from collections import Counter
 
 import cv2
@@ -7,19 +8,26 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem import rdDepictor
 
-from cyclopeptide2d import LayoutResult, render_annotated_png, render_png
+from cyclopeptide2d import LayoutResult, render_annotated_png, render_drawing, render_png
 from training.long_graphs.audit import audit
 from training.long_graphs.compare import compare, passes
+from training.long_graphs.drawing import drawing_report
 from training.long_graphs.render import draw
 
 
-def test_rendered_coordinates_and_bond_directions():
+@pytest.fixture
+def alanine_layout():
     molecule = Chem.MolFromSmiles('N[C@@H](C)C(=O)O')
     rdDepictor.Compute2DCoords(molecule)
     conformer = molecule.GetConformer()
     for i, point in enumerate(conformer.GetPositions()):
         conformer.SetAtomPosition(i, point * 20)
-    layout = LayoutResult(molecule, {'qa_pass': True})
+    return LayoutResult(molecule, {'qa_pass': True})
+
+
+def test_rendered_coordinates_and_bond_directions(alanine_layout):
+    layout = alanine_layout
+    molecule = layout.molecule
     image, points, prepared = render_annotated_png(layout, width=384, height=256)
     assert image == render_png(layout, width=384, height=256)
     raster = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_GRAYSCALE)
@@ -30,6 +38,23 @@ def test_rendered_coordinates_and_bond_directions():
     assert any(b.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH)
                for b in prepared.GetBonds())
     assert all(b.GetBondDir() == Chem.BondDir.NONE for b in molecule.GetBonds())
+
+
+def test_visible_structure_requires_labels_bonds_and_resolved_stereo(alanine_layout):
+    molecule = alanine_layout.molecule
+    svg, positions = render_drawing(alanine_layout, width=600, height=500)
+    report = drawing_report(svg, molecule, positions)
+    assert report['accepted'] and report['visible_stereo_roundtrip']
+    assert not drawing_report(svg, molecule, positions, scale=.02)['accepted']
+    root = ET.fromstring(svg)
+    for item in list(root):
+        classes = item.get('class', '').split()
+        if 'bond-0' in classes or classes == ['atom-0']:
+            root.remove(item)
+    report = drawing_report(ET.tostring(root, encoding='unicode'), molecule, positions)
+    assert not report['accepted']
+    assert not report['visible_atom_label_coverage']
+    assert not report['visible_bond_coverage']
 
 
 def test_linear_peptide_preserves_atom_order_and_stereo(tmp_path):

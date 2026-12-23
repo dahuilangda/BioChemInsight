@@ -12,7 +12,7 @@ import numpy as np
 from rdkit import Chem
 
 from cyclopeptide2d import depict, depict_source_pose, render_annotated_png, render_drawing
-from training.peptide_data.svg_quality import drawing_report
+from training.long_graphs.drawing import drawing_report
 
 
 DEFAULT_MAX_TOKENS = 960
