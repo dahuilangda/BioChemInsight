@@ -625,6 +625,11 @@ class MolnextrModel:
             raise ValueError('Atom refinement configuration and weights disagree')
         if any('.atom_refinement.' in key for key in missing):
             raise ValueError('Incomplete atom refinement weights')
+        has_density = any('.density.' in key for key in states['decoder'])
+        if has_density != bool(getattr(args, 'graph_density', False)):
+            raise ValueError('Graph density configuration and weights disagree')
+        if any('.density.' in key for key in missing):
+            raise ValueError('Incomplete graph density weights')
         has_context = any('.long_context.' in key for key in states['decoder'])
         if has_context != (getattr(args, 'long_context_start', None) is not None):
             raise ValueError('Long-context configuration and weights disagree')

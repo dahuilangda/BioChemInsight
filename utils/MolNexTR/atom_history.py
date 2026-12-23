@@ -49,7 +49,7 @@ class AtomHistory(nn.Module):
         result = torch.zeros((*index.shape, 3 * self.side ** 2), device=x.device)
         return result.scatter_add_(2, cell.masked_fill(~visible, 0), visible.float())
 
-    def forward(self, embedding, tokens, grid):
+    def forward(self, embedding, tokens, grid, scale=None):
         x, y, valid = self.points(tokens)
         incremental = embedding.size(1) == 1
         if incremental:
@@ -65,6 +65,8 @@ class AtomHistory(nn.Module):
         visual = self.visual(pixels)
         visited = self.visits(self.occupancy(x, y, valid, index))
         delta = self.update(torch.cat((visual, visited), dim=-1)).to(embedding.dtype)
+        if scale is not None:
+            delta = delta * scale.to(delta.dtype)
         delta = delta * valid.gather(1, index).unsqueeze(-1)
         if incremental:
             return embedding + delta

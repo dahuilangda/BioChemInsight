@@ -98,12 +98,14 @@ def position_loss(refinement, tokenizer, grid, inputs, hidden, indices, scores, 
     return (distances.mean(-1) * valid).sum() / valid.sum().clamp_min(1)
 
 
-def update(decoder, batch, replay, sampling, retention, *, span_weight=0.):
+def update(decoder, batch, replay, sampling, retention, *, span_weight=0., density_loss=None):
     head = decoder['chartok_coords']
     features, local, tokens, positions, bonds, *targets = zip(*batch, strict=True)
     refine = 'atom_refinement' in decoder and any(p.requires_grad for p in decoder['atom_refinement'].parameters())
     if bool(targets) != refine:
         raise ValueError('Refinement requires continuous coordinate targets')
+    if density_loss is not None and (not refine or head.density is None):
+        raise ValueError('Density supervision requires spatial maps and continuous coordinates')
     labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
     indices = pad_sequence(positions, batch_first=True).cuda()
     memory, grid = torch.stack(features).cuda(), torch.stack(local).cuda()
@@ -111,11 +113,13 @@ def update(decoder, batch, replay, sampling, retention, *, span_weight=0.):
     weights = span_weights(labels, indices, edges, span_weight) if span_weight else None
     with torch.autocast('cuda', dtype=torch.bfloat16):
         inputs = coordinate_inputs(head, memory, labels, sampling, local_features=grid) if sampling else labels
-        logits, _, hidden = head(memory, inputs, None, local_features=grid)
+        logits, _, hidden, maps = head(memory, inputs, None, local_features=grid, return_density=True)
         scores = decoder['edges'](hidden, indices)['edges']
         tokens_loss = F.cross_entropy(logits.transpose(1, 2), labels[:, 1:], ignore_index=PAD_ID)
         locations = frontier_loss(logits, head.tokenizer, labels, inputs, indices, edges, weights)
         loss = tokens_loss + locations + pair_nll(scores, edges, pairs, weights)
+        if density_loss is not None:
+            loss = loss + .1 * density_loss(maps, targets[0], indices, edges)
         if targets:
             loss = loss + position_loss(decoder['atom_refinement'], head.tokenizer, grid,
                                         inputs, hidden, indices, scores, *targets)

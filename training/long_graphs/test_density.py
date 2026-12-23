@@ -1,0 +1,81 @@
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from training.long_graphs.density import attach, density_loss, density_targets
+from training.long_graphs.test_history import Tokenizer
+from utils.MolNexTR.components import TransformerDecoderAR
+from utils.MolNexTR.graph_density import GraphDensity, density_scale
+
+
+def test_density_conserves_atoms_and_undirected_bonds():
+    xy = torch.tensor([[[0., 0.], [1., 1.], [.5, .5]], [[.5, .5], [.5, .5], [.1, .1]]])
+    valid = torch.tensor([[1, 1, 0], [1, 1, 1]], dtype=torch.bool)
+    edges = torch.tensor([[[0, 5, 0], [6, 0, 0], [0, 0, 0]], [[0, 1, 1], [1, 0, 0], [1, 0, 0]]])
+    maps = density_targets(xy, valid, edges, (2, 2, 5, 5))
+    torch.testing.assert_close(maps.sum((2, 3)), torch.tensor([[2., 1.], [3., 2.]]))
+    assert maps[0, 0, 0, 0] == maps[0, 0, -1, -1] == 1
+    assert maps[0, 1, 2, 2] == 1
+    assert maps[1, 0, 2, 2] == 2
+    reversed_maps = density_targets(xy.flip(1), valid.flip(1), edges.flip((1, 2)), maps.shape)
+    torch.testing.assert_close(maps, reversed_maps)
+
+
+def test_density_gradient_for_isolated_atom_and_empty_padding():
+    field = GraphDensity(32, 16)
+    context = torch.randn(2, 4, 32, requires_grad=True)
+    local = torch.randn(2, 8, 8, 8, requires_grad=True)
+    delta, scale, maps = field(context, local)
+    assert not delta.count_nonzero()
+    assert scale.shape == (2, 1, 1)
+    assert not scale.requires_grad
+    points = [torch.tensor([[.2, .8]]), torch.tensor([[.4, .4], [.25, .5]])]
+    loss = density_loss(maps, points, torch.tensor([[3, 0], [3, 6]]), torch.zeros(2, 2, 2))
+    loss.backward()
+    for value in (context, local, field.counts.weight):
+        assert torch.isfinite(value.grad).all()
+        assert value.grad.abs().sum() > 0
+    with pytest.raises(ValueError, match='grids'):
+        field(context[:, :3], local)
+
+
+def test_density_scales_with_occupancy():
+    atoms = torch.tensor([0, 1, 6, 12, 24, 48])
+    scale = density_scale(atoms, 12)
+    assert scale[0] == 0 and scale[3] == .5 and scale[-1] < 1
+    assert (scale.diff() > 0).all()
+    torch.testing.assert_close(density_scale(atoms * 3, 36), scale)
+
+
+def test_graph_adapters_preserve_initial_logits_and_incremental_decode():
+    torch.manual_seed(132)
+    args = SimpleNamespace(
+        encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
+        dec_num_layers=2, dec_attn_heads=2, hidden_dropout=0., attn_dropout=0.,
+        max_relative_positions=0, batch_invariant_embedding=True,
+    )
+    head = TransformerDecoderAR(args, Tokenizer()).eval()
+    module = torch.nn.ModuleDict({'chartok_coords': head})
+    model = SimpleNamespace(_args=args, decoder=SimpleNamespace(decoder=module), device='cpu')
+    features = torch.randn(2, 4, 32)
+    local = torch.randn(2, 8, 8, 8)
+    labels = torch.tensor([[1, 5, 12, 29, 2, 0, 0, 0], [1, 5, 17, 33, 6, 18, 32, 2]])
+    before = head(features, labels, None)[0]
+    attach(model)
+    assert not head.output_layer.weight.requires_grad
+    assert head.density.update.weight.requires_grad
+    after = head(features, labels, None, local_features=local)[0]
+    torch.testing.assert_close(before, after, atol=0, rtol=0)
+    for layer in (head.density.update, head.history.update[-1], head.decoder.long_context[0].update[-1]):
+        torch.nn.init.normal_(layer.weight, std=.1)
+    restored = TransformerDecoderAR(args, Tokenizer()).eval()
+    restored.load_state_dict(head.state_dict())
+    logits, _, hidden = restored(features, labels, None, local_features=local)
+    assert not torch.equal(logits, before)
+    decoded = restored.decode(features, beam_size=1, n_best=1, labels=labels, max_length=7, local_features=local)
+    for row, count in enumerate([4, 7]):
+        torch.testing.assert_close(decoded[3][row][0], hidden[row, :count], atol=1e-5, rtol=1e-5)
+        sample = slice(row, row + 1)
+        solo = restored(features[sample], labels[sample], None, local_features=local[sample])
+        torch.testing.assert_close(logits[row], solo[0][0], atol=1e-5, rtol=1e-5)

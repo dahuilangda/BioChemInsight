@@ -255,12 +255,15 @@ class LongContext(nn.Module):
         nn.init.zeros_(self.update[-1].weight)
         nn.init.zeros_(self.update[-1].bias)
 
-    def forward(self, hidden, step=None):
+    def forward(self, hidden, step=None, scale=None):
         offset = max(0, self.start - (step or 0))
         if offset >= hidden.size(1):
             return hidden
         tail = hidden[:, offset:]
-        updated = tail + self.update(tail)
+        delta = self.update(tail)
+        if scale is not None:
+            delta = delta * scale.to(delta.dtype)
+        updated = tail + delta
         return torch.cat((hidden[:, :offset], updated), dim=1) if offset else updated
 
 
@@ -312,7 +315,8 @@ class TransformerDecoder(TransformerDecoderBase):
     def detach_state(self):
         self.state["src"] = self.state["src"].detach()
 
-    def forward(self, tgt_emb, memory_bank, src_pad_mask=None, tgt_pad_mask=None, step=None, **kwargs):
+    def forward(self, tgt_emb, memory_bank, src_pad_mask=None, tgt_pad_mask=None, step=None,
+                context_scale=None, **kwargs):
         if step == 0:
             self._init_cache(memory_bank)
 
@@ -347,7 +351,7 @@ class TransformerDecoder(TransformerDecoderBase):
                 future=future
             )
             if self.long_context is not None:
-                output = self.long_context[i](output, step)
+                output = self.long_context[i](output, step, context_scale)
             hiddens.append(output)
             if attn_align is not None:
                 attn_aligns.append(attn_align)

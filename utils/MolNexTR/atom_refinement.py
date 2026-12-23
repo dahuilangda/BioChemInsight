@@ -2,6 +2,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .graph_density import GraphDensity, density_scale
 from .image_pose import ImageAtomPose
 
 
@@ -20,8 +21,9 @@ def bond_geometry(points, logits, valid):
 
 
 class AtomRefinement(nn.Module):
-    def __init__(self, width, image_width, bins):
+    def __init__(self, width, image_width, bins, *, density_scaled=False):
         super().__init__()
+        self.density_scaled = density_scaled
         self.scale = bins - 1
         axis = torch.arange(-2, 3)
         self.register_buffer('offsets', torch.cartesian_prod(axis, axis).flip(-1), persistent=False)
@@ -46,4 +48,7 @@ class AtomRefinement(nn.Module):
         geometry = bond_geometry(points * self.scale, scores, valid)
         features = torch.cat((atoms, self.patch(pixels), geometry, cell - center), dim=-1)
         residual = self.output(features).float().tanh() * valid.unsqueeze(-1)
+        if self.density_scaled:
+            patches = grid.size(-2) * grid.size(-1) // GraphDensity.stride ** 2
+            residual = residual * density_scale(valid.sum(1)[:, None, None], patches)
         return (points + residual / self.scale).clamp(0, 1)

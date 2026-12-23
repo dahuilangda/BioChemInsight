@@ -24,6 +24,7 @@ def _label_classifier():
 
 is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
+from .graph_density import GraphDensity
 from .atom_refinement import AtomRefinement
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
@@ -280,6 +281,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
             AtomHistory(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
             if getattr(args, 'atom_history', False) else None
         )
+        self.density = None
+        if getattr(args, 'graph_density', False):
+            if self.history is None or self.decoder.long_context is None:
+                raise ValueError('Graph density requires atom history and context layers')
+            self.density = GraphDensity(args.encoder_dim, args.dec_hidden_size)
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(
@@ -301,20 +307,27 @@ class TransformerDecoderAR(TransformerDecoderBase):
         assert emb.dim() == 3
         return emb, tgt_pad_mask
 
+    def visual_context(self, encoder_out, local_features):
+        memory = self.enc_transform(encoder_out)
+        if self.density is None:
+            return memory, None, None
+        delta, scale, maps = self.density(encoder_out, local_features)
+        return memory + (delta * scale).to(memory.dtype), scale, maps
+
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
-                ocr_memory=None, local_features=None):
+                ocr_memory=None, local_features=None, return_density=False):
         mem_pad_mask = None
         if ocr_memory is not None:
             ocr_mem, mem_pad_mask = ocr_memory
             ocr_mem = ocr_mem.to(encoder_out.device, encoder_out.dtype)
             encoder_out = torch.cat([ocr_mem, encoder_out], dim=1)
         batch_size, max_len, _ = encoder_out.size()
-        memory_bank = self.enc_transform(encoder_out)
+        memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
 
         tgt = labels.unsqueeze(-1)
         tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
         if self.history is not None:
-            tgt_emb = self.history(tgt_emb, labels, self.history.project(local_features))
+            tgt_emb = self.history(tgt_emb, labels, self.history.project(local_features), scale)
         src_pad_mask = None
         if mem_pad_mask is not None:
             visual_len = max_len - ocr_mem.size(1)
@@ -326,12 +339,13 @@ class TransformerDecoderAR(TransformerDecoderBase):
                  visual_pad], dim=2)
         dec_out, *_ = self.decoder(tgt_emb=tgt_emb, memory_bank=memory_bank,
                                    tgt_pad_mask=tgt_pad_mask,
-                                   src_pad_mask=src_pad_mask)
+                                   src_pad_mask=src_pad_mask, context_scale=scale)
 
         logits = self.output_layer(dec_out)
         if logit_bias is not None:
             logits = logits + logit_bias.to(logits.device, dtype=logits.dtype).unsqueeze(1)
-        return logits[:, :-1], labels[:, 1:], dec_out
+        result = logits[:, :-1], labels[:, 1:], dec_out
+        return (*result, maps) if return_density else result
 
     def decode(
         self,
@@ -361,7 +375,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
             )
             beam_size = 1
         batch_size, max_len, _ = encoder_out.size()
-        memory_bank = self.enc_transform(encoder_out)
+        memory_bank, scale, _ = self.visual_context(encoder_out, local_features)
         orig_labels = labels
 
         decode_strategy = GreedySearch(
@@ -443,9 +457,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 if labels is not None or mask_y_coordinate_context:
                     prefix = tgt[..., 0] if prefix is None else torch.cat((prefix, tgt[..., 0]), dim=1)
                 tokens = prefix if prefix is not None else decode_strategy.alive_seq
-                tgt_emb = self.history(tgt_emb, tokens, grid)
+                tgt_emb = self.history(tgt_emb, tokens, grid, scale)
             dec_out, dec_attn, *_ = self.decoder(tgt_emb=tgt_emb, memory_bank=memory_bank,
-                                                 tgt_pad_mask=tgt_pad_mask, step=step)
+                                                 tgt_pad_mask=tgt_pad_mask, step=step, context_scale=scale)
 
             attn = dec_attn.get("std", None)
 
@@ -604,6 +618,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     prefix = prefix.index_select(0, select_indices)
                 if grid is not None:
                     grid = grid.index_select(0, select_indices)
+                if scale is not None:
+                    scale = scale.index_select(0, select_indices)
                 memory_bank = memory_bank.index_select(0, select_indices)
                 if labels is not None:
                     labels = labels.index_select(0, select_indices)
@@ -968,7 +984,10 @@ class Decoder(nn.Module):
         if getattr(args, 'atom_refinement', False):
             if not {'chartok_coords', 'edges'} <= decoder.keys() or args.continuous_coords:
                 raise ValueError('Coordinate refinement requires discrete atoms and edges')
-            decoder['atom_refinement'] = AtomRefinement(args.dec_hidden_size, args.encoder_dim // 4, args.coord_bins)
+            decoder['atom_refinement'] = AtomRefinement(
+                args.dec_hidden_size, args.encoder_dim // 4, args.coord_bins,
+                density_scaled=getattr(args, 'graph_density', False),
+            )
         self.decoder = nn.ModuleDict(decoder)
         self.compute_confidence = args.compute_confidence
         pose_mode = getattr(args, "atom_pose_mode", "")
