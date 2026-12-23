@@ -10,6 +10,21 @@ from training.long_graphs.graph_metrics import revisits, score
 from utils.MolNexTR.model import MolnextrModel
 
 
+def repeated_span(sequence, bins):
+    tokens = [(round(x * (bins - 1)), round(y * (bins - 1)), symbol)
+              for (x, y), symbol in zip(sequence['coords'], sequence['symbols'], strict=True)]
+    best = None
+    length = 0
+    for offset in range(1, len(tokens)):
+        run = 0
+        for i in range(offset, len(tokens)):
+            run = min(run + 1, offset) if tokens[i] == tokens[i - offset] else 0
+            if run > length:
+                length = run
+                best = dict(first=i - offset - run + 1, second=i - run + 1, length=length)
+    return best
+
+
 def compare(original, rotated, turns, bins):
     target = original['chartok_coords'].copy()
     for _ in range(turns):
@@ -45,6 +60,7 @@ def main():
             for path, original, prediction in zip(batch, originals, predictions, strict=True):
                 result = compare(original, prediction, turns, bins)
                 print(json.dumps(dict(file_path=path, rotation=90 * turns,
+                                      repeated_span=repeated_span(original['chartok_coords'], bins),
                                       original_revisits=revisits(original['chartok_coords']['coords'], bins),
                                       original_issue=original.get('decode_quality_issue'), **result)))
 

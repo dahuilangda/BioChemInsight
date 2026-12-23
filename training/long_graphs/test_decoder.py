@@ -306,6 +306,16 @@ class GraphOracleTest(unittest.TestCase):
         self.assertEqual(counts['revisits_q4'], 1)
         self.assertEqual(revisits([], 64)['revisits'], 0)
 
+    def test_repeated_span_requires_matching_symbols_and_disjoint_ranges(self):
+        from training.long_graphs.consistency import repeated_span
+
+        sequence = dict(coords=[[0, 0]] * 5, symbols=list('CCCCC'))
+        self.assertEqual(repeated_span(sequence, 64), dict(first=0, second=2, length=2))
+        sequence['symbols'] = list('CNOCN')
+        self.assertEqual(repeated_span(sequence, 64), dict(first=0, second=3, length=2))
+        sequence['symbols'] = list('CNOFS')
+        self.assertIsNone(repeated_span(sequence, 64))
+
     def test_rotation_preserves_directed_edges(self):
         from training.long_graphs.consistency import compare
 
