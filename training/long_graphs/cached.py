@@ -67,6 +67,8 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
                   reference=replay_info['reference'], examples=len(samples), replay_batches=len(replay),
                   steps=steps, epochs=args.epochs, seed=args.seed, batch=args.batch, lr=args.lr,
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
+    if hasattr(args, 'span_weight'):
+        config['span_weight'] = args.span_weight
     prefixes = []
     if getattr(args, 'traces', None):
         prefixes, checksum = load_prefixes(args.traces, config['model'], datasets,
@@ -109,7 +111,7 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
         path.with_suffix('.tmp').rename(path)
 
 
-def arguments(*, epochs, lr, retention, feature_model=False, refinement=False):
+def arguments(*, epochs, lr, retention, feature_model=False, refinement=False, spans=False):
     parser = argparse.ArgumentParser()
     parser.add_argument('model', type=Path)
     if feature_model:
@@ -124,11 +126,15 @@ def arguments(*, epochs, lr, retention, feature_model=False, refinement=False):
     parser.add_argument('--lr', type=float, default=lr)
     parser.add_argument('--retention', type=float, default=retention)
     parser.add_argument('--coordinate-sampling', type=float, default=0.8)
+    if spans:
+        parser.add_argument('--span-weight', type=float, default=0.)
     if refinement:
         parser.add_argument('--traces', type=Path)
         parser.add_argument('--revisit-weight', type=float, default=.005)
         parser.add_argument('--refinement-lr', type=float, default=3e-4)
     args = parser.parse_args()
+    if spans and not 0 <= args.span_weight < float('inf'):
+        parser.error('Expected a finite nonnegative span weight')
     if refinement and min(args.refinement_lr, args.revisit_weight) <= 0:
         parser.error('Expected a positive refinement rate and revisit weight')
     if not 0 <= args.coordinate_sampling <= 1:

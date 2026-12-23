@@ -1,3 +1,5 @@
+from functools import partial
+
 import torch
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
@@ -52,10 +54,24 @@ def region_loss(logits, positions, start, support):
     return scores.logsumexp(-1) - scores.masked_fill(~support, -torch.inf).logsumexp(-1)
 
 
-def frontier_loss(logits, tokenizer, labels, inputs, indices, edges):
+def span_weights(labels, indices, edges, strength):
+    end = indices.clamp_min(2)
+    x = labels.gather(1, end - 1).float()
+    y = labels.gather(1, end).float()
+    lengths = (x[:, None] - x[:, :, None]).square() + (y[:, None] - y[:, :, None]).square()
+    bonded = edges.ne(0)
+    lengths = lengths.masked_fill(~bonded, 0.)
+    count = bonded.sum((1, 2), keepdim=True)
+    mean = lengths.sum((1, 2), keepdim=True) / count.clamp_min(1)
+    return 1. + strength * (lengths / mean.clamp_min(1.) - 1.).clamp_min(0.)
+
+
+def frontier_loss(logits, tokenizer, labels, inputs, indices, edges, weights=None):
     columns, rows, active = coordinate_support(tokenizer, labels, inputs, indices, edges)
     x = region_loss(logits, (indices - 2).clamp_min(0), tokenizer.offset, columns)
     y = region_loss(logits, (indices - 1).clamp_min(0), tokenizer.offset + tokenizer.maxx, rows)
+    if weights is not None:
+        active = active * weights.triu(1).amax(1)
     return ((x + y) * active).sum() / active.sum().clamp_min(1)
 
 
@@ -82,7 +98,7 @@ def position_loss(refinement, tokenizer, grid, inputs, hidden, indices, scores, 
     return (distances.mean(-1) * valid).sum() / valid.sum().clamp_min(1)
 
 
-def update(decoder, batch, replay, sampling, retention):
+def update(decoder, batch, replay, sampling, retention, *, span_weight=0.):
     head = decoder['chartok_coords']
     features, local, tokens, positions, bonds, *targets = zip(*batch, strict=True)
     refine = 'atom_refinement' in decoder and any(p.requires_grad for p in decoder['atom_refinement'].parameters())
@@ -92,13 +108,14 @@ def update(decoder, batch, replay, sampling, retention):
     indices = pad_sequence(positions, batch_first=True).cuda()
     memory, grid = torch.stack(features).cuda(), torch.stack(local).cuda()
     edges, pairs = pair_targets(bonds, indices.size(1), indices.device)
+    weights = span_weights(labels, indices, edges, span_weight) if span_weight else None
     with torch.autocast('cuda', dtype=torch.bfloat16):
         inputs = coordinate_inputs(head, memory, labels, sampling, local_features=grid) if sampling else labels
         logits, _, hidden = head(memory, inputs, None, local_features=grid)
         scores = decoder['edges'](hidden, indices)['edges']
         tokens_loss = F.cross_entropy(logits.transpose(1, 2), labels[:, 1:], ignore_index=PAD_ID)
-        locations = frontier_loss(logits, head.tokenizer, labels, inputs, indices, edges)
-        loss = tokens_loss + locations + pair_nll(scores, edges, pairs)
+        locations = frontier_loss(logits, head.tokenizer, labels, inputs, indices, edges, weights)
+        loss = tokens_loss + locations + pair_nll(scores, edges, pairs, weights)
         if targets:
             loss = loss + position_loss(decoder['atom_refinement'], head.tokenizer, grid,
                                         inputs, hidden, indices, scores, *targets)
@@ -111,4 +128,5 @@ def update(decoder, batch, replay, sampling, retention):
 
 
 if __name__ == '__main__':
-    train(arguments(epochs=4, lr=5e-6, retention=10., feature_model=True), attach, update)
+    args = arguments(epochs=4, lr=5e-6, retention=10., feature_model=True, spans=True)
+    train(args, attach, partial(update, span_weight=args.span_weight))

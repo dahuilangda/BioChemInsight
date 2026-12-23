@@ -33,11 +33,14 @@ def pair_loss(scores, edges):
     return pair_nll(scores, *pair_targets(edges, scores.size(-1), scores.device))
 
 
-def pair_nll(scores, truth, pairs):
-    count = (pairs & truth.ne(0)).sum().clamp_min(1)
+def pair_nll(scores, truth, pairs, weights=None):
+    bonded = pairs & truth.ne(0)
     logp = scores.float().log_softmax(1).gather(1, truth[:, None]).squeeze(1)
     joint = torch.logaddexp(logp, logp.transpose(1, 2)) - math.log(2.)
-    return -joint.masked_fill(~pairs, 0.).sum() / count
+    if weights is not None:
+        joint = joint * weights
+        bonded = bonded * weights
+    return -joint.masked_fill(~pairs, 0.).sum() / bonded.sum().clamp_min(1)
 
 
 @torch.no_grad()

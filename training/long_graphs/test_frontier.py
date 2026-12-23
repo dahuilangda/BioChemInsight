@@ -2,7 +2,8 @@ from types import SimpleNamespace
 
 import torch
 
-from training.long_graphs.frontier import coordinate_support, frontier_loss, remaining_neighbors
+from training.long_graphs.bonds import pair_nll
+from training.long_graphs.frontier import coordinate_support, frontier_loss, remaining_neighbors, span_weights
 
 
 def test_returns_to_branch_parent_and_excludes_seen_ring_neighbors():
@@ -58,3 +59,36 @@ def test_frontier_gradients_skip_roots_symbols_and_padding():
     assert not grad[:, :5].any()
     loss = frontier_loss(logits, tokenizer, labels, labels, positions, torch.zeros_like(edges))
     assert loss.item() == 0
+
+
+def test_span_weights_follow_bonds_and_the_later_endpoint():
+    tokenizer, labels, positions, edges = example()
+    weights = span_weights(labels, positions, edges, 1.)
+    expected = torch.ones_like(weights)
+    expected[0, 0, 2] = expected[0, 2, 0] = 36 / 19
+    torch.testing.assert_close(weights, expected)
+    torch.testing.assert_close(span_weights(labels * 2, positions, edges, 1.), expected)
+    torch.testing.assert_close(span_weights(labels, positions, edges * 0, 1.), torch.ones_like(weights))
+    logits = torch.zeros(1, 11, 21, requires_grad=True)
+    base = frontier_loss(logits, tokenizer, labels, labels, positions, edges)
+    weighted = frontier_loss(logits, tokenizer, labels, labels, positions, edges, weights)
+    original, = torch.autograd.grad(base, logits)
+    updated, = torch.autograd.grad(weighted, logits)
+    assert updated[0, 7, 11] < original[0, 7, 11] < 0
+    assert original[0, 4, 8] < updated[0, 4, 8] < 0
+    assert not updated[0, :4].any()
+
+
+def test_span_weights_preserve_bond_directions_and_exclude_padding():
+    _, labels, positions, edges = example()
+    weights = span_weights(labels, positions, edges, 1.)
+    valid = positions.ne(0)
+    pairs = (valid[:, :, None] & valid[:, None, :]).triu(1)
+    scores = torch.zeros(1, 7, 4, 4, requires_grad=True)
+    loss = pair_nll(scores, edges, pairs, weights)
+    loss.backward()
+    gradient = scores.grad[0]
+    torch.testing.assert_close(gradient[5, 0, 1], gradient[6, 1, 0])
+    torch.testing.assert_close(gradient[1, 0, 2], gradient[5, 0, 1] * weights[0, 0, 2])
+    assert gradient[0, 1, 2] < 0
+    assert not gradient[:, 3].any() and not gradient[:, :, 3].any()
