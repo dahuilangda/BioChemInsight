@@ -106,13 +106,14 @@ def token_errors(logits, targets, tokenizer):
                    adjacent_errors=int(adjacent.sum()))
 
 
-def forced_scores(model, features, refs):
+def forced_scores(model, features, refs, local_features=None):
     decoder = model.decoder.decoder
     graph = decoder['edges']
     if graph.local_image is not None:
         raise ValueError('Expected a hidden-state bond head')
     labels = pad_sequence([r[0] for r in refs], batch_first=True, padding_value=PAD_ID)
-    logits, targets, hidden = decoder['chartok_coords'](features, labels.to(features.device), None)
+    logits, targets, hidden = decoder['chartok_coords'](
+        features, labels.to(features.device), None, local_features=local_features)
     counts = token_errors(logits, targets, model.tokenizer['chartok_coords'])
     for i, (_, indices, truth) in enumerate(refs):
         prediction = graph(hidden[i:i + 1], indices[None].to(features.device))
@@ -145,7 +146,7 @@ def main():
             images, refs = zip(*(prepare(model, row, syntax_atoms=args.syntax_atoms) for row in batch))
             features, hiddens = model.encoder(torch.stack(images).cuda())
             if args.teacher_forcing:
-                counts.update(forced_scores(model, features, refs))
+                counts.update(forced_scores(model, features, refs, hiddens[1]))
             results = model.decoder.decode(features, hiddens)
             for row, ref, pred in zip(batch, refs, results, strict=True):
                 target = tokenizer.sequence_to_smiles(ref[0][1:].tolist())

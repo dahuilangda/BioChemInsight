@@ -77,9 +77,12 @@ def references(model, manifest, batch_size):
 
 def retention(model, group):
     paths, labels, reference, indices, bonds = group
-    features, _ = model.encoder(images(model, paths))
-    decoder = model.decoder.decoder
-    logits, target, hidden = decoder['chartok_coords'](features, labels.cuda(), None)
+    features, layers = model.encoder(images(model, paths))
+    return retention_loss(model.decoder.decoder, features, labels, reference, indices, bonds, layers[1])
+
+
+def retention_loss(decoder, features, labels, reference, indices, bonds, local_features=None):
+    logits, target, hidden = decoder['chartok_coords'](features, labels.cuda(), None, local_features=local_features)
     edges = bond_logits(decoder['edges'], hidden, indices)
     output = F.log_softmax(logits[target != PAD_ID].float() / 2, dim=-1)
     token_loss = F.kl_div(output, reference.cuda(), reduction='batchmean') * 4
@@ -140,9 +143,10 @@ def train(args):
             optimizer.zero_grad(set_to_none=True)
             inputs, targets = zip(*(prepare(model, row, syntax_atoms=args.syntax_atoms) for row in batch))
             with torch.autocast('cuda', dtype=torch.bfloat16):
-                features, _ = encoder(torch.stack(inputs).cuda())
+                features, layers = encoder(torch.stack(inputs).cuda())
                 examples = [(f, *t) for f, t in zip(features, targets, strict=True)]
-                loss = supervised(decoder.decoder, examples, coordinate_sampling=args.coordinate_sampling)
+                loss = supervised(decoder.decoder, examples, coordinate_sampling=args.coordinate_sampling,
+                                  local_features=layers[1])
             loss.backward()
             with torch.autocast('cuda', dtype=torch.bfloat16):
                 kl = retention(model, replay[index])

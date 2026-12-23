@@ -74,9 +74,9 @@ def adjacent_coordinates(targets, predictions, tokenizer):
 
 
 @torch.no_grad()
-def coordinate_inputs(head, features, labels, probability):
+def coordinate_inputs(head, features, labels, probability, **context):
     with torch.autocast(features.device.type, enabled=torch.is_autocast_enabled(), cache_enabled=False):
-        logits, targets, _ = head(features, labels, None)
+        logits, targets, _ = head(features, labels, None, **context)
     predictions = logits.argmax(-1)
     adjacent = adjacent_coordinates(targets, predictions, head.tokenizer)
     replace = adjacent & (torch.rand(targets.shape, device=targets.device) < probability)
@@ -85,13 +85,15 @@ def coordinate_inputs(head, features, labels, probability):
     return inputs
 
 
-def supervised(decoder, batch, *, coordinate_sampling=0.):
+def supervised(decoder, batch, *, coordinate_sampling=0., local_features=None):
     features, tokens, positions, bonds = zip(*batch)
     labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
     memory = torch.stack(features).cuda()
     head = decoder['chartok_coords']
-    inputs = coordinate_inputs(head, memory, labels, coordinate_sampling) if coordinate_sampling else labels
-    logits, _, hidden = head(memory, inputs, None)
+    inputs = labels
+    if coordinate_sampling:
+        inputs = coordinate_inputs(head, memory, labels, coordinate_sampling, local_features=local_features)
+    logits, _, hidden = head(memory, inputs, None, local_features=local_features)
     targets = labels[:, 1:]
     indices = pad_sequence(positions, batch_first=True).cuda()
     size = indices.shape[1]

@@ -77,26 +77,27 @@ def main():
     with open(args.data) as stream, rdBase.BlockLogs():
         for rows in batched(csv.DictReader(stream), 8):
             images, refs = zip(*(prepare(model, row) for row in rows))
-            features, _ = model.encoder(torch.stack(images).cuda())
+            features, layers = model.encoder(torch.stack(images).cuda())
             labels = pad_sequence([r[0] for r in refs], batch_first=True, padding_value=PAD_ID).cuda()
-            logits, targets, hidden = decoder(features, labels, None)
+            logits, targets, hidden = decoder(features, labels, None, local_features=layers[1])
             results['clean'].update(measure(rows, refs, labels, hidden, tokenizer, graph))
             predicted = logits.argmax(-1)
             mask = adjacent_coordinates(targets, predicted, tokenizer)
             altered = labels.clone()
             altered[:, 1:] = torch.where(mask, predicted, targets)
-            _, _, hidden = decoder(features, altered, None)
+            _, _, hidden = decoder(features, altered, None, local_features=layers[1])
             results['shifted'].update(measure(rows, refs, altered, hidden, tokenizer, graph))
             if len(rows) < 2:
                 raise ValueError('Image permutation requires at least two images per batch')
             swapped = features.roll(1, dims=0)
             shuffled = permute_points(labels, refs, generator)
-            for name, memory, sequence in [
-                ('wrong_image', swapped, labels),
-                ('wrong_points', features, shuffled),
-                ('both', swapped, shuffled),
+            swapped_local = layers[1].roll(1, dims=0)
+            for name, memory, local, sequence in [
+                ('wrong_image', swapped, swapped_local, labels),
+                ('wrong_points', features, layers[1], shuffled),
+                ('both', swapped, swapped_local, shuffled),
             ]:
-                _, _, hidden = decoder(memory, sequence, None)
+                _, _, hidden = decoder(memory, sequence, None, local_features=local)
                 results[name].update(measure(rows, refs, labels, hidden, tokenizer, graph, matrix_only=True))
             changed += int(mask.sum())
             total += len(rows)

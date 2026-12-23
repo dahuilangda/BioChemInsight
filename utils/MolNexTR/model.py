@@ -229,6 +229,10 @@ class MolnextrModel:
             name.removeprefix("module.").startswith("decoder.edges.local_image.")
             for name in model_states["decoder"]
         )
+        if getattr(args, 'atom_history', False) and (
+            set(args.formats) != {'chartok_coords', 'edges'} or not args.encoder.startswith('swin')
+        ):
+            raise ValueError('Atom history requires Swin and chartok_coords with edges')
         if local_image_edges != bool(getattr(args, "local_image_edges", False)):
             raise ValueError("MolNexTR local image bond configuration and weights disagree")
         segment_weights = any(
@@ -611,6 +615,11 @@ class MolnextrModel:
             raise ValueError('Incomplete local image bond weights')
         if any(key.startswith('decoder.edges.segment_head.') for key in missing):
             raise ValueError('MolNexTR bond segment weights are incomplete')
+        has_history = any('.history.' in key for key in states['decoder'])
+        if has_history != bool(getattr(args, 'atom_history', False)):
+            raise ValueError('Atom history configuration and weights disagree')
+        if any('.history.' in key for key in missing):
+            raise ValueError('Incomplete atom history weights')
         has_context = any('.long_context.' in key for key in states['decoder'])
         if has_context != (getattr(args, 'long_context_start', None) is not None):
             raise ValueError('Long-context configuration and weights disagree')

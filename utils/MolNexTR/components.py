@@ -23,6 +23,7 @@ def _label_classifier():
 
 
 is_markush_label = _label_classifier()
+from .atom_history import AtomHistory
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
 from .attachment_extension import (
@@ -266,6 +267,10 @@ class TransformerDecoderAR(TransformerDecoderBase):
         super().__init__(args)
         self.tokenizer = tokenizer
         self.vocab_size = len(self.tokenizer)
+        self.history = (
+            AtomHistory(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
+            if getattr(args, 'atom_history', False) else None
+        )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(
@@ -288,7 +293,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         return emb, tgt_pad_mask
 
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
-                ocr_memory=None):
+                ocr_memory=None, local_features=None):
         mem_pad_mask = None
         if ocr_memory is not None:
             ocr_mem, mem_pad_mask = ocr_memory
@@ -299,6 +304,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
         tgt = labels.unsqueeze(-1)
         tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
+        if self.history is not None:
+            tgt_emb = self.history(tgt_emb, labels, self.history.project(local_features))
         src_pad_mask = None
         if mem_pad_mask is not None:
             visual_len = max_len - ocr_mem.size(1)
@@ -334,6 +341,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
         return_step_stats: bool = False,
+        local_features=None,
     ):
         if int(beam_size) != 1:
             import warnings
@@ -397,6 +405,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 dtype=torch.bool, device=memory_bank.device,
             )
 
+        grid = self.history.project(local_features) if self.history is not None else None
+        prefix = None
         for step in range(decode_strategy.max_length):
             emitted_tgt = decode_strategy.current_predictions.view(-1, 1, 1)
             tgt = emitted_tgt
@@ -420,6 +430,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 )
             position = step if self.decoder_token_positions else None
             tgt_emb, tgt_pad_mask = self.dec_embedding(tgt, step=position)
+            if self.history is not None:
+                if labels is not None or mask_y_coordinate_context:
+                    prefix = tgt[..., 0] if prefix is None else torch.cat((prefix, tgt[..., 0]), dim=1)
+                tokens = prefix if prefix is not None else decode_strategy.alive_seq
+                tgt_emb = self.history(tgt_emb, tokens, grid)
             dec_out, dec_attn, *_ = self.decoder(tgt_emb=tgt_emb, memory_bank=memory_bank,
                                                  tgt_pad_mask=tgt_pad_mask, step=step)
 
@@ -576,6 +591,10 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
             select_indices = decode_strategy.select_indices
             if any_finished and beam_size == 1:
+                if prefix is not None:
+                    prefix = prefix.index_select(0, select_indices)
+                if grid is not None:
+                    grid = grid.index_select(0, select_indices)
                 memory_bank = memory_bank.index_select(0, select_indices)
                 if labels is not None:
                     labels = labels.index_select(0, select_indices)
@@ -984,6 +1003,7 @@ class Decoder(nn.Module):
                     label_lengths,
                     logit_bias=logit_biases.get(format_),
                     ocr_memory=ocr_memory,
+                    local_features=hiddens[1] if self.decoder[format_].history is not None else None,
                 )
         return results
 
@@ -1037,6 +1057,7 @@ class Decoder(nn.Module):
                     sampling_temp=float(sampling_temp),
                     keep_topk=int(keep_topk),
                     return_step_stats=bool(compute),
+                    local_features=hiddens[1] if self.decoder[format_].history is not None else None,
                 )
                 outputs, scores, token_scores, _, second_scores, entropy_scores = results[format_]
                 beam_preds = [[self.tokenizer[format_].sequence_to_smiles(x.tolist()) for x in pred]
