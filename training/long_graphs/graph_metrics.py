@@ -66,8 +66,7 @@ def branch_order(bonds, match, edges):
     return counts
 
 
-def score(target, bonds, prediction, bins):
-    found = prediction['chartok_coords']
+def align_atoms(target, found, bins):
     expected = np.asarray(target['coords'])
     actual = np.asarray(found['coords']).reshape(-1, 2)
     distance = cdist(expected, actual) * (bins - 1)
@@ -77,6 +76,13 @@ def score(target, bonds, prediction, bins):
     valid = same & (distance <= 1.5)
     rows, columns = linear_sum_assignment(np.where(valid, distance, 1e5))
     match = {i: j for i, j in zip(rows, columns, strict=True) if valid[i, j]}
+    return match, valid, labels[:, 0], detected
+
+
+def score(target, bonds, prediction, bins):
+    found = prediction['chartok_coords']
+    match, valid, labels, detected = align_atoms(target, found, bins)
+    expected, actual = target['coords'], found['coords']
     edges = np.asarray(prediction['edges'])
     if not len(actual) and not edges.size:
         edges = edges.reshape(0, 0)
@@ -87,7 +93,7 @@ def score(target, bonds, prediction, bins):
         atoms=len(expected), detected=len(actual), aligned=len(match),
         undercount=int(len(actual) < len(expected)), overcount=int(len(actual) > len(expected)),
         same_count=int(len(actual) == len(expected)),
-        same_composition=int(np.all(labels >= 0) and Counter(labels[:, 0]) == Counter(detected)),
+        same_composition=int(np.all(labels >= 0) and Counter(labels) == Counter(detected)),
         fully_aligned=int(len(expected) == len(match) == len(actual)),
         competing_detections=int(valid.any(axis=0).sum()) - len(match),
         bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),

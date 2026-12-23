@@ -9,6 +9,8 @@ import numpy as np
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
+from training.long_graphs.evaluate import canonical, read_image
+from training.long_graphs.graph_metrics import align_atoms
 from training.long_graphs.train import adjacent_coordinates, configure_length, digest, prepare
 from utils.MolNexTR.components import get_edge_prediction
 from utils.MolNexTR.model import MolnextrModel
@@ -31,11 +33,43 @@ def validate_series(rows):
         raise ValueError('Expected matched series including the original length')
 
 
+def endpoints(row, truth):
+    a, b = int(row['a']), int(row['b'])
+    if not 0 <= min(a, b) < max(a, b) < len(truth) or not truth[a, b]:
+        raise ValueError('Expected bonded endpoints')
+    return a, b
+
+
+def decoded_score(row, target, truth, prediction, bins):
+    a, b = endpoints(row, truth)
+    match, *_ = align_atoms(target, prediction['chartok_coords'], bins)
+    aligned = a in match and b in match
+    bond = prediction['edges'][match[a]][match[b]] if aligned else 0
+    return Counter(n=1, aligned=int(aligned), connected=int(bool(bond)), correct=int(bond == truth[a, b]))
+
+
+def decode(model, group, targets):
+    outputs = model.predict_images([read_image(row) for row in group], return_graph=True)
+    tokenizer = model.tokenizer['chartok_coords']
+    for row, (labels, indices, truth), output in zip(group, targets, outputs, strict=True):
+        target = tokenizer.sequence_to_smiles(labels[1:].tolist())
+        reference = canonical(row['SMILES'])
+        if not reference or len(target['coords']) != len(indices):
+            raise ValueError(row['file_path'])
+        if 'decoded_graph' not in output:
+            if output.get('predicted_smiles') or not output.get('quality_issues'):
+                raise ValueError('Missing decoded graph without a rejection')
+            yield Counter(n=1, rejected=1, aligned=0, connected=0, correct=0, exact=0)
+            continue
+        stats = decoded_score(row, target, truth, output['decoded_graph'], model._args.coord_bins)
+        stats['rejected'] = 0
+        stats['exact'] = int(canonical(output['predicted_smiles']) == reference)
+        yield stats
+
+
 def score(row, target, tokens, edges, tokenizer):
     labels, indices, truth = target
-    a, b = int(row['a']), int(row['b'])
-    if not 0 <= min(a, b) < max(a, b) < len(indices) or not truth[a, b]:
-        raise ValueError('Expected bonded endpoints')
+    a, b = endpoints(row, truth)
     end = indices[max(a, b)].item()
     xy = labels[end - 1:end + 1]
     predicted = tokens[end - 2:end]
@@ -54,37 +88,43 @@ def score(row, target, tokens, edges, tokenizer):
     )
 
 
+def teacher_forced(model, group, images, targets):
+    decoder = model.decoder.decoder
+    head = decoder['chartok_coords']
+    if decoder['edges'].local_image is not None:
+        raise ValueError('Expected a hidden-state bond head')
+    size = len(group) if getattr(model._args, 'batch_invariant_embedding', False) else 1
+    memory, layers = model.encoder(torch.stack(images).to(model.device))
+    for start in range(0, len(group), size):
+        sl = slice(start, start + size)
+        labels = pad_sequence([r[0] for r in targets[sl]], batch_first=True)
+        positions = pad_sequence([r[1] for r in targets[sl]], batch_first=True)
+        logits, _, hidden = head(memory[sl], labels.to(model.device), None, local_features=layers[1][sl])
+        scores = decoder['edges'](hidden, positions.to(model.device))['edges']
+        probs = scores.movedim(1, -1).softmax(-1).cpu().numpy()
+        tokens = logits.argmax(-1).cpu()
+        for row, ref, token, prob in zip(group[sl], targets[sl], tokens, probs, strict=True):
+            n = len(ref[1])
+            edges, _ = get_edge_prediction(prob[:n, :n])
+            yield score(row, ref, token, edges, head.tokenizer)
+
+
 @torch.inference_mode()
 def evaluate(args):
     with args.data.open() as stream:
         rows = list(csv.DictReader(stream))
     validate_series(rows)
-    model = MolnextrModel(args.model, torch.device(args.device))
+    model = MolnextrModel(args.model, torch.device(args.device), max_inference_batch_size=args.batch)
     configure_length(model, args.max_tokens)
-    decoder = model.decoder.decoder
-    head = decoder['chartok_coords']
-    if decoder['edges'].local_image is not None:
-        raise ValueError('Expected a hidden-state bond head')
-    size = args.batch if getattr(model._args, 'batch_invariant_embedding', False) else 1
     totals = defaultdict(Counter)
     with args.output.open('x') as output:
         for group in batched(rows, args.batch):
             images, targets = zip(*(prepare(model, row) for row in group))
-            memory, layers = model.encoder(torch.stack(images).to(model.device))
-            for start in range(0, len(group), size):
-                sl = slice(start, start + size)
-                labels = pad_sequence([r[0] for r in targets[sl]], batch_first=True)
-                positions = pad_sequence([r[1] for r in targets[sl]], batch_first=True)
-                logits, _, hidden = head(memory[sl], labels.to(model.device), None, local_features=layers[1][sl])
-                scores = decoder['edges'](hidden, positions.to(model.device))['edges']
-                probs = scores.movedim(1, -1).softmax(-1).cpu().numpy()
-                tokens = logits.argmax(-1).cpu()
-                for row, ref, token, prob in zip(group[sl], targets[sl], tokens, probs, strict=True):
-                    n = len(ref[1])
-                    edges, _ = get_edge_prediction(prob[:n, :n])
-                    counts = score(row, ref, token, edges, head.tokenizer)
-                    totals[row['factor']].update(counts)
-                    print(json.dumps(dict(source=row['source'], factor=row['factor'], **counts)), file=output)
+            scores = decode(model, group, targets) if args.decode else teacher_forced(model, group, images, targets)
+            for row, counts in zip(group, scores, strict=True):
+                totals[row['factor']].update(counts)
+                print(json.dumps(dict(source=row['source'], factor=row['factor'], **counts)), file=output)
+            output.flush()
     print(json.dumps(dict(model=digest(args.model), data=digest(args.data), totals=totals)))
 
 
@@ -92,6 +132,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for name in ('model', 'data', 'output'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--decode', action='store_true')
     parser.add_argument('--batch', type=int, default=6)
     parser.add_argument('--device', choices=('cuda', 'cpu'), default='cpu')
     parser.add_argument('--max-tokens', type=int)

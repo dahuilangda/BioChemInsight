@@ -3,9 +3,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from training.long_graphs import span_metrics
 from training.long_graphs.bonds import pair_nll
 from training.long_graphs.frontier import coordinate_support, frontier_loss, remaining_neighbors, span_weights
-from training.long_graphs.span_metrics import score, validate_series
+from training.long_graphs.span_metrics import decoded_score, score, validate_series
 
 
 def test_returns_to_branch_parent_and_excludes_seen_ring_neighbors():
@@ -95,6 +96,7 @@ def test_span_weights_preserve_bond_directions_and_exclude_padding():
     assert gradient[0, 1, 2] < 0
     assert not gradient[:, 3].any() and not gradient[:, :, 3].any()
 
+
 def test_span_scores_separate_coordinate_and_bond_errors():
     tokenizer, labels, indices, truth = example()
     row = dict(a=0, b=2)
@@ -113,6 +115,37 @@ def test_span_scores_separate_coordinate_and_bond_errors():
     assert not result['full'] and result['matched'] == 1 and result['bonds'] == 2
     with pytest.raises(ValueError, match='bonded'):
         score(dict(a=1, b=2), target, tokens, edges, tokenizer)
+
+
+def test_decoded_span_uses_element_position_and_bond_direction():
+    target = dict(coords=[[0., 0.], [.5, .5], [1., 1.]], symbols=['C', 'N', 'O'])
+    truth = torch.tensor([[0, 1, 5], [1, 0, 0], [6, 0, 0]])
+    prediction = dict(chartok_coords=dict(coords=[[1., 1.], [0., 0.]], symbols=['O', 'C']),
+                      edges=[[0, 6], [5, 0]])
+    row = dict(a='0', b='2')
+    assert decoded_score(row, target, truth, prediction, 64) == dict(n=1, aligned=1, connected=1, correct=1)
+    prediction['edges'] = [[0, 5], [6, 0]]
+    assert decoded_score(row, target, truth, prediction, 64) == dict(n=1, aligned=1, connected=1, correct=0)
+    prediction['chartok_coords']['symbols'][0] = 'N'
+    assert decoded_score(row, target, truth, prediction, 64) == dict(n=1, aligned=0, connected=0, correct=0)
+    empty = dict(chartok_coords=dict(coords=[], symbols=[]), edges=[])
+    assert decoded_score(row, target, truth, empty, 64) == dict(n=1, aligned=0, connected=0, correct=0)
+
+
+def test_decoded_span_keeps_rejections_in_denominator(monkeypatch):
+    monkeypatch.setattr(span_metrics, 'read_image', lambda row: None)
+    result = dict(predicted_smiles='', quality_issues=['disconnected'])
+    tokenizer = SimpleNamespace(sequence_to_smiles=lambda labels: dict(coords=[[0., 0.], [1., 1.]]))
+    model = SimpleNamespace(tokenizer={'chartok_coords': tokenizer},
+                            predict_images=lambda images, return_graph: [result])
+    rows = [dict(SMILES='CC', a=0, b=1)]
+    targets = [(torch.tensor([1]), [0, 1], torch.tensor([[0, 1], [1, 0]]))]
+    stats, = span_metrics.decode(model, rows, targets)
+    assert stats['n'] == stats['rejected'] == 1
+    assert stats['exact'] == stats['aligned'] == stats['correct'] == 0
+    result.clear()
+    with pytest.raises(ValueError, match='Missing decoded graph'):
+        list(span_metrics.decode(model, rows, targets))
 
 
 def test_span_metrics_require_complete_matched_groups():
