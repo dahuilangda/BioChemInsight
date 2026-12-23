@@ -98,6 +98,18 @@ def position_loss(refinement, tokenizer, grid, inputs, hidden, indices, scores, 
     return (distances.mean(-1) * valid).sum() / valid.sum().clamp_min(1)
 
 
+def pointer_loss(scores, tokenizer, labels, indices):
+    end = indices.clamp_min(2)
+    x = labels.gather(1, end - 1) - tokenizer.offset
+    y = labels.gather(1, end) - tokenizer.offset - tokenizer.maxx
+    cells = x * tokenizer.maxy + y
+    batch = torch.arange(len(labels), device=labels.device)[:, None]
+    logits = scores[batch, end - 2].flatten(2)
+    valid = indices.ne(0)
+    loss = F.cross_entropy(logits.transpose(1, 2), cells.masked_fill(~valid, -100), reduction='sum')
+    return loss / valid.sum().clamp_min(1)
+
+
 def update(decoder, batch, replay, sampling, retention, *, span_weight=0., density_loss=None):
     head = decoder['chartok_coords']
     features, local, tokens, positions, bonds, *targets = zip(*batch, strict=True)
@@ -113,13 +125,15 @@ def update(decoder, batch, replay, sampling, retention, *, span_weight=0., densi
     weights = span_weights(labels, indices, edges, span_weight) if span_weight else None
     with torch.autocast('cuda', dtype=torch.bfloat16):
         inputs = coordinate_inputs(head, memory, labels, sampling, local_features=grid) if sampling else labels
-        logits, _, hidden, maps = head(memory, inputs, None, local_features=grid, return_density=True)
+        logits, _, hidden, maps, attention = head(memory, inputs, None, local_features=grid, return_spatial=True)
         scores = decoder['edges'](hidden, indices)['edges']
         tokens_loss = F.cross_entropy(logits.transpose(1, 2), labels[:, 1:], ignore_index=PAD_ID)
         locations = frontier_loss(logits, head.tokenizer, labels, inputs, indices, edges, weights)
         loss = tokens_loss + locations + pair_nll(scores, edges, pairs, weights)
         if density_loss is not None:
             loss = loss + .1 * density_loss(maps, targets[0], indices, edges)
+        if attention is not None:
+            loss = loss + .15 * pointer_loss(attention, head.tokenizer, labels, indices)
         if targets:
             loss = loss + position_loss(decoder['atom_refinement'], head.tokenizer, grid,
                                         inputs, hidden, indices, scores, *targets)

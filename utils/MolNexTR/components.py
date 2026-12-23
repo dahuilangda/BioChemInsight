@@ -24,6 +24,7 @@ def _label_classifier():
 
 is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
+from .atom_pointer import AtomPointer
 from .graph_density import GraphDensity
 from .atom_refinement import AtomRefinement
 from .bond_segments import BondSegmentHead
@@ -286,6 +287,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
             if self.history is None or self.decoder.long_context is None:
                 raise ValueError('Graph density requires atom history and context layers')
             self.density = GraphDensity(args.encoder_dim, args.dec_hidden_size)
+        self.pointer = None
+        if getattr(args, 'atom_pointer', False):
+            if self.density is None:
+                raise ValueError('Atom pointer requires graph density')
+            self.pointer = AtomPointer(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(
@@ -315,7 +321,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         return memory + (delta * scale).to(memory.dtype), scale, maps
 
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
-                ocr_memory=None, local_features=None, return_density=False):
+                ocr_memory=None, local_features=None, return_spatial=False):
         mem_pad_mask = None
         if ocr_memory is not None:
             ocr_mem, mem_pad_mask = ocr_memory
@@ -342,10 +348,14 @@ class TransformerDecoderAR(TransformerDecoderBase):
                                    src_pad_mask=src_pad_mask, context_scale=scale)
 
         logits = self.output_layer(dec_out)
+        scores = None
+        if self.pointer is not None:
+            image = self.pointer.project(local_features, maps)
+            logits, scores = self.pointer(logits, dec_out, labels, image, scale)
         if logit_bias is not None:
             logits = logits + logit_bias.to(logits.device, dtype=logits.dtype).unsqueeze(1)
         result = logits[:, :-1], labels[:, 1:], dec_out
-        return (*result, maps) if return_density else result
+        return (*result, maps, scores) if return_spatial else result
 
     def decode(
         self,
@@ -375,7 +385,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
             )
             beam_size = 1
         batch_size, max_len, _ = encoder_out.size()
-        memory_bank, scale, _ = self.visual_context(encoder_out, local_features)
+        memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
+        image = self.pointer.project(local_features, maps) if self.pointer is not None else None
         orig_labels = labels
 
         decode_strategy = GreedySearch(
@@ -464,6 +475,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
             attn = dec_attn.get("std", None)
 
             dec_logits = self.output_layer(dec_out)
+            if self.pointer is not None:
+                dec_logits, _ = self.pointer(dec_logits, dec_out, tokens, image, scale)
             dec_logits = dec_logits.squeeze(1)
             if (
                 not allow_sep
@@ -620,6 +633,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     grid = grid.index_select(0, select_indices)
                 if scale is not None:
                     scale = scale.index_select(0, select_indices)
+                if image is not None:
+                    image = tuple(t.index_select(0, select_indices) for t in image)
                 memory_bank = memory_bank.index_select(0, select_indices)
                 if labels is not None:
                     labels = labels.index_select(0, select_indices)

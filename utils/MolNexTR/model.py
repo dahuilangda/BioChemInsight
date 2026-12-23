@@ -630,6 +630,11 @@ class MolnextrModel:
             raise ValueError('Graph density configuration and weights disagree')
         if any('.density.' in key for key in missing):
             raise ValueError('Incomplete graph density weights')
+        has_pointer = any('.pointer.' in key for key in states['decoder'])
+        if has_pointer != bool(getattr(args, 'atom_pointer', False)):
+            raise ValueError('Atom pointer configuration and weights disagree')
+        if any('.pointer.' in key for key in missing):
+            raise ValueError('Incomplete atom pointer weights')
         has_context = any('.long_context.' in key for key in states['decoder'])
         if has_context != (getattr(args, 'long_context_start', None) is not None):
             raise ValueError('Long-context configuration and weights disagree')

@@ -1,0 +1,80 @@
+import math
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from .image_pose import ImageAtomPose
+
+
+class AtomPointer(nn.Module):
+    channels = 64
+
+    def __init__(self, tokenizer, width, image_width):
+        super().__init__()
+        if not tokenizer.sep_xy or tokenizer.continuous_coords:
+            raise ValueError('Atom pointer requires separate coordinate tokens')
+        self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
+        self.start = tokenizer.offset
+        self.boundary = self.start + self.nx
+        self.end = self.boundary + self.ny
+        x = torch.linspace(-1, 1, self.nx)
+        y = torch.linspace(-1, 1, self.ny)
+        positions = torch.stack(torch.meshgrid(x, y, indexing='ij'), -1)
+        self.register_buffer('positions', positions[None], persistent=False)
+        self.image = nn.Sequential(nn.LayerNorm(image_width), nn.Linear(image_width, self.channels))
+        self.keys = nn.Sequential(
+            nn.Conv2d(self.channels + 2, self.channels, 3, padding=1), nn.GELU(),
+            nn.Conv2d(self.channels, self.channels, 3, padding=1),
+        )
+        self.query = nn.Sequential(
+            nn.Linear(width, width), nn.GELU(), nn.Linear(width, self.channels + self.nx + self.ny)
+        )
+        self.penalty = nn.Parameter(torch.tensor(4.))
+        self.gain = nn.Parameter(torch.zeros(2))
+
+    def project(self, features, maps):
+        local = self.image(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
+        keys = self.keys(torch.cat((local, maps.to(local.dtype)), 1))
+        grid = self.positions.expand(len(keys), -1, -1, -1)
+        values = F.grid_sample(torch.cat((keys.float(), maps[:, :1]), 1), grid,
+                               padding_mode='border', align_corners=False)
+        keys, atoms = values.split((self.channels, 1), dim=1)
+        return keys.flatten(2).to(local.dtype), atoms.flatten(2).clamp_min(1e-6).log()
+
+    def visits(self, tokens, incremental):
+        x = F.pad(tokens[:, :-1], (1, 0)) - self.start
+        y = tokens - self.boundary
+        valid = (x >= 0) & (x < self.nx) & (y >= 0) & (y < self.ny)
+        cells = (x * self.ny + y).masked_fill(~valid, 0)
+        if incremental:
+            seen = torch.zeros(len(tokens), self.nx * self.ny, device=tokens.device)
+            return seen.scatter_add_(1, cells, valid.float()).unsqueeze(1)
+        seen = torch.zeros(*tokens.shape, self.nx * self.ny, device=tokens.device)
+        seen.scatter_(2, cells.unsqueeze(-1), valid.float().unsqueeze(-1))
+        return seen.cumsum(1)
+
+    def scores(self, hidden, tokens, image):
+        keys, prior = image
+        query, x, y = self.query(hidden).split((self.channels, self.nx, self.ny), dim=-1)
+        visual = torch.bmm(query, keys) / math.sqrt(self.channels)
+        visited = self.visits(tokens, hidden.size(1) == 1)
+        scores = visual + prior - F.softplus(self.penalty) * visited
+        return scores.unflatten(2, (self.nx, self.ny)) + x.unsqueeze(-1) + y.unsqueeze(-2)
+
+    def forward(self, logits, hidden, tokens, image, scale):
+        scores = self.scores(hidden, tokens, image)
+        current = tokens[:, -hidden.size(1):]
+        column = (current - self.start).clamp(0, self.nx - 1)
+        rows = scores.gather(2, column[..., None, None].expand(-1, -1, 1, self.ny)).squeeze(2)
+        columns = scores.logsumexp(-1)
+        x, y = logits[..., self.start:self.end].split((self.nx, self.ny), -1)
+        x = self.adjust(x, columns, scale * self.gain[0] * (current < self.start).unsqueeze(-1))
+        y = self.adjust(y, rows, scale * self.gain[1] * ((current >= self.start) & (current < self.boundary)).unsqueeze(-1))
+        return torch.cat((logits[..., :self.start], x, y, logits[..., self.end:]), -1), scores
+
+    @staticmethod
+    def adjust(base, scores, weight):
+        updated = base.float() + weight * scores
+        shift = base.float().logsumexp(-1, keepdim=True) - updated.logsumexp(-1, keepdim=True)
+        return (updated + shift).to(base.dtype)
