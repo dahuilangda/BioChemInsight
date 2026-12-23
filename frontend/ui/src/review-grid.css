@@ -88,6 +88,7 @@
 .container--review .review-table tr[data-drop="before"] > td { border-top:2px solid #4f82ba; }
 .container--review .review-table tr[data-drop="after"] > td { border-bottom:2px solid #4f82ba; }
 .review-row-grip:active { cursor:grabbing; }
+.review-table__cell--actions > .review-row-grip { margin-inline: auto; }
 .review-field-order { margin:0 0 8px; }
 .review-field-order > summary { color:#4b7198; cursor:pointer; padding:6px 0; font-size:12px; }
 .review-field-order > summary::after { content:'⌄'; margin-left:8px; color:#8796a8; }

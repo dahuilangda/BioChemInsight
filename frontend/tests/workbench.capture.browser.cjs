@@ -374,6 +374,11 @@ M  END`;
    }
    await open();
    assert.equal(await recordHeader('page').count(), 0);
+   const handleFirst = button('Move compound 001-A');
+   await handleFirst.press('Alt+ArrowDown');
+   assert.equal(await assay.nth(1).innerText(), '0.0042');
+   await handleFirst.press('Alt+ArrowUp');
+   assert.equal(await assay.first().innerText(), '0.0042');
    assert.equal(await samples.count(), 0);
    const temporary = await insert(assay.first(), 'below');
    await temporary.press('Escape');

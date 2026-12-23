@@ -6021,6 +6021,15 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                           || Boolean(structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, structurePreviewKey) && !structurePreview);
                         const isStructurePreviewLoading = Boolean(structurePreviewKey && loadingStructurePreviews.has(structurePreviewKey));
                         const sourceCropUnavailable = Boolean(segmentSource && artifactErrors[segmentSource]);
+                        const rowHandle = (
+                          <ReviewRowHandle rowKey={reviewRowKey(row)} label={compoundIdValue || String(index + 1)}
+                            disabled={Boolean(activeQuery.sorts.length || activeQuery.groups.length)} onMove={moveGridRow}
+                            onStep={direction => {
+                              const position = filteredReviewRows.findIndex(item => item.index === index);
+                              const adjacent = filteredReviewRows[position + direction];
+                              if (adjacent) moveGridRow(reviewRowKey(row), reviewRowKey(adjacent), direction > 0);
+                            }} />
+                        );
                         const pageCell = (
                           <td data-column="page"
                             className="review-table__cell review-table__cell--page-number"
@@ -6028,7 +6037,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                           >
                             <div className="page-number">
                               {canEditStructure && editableTaskId && <DeleteRow onDelete={() => handleDeleteStructureRow(index)} />}
-                              <ReviewRowHandle rowKey={reviewRowKey(row)} label={compoundIdValue || String(index + 1)} disabled={Boolean(activeQuery.sorts.length||activeQuery.groups.length)} onMove={moveGridRow} onStep={(direction) => { const position = filteredReviewRows.findIndex((item) => item.index === index); const adjacent = filteredReviewRows[position + direction]; if (adjacent) { if (direction < 0) moveGridRow(reviewRowKey(row), reviewRowKey(adjacent)); else moveGridRow(reviewRowKey(adjacent), reviewRowKey(row)); } }} />
+                              {rowHandle}
                               <button type="button" className="review-page-link" aria-label={`Go to PDF page ${primaryPageNumber}`} onClick={() => void locateRowInPdf(row)}>{primaryPageNumber ?? "—"}</button>
 
                             </div>
@@ -6220,6 +6229,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </td>
                             ))}
                             <td data-column="actions" className="review-table__cell review-table__cell--actions">
+                              {!displayedGridColumns.includes('page') && rowHandle}
                               {canEditStructure ? (
                                 <div className="review-row-actions">
                                 {molecularRow && <button type="button" className="small-btn" aria-label="Edit structure" title="Edit structure" onClick={() => handleOpenStructureEditor(index)}>Edit structure</button>}
@@ -6231,7 +6241,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   Delete
                                 </button>
                                 </div>
-                              ) : (
+                              ) : displayedGridColumns.includes('page') && (
                                 <span className="muted">—</span>
                               )}
                             </td>
