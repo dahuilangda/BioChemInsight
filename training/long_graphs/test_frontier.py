@@ -1,0 +1,60 @@
+from types import SimpleNamespace
+
+import torch
+
+from training.long_graphs.frontier import coordinate_support, frontier_loss, remaining_neighbors
+
+
+def test_returns_to_branch_parent_and_excludes_seen_ring_neighbors():
+    edges = torch.tensor([[
+        [0, 1, 0, 1, 1, 0],
+        [1, 0, 1, 0, 0, 0],
+        [0, 1, 0, 0, 0, 0],
+        [1, 0, 0, 0, 1, 0],
+        [1, 0, 0, 1, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+    ]])
+    neighbors = remaining_neighbors(edges)[0]
+    assert [row.nonzero().flatten().tolist() for row in neighbors] == [
+        [], [1, 3, 4], [2], [3, 4], [4], [],
+    ]
+
+
+def example():
+    tokenizer = SimpleNamespace(offset=5, maxx=8, maxy=8)
+    labels = torch.tensor([[1, 3, 8, 16, 3, 8, 17, 3, 11, 19, 2, 0]])
+    positions = torch.tensor([[3, 6, 9, 0]])
+    edges = torch.tensor([[[0, 5, 1, 0], [6, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]]])
+    return tokenizer, labels, positions, edges
+
+
+def test_coordinate_support_respects_sampled_column_and_occupied_cells():
+    tokenizer, labels, positions, edges = example()
+    columns, rows, active = coordinate_support(tokenizer, labels, labels, positions, edges)
+    assert active.tolist() == [[False, True, True, False]]
+    assert columns[0, 1].nonzero().flatten().tolist() == [2, 3, 4, 5, 6, 7]
+    assert rows[0, 1].nonzero().flatten().tolist() == [4, 5]
+    assert columns[0, 2].nonzero().flatten().tolist() == [5, 6, 7]
+    inputs = labels.clone()
+    inputs[0, 5] += 1
+    _, moved, _ = coordinate_support(tokenizer, labels, inputs, positions, edges)
+    assert moved[0, 1].nonzero().flatten().tolist() == [3, 4, 5]
+    labels[0, 6] = labels[0, 3]
+    _, shared, _ = coordinate_support(tokenizer, labels, labels, positions, edges)
+    assert shared[0, 1, 3]
+
+
+def test_frontier_gradients_skip_roots_symbols_and_padding():
+    tokenizer, labels, positions, edges = example()
+    logits = torch.zeros(1, 11, 21, requires_grad=True)
+    loss = frontier_loss(logits, tokenizer, labels, labels, positions, edges)
+    loss.backward()
+    grad = logits.grad[0]
+    assert torch.isfinite(grad).all()
+    assert grad.any(-1).nonzero().flatten().tolist() == [4, 5, 7, 8]
+    assert grad[4, 8] < 0 and grad[4, 11] < 0
+    assert grad[5, 16] > 0 and grad[5, 17] < 0
+    assert grad[7, 8] > 0 and grad[7, 11] < 0
+    assert not grad[:, :5].any()
+    loss = frontier_loss(logits, tokenizer, labels, labels, positions, torch.zeros_like(edges))
+    assert loss.item() == 0

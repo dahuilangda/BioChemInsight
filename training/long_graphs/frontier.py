@@ -1,0 +1,92 @@
+import torch
+from torch.nn import functional as F
+from torch.nn.utils.rnn import pad_sequence
+
+from training.long_graphs.bonds import pair_nll, pair_targets
+from training.long_graphs.cached import arguments, train
+from training.long_graphs.finetune import retention_loss
+from training.long_graphs.train import coordinate_inputs
+from utils.MolNexTR.tokenization import PAD_ID
+
+
+def remaining_neighbors(edges):
+    order = torch.arange(edges.size(-1), device=edges.device)
+    earlier = edges.ne(0).tril(-1)
+    parent = torch.where(earlier, order, -1).amax(-1)
+    neighbors = edges.gather(1, parent.clamp_min(0).unsqueeze(-1).expand_as(edges))
+    return neighbors.ne(0).triu() & parent.unsqueeze(-1).ge(0)
+
+
+def axis_support(points, candidates, bins):
+    counts = points.new_zeros((*points.shape, bins))
+    counts.scatter_add_(2, points[:, None].expand_as(candidates), candidates.long())
+    return F.max_pool1d(counts.float(), 3, stride=1, padding=1).bool()
+
+
+def coordinate_support(tokenizer, labels, inputs, indices, edges):
+    y_position = indices.clamp_min(2)
+    x_start = tokenizer.offset
+    y_start = x_start + tokenizer.maxx
+    x = (labels.gather(1, y_position - 1) - x_start).masked_fill(indices.eq(0), 0)
+    y = (labels.gather(1, y_position) - y_start).masked_fill(indices.eq(0), 0)
+    emitted_x = inputs.gather(1, y_position - 1) - x_start
+    emitted_y = (inputs.gather(1, y_position) - y_start).masked_fill(indices.eq(0), 0)
+
+    pending = remaining_neighbors(edges)
+    columns = axis_support(x, pending, tokenizer.maxx)
+    near = (emitted_x[:, :, None] - x[:, None]).abs() <= 1
+    rows = axis_support(y, pending & near, tokenizer.maxy)
+    previous = (emitted_x[:, :, None] == emitted_x[:, None]).tril(-1)
+    taken = emitted_y.new_zeros(rows.shape)
+    taken.scatter_add_(2, emitted_y[:, None].expand_as(previous), previous.long())
+    rows &= taken.eq(0)
+    rows.scatter_(2, y.unsqueeze(-1), True)
+    columns.scatter_(2, x.unsqueeze(-1), True)
+    return columns, rows, pending.any(-1)
+
+
+def region_loss(logits, positions, start, support):
+    bins = support.size(-1)
+    values = logits[..., start:start + bins]
+    scores = values.gather(1, positions.unsqueeze(-1).expand_as(support)).float()
+    return scores.logsumexp(-1) - scores.masked_fill(~support, -torch.inf).logsumexp(-1)
+
+
+def frontier_loss(logits, tokenizer, labels, inputs, indices, edges):
+    columns, rows, active = coordinate_support(tokenizer, labels, inputs, indices, edges)
+    x = region_loss(logits, (indices - 2).clamp_min(0), tokenizer.offset, columns)
+    y = region_loss(logits, (indices - 1).clamp_min(0), tokenizer.offset + tokenizer.maxx, rows)
+    return ((x + y) * active).sum() / active.sum().clamp_min(1)
+
+
+def attach(model):
+    decoder = model.decoder.decoder
+    if decoder['chartok_coords'].history is None:
+        raise ValueError('Expected an atom history checkpoint')
+    return decoder.requires_grad_(True)
+
+
+def update(decoder, batch, replay, sampling, retention):
+    head = decoder['chartok_coords']
+    features, local, tokens, positions, bonds = zip(*batch)
+    labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
+    indices = pad_sequence(positions, batch_first=True).cuda()
+    memory, grid = torch.stack(features).cuda(), torch.stack(local).cuda()
+    edges, pairs = pair_targets(bonds, indices.size(1), indices.device)
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        inputs = coordinate_inputs(head, memory, labels, sampling, local_features=grid) if sampling else labels
+        logits, _, hidden = head(memory, inputs, None, local_features=grid)
+        scores = decoder['edges'](hidden, indices)['edges']
+        tokens_loss = F.cross_entropy(logits.transpose(1, 2), labels[:, 1:], ignore_index=PAD_ID)
+        locations = frontier_loss(logits, head.tokenizer, labels, inputs, indices, edges)
+        loss = tokens_loss + locations + pair_nll(scores, edges, pairs)
+    loss.backward()
+    memory, local, *targets = replay
+    with torch.autocast('cuda', dtype=torch.bfloat16):
+        kl = retention_loss(decoder, memory.cuda(), *targets, local_features=local.cuda())
+    (retention * kl).backward()
+    return loss.detach(), kl.detach()
+
+
+if __name__ == '__main__':
+    train(arguments(epochs=4, lr=5e-6, retention=10., feature_model=True), attach, update)

@@ -18,8 +18,7 @@ def attach(model):
     return graph.requires_grad_(True)
 
 
-def pair_loss(scores, edges):
-    size = scores.shape[-1]
+def pair_targets(edges, size, device):
     truth = torch.zeros(len(edges), size, size, dtype=torch.long)
     valid = torch.zeros(len(edges), size, dtype=torch.bool)
     for i, bonds in enumerate(edges):
@@ -27,10 +26,18 @@ def pair_loss(scores, edges):
         truth[i, :n, :n] = bonds
         valid[i, :n] = True
     pairs = torch.triu(valid[:, :, None] & valid[:, None, :], diagonal=1)
+    return truth.to(device), pairs.to(device)
+
+
+def pair_loss(scores, edges):
+    return pair_nll(scores, *pair_targets(edges, scores.size(-1), scores.device))
+
+
+def pair_nll(scores, truth, pairs):
     count = (pairs & truth.ne(0)).sum().clamp_min(1)
-    logp = scores.float().log_softmax(1).gather(1, truth[:, None].to(scores.device)).squeeze(1)
+    logp = scores.float().log_softmax(1).gather(1, truth[:, None]).squeeze(1)
     joint = torch.logaddexp(logp, logp.transpose(1, 2)) - math.log(2.)
-    return -joint.masked_fill(~pairs.to(scores.device), 0.).sum() / count.to(scores.device)
+    return -joint.masked_fill(~pairs, 0.).sum() / count
 
 
 @torch.no_grad()
