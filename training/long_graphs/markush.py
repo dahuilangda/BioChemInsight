@@ -39,13 +39,21 @@ def aligned(row, mol):
     return marked == centers
 
 
-def eligible(row, model):
+def aromatic_bonds(row, mol):
+    edges = json.loads(row['edges'])
+    for edge in edges:
+        i, j, kind = edge
+        if kind in (1, 2) and mol.GetBondBetweenAtoms(i, j).GetIsAromatic():
+            edge[2] = 4
+    return dict(row, edges=json.dumps(edges))
+
+
+def rejection_reason(row, model, mol):
     if any(row[key].lower() != 'true' for key in ('coordinate_pose_verified', 'attachment_points_complete')):
         return 'unverified'
     smiles = row['SMILES']
     if '*' not in smiles or '[H]' in smiles or '.' in smiles:
         return 'unsupported'
-    mol = Chem.MolFromSmiles(smiles)
     if mol is None or not aligned(row, mol):
         return 'alignment'
     if 2 * mol.GetNumAtoms() + len(smiles) + 2 > 320:
@@ -88,11 +96,12 @@ def export(args):
             if row['sha256'] in images:
                 stats['duplicate_image'] += 1
                 continue
-            issue = eligible(row, model)
+            mol = Chem.MolFromSmiles(row['SMILES'])
+            issue = rejection_reason(row, model, mol)
             if issue:
                 stats[issue] += 1
                 continue
-            writer.writerow(row)
+            writer.writerow(aromatic_bonds(row, mol))
             seen.add(key)
             images.add(row['sha256'])
             stats['accepted'] += 1

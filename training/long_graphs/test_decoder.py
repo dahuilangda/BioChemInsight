@@ -237,6 +237,22 @@ class ReplayTest(unittest.TestCase):
         self.assertFalse(aligned(dict(row, node_coords='[[0.1,0.2]]'), mol))
         self.assertFalse(aligned(dict(row, edges='[[0,1,1],[1,2,2]]'), mol))
 
+    def test_aromatic_labels_keep_atom_order_and_substituents(self):
+        import json
+        from rdkit import Chem
+        from training.long_graphs.markush import aromatic_bonds
+
+        smiles = '[3*]C1=CC=CC=C1C(=O)N'
+        mol = Chem.MolFromSmiles(smiles)
+        edges = [[0, 1, 1], [1, 2, 2], [2, 3, 1], [6, 1, 1], [6, 7, 1], [7, 8, 2]]
+        row = dict(SMILES=smiles, edges=json.dumps(edges))
+        result = aromatic_bonds(row, mol)
+        self.assertEqual(json.loads(result['edges']), [[0, 1, 1], [1, 2, 4], [2, 3, 4],
+                                                     [6, 1, 4], [6, 7, 1], [7, 8, 2]])
+        self.assertEqual(result['SMILES'], smiles)
+        self.assertEqual(aromatic_bonds(result, mol), result)
+        self.assertEqual(json.loads(row['edges']), edges)
+
     def test_stereo_requires_a_directed_bond_from_the_center(self):
         from rdkit import Chem
         from training.long_graphs.markush import aligned
