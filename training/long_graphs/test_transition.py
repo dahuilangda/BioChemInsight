@@ -6,7 +6,19 @@ from torch.nn import functional as F
 
 from training.long_graphs import density, pointer, transition
 from training.long_graphs.test_history import Tokenizer
+from utils.MolNexTR.atom_transition import coverage_features
 from utils.MolNexTR.components import TransformerDecoderAR
+
+
+def test_coverage_tracks_completed_atoms_past_the_estimate():
+    valid = torch.tensor([[False, True, False, True], [False, False, True, False]])
+    total = torch.tensor([1., 2.]).view(-1, 1, 1)
+    progress = coverage_features(valid, total, 4)
+    count = torch.tensor([[0., 1., 1., 2.], [0., 0., 1., 1.]])
+    torch.testing.assert_close(progress[..., 0].exp(), (count + 1) / (total[..., 0] + 1))
+    torch.testing.assert_close(progress[..., 1].sinh(), total[..., 0] - count)
+    for i in range(4):
+        torch.testing.assert_close(coverage_features(valid[:, :i + 1], total, 1), progress[:, i:i + 1])
 
 
 def test_transition_targets_follow_branches_and_ring_closures():
@@ -20,8 +32,8 @@ def test_transition_targets_follow_branches_and_ring_closures():
     assert cells.tolist() == [[35, 35, -100, 20, 20, -100, 53, 53, 53, -100, 65, 65, -100, -100, -100, -100]]
 
 
-@pytest.mark.parametrize('adaptive', [False, True])
-def test_transition_training_and_incremental_decode_agree(adaptive):
+@pytest.mark.parametrize('adaptive,coverage', [(False, False), (True, False), (True, True)])
+def test_transition_training_and_incremental_decode_agree(adaptive, coverage):
     torch.manual_seed(87)
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
@@ -41,16 +53,23 @@ def test_transition_training_and_incremental_decode_agree(adaptive):
     density.attach(model)
     pointer.attach(model)
     base = head(features, labels, None, local_features=local)
-    module = transition.attach(model, adaptive=adaptive)
+    module = transition.attach(model, adaptive=adaptive, coverage=coverage)
     assert set(module.parameters()) == {p for p in decoder.parameters() if p.requires_grad}
     initial = head(features, labels, None, local_features=local)
     torch.testing.assert_close(initial, base, atol=0, rtol=0)
     with torch.no_grad():
         module.output[-1].weight.normal_(std=.1)
+        if coverage:
+            module.coordinates.weight.normal_(std=.1)
     restored = TransformerDecoderAR(args, Tokenizer()).eval()
     restored.load_state_dict(head.state_dict())
     logits, _, hidden, parents, cells = restored(features, labels, None, local_features=local, return_transition=True)
-    torch.testing.assert_close(logits[..., 10:], base[0][..., 10:])
+    if coverage:
+        assert not torch.equal(logits[..., 10:], base[0][..., 10:])
+        for sl in (slice(10, 26), slice(26, 42)):
+            torch.testing.assert_close(logits[..., sl].logsumexp(-1), base[0][..., sl].logsumexp(-1))
+    else:
+        torch.testing.assert_close(logits[..., 10:], base[0][..., 10:])
     assert not torch.equal(logits[..., :10], base[0][..., :10])
     assert not torch.equal(hidden, base[2])
     assert parents[1, 4].isfinite().nonzero().flatten().tolist() == [0, 3]

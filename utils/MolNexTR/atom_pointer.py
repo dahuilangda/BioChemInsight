@@ -68,17 +68,23 @@ class AtomPointer(nn.Module):
 
     def forward(self, logits, hidden, tokens, image, scale):
         scores = self.scores(hidden, tokens, image)
-        current = tokens[:, -hidden.size(1):]
-        column = (current - self.start).clamp(0, self.nx - 1)
-        rows = scores.gather(2, column[..., None, None].expand(-1, -1, 1, self.ny)).squeeze(2)
-        columns = scores.logsumexp(-1)
-        x, y = logits[..., self.start:self.end].split((self.nx, self.ny), -1)
-        x = self.adjust(x, columns, scale * self.gain[0] * (current < self.start).unsqueeze(-1))
-        y = self.adjust(y, rows, scale * self.gain[1] * ((current >= self.start) & (current < self.boundary)).unsqueeze(-1))
-        return torch.cat((logits[..., :self.start], x, y, logits[..., self.end:]), -1), scores
+        return refine_coordinates(logits, tokens, scores, scale * self.gain, self.start), scores
 
-    @staticmethod
-    def adjust(base, scores, weight):
-        updated = base.float() + weight * scores
-        shift = base.float().logsumexp(-1, keepdim=True) - updated.logsumexp(-1, keepdim=True)
-        return (updated + shift).to(base.dtype)
+
+def refine_coordinates(logits, tokens, scores, weights, start):
+    nx, ny = scores.shape[-2:]
+    current = tokens[:, -scores.size(1):]
+    column = (current - start).clamp(0, nx - 1)
+    rows = scores.gather(2, column[..., None, None].expand(-1, -1, 1, ny)).squeeze(2)
+    columns = scores.logsumexp(-1)
+    end = start + nx + ny
+    x, y = logits[..., start:end].split((nx, ny), -1)
+    x = _adjust_axis(x, columns, weights[..., :1] * (current < start).unsqueeze(-1))
+    y = _adjust_axis(y, rows, weights[..., 1:] * ((current >= start) & (current < start + nx)).unsqueeze(-1))
+    return torch.cat((logits[..., :start], x, y, logits[..., end:]), -1)
+
+
+def _adjust_axis(base, scores, weight):
+    updated = base.float() + weight * scores
+    shift = base.float().logsumexp(-1, keepdim=True) - updated.logsumexp(-1, keepdim=True)
+    return (updated + shift).to(base.dtype)

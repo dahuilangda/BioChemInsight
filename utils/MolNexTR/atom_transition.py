@@ -4,15 +4,20 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .atom_pointer import atom_cells
+from .atom_pointer import atom_cells, refine_coordinates
 from .image_pose import ImageAtomPose
+
+
+def coverage_features(valid, total, steps):
+    count = valid.float().cumsum(1)[:, -steps:, None]
+    return torch.cat((count.log1p() - total.log1p(), (total - count).asinh()), -1)
 
 
 class AtomTransition(nn.Module):
     channels = 64
     max_lag = 64
 
-    def __init__(self, tokenizer, width, image_width, *, adaptive=False):
+    def __init__(self, tokenizer, width, image_width, *, adaptive=False, coverage=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -29,7 +34,13 @@ class AtomTransition(nn.Module):
             nn.Linear(width + size, width), nn.GELU(), nn.Linear(width, size + self.nx + self.ny)
         )
         self.prior_weight = nn.Parameter(torch.tensor(.25))
-        inputs = width + 3 * size
+        if coverage and not adaptive:
+            raise ValueError('Coverage requires adaptive transitions')
+        inputs = width + 3 * size + (2 if coverage else 0)
+        self.coordinates = nn.Linear(inputs, 2) if coverage else None
+        if coverage:
+            nn.init.zeros_(self.coordinates.weight)
+            nn.init.zeros_(self.coordinates.bias)
         self.visual_norm = nn.LayerNorm(3 * size) if adaptive else None
         self.strength = nn.Linear(inputs + 1, 2) if adaptive else None
         self.output = nn.Sequential(
@@ -55,10 +66,10 @@ class AtomTransition(nn.Module):
         scores = torch.bmm(query, visits.transpose(1, 2)) / math.sqrt(self.channels)
         scores = scores + bias.gather(2, lag.clamp(0, self.max_lag).expand_as(scores))
         scores = scores.masked_fill(~allowed, -torch.inf)
-        return scores, torch.bmm(scores.softmax(-1), visits), visits[:, -hidden.size(1):]
+        return scores, torch.bmm(scores.softmax(-1), visits), visits[:, -hidden.size(1):], valid
 
-    def forward(self, logits, hidden, tokens, image, prior, scale):
-        parents, context, current = self.parents(hidden, tokens, image)
+    def forward(self, logits, hidden, tokens, image, prior, scale, total=None):
+        parents, context, current, valid = self.parents(hidden, tokens, image)
         query = self.cell_query(torch.cat((hidden, context), -1))
         query, x, y = query.split((self.channels, self.nx, self.ny), -1)
         scores = torch.bmm(query, image) / math.sqrt(self.channels)
@@ -69,11 +80,18 @@ class AtomTransition(nn.Module):
         if self.visual_norm is not None:
             evidence = self.visual_norm(evidence)
         features = torch.cat((hidden, evidence), -1)
+        if self.coordinates is not None:
+            progress = coverage_features(valid, total, hidden.size(1))
+            features = torch.cat((features, progress.to(features.dtype)), -1)
+            weights = self.coordinates(features).float().tanh() * scale
+            logits = refine_coordinates(logits, tokens, scores.view_as(prior), weights, self.start)
         symbol_scale = bond_scale = scale
         if self.strength is not None:
             density = scale.expand(-1, hidden.size(1), -1)
-            gains = self.strength(torch.cat((features, density), -1)).sigmoid()
-            symbol_scale, bond_scale = gains.float().chunk(2, -1)
+            gains = self.strength(torch.cat((features, density), -1))
+            if self.coordinates is not None:
+                gains = gains + scale.clamp_min(1e-12).log()
+            symbol_scale, bond_scale = gains.sigmoid().float().chunk(2, -1)
         symbols, bonds = self.output(features).split((self.start, hidden.size(-1)), -1)
         symbols = logits[..., :self.start] + (symbols * symbol_scale).to(logits.dtype)
         updated = torch.cat((symbols, logits[..., self.start:]), -1)

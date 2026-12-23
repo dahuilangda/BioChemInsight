@@ -641,6 +641,9 @@ class MolnextrModel:
         adaptive = any('.transition.strength.' in key for key in states['decoder'])
         if adaptive != bool(getattr(args, 'adaptive_transition', False)):
             raise ValueError('Transition strength configuration and weights disagree')
+        coverage = any('.transition.coordinates.' in key for key in states['decoder'])
+        if coverage != bool(getattr(args, 'transition_coverage', False)):
+            raise ValueError('Transition coverage configuration and weights disagree')
         if any('.transition.' in key for key in missing):
             raise ValueError('Incomplete atom transition weights')
         has_context = any('.long_context.' in key for key in states['decoder'])

@@ -68,9 +68,11 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
                   examples=len(samples), replay_batches=len(replay),
                   steps=steps, epochs=args.epochs, seed=args.seed, batch=args.batch, lr=args.lr,
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
-    for key in ('span_weight', 'adaptive_transition'):
-        if hasattr(args, key):
-            config[key] = getattr(args, key)
+    if hasattr(args, 'span_weight'):
+        config['span_weight'] = args.span_weight
+    for key in ('adaptive_transition', 'transition_coverage'):
+        if hasattr(model._args, key):
+            config[key] = getattr(model._args, key)
     prefixes = []
     if getattr(args, 'traces', None):
         prefixes, checksum = load_prefixes(args.traces, config['model'], datasets,

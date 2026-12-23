@@ -302,6 +302,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
             self.transition = AtomTransition(
                 tokenizer, args.dec_hidden_size, args.encoder_dim // 4,
                 adaptive=getattr(args, 'adaptive_transition', False),
+                coverage=getattr(args, 'transition_coverage', False),
             )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
@@ -337,6 +338,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
         image = self.pointer.project(features, maps)
         if self.transition is not None:
             image = (*image, self.transition.project(features, self.pointer.positions))
+            if self.transition.coordinates is not None:
+                image = (*image, maps[:, 0].sum((1, 2), keepdim=True))
         return image
 
     def predict_atoms(self, hidden, tokens, image, scale):
@@ -345,7 +348,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
         if self.pointer is not None:
             logits, scores = self.pointer(logits, hidden, tokens, image[:2], scale)
         if self.transition is not None:
-            logits, hidden, parents, cells = self.transition(logits, hidden, tokens, image[2], scores, scale)
+            logits, hidden, parents, cells = self.transition(
+                logits, hidden, tokens, image[2], scores, scale, *image[3:]
+            )
         return logits, hidden, scores, parents, cells
 
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
