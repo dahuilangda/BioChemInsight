@@ -15,6 +15,7 @@ from torch.nn.utils.rnn import pad_sequence
 from utils.MolNexTR.components import get_edge_prediction
 from utils.MolNexTR.model import MolnextrModel
 from utils.MolNexTR.tokenization import PAD_ID
+from training.long_graphs.revisits import repeated_points
 from training.long_graphs.train import adjacent_coordinates, prepare
 
 
@@ -181,6 +182,9 @@ def main():
                 if len(target['coords']) != len(ref[1]):
                     raise ValueError(row['file_path'])
                 metrics = score(target, bonds, pred, model._args.coord_bins)
+                raw = repeated_points(pred['chartok_coords']['_token_sequence'], tokenizer)
+                metrics['token_revisits'] = len(raw)
+                metrics['images_with_token_revisits'] = int(bool(raw))
                 counts.update(metrics)
                 if metrics['decode_failures']:
                     failures.update(metrics)

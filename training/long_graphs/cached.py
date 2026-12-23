@@ -7,17 +7,11 @@ from pathlib import Path
 
 import torch
 
-from training.long_graphs.features import load
+from training.long_graphs.features import check_encoder, load
+from training.long_graphs.revisits import load_prefixes, revisit_loss
 from training.long_graphs.train import configure_length, digest
 from utils.MolNexTR.model import MolnextrModel
 from utils.MolNexTR.utils import FORMAT_INFO
-
-
-def check_encoder(encoder, checkpoint):
-    reference = torch.load(checkpoint, weights_only=True, map_location='cpu', mmap=True)['encoder']
-    current = encoder.state_dict()
-    if current.keys() != reference.keys() or any(not torch.equal(v, reference[k]) for k, v in current.items()):
-        raise ValueError('Cached features require the same encoder')
 
 
 def batch_groups(samples, batch, max_tokens, max_atoms):
@@ -48,13 +42,13 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
     rng = random.Random(args.seed)
     feature_model = getattr(args, 'feature_model', args.model)
     samples, train_info = load(args.data, feature_model, with_points=with_points)
-    sources = [train_info['data']]
+    datasets = {train_info['data']: samples}
     for path in args.additional_data:
         additional, info = load(path, feature_model, with_points=with_points)
-        if info['data'] in sources:
+        if info['data'] in datasets:
             raise ValueError('Duplicate training set')
-        sources.append(info['data'])
-        samples.extend(additional)
+        datasets[info['data']] = additional
+    samples = [sample for dataset in datasets.values() for sample in dataset]
     replay, replay_info = load(args.replay, feature_model)
     model = MolnextrModel(args.model, torch.device('cuda'))
     model.encoder.cpu()
@@ -68,11 +62,17 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
     rates = [group['lr'] for group in params]
     config = dict(model=digest(args.model), feature_model=train_info['model'],
                   with_points=with_points, learning_rates=rates,
-                  data=sources[0], additional_data=sources[1:], replay=replay_info['data'],
+                  data=train_info['data'], additional_data=list(datasets)[1:], replay=replay_info['data'],
                   max_tokens=max_tokens, max_atoms=max_atoms,
                   reference=replay_info['reference'], examples=len(samples), replay_batches=len(replay),
                   steps=steps, epochs=args.epochs, seed=args.seed, batch=args.batch, lr=args.lr,
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
+    prefixes = []
+    if getattr(args, 'traces', None):
+        prefixes, checksum = load_prefixes(args.traces, config['model'], datasets,
+                                           module['chartok_coords'].tokenizer, max_tokens)
+        config.update(traces=checksum, prefixes=len(prefixes), revisit_weight=args.revisit_weight)
+        prefix_rng = random.Random(args.seed)
     args.output.mkdir(parents=True)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))
     optimizer = torch.optim.AdamW(params)
@@ -87,12 +87,21 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
             optimizer.zero_grad(set_to_none=True)
             loss, kl = update(model.decoder.decoder, batch, replay[index],
                               args.coordinate_sampling, args.retention)
+            if prefixes:
+                offset = (epoch * steps + step) % len(prefixes)
+                if offset == 0:
+                    prefix_rng.shuffle(prefixes)
+                penalty = revisit_loss(module['chartok_coords'], [prefixes[offset]])
+                (args.revisit_weight * penalty).backward()
             norm = torch.nn.utils.clip_grad_norm_(module.parameters(), 1., error_if_nonfinite=True)
             optimizer.step()
             schedule.step()
             if step % 100 == 0:
-                print(json.dumps(dict(epoch=epoch + 1, step=step, supervised=loss.item(),
-                                      retention=kl.item(), norm=norm.item())), flush=True)
+                metrics = dict(epoch=epoch + 1, step=step, supervised=loss.item(),
+                               retention=kl.item(), norm=norm.item())
+                if prefixes:
+                    metrics['revisit'] = penalty.item()
+                print(json.dumps(metrics), flush=True)
         state = dict(encoder=model.encoder.state_dict(), decoder=model.decoder.state_dict(),
                      args=vars(model._args), epoch=epoch + 1)
         path = args.output / f'epoch-{epoch + 1}.pth'
@@ -100,7 +109,7 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
         path.with_suffix('.tmp').rename(path)
 
 
-def arguments(*, epochs, lr, retention, feature_model=False):
+def arguments(*, epochs, lr, retention, feature_model=False, refinement=False):
     parser = argparse.ArgumentParser()
     parser.add_argument('model', type=Path)
     if feature_model:
@@ -115,7 +124,13 @@ def arguments(*, epochs, lr, retention, feature_model=False):
     parser.add_argument('--lr', type=float, default=lr)
     parser.add_argument('--retention', type=float, default=retention)
     parser.add_argument('--coordinate-sampling', type=float, default=0.8)
+    if refinement:
+        parser.add_argument('--traces', type=Path)
+        parser.add_argument('--revisit-weight', type=float, default=.005)
+        parser.add_argument('--refinement-lr', type=float, default=3e-4)
     args = parser.parse_args()
+    if refinement and min(args.refinement_lr, args.revisit_weight) <= 0:
+        parser.error('Expected a positive refinement rate and revisit weight')
     if not 0 <= args.coordinate_sampling <= 1:
         parser.error('--coordinate-sampling must be between 0 and 1')
     if min(args.batch, args.epochs, args.lr) <= 0 or args.retention < 0:

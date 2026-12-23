@@ -10,6 +10,13 @@ from training.long_graphs.train import configure_length, digest, prepare
 from utils.MolNexTR.model import MolnextrModel
 
 
+def check_encoder(encoder, checkpoint):
+    reference = torch.load(checkpoint, weights_only=True, map_location='cpu', mmap=True)['encoder']
+    current = encoder.state_dict()
+    if current.keys() != reference.keys() or any(not torch.equal(v, reference[k]) for k, v in current.items()):
+        raise ValueError('Cached features require the same encoder')
+
+
 @torch.no_grad()
 def cache(args):
     device = torch.device('cpu' if args.positions_only else 'cuda')
