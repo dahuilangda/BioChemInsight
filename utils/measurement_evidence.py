@@ -1152,7 +1152,7 @@ def observation_values(record):
     except (ValueError, TypeError): return {}
     if not isinstance(observations, list): return {}
     groups = {}
-    subject = str(record.get('COMPOUND_ID') or '')
+    subject = str(record.get('USER_ORIGINAL_SAMPLE_ID') or record.get('COMPOUND_ID') or '')
     for item in observations:
         if isinstance(item, dict) and item.get('association_status') != 'needs_review' and item.get('subject_id') == subject and isinstance(item.get('column'), str) and is_result_label(item['column']) and isinstance(item.get('value'), str):
             groups.setdefault(item['column'], []).append(item)

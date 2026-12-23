@@ -48,4 +48,26 @@ const CompoundIdInput = React.memo(function CompoundIdInput({ initialValue, rowI
   );
 });
 
+export function RowIdentifierInput({ label, onSave, onCancel }: {
+  label: string;
+  onSave: (value: string) => void;
+  onCancel: () => void;
+}) {
+  const finished = React.useRef(false);
+  const finish = (value?: string) => {
+    if (finished.current) return;
+    finished.current = true;
+    if (value === undefined) onCancel();
+    else onSave(value.trim());
+  };
+  return <input autoFocus className="review-value-input" placeholder={label} aria-label={`New ${label}`}
+    onBlur={event => finish(event.currentTarget.value.trim() || undefined)}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      finish(event.key === 'Enter' ? event.currentTarget.value : undefined);
+    }} />;
+}
+
 export default CompoundIdInput;

@@ -1,4 +1,4 @@
-import { draftBlock } from './reviewEvidence';
+import { draftBlock, saveIdentifier } from './reviewEvidence';
 import { measurementEdits } from './measurements';
 import { peptideSequence, peptideSequenceColumn } from './peptideSequence';
 import type { StructureRecord } from '../types';
@@ -63,7 +63,7 @@ export function applyText(record: StructureRecord, key: string, text: string, re
   const next = { ...record, USER_CELL_SOURCES: JSON.stringify({ ...cellSources(record), [key]: region }) };
   if (key.startsWith('assay:')) return editMeasurement(next, key.slice(6), value);
   if (key === 'id' || key === 'sample') {
-    return { ...next, COMPOUND_ID: value, ID_SOURCE: 'manual' };
+    return saveIdentifier(next, value);
   }
   if (key === 'meta:' + peptideSequenceColumn) {
     return { ...next, SEQUENCE_ORIGINAL: record.SEQUENCE_ORIGINAL ?? peptideSequence(record),

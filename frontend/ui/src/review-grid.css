@@ -119,6 +119,8 @@
 .container--review .review-table tr[data-kind="sequence_only"] .structure-image-btn img { height:calc(var(--review-row-height,104px) - 24px); }
 .review-inline-value { border:0; background:none; color:inherit; padding:0; font:inherit; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
 .review-inline-value { cursor:text; }
+.container--review .review-table .review-insert-row td { height: 44px; padding: 6px 8px; background: #f5f9fe; }
+.container--review .review-table .review-insert-row input { min-width: 0; width: 100%; box-sizing: border-box; }
 .review-inline-value:hover { text-decoration:underline dotted; text-underline-offset:3px; }
 .review-grid-heading .review-column-name, .measurement-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .review-grid-heading .measurement-info, .review-card__assays .measurement-info { flex:none; border:1px solid currentColor; color:#526f91; background:transparent; border-radius:50%; width:15px; height:15px; padding:0; font:600 11px/13px system-ui; cursor:help; }

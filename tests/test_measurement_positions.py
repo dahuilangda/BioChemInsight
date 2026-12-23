@@ -4,7 +4,7 @@ import pymupdf
 import pytest
 from PIL import Image, ImageDraw
 
-from utils.measurement_evidence import parse_measurement_table, result_column
+from utils.measurement_evidence import observation_values, parse_measurement_table, result_column
 from utils.source_geometry import image_anchors, page_anchors, validate_table_positions
 from utils.vision_schema import measurement_schema
 
@@ -151,3 +151,16 @@ def test_named_assay_preserves_grid_addresses_without_structures(tmp_path, monke
         cell = json.loads(fields['IC50__source_cell'])
         assert (cell['page'], cell['row'], cell['column']) == (1, f'R{i}', 'C1')
         assert cell['box'][1] == pytest.approx((50 + 100 * i) / 400, abs=.003)
+
+
+def test_renamed_sample_keeps_its_original_measurements():
+    column = "Target A · IC50 (µM)"
+    record = {
+        "COMPOUND_ID": "1002",
+        "USER_ORIGINAL_SAMPLE_ID": "1001",
+        "BIOACTIVITY_OBSERVATIONS": json.dumps([
+            {"subject_id": "1001", "column": column, "value": "0.0042"},
+            {"subject_id": "1002", "column": column, "value": "0.0036"},
+        ]),
+    }
+    assert observation_values(record) == {column: "0.0042"}

@@ -13,12 +13,12 @@ import ReviewAccess from './components/ReviewAccess';
 import DeleteRow from './components/DeleteRow';
 import MeasurementHeading from './components/MeasurementHeading';
 import ReviewValueInput from './components/ReviewValueInput';
-import CompoundIdInput from './components/CompoundIdInput';
+import CompoundIdInput, { RowIdentifierInput } from './components/CompoundIdInput';
 import SequenceReadings, { groupSequences } from './components/SequenceReadings';
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import { AssemblySources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { draftBlock, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
+import { draftBlock, saveIdentifier, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewPopover from './components/ReviewPopover';
@@ -26,7 +26,7 @@ import type { EvidenceGapReport } from './components/ReviewEvidenceGaps';
 import ReviewToolbar, {type ReviewToolbarHandle} from './components/ReviewToolbar';
 import {applyReviewQuery, groupPath, activeFilter} from './utils/reviewQuery';
 import WorkbenchShortcuts from './components/WorkbenchShortcuts';
-import { measurementValues, measurementEdits } from './utils/measurements';
+import { measurementSubject, measurementValues, measurementEdits } from './utils/measurements';
 import ResizableSplit from './components/ResizableSplit';
 import DocumentLoading, { DocumentTransferStatus } from './components/DocumentLoading';
 import { registerLocalPdf } from './utils/pdfSession';
@@ -125,7 +125,7 @@ function hashPreviewInput(value: string): string {
 }
 
 const STRUCTURE_IGNORED_COLUMNS = new Set([
-  'USER_CELL_SOURCES', 'REVIEW_ASSAY_SOURCE', 'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
+  'USER_CELL_SOURCES', 'USER_ORIGINAL_SAMPLE_ID', 'REVIEW_ASSAY_SOURCE', 'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
   'PEPTIDE_NOTATION',
   'Structure',
   'Segment',
@@ -997,7 +997,7 @@ const App: React.FC = () => {
   const [reviewSearch, setReviewSearch] = React.useState('');
   const reviewLayoutScope = reviewTaskId || selectedJobId || (assayTask?.status === 'completed' ? assayTask.task_id : 'workspace');
   const gridLayout = useReviewLayout(reviewLayoutScope);
-  const reviewRowKey = (row: { index: number; record: StructureRecord }) => String(row.record.RECORD_ID || row.record.BOX_COORDS_FILE || `row:${row.index}`);
+  const reviewRowKey = (row: { index: number; record: StructureRecord }) => String(row.record.REVIEW_ASSAY_SOURCE || row.record.RECORD_ID || row.record.BOX_COORDS_FILE || `row:${row.index}`);
   const reviewQuery = gridLayout.query;
   const activeQuery = { ...reviewQuery, filters:reviewQuery.filters.filter(activeFilter),sorts:reviewQuery.sorts.filter(rule=>rule.column),groups:reviewQuery.groups.filter(rule=>rule.column) };
   const queryKey = JSON.stringify(activeQuery);
@@ -1344,10 +1344,13 @@ const App: React.FC = () => {
       const canonicalId = String(row.record.CANONICAL_COMPOUND_ID || row.id).trim();
       const mayLink=!ambiguousIds.has(canonicalId) && !['identifier_unverified','ambiguous_identity'].includes(status) && !['needs_review','failed'].includes(String(row.record.LOCAL_EVIDENCE_STATUS || '')) && !['markush','fragment','text_substituent'].includes(String(row.record.STRUCTURE_TYPE || ''));
       const linked = assaySources.get(String(row.record.REVIEW_ASSAY_SOURCE || ''));
-      if (mayLink && !linked) legacyLinkedIds.add(row.id);
-      return {...row,assayData:{...(linked ?? (mayLink ? assayDataMap.get(row.id) ?? {} : {})),...measurementValues(row.record)} as Record<string,unknown>};
+      const subject = measurementSubject(row.record);
+      if (mayLink && !linked && status !== 'manual') legacyLinkedIds.add(subject);
+      const assay = linked ?? (mayLink && status !== 'manual' ? assayDataMap.get(subject) : undefined);
+      return { ...row, assayData: { ...assay, ...measurementValues(row.record) } as Record<string, unknown> };
     });
-    const usedIds = new Set(rows.map((row) => row.id));
+    const usedIds = new Set(rows.filter(row => row.record.MEASUREMENT_LINK_STATUS !== 'manual')
+      .map(row => measurementSubject(row.record)));
     const addAssayOnlyRow = (id: string, assayData: Record<string, unknown>, status: string) => {
       const source = JSON.stringify([status, id]);
       if (captured.has(source)) return;
@@ -1382,7 +1385,7 @@ const App: React.FC = () => {
       });
     };
     assayDataMap.forEach((assayData, id) => {
-      if (id && (!usedIds.has(id) || !legacyLinkedIds.has(id) && !rows.some((row) => row.id === id && String(row.record.RESULT_ONLY).toLowerCase() === 'true'))) {
+      if (id && (!usedIds.has(id) || !legacyLinkedIds.has(id) && !rows.some((row) => measurementSubject(row.record) === id && String(row.record.RESULT_ONLY).toLowerCase() === 'true'))) {
         addAssayOnlyRow(id, assayData, 'ambiguous_identity');
       }
     });
@@ -1451,11 +1454,14 @@ const App: React.FC = () => {
     const sequence = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))];
     gridLayout.update({ columns: moveBefore(sequence, from, to, after) });
   };
+  const orderedRowKeys = () => {
+    const keys = processedStructureRows.map(reviewRowKey);
+    const available = new Set(keys);
+    return [...gridLayout.rows.filter(key => available.has(key)), ...keys.filter(key => !gridLayout.rows.includes(key))];
+  };
   const moveGridRow = (from: string, to: string, after = false) => {
     if (activeQuery.sorts.length || activeQuery.groups.length) { setToast('Clear sorting and grouping before moving rows.'); return; }
-    const all = processedStructureRows.map(reviewRowKey);
-    const sequence = [...gridLayout.rows.filter((key) => all.includes(key)), ...all.filter((key) => !gridLayout.rows.includes(key))];
-    gridLayout.update({ rows: moveBefore(sequence, from, to, after) });
+    gridLayout.update({ rows: moveBefore(orderedRowKeys(), from, to, after) });
   };
 
   const saveStatusMeta = React.useMemo(() => {
@@ -3920,36 +3926,31 @@ const App: React.FC = () => {
     scheduleAutoSave();
   };
 
-  const handleMeasurementSave = (rowIndex: number, record: StructureRecord, column: string, value: string) => {
-    if (!activeSaveTaskRef.current) return;
+  const updateReviewRecord = (index: number, change: (record: StructureRecord) => StructureRecord) => {
+    if (!editableTaskId || reviewRestoring || activeSaveTaskRef.current !== editableTaskId) return;
     const current = editedStructuresRef.current;
-    const index = rowIndex < current.length ? rowIndex : current.length;
-    const original = current[index] ?? { ...record, RECORD_ID: crypto.randomUUID() };
-    const changed = editMeasurement(original, column, value);
-    const updated = index === current.length ? [...current, changed] : current.map((row, i) => i === index ? changed : row);
-    editedStructuresRef.current = updated;
-    setEditedStructures(updated);
+    const row = processedStructureRows.find(item => item.index === index);
+    if (!row) return;
+    const next = [...current];
+    if (row.index >= editedStructures.length) {
+      if (current.some(item => item.REVIEW_ASSAY_SOURCE === row.record.REVIEW_ASSAY_SOURCE)) return;
+      gridLayout.update({ rows: orderedRowKeys() });
+      next.push(change({ ...row.record, RECORD_ID: crypto.randomUUID() }));
+      setActiveReviewRowIndex(current.length);
+    } else {
+      if (!current[index] || current[index].RECORD_ID !== row.record.RECORD_ID) return;
+      next[index] = change(current[index]);
+    }
+    editedStructuresRef.current = next;
+    setEditedStructures(next);
     scheduleAutoSave();
   };
 
-  const handleCompoundIdSave = (rowIndex: number, value: string) => {
-    const current = editedStructuresRef.current[rowIndex];
-    if (!current || formatCellValue(current.COMPOUND_ID) === value) return;
-      const updatedStructures = editedStructuresRef.current.map((row, idx) =>
-      idx === rowIndex ? { ...row, COMPOUND_ID: value, ID_SOURCE: 'manual', USER_LOCKED_FIELDS: JSON.stringify(['COMPOUND_ID']) } : row
-    );
-    setEditedStructures(updatedStructures);
-    editedStructuresRef.current = updatedStructures;
+  const handleMeasurementSave = (index: number, column: string, value: string) =>
+    updateReviewRecord(index, row => editMeasurement(row, column, value));
 
-      if (autoSaveTimerRef.current) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-
-      setSaveStatus('saving');
-
-      void performAutoSave();
-  };
+  const handleCompoundIdSave = (index: number, value: string) =>
+    updateReviewRecord(index, row => saveIdentifier(row, value));
 
   const handleDeleteStructureRow = (rowIndex: number) => {
     if (!editableTaskId || readOnlyReview || rowIndex < 0 || rowIndex >= editedStructuresRef.current.length) return;
@@ -4770,6 +4771,33 @@ const App: React.FC = () => {
     scheduleAutoSave();
   };
 
+  const [insertion, setInsertion] = React.useState<{ anchor: string; after: boolean }>();
+  React.useEffect(() => setInsertion(undefined), [reviewLayoutScope, reviewView, reviewRestoring, readOnlyReview]);
+  const insertReviewRow = (anchor: ReviewRow, after: boolean, value: string) => {
+    setInsertion(undefined);
+    if (!editableTaskId || activeSaveTaskRef.current !== editableTaskId || reviewRestoring) return;
+    const keys = orderedRowKeys();
+    const target = keys.indexOf(reviewRowKey(anchor));
+    if (target < 0) return;
+    const records = [...editedStructuresRef.current];
+    const sample = String(anchor.record.RESULT_ONLY).toLowerCase() === 'true';
+    const id = crypto.randomUUID();
+    const record = saveIdentifier({
+      RECORD_ID: id, SMILES: '', SOURCE: 'manual', MEASUREMENT_LINK_STATUS: 'manual',
+      RESULT_ONLY: sample ? 'true' : 'false',
+    }, value);
+    const position = anchor.index >= editedStructures.length ? records.length : anchor.index + Number(after);
+    records.splice(position, 0, record);
+    keys.splice(target + Number(after), 0, id);
+    gridLayout.update({ rows: keys });
+    editedStructuresRef.current = records;
+    setEditedStructures(records);
+    setSelectedCell(undefined);
+    setActiveReviewRowIndex(position);
+    revealReviewRowRef.current = position;
+    scheduleAutoSave();
+  };
+
   const [reviewMenu, setReviewMenu] = React.useState<ReviewMenu | null>(null);
   const closeReviewMenu = React.useCallback(() => setReviewMenu(null), []);
   React.useEffect(closeReviewMenu, [currentStep, reviewView, loadedStructureTaskId, queryKey, readOnlyReview, reviewRestoring, reviewPage]);
@@ -4789,6 +4817,7 @@ const App: React.FC = () => {
     const column = fields[key] ?? key.replace(/^meta:/, 'structure:');
     const measurement = key.startsWith('assay:') ? key.slice(6) : '';
     const actions: MenuAction[] = [];
+    const insert: MenuAction[] = [];
     const query: MenuAction[] = [];
     const layout: MenuAction[] = [];
     const copy = async (text: string) => {
@@ -4813,6 +4842,17 @@ const App: React.FC = () => {
       if (key === 'structure' && index < editedStructures.length && isMolecularReviewRow(row.record) && !readOnlyReview) {
         actions.push({ label: 'Edit structure', run: () => handleOpenStructureEditor(index) });
       }
+      if (editableTaskId && !capture && !row.group && row.record.STRUCTURE_TYPE !== 'sequence_only') {
+        const anchor = reviewRowKey(row);
+        const start = (after: boolean) => {
+          setSelectedCell(undefined);
+          setInsertion({ anchor, after });
+        };
+        insert.push(
+          { label: 'Insert row above', run: () => start(false) },
+          { label: 'Insert row below', run: () => start(true) },
+        );
+      }
     }
     if (reviewColumnFilterOptions.some(field => field.value === column)) {
       if (row) query.push({ label: value ? 'Filter by this value' : 'Filter by empty cells', run: () => gridLayout.update({
@@ -4830,7 +4870,7 @@ const App: React.FC = () => {
     }
     layout.push({ label: gridLayout.frozen.includes(key) ? 'Unfreeze column' : 'Freeze column', run: () => toggleFrozenColumn(key) });
     if (measurement) layout.push({ label: 'Hide column', run: () => setHiddenMeasurements(previous => new Set([...previous, measurement])) });
-    setReviewMenu({ anchor: cell, x: event.clientX, y: event.clientY, groups: [actions, query, layout].filter(group => group.length) });
+    setReviewMenu({ anchor: cell, x: event.clientX, y: event.clientY, groups: [actions, insert, query, layout].filter(group => group.length) });
   };
 
   const cardLocate = useEventCallback(locateRowInPdf);
@@ -5938,6 +5978,16 @@ const App: React.FC = () => {
                             : value || <span className="muted">—</span>;
                         const resultOnly = String(record.RESULT_ONLY).toLowerCase() === 'true';
                         const molecularRow = isMolecularReviewRow(record);
+                        const inserting = insertion?.anchor === reviewRowKey(row);
+                        const insertColumn = resultOnly ? 'sample' : 'id';
+                        const newRow = inserting && <ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths}
+                          frozen={gridLayout.frozen} captureColumn={insertColumn} className="review-insert-row">
+                          {displayedGridColumns.map(column => <td key={column} data-column={column}>
+                            {column === insertColumn && <RowIdentifierInput label={gridColumnLabel(column)}
+                              onCancel={() => setInsertion(undefined)}
+                              onSave={value => insertReviewRow(row, insertion.after, value)} />}
+                          </td>)}
+                        </ReviewGridRow>;
                         const draft = draftBlock(record);
                         const destination = selectedCell && (selectedCell.record === record || (selectedCell.virtual &&
                           selectedCell.record.REVIEW_ASSAY_SOURCE === record.REVIEW_ASSAY_SOURCE)) ? selectedCell.key : undefined;
@@ -5965,7 +6015,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                           </td>
                         );
                         return (
-                          <React.Fragment key={index}>{renderGroupHeaders(row,true)}{rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} captureColumn={destination} data-row-index={index} data-kind={record.STRUCTURE_TYPE}
+                          <React.Fragment key={reviewRowKey(row)}>{renderGroupHeaders(row,true)}
+                            {!insertion?.after && newRow}
+                            {rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} captureColumn={destination} data-row-index={index} data-kind={record.STRUCTURE_TYPE}
                               onClick={(event) => { if (!(event.target as HTMLElement).closest('button,a,summary') && (!(event.target as HTMLElement).closest('input,textarea,select,[contenteditable="true"]') || activeReviewRowIndex !== index)) selectReviewRow(row); }}
                               onFocusCapture={(event) => { if ((event.target as HTMLElement).matches(".review-value-input")) return; if (activeReviewRowIndex !== index && (event.target as HTMLElement).matches('input,textarea,select,[contenteditable="true"]')) selectReviewRow(row); }}
                               aria-selected={activeReviewRowIndex === index}
@@ -6034,7 +6086,13 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{sequenceField("SEQUENCE_REF", formatCellValue(record.SEQUENCE_REF))}</td>}
                             {showSequenceLabel && <td data-column="sequence-label">{sequenceField("COMPOUND_ID", sequenceSourceLabel(record))}</td>}
-                            {showSampleColumn && <td data-column="sample">{resultOnly && compoundIdValue}</td>}
+                            {showSampleColumn && <td data-column="sample" onDoubleClick={event => {
+                              if (event.target === event.currentTarget) event.currentTarget.querySelector('button')?.click();
+                            }}>
+                              {resultOnly && <ReviewValueInput value={compoundIdValue} label={`Sample for row ${index + 1}`}
+                                disabled={!editableTaskId || grouped || reviewRestoring} onActivate={() => selectReviewRow(row)}
+                                onSave={value => handleCompoundIdSave(index, value)} />}
+                            </td>}
                             {showChain && <td data-column="chain">{sequenceField("CHAIN_ROLE", formatCellValue(record.CHAIN_ROLE))}</td>}
                             {showPeptideSequence && (
                               <td data-column={sequenceGridKey} className="review-table__cell review-table__cell--sequence">
@@ -6138,7 +6196,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   </button>
                                 )}
                                 <ReviewValueInput value={assayData[column]} onActivate={() => locateMeasurement(row, column)} label={`${column} for compound ${compoundIdValue || index + 1}`} disabled={!editableTaskId || grouped}
-                                  onSave={(value) => handleMeasurementSave(index, record, column, value)} />
+                                  onSave={(value) => handleMeasurementSave(index, column, value)} />
                               </td>
                             ))}
                             <td data-column="actions" className="review-table__cell review-table__cell--actions">
@@ -6157,7 +6215,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 <span className="muted">—</span>
                               )}
                             </td>
-                          </ReviewGridRow>}</React.Fragment>
+                          </ReviewGridRow>}
+                          {insertion?.after && newRow}
+                          </React.Fragment>
                         );
                       })}
                     </tbody>

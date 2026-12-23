@@ -25,6 +25,7 @@ function makePdf(pageCount = 8, paddingPerPage = 0) {
 const thumbnail = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l5sAAAAASUVORK5CYII=';
 const sourcePdf = makePdf(3);
 const figure = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"><path d="M20 70L60 30L100 70" stroke="#334155" fill="none"/></svg>').toString('base64');
+let canManage = true;
 let revision = 0;
 let records = [{ RECORD_ID: 'record-A', COMPOUND_ID: 'A', PAGE_NUM: 1, SMILES: 'CCO', SEGMENT_FILE: '/fixture.png' }];
 records.push({ RECORD_ID: 'record-26', COMPOUND_ID: '26', RESULT_ONLY: 'true', PAGE_NUM: 1,
@@ -43,7 +44,7 @@ const preview = Promise.withResolvers();
   const url = new URL(route.request().url()), path = url.pathname; if (!path.startsWith('/api/')) return route.continue();
   if (path.endsWith('/file')) return route.fulfill({ contentType: 'application/pdf', body: sourcePdf });
   let json = {};
-  const task = { task_id: 'grid', can_manage: true, type: 'full_pipeline', status: 'completed', pdf_id: 'grid-pdf', params: { records_revision: String(revision) } };
+  const task = { task_id: 'grid', can_manage: canManage, type: 'full_pipeline', status: 'completed', pdf_id: 'grid-pdf', params: { records_revision: String(revision) } };
   if (path.includes('/regions/')) {
     operations.push(path.split('/').pop());
     await recognition.promise;
@@ -297,6 +298,74 @@ M  END`;
    assert.equal(records[3].SEGMENT_FILE, '/draft.png');
    await open();
    assert.equal(await draft.count(), 0);
+   records = [{
+     RECORD_ID: 'record-1001', COMPOUND_ID: '1001', RESULT_ONLY: 'true', PAGE_NUM: 1,
+     BIOACTIVITY_OBSERVATIONS: JSON.stringify([{ subject_id: '1001', column: 'EC50 (nM)', value: '0.0042',
+       page: 1, source_cell: { page: 1, row: 'R1', column: 'C1', box: [.4, .2, .6, .25] } }]),
+   }];
+   await open();
+   const samples = page.locator('tbody td[data-column="sample"]');
+   const sampleOrder = () => samples.allInnerTexts();
+   const editSample = page.locator('td[data-column="sample"] input');
+   await samples.first().dblclick();
+   await editSample.fill('cancel');
+   await editSample.press('Escape');
+   assert.deepEqual(await sampleOrder(), ['1001', '27']);
+   await samples.first().click({ button: 'right' });
+   await menu('Edit cell').click();
+   await editSample.fill('001-A');
+   await editSample.press('Enter');
+   await saved(7);
+   assert.equal(records[0].USER_ORIGINAL_SAMPLE_ID, '1001');
+   assert.equal(JSON.parse(records[0].BIOACTIVITY_OBSERVATIONS)[0].subject_id, '1001');
+   await open();
+   const assay = page.locator('tbody td[data-column^="assay:"]');
+   assert.equal(await assay.first().innerText(), '0.0042');
+   await assay.first().click();
+   await highlight.waitFor();
+   assert.equal(await highlight.evaluate(el => el.style.top), '20%');
+   const insert = async (cell, side) => {
+     await cell.click({ button: 'right' });
+     await menu('Insert row ' + side).click();
+     return page.getByRole('textbox', { name: 'New Sample' });
+   };
+   const canceled = await insert(samples.first(), 'above');
+   await canceled.press('Escape');
+   assert.equal(await samples.count(), 2);
+   const above = await insert(samples.last(), 'above');
+   await above.fill('1002');
+   await above.press('Enter');
+   await saved(8);
+   assert.deepEqual(await sampleOrder(), ['001-A', '1002', '27']);
+   const below = await insert(assay.last(), 'below');
+   await below.fill('1004');
+   await below.press('Enter');
+   await saved(9);
+   await open();
+   assert.deepEqual(await sampleOrder(), ['001-A', '1002', '27', '1004']);
+   await samples.nth(2).locator('button').click();
+   await editSample.fill('1003');
+   await editSample.press('Enter');
+   await saved(10);
+   await open();
+   assert.deepEqual(await sampleOrder(), ['001-A', '1002', '1003', '1004']);
+   assert.equal(await assay.nth(2).innerText(), 'b');
+   await assay.nth(2).click();
+   await highlight.waitFor();
+   assert.equal(await highlight.evaluate(el => el.style.top), '30%');
+   assert.equal(new Set(records.map(record => record.RECORD_ID)).size, 4);
+   assert.equal(records.filter(record => record.SOURCE === 'manual').length, 2);
+   for (const record of records.filter(record => record.SOURCE === 'manual')) {
+     assert.equal(record.BIOACTIVITY_OBSERVATIONS, undefined);
+     assert.equal(record.PAGE_NUM, undefined);
+     assert.equal(record.REVIEW_ASSAY_SOURCE, undefined);
+   }
+   canManage = false;
+   await open();
+   await samples.first().click({ button: 'right' });
+   await menu('Copy cell').waitFor();
+   assert.equal(await menu('Edit cell').count(), 0);
+   assert.equal(await menu('Insert row').count(), 0);
    assert.deepEqual(errors, []);
  } catch (error) {
    console.error(errors, (await page.locator('body').innerText()).slice(0, 900));

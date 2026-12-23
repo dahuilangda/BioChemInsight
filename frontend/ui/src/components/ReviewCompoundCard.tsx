@@ -50,7 +50,7 @@ interface Props {
   onSaveId: (index: number, value: string) => void;
   onSaveSequence: (index: number, field: string, value: string) => void;
   onLocateMeasurement: (row: CompoundCardRow, column: string) => void;
-  onSaveMeasurement: (index: number, record: StructureRecord, column: string, value: string) => void;
+  onSaveMeasurement: (index: number, column: string, value: string) => void;
   onEdit: (index: number) => void;
   onDelete: (index: number) => void;
   onOpenArtifact: (source: unknown, label?: string, options?: { rowIndex?: number | null }) => void;
@@ -138,7 +138,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
         <div key={column}>
           <dt><MeasurementHeading name={column} /></dt>
           <dd onClick={event => { event.stopPropagation(); onLocateMeasurement(row, column); }}><ReviewValueInput value={row.assayData[column]} onActivate={() => onLocateMeasurement(row, column)} label={`${column} for compound ${label}`} disabled={!canEditValues}
-            onSave={value => onSaveMeasurement(index, record, column, value)} /></dd>
+            onSave={value => onSaveMeasurement(index, column, value)} /></dd>
         </div>
       ))}
     </dl>
@@ -151,7 +151,10 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       <div className="review-card__header">
         <div className="review-card__identity">
           <span className="review-card__eyebrow">{sequenceOnly ? (sequenceRef ? 'Seq ID' : 'Source label') : sampleOnly ? 'Sample' : 'Compound ID'}</span>
-          {sequenceOnly ? <strong>{sequenceRef || compoundId || '—'}</strong> : sampleOnly ? <strong>{compoundId}</strong> : (
+          {sequenceOnly ? <strong>{sequenceRef || compoundId || '—'}</strong> : sampleOnly ? (
+            <ReviewValueInput value={compoundId} label={`Sample for row ${index + 1}`} disabled={!canEditValues}
+              onSave={value => onSaveId(index, value)} />
+          ) : (
             <CompoundIdInput initialValue={compoundId} rowIndex={index} disabled={!canEdit} onSave={onSaveId} />
           )}
           {sequenceRef && sourceLabel && <span>{sourceLabel}</span>}

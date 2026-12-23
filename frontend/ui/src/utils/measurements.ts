@@ -6,13 +6,17 @@ function parseObject(value: unknown): Record<string, string> {
   catch { return {}; }
 }
 
+export function measurementSubject(record: Record<string, unknown>): string {
+  return String(record.USER_ORIGINAL_SAMPLE_ID || record.COMPOUND_ID || '');
+}
+
 export function measurementValues(record: StructureRecord): Record<string, string> {
   let observations: unknown = [];
   try { observations = JSON.parse(String(record.BIOACTIVITY_OBSERVATIONS || '[]')); } catch { /* Legacy rows retain their original text. */ }
   const values: Record<string, string> = {};
   const grouped: Record<string, Array<{ value: string; page?: number; table_index?: number; table_caption?: string }>> = {};
   if (Array.isArray(observations)) for (const item of observations) {
-    if (item && item.association_status !== 'needs_review' && typeof item.column === 'string' && typeof item.value === 'string' && item.subject_id === String(record.COMPOUND_ID || '')) (grouped[item.column] ??= []).push(item);
+    if (item && item.association_status !== 'needs_review' && typeof item.column === 'string' && typeof item.value === 'string' && item.subject_id === measurementSubject(record)) (grouped[item.column] ??= []).push(item);
   }
   for (const [column, items] of Object.entries(grouped)) {
     const distinct = new Set(items.map((item) => item.value));

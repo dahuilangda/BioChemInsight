@@ -17,7 +17,8 @@ export default function ReviewValueInput({ value, label, disabled, onSave, onAct
     onFocus={() => { canceled.current = false; }}
     onBlur={() => { setEditing(false); if (!canceled.current && draft !== original) onSave(draft); }}
     onKeyDown={(event) => {
-      if (event.key === 'Enter') event.currentTarget.blur();
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === 'Enter') { event.stopPropagation(); event.currentTarget.blur(); }
       if (event.key === 'Escape') { event.stopPropagation(); canceled.current = true; setDraft(original); event.currentTarget.blur(); }
     }} />;
 }

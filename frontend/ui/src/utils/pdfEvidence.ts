@@ -1,3 +1,4 @@
+import { measurementSubject } from './measurements';
 export function evidencePages(records: ReadonlyArray<Record<string, unknown>>): number[] {
   const pages = new Set<number>();
   const add = (value: unknown) => {
@@ -80,7 +81,7 @@ export function observationSources(record: Record<string, unknown>, column: stri
   if (!Array.isArray(items)) return [];
   const sources = items.flatMap(item => {
     if (!item || item.column !== column || item.association_status === 'needs_review'
-      || item.subject_id !== String(record.COMPOUND_ID || '')) return [];
+      || item.subject_id !== measurementSubject(record)) return [];
     const pages = evidencePages([{ page: item.page ?? item.source_page, source_pages: item.source_pages }]);
     return measurementSources(item.source_cell, pages);
   });

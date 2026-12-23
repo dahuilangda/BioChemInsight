@@ -15,10 +15,29 @@ export function draftBlock(record: StructureRecord): string {
   return record.DRAFT_MOLBLOCK.trimEnd();
 }
 
+export function lockedFields(record: StructureRecord, ...fields: string[]): string {
+  let previous: unknown;
+  try {
+    previous = JSON.parse(String(record.USER_LOCKED_FIELDS || '[]'));
+  } catch {
+    previous = [];
+  }
+  return JSON.stringify([...new Set([...(Array.isArray(previous) ? previous : []), ...fields])]);
+}
+
+export function saveIdentifier(record: StructureRecord, value: string): StructureRecord {
+  const next = {
+    ...record, COMPOUND_ID: value.trim(), ID_SOURCE: 'manual',
+    USER_LOCKED_FIELDS: lockedFields(record, 'COMPOUND_ID'),
+  };
+  if (String(record.RESULT_ONLY).toLowerCase() !== 'true' || !record.COMPOUND_ID) return next;
+  return { ...next, USER_ORIGINAL_SAMPLE_ID: record.USER_ORIGINAL_SAMPLE_ID || record.COMPOUND_ID };
+}
+
 export function saveStructure(record: StructureRecord, smiles: string, molblock: string): StructureRecord {
   const updated: StructureRecord = {
     ...record, SMILES: smiles, MOLBLOCK: molblock, STRUCTURE_REVIEW_SOURCE: 'user',
-    USER_LOCKED_FIELDS: JSON.stringify(['SMILES', 'MOLBLOCK']),
+    USER_LOCKED_FIELDS: lockedFields(record, 'SMILES', 'MOLBLOCK'),
   };
   if (draftBlock(record)) {
     delete updated.DRAFT_MOLBLOCK;
