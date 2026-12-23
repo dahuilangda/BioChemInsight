@@ -72,6 +72,20 @@ def test_release_requires_long_gain_and_both_controls():
     assert not passes(metrics)
 
 
+def test_release_checks_each_topology_and_ignores_unlabelled_probes():
+    controls = {name: Counter(total=10, scored=10, baseline=2, candidate=2)
+                for name in ('small', 'markush')}
+    controls['package'] = Counter(total=10, scored=10, baseline=0, candidate=10, gained=10)
+    probes = dict(patent=Counter(total=9))
+    assert passes(controls, probes)
+    gain = Counter(total=10, scored=10, baseline=2, candidate=7, gained=5)
+    loss = Counter(total=10, scored=10, baseline=3, candidate=2, lost=1)
+    assert not passes(controls, probes, dict(branched=loss, linear_short=gain))
+    assert not passes(controls, dict(branched=gain), dict(branched=loss))
+    assert not passes(controls, dict(patent=loss))
+    assert not passes(controls, dict(patent=Counter(total=9, invalid_reference=1)))
+
+
 def test_unlabelled_probe_does_not_count_as_exact():
     row = dict(kind='probe', file_path='a', SMILES='', target=None, prediction=None)
     assert compare([row], [row])['probe']['scored'] == 0

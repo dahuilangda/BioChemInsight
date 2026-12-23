@@ -44,8 +44,7 @@ def passes(*cohorts):
     totals = defaultdict(Counter)
     for cohort in cohorts:
         for name, group in cohort.items():
-            if name not in ('small', 'markush', 'package', 'macrocycle', 'defined_large',
-                            'defined_medium', 'rgroup_large', 'rgroup_medium'):
+            if name in ('patent', 'probe') and not group['scored'] and not group['invalid_reference']:
                 continue
             if not group['scored'] or group['scored'] != group['total']:
                 return False
