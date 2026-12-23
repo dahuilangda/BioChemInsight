@@ -20,7 +20,8 @@ def test_transition_targets_follow_branches_and_ring_closures():
     assert cells.tolist() == [[35, 35, -100, 20, 20, -100, 53, 53, 53, -100, 65, 65, -100, -100, -100, -100]]
 
 
-def test_transition_training_and_incremental_decode_agree():
+@pytest.mark.parametrize('adaptive', [False, True])
+def test_transition_training_and_incremental_decode_agree(adaptive):
     torch.manual_seed(87)
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
@@ -40,7 +41,7 @@ def test_transition_training_and_incremental_decode_agree():
     density.attach(model)
     pointer.attach(model)
     base = head(features, labels, None, local_features=local)
-    module = transition.attach(model)
+    module = transition.attach(model, adaptive=adaptive)
     assert set(module.parameters()) == {p for p in decoder.parameters() if p.requires_grad}
     initial = head(features, labels, None, local_features=local)
     torch.testing.assert_close(initial, base, atol=0, rtol=0)

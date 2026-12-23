@@ -68,8 +68,9 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
                   examples=len(samples), replay_batches=len(replay),
                   steps=steps, epochs=args.epochs, seed=args.seed, batch=args.batch, lr=args.lr,
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
-    if hasattr(args, 'span_weight'):
-        config['span_weight'] = args.span_weight
+    for key in ('span_weight', 'adaptive_transition'):
+        if hasattr(args, key):
+            config[key] = getattr(args, key)
     prefixes = []
     if getattr(args, 'traces', None):
         prefixes, checksum = load_prefixes(args.traces, config['model'], datasets,
@@ -112,8 +113,9 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
         path.with_suffix('.tmp').rename(path)
 
 
-def arguments(*, epochs, lr, retention, feature_model=False, refinement=False, spans=False):
-    parser = argparse.ArgumentParser()
+def arguments(*, epochs, lr, retention, feature_model=False, refinement=False, spans=False, parser=None):
+    if parser is None:
+        parser = argparse.ArgumentParser()
     parser.add_argument('model', type=Path)
     if feature_model:
         parser.add_argument('feature_model', type=Path)

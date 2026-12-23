@@ -12,7 +12,7 @@ class AtomTransition(nn.Module):
     channels = 64
     max_lag = 64
 
-    def __init__(self, tokenizer, width, image_width):
+    def __init__(self, tokenizer, width, image_width, *, adaptive=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -29,8 +29,11 @@ class AtomTransition(nn.Module):
             nn.Linear(width + size, width), nn.GELU(), nn.Linear(width, size + self.nx + self.ny)
         )
         self.prior_weight = nn.Parameter(torch.tensor(.25))
+        inputs = width + 3 * size
+        self.visual_norm = nn.LayerNorm(3 * size) if adaptive else None
+        self.strength = nn.Linear(inputs + 1, 2) if adaptive else None
         self.output = nn.Sequential(
-            nn.Linear(width + 3 * size, width), nn.GELU(), nn.Linear(width, self.start + width)
+            nn.Linear(inputs, width), nn.GELU(), nn.Linear(width, self.start + width)
         )
         nn.init.zeros_(self.output[-1].weight)
         nn.init.zeros_(self.output[-1].bias)
@@ -62,8 +65,16 @@ class AtomTransition(nn.Module):
         scores = scores + (x.unsqueeze(-1) + y.unsqueeze(-2)).flatten(2)
         scores = scores + self.prior_weight * prior.flatten(2)
         visual = torch.bmm(scores.softmax(-1).to(image.dtype), image.transpose(1, 2))
-        delta = self.output(torch.cat((hidden, context, current, visual), -1)) * scale
-        symbols, bonds = delta.split((self.start, hidden.size(-1)), -1)
-        symbols = logits[..., :self.start] + symbols.to(logits.dtype)
+        evidence = torch.cat((context, current, visual), -1)
+        if self.visual_norm is not None:
+            evidence = self.visual_norm(evidence)
+        features = torch.cat((hidden, evidence), -1)
+        symbol_scale = bond_scale = scale
+        if self.strength is not None:
+            density = scale.expand(-1, hidden.size(1), -1)
+            gains = self.strength(torch.cat((features, density), -1)).sigmoid()
+            symbol_scale, bond_scale = gains.float().chunk(2, -1)
+        symbols, bonds = self.output(features).split((self.start, hidden.size(-1)), -1)
+        symbols = logits[..., :self.start] + (symbols * symbol_scale).to(logits.dtype)
         updated = torch.cat((symbols, logits[..., self.start:]), -1)
-        return updated, hidden + bonds.to(hidden.dtype), parents, scores
+        return updated, hidden + (bonds * bond_scale).to(hidden.dtype), parents, scores

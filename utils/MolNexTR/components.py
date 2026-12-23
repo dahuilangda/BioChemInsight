@@ -299,7 +299,10 @@ class TransformerDecoderAR(TransformerDecoderBase):
         if getattr(args, 'atom_transition', False):
             if self.pointer is None:
                 raise ValueError('Atom transitions require an atom pointer')
-            self.transition = AtomTransition(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
+            self.transition = AtomTransition(
+                tokenizer, args.dec_hidden_size, args.encoder_dim // 4,
+                adaptive=getattr(args, 'adaptive_transition', False),
+            )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(

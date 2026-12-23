@@ -1,3 +1,4 @@
+import argparse
 from functools import partial
 
 import torch
@@ -13,15 +14,16 @@ from utils.MolNexTR.atom_transition import AtomTransition
 from utils.MolNexTR.tokenization import PAD_ID
 
 
-def attach(model):
+def attach(model, *, adaptive=False):
     decoder = model.decoder.decoder
     head = decoder['chartok_coords']
     if head.pointer is None or head.transition is not None:
         raise ValueError('Expected an atom pointer checkpoint without transitions')
     args = model._args
     args.atom_transition = True
+    args.adaptive_transition = adaptive
     decoder.requires_grad_(False)
-    head.transition = AtomTransition(head.tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
+    head.transition = AtomTransition(head.tokenizer, args.dec_hidden_size, args.encoder_dim // 4, adaptive=adaptive)
     return head.transition.to(model.device)
 
 
@@ -64,5 +66,7 @@ def update(decoder, batch, replay, sampling, retention, *, span_weight):
 
 
 if __name__ == '__main__':
-    args = arguments(epochs=4, lr=4e-4, retention=2., feature_model=True, spans=True)
-    train(args, attach, partial(update, span_weight=args.span_weight))
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--adaptive-transition', action='store_true')
+    args = arguments(epochs=4, lr=4e-4, retention=2., feature_model=True, spans=True, parser=parser)
+    train(args, partial(attach, adaptive=args.adaptive_transition), partial(update, span_weight=args.span_weight))
