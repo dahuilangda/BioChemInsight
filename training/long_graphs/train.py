@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pad_sequence
 
+from training.long_graphs.notation import sequence_text
 from utils.MolNexTR.components import decode_limits
 from utils.MolNexTR.model import MolnextrModel, resize_small_image_to_long_edge
 from utils.MolNexTR.models.decoder import LongContext
@@ -41,7 +42,7 @@ def prepare(model, row, *, syntax_atoms=None, with_points=False):
     if not np.all((coords >= 0) & (coords <= 1)):
         raise ValueError(row['file_path'])
     labels, indices = model.tokenizer['chartok_coords'].smiles_to_sequence(
-        row['SMILES'], coords, syntax_atoms=syntax_atoms)
+        sequence_text(row), coords, syntax_atoms=syntax_atoms)
     max_tokens, max_atoms = decode_limits(model._args)
     if len(indices) != len(points) or UNK_ID in labels or len(labels) > max_tokens or len(indices) > max_atoms:
         raise ValueError(row['file_path'])

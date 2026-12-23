@@ -9,6 +9,7 @@ import torch
 from rdkit import rdBase
 
 from training.long_graphs.evaluate import canonical
+from training.long_graphs.notation import graph_reference, sequence_text
 from training.long_graphs.train import configure_length, prepare
 from utils.MolNexTR.chemical import _convert_graph_to_smiles
 from utils.MolNexTR.model import MolnextrModel
@@ -17,8 +18,8 @@ from utils.MolNexTR.model import MolnextrModel
 def check(model, row):
     _, (labels, indices, edges) = prepare(model, row)
     target = model.tokenizer['chartok_coords'].sequence_to_smiles(labels[1:].tolist())
-    reference = canonical(row['SMILES'])
-    if not reference or len(target['symbols']) != len(indices):
+    reference = canonical(graph_reference(row))
+    if not reference or target['smiles'] != sequence_text(row) or len(target['symbols']) != len(indices):
         raise ValueError(row['file_path'])
     image = cv2.imread(row['file_path'])
     result = {}

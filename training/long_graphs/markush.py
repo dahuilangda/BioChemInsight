@@ -9,6 +9,7 @@ import torch
 from rdkit import Chem
 
 from training.long_graphs.audit import identity
+from training.long_graphs.notation import sequence_text, source_labels
 from training.long_graphs.train import digest, prepare
 from utils.MolNexTR.model import MolnextrModel
 
@@ -63,16 +64,19 @@ def rejection_reason(row, model, mol):
     except ValueError:
         return 'encoding'
     result = model.tokenizer['chartok_coords'].sequence_to_smiles(tokens[1:].tolist())
-    if result['smiles'] != smiles or len(result['coords']) != len(indices):
+    if result['smiles'] != sequence_text(row) or len(result['coords']) != len(indices):
         return 'roundtrip'
     return None
 
 
 def export(args):
     model = MolnextrModel(args.model, torch.device('cpu'))
-    fields = ['SMILES', 'file_path', 'node_coords', 'edges']
+    fields = ['SMILES', 'file_path', 'node_coords', 'edges', 'atom_labels']
     with args.source.open() as stream:
-        rows = list(csv.DictReader(stream))
+        reader = csv.DictReader(stream)
+        if 'source_cxsmiles' not in (reader.fieldnames or ()):
+            raise ValueError('Source CXSMILES required for attachment labels')
+        rows = list(reader)
     random.Random(args.seed).shuffle(rows)
     seen, images = set(), set()
     for path in args.exclude:
@@ -97,6 +101,11 @@ def export(args):
                 stats['duplicate_image'] += 1
                 continue
             mol = Chem.MolFromSmiles(row['SMILES'])
+            try:
+                row['atom_labels'] = json.dumps(source_labels(row['SMILES'], row['source_cxsmiles']))
+            except ValueError:
+                stats['source_labels'] += 1
+                continue
             issue = rejection_reason(row, model, mol)
             if issue:
                 stats[issue] += 1
