@@ -1,3 +1,4 @@
+import { pageAtCenter, usePdfHistory, type PdfAnchor } from '../utils/pdfHistory';
 import RegionActions from './RegionActions';
 import ReviewContextMenu, { type ReviewMenu } from './ReviewContextMenu';
 import CellCapture from './CellCapture';
@@ -19,10 +20,14 @@ export interface PdfTarget {
   preserveViewport?: boolean;
   rect?: { x: number; y: number; w: number; h: number };
 }
+function navigationKey(pdfId: string, page: number, target?: PdfTarget) {
+  return JSON.stringify([pdfId, page, target?.requestId, target?.rect]);
+}
+
 type Region = NonNullable<PdfTarget['rect']>;
 const NO_MATCHES: PdfMatch[] = [];
 interface PdfPaneProps {
-  onUserNavigate?: (action: 'scroll' | 'search' | 'page') => void;
+  onUserNavigate?: (action: 'scroll' | 'search' | 'page' | 'history') => void;
   onDocumentMount?: (pdfId: string) => void;
   priorityPages?: number[];
   deferPage?: boolean;
@@ -217,7 +222,8 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const pagesRef = React.useRef(new Map<number, HTMLDivElement>());
   const navigationRef = React.useRef('');
   const viewportMetricsRef = React.useRef({ width: 0, height: 0 });
-  const layoutAnchorRef = React.useRef<{ page: number; fraction: number } | null>(null);
+  const layoutAnchorRef = React.useRef<(PdfAnchor & { left?: number }) | null>(null);
+  const [highlight, setHighlight] = React.useState<PdfTarget>();
   const scrollTimer = React.useRef<number>();
   const commandedScroll = React.useRef<{ top: number; left: number } | null>(null);
   const userNavigateRef = React.useRef(onUserNavigate); userNavigateRef.current = onUserNavigate;
@@ -251,6 +257,9 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     setDraft(null);
     setDrawing(false);
     navigationRef.current = '';
+    layoutAnchorRef.current = null;
+    setHighlight(undefined);
+    window.clearTimeout(scrollTimer.current);
     currentPageRef.current = targetRef.current?.page ?? 1;
     setPageNumber(currentPageRef.current);
   }, [pdfId]);
@@ -295,14 +304,8 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       if (!element.clientWidth || !element.clientHeight) return;
       const previous = viewportMetricsRef.current;
       if (previous.width && previous.width !== element.clientWidth) {
-
         const centre = element.scrollTop + previous.height / 2;
-        let anchor: { page: number; fraction: number } | null = null;
-        for (const [number, node] of pagesRef.current) {
-          if (node.offsetTop > centre) break;
-          anchor = { page: number, fraction: Math.max(0, Math.min(1, (centre - node.offsetTop) / Math.max(1, node.offsetHeight))) };
-        }
-        layoutAnchorRef.current = anchor;
+        layoutAnchorRef.current = pageAtCenter(pagesRef.current, centre);
         window.clearTimeout(scrollTimer.current);
       }
       viewportMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
@@ -326,17 +329,37 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     const observer = new ResizeObserver(measure); observer.observe(element);
     return () => { observer.disconnect(); if (timer) window.clearTimeout(timer); };
   }, []);
+  const canNavigate = Boolean(document && !drawing && !recognizing && !draft);
+  const history = usePdfHistory(pdfId, canNavigate, () => {
+    const viewport = viewportRef.current;
+    if (!viewport?.clientHeight || !viewport.clientWidth) return null;
+    const anchor = pageAtCenter(pagesRef.current, viewport.scrollTop + viewport.clientHeight / 2);
+    if (!anchor) return null;
+    const rect = highlight?.page === anchor.page ? highlight.rect : undefined;
+    return { ...anchor, left: viewport.scrollLeft, zoom, rect };
+  }, location => {
+    prioritizeReader();
+    window.clearTimeout(scrollTimer.current);
+    userNavigateRef.current?.('history');
+    navigationRef.current = navigationKey(pdfId, location.page);
+    currentPageRef.current = location.page;
+    layoutAnchorRef.current = location;
+    setHighlight(location.rect ? location : undefined);
+    setPageNumber(location.page);
+    setZoom(location.zoom);
+    pageChangeRef.current?.(location.page);
+  });
   React.useLayoutEffect(() => {
     const anchor = layoutAnchorRef.current, viewport = viewportRef.current;
     if (!anchor || !viewport) return;
     const node = pagesRef.current.get(anchor.page);
-    if (node?.isConnected) scrollToPosition(node.offsetTop + anchor.fraction * node.offsetHeight - viewport.clientHeight / 2, viewport.scrollLeft);
+    if (node?.isConnected) scrollToPosition(node.offsetTop + anchor.fraction * node.offsetHeight - viewport.clientHeight / 2, anchor.left ?? viewport.scrollLeft);
     layoutAnchorRef.current = null;
-  }, [width, zoom, scrollToPosition]);
+  }, [width, zoom, history.back, history.forward, scrollToPosition]);
   React.useEffect(() => { setPageDraft(String(pageNumber)); }, [pageNumber]);
   React.useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
 
-  const jump = React.useCallback((page: number, rect?: Region) => {
+  const jump = React.useCallback((page: number, rect?: Region, requestId?: number) => {
     const element = pagesRef.current.get(page), viewport = viewportRef.current;
     if (!element || !viewport) return;
     prioritizeReader();
@@ -345,21 +368,27 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     const paper = element.querySelector<HTMLElement>('.pdf-pane__paper');
     const offset = element.offsetTop;
     const top = rect && paper ? offset + paper.offsetTop + (rect.y + rect.h / 2) * paper.offsetHeight - viewport.clientHeight / 2 : offset;
+    const destination = Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight));
+    if (requestId !== undefined && (Math.abs(viewport.scrollTop - destination) > 1 || viewport.scrollLeft > 0)) {
+      history.remember(requestId);
+    }
     scrollToPosition(top);
     currentPageRef.current = page; setPageNumber(page);
-  }, [scrollToPosition]);
+  }, [scrollToPosition, history.remember]);
   React.useEffect(() => {
     if (!document || !target || capture) return;
     const page = Math.min(document.numPages, Math.max(1, target.page));
-    const key = `${pdfId}|${page}|${target.requestId ?? ''}|${JSON.stringify(target.rect ?? null)}`;
+    const key = navigationKey(pdfId, page, target);
     if (navigationRef.current === key) return;
     navigationRef.current = key;
+    setHighlight(target.rect ? target : undefined);
     if (target.preserveViewport) return;
     if (target.requestId && !recognizing) { setDrawing(false); setDraft(null); setRegionError(''); }
     if (page === currentPageRef.current && !target.rect && !target.requestId && viewportRef.current?.scrollTop) return;
-    jump(page, target.rect);
+    jump(page, target.rect, target.requestId);
   }, [document, pdfId, target?.page, target?.requestId, target?.preserveViewport, target?.rect?.x, target?.rect?.y, target?.rect?.w, target?.rect?.h, jump]);
   const navigateMatch = React.useCallback((match: PdfMatch) => {
+    setHighlight(undefined);
     userNavigateRef.current?.('search');
     jump(match.page, match.rects[0]);
     pageChangeRef.current?.(match.page);
@@ -381,12 +410,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     scrollTimer.current = window.setTimeout(() => {
       const viewport = viewportRef.current;
       if (!viewport) return;
-      const anchor = viewport.getBoundingClientRect().top + viewport.clientHeight / 2;
-      let current = 1;
-      for (const [number, element] of pagesRef.current) {
-        if (element.getBoundingClientRect().top <= anchor) current = number;
-        else break;
-      }
+      const current = pageAtCenter(pagesRef.current, viewport.scrollTop + viewport.clientHeight / 2)?.page ?? 1;
       if (current !== currentPageRef.current) {
         currentPageRef.current = current; setPageNumber(current);
         pageChangeRef.current?.(current);
@@ -397,20 +421,22 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
     const viewport = viewportRef.current;
     if (!viewport || next === zoom) return;
     const centre = viewport.scrollTop + viewport.clientHeight / 2;
-    for (const [page, node] of pagesRef.current) {
-      if (node.offsetTop > centre) break;
-      layoutAnchorRef.current = { page, fraction: Math.max(0, Math.min(1, (centre - node.offsetTop) / Math.max(1, node.offsetHeight))) };
-    }
+    layoutAnchorRef.current = pageAtCenter(pagesRef.current, centre);
     prioritizeReader(250); window.clearTimeout(scrollTimer.current);
     setZoom(next);
   };
   const changePage = (next: number) => {
     if (!document || !Number.isFinite(next) || recognizing) return;
     const page = Math.min(document.numPages, Math.max(1, Math.round(next)));
+    setHighlight(undefined);
     userNavigateRef.current?.('page');
     jump(page); onPageChange?.(page); setDraft(null); setDrawing(false); setRegionError('');
   };
-  const commitPage = () => pageDraft.trim() ? changePage(Number(pageDraft)) : setPageDraft(String(pageNumber));
+  const commitPage = () => {
+    const page = Number(pageDraft);
+    if (pageDraft.trim() && Number.isFinite(page) && page !== currentPageRef.current) changePage(page);
+    else setPageDraft(String(currentPageRef.current));
+  };
   const recognize = async () => {
     if (!draft?.rect || !onRecognizeRegion || recognizing) return;
     setRecognizing(true); setRegionError('');
@@ -491,6 +517,21 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       setDraft({...draft,rect:adjustRegion('move',{x:0,y:0},{x:event.key==='ArrowLeft' ? -pixels/paper.clientWidth : event.key==='ArrowRight' ? pixels/paper.clientWidth : 0,y:event.key==='ArrowUp' ? -pixels/paper.clientHeight : event.key==='ArrowDown' ? pixels/paper.clientHeight : 0},draft.rect)});
     }
   };
+  const historyButton = (direction: 'back' | 'forward') => {
+    const previous = direction === 'back';
+    const location = history[direction];
+    const label = previous ? 'Back' : 'Forward';
+    const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌥' : 'Alt';
+    const hint = location ? `${label} to page ${location.page} (${modifier} + ${previous ? '←' : '→'})` : label;
+    return <button type="button" className="pdf-pane__zoom-btn" disabled={!canNavigate || !location}
+      aria-label={label + ' in PDF'} title={hint} aria-keyshortcuts={previous ? 'Alt+ArrowLeft' : 'Alt+ArrowRight'}
+      onClick={() => history.go(direction)}>
+      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path transform={previous ? undefined : 'translate(20 0) scale(-1 1)'} d="M7 4 2.5 8.5 7 13M3 8.5h9a5 5 0 0 1 5 5V16" />
+      </svg>
+    </button>;
+  };
   const size = sizes[pageNumber] ?? sizes[0] ?? { width: 612, height: 792 };
   const scale = zoom === 'fit' ? Math.max(.1, (width - 24) / size.width) : zoom;
   return <div ref={paneRef} onKeyDown={selectionKeyDown} className="pdf-pane" data-drawing={drawing} data-page={pageNumber} data-fit={zoom === 'fit'} data-render-count={renderCount} aria-label="Source PDF">
@@ -498,9 +539,13 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       <div className="pdf-pane__navigation">
         <button type="button" className="pdf-pane__zoom-btn" aria-label="Previous PDF page" disabled={!document || recognizing || pageNumber <= 1} onClick={() => changePage(pageNumber - 1)}>‹</button>
         <input aria-label="PDF page" inputMode="numeric" value={pageDraft} disabled={!document || recognizing} onChange={(event) => setPageDraft(event.target.value)} onBlur={commitPage}
-          onKeyDown={(event) => { if (event.key === 'Enter') { commitPage(); event.currentTarget.blur(); } else if (event.key === 'Escape') { event.stopPropagation(); setPageDraft(String(pageNumber)); } }} />
+          onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); else if (event.key === 'Escape') { event.stopPropagation(); setPageDraft(String(pageNumber)); } }} />
         <span className="pdf-pane__page-count">/ {document?.numPages ?? '—'}</span>
         <button type="button" className="pdf-pane__zoom-btn" aria-label="Next PDF page" disabled={!document || recognizing || pageNumber >= document.numPages} onClick={() => changePage(pageNumber + 1)}>›</button>
+        {(history.back || history.forward) && <span className="pdf-pane__history">
+          {historyButton('back')}
+          {historyButton('forward')}
+        </span>}
       </div>
       <div className="pdf-pane__zoom-controls">
         <button type="button" className="pdf-pane__zoom-btn" data-pdf-search aria-label="Search PDF" title="Search PDF (Ctrl/⌘ F within PDF)" aria-expanded={searchOpen} disabled={!document} onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg></button>
@@ -539,7 +584,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
       {error && <div className="pdf-pane__message" role="status">{error}<button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button></div>}
       {!document && !error && <DocumentLoading pdfId={pdfId} />}
       {document && Array.from({ length: document.numPages }, (_, index) => index + 1).map((number) => <ContinuousPage key={`${pdfId}-${number}`} document={document} pdfId={pdfId} number={number} width={width} zoom={zoom} root={viewportRef} onSize={onSize} onPaint={onPaint} onRegister={onRegister}
-        matches={matchesByPage.get(number) ?? NO_MATCHES} activeMatch={search.matches[search.active]?.page === number ? search.matches[search.active] : undefined} estimatedSize={sizes[number] ?? sizes[0] ?? size} rect={target?.page === number ? target.rect : undefined} drawing={drawing} recognizing={recognizing} draft={draft?.page === number ? draft.rect ?? undefined : undefined} onDraft={onDraft} />)}
+        matches={matchesByPage.get(number) ?? NO_MATCHES} activeMatch={search.matches[search.active]?.page === number ? search.matches[search.active] : undefined} estimatedSize={sizes[number] ?? sizes[0] ?? size} rect={highlight?.page === number ? highlight.rect : undefined} drawing={drawing} recognizing={recognizing} draft={draft?.page === number ? draft.rect ?? undefined : undefined} onDraft={onDraft} />)}
     </div>
   </div>;
 }

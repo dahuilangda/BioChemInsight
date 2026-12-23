@@ -94,6 +94,7 @@ export default function WorkbenchShortcuts({
     ['Tab / Shift Tab', 'Move between editable fields and controls'],
     ['Enter', 'Save the field being edited'],
     ['Esc', 'Cancel a field edit or close the current panel'],
+    [`${modifier === '⌘' ? '⌥' : 'Alt'} + ← / →`, 'Go back or forward after a PDF jump'],
     ['B', 'Start / stop drawing a PDF box'],
     [`${modifier} Enter`, 'Parse the selected box while the PDF has focus'],
     ['↑ ↓ ← →', 'Move a selected box when the PDF has focus'],
