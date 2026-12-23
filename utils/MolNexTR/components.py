@@ -286,7 +286,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
         if getattr(args, 'graph_density', False):
             if self.history is None or self.decoder.long_context is None:
                 raise ValueError('Graph density requires atom history and context layers')
-            self.density = GraphDensity(args.encoder_dim, args.dec_hidden_size)
+            self.density = GraphDensity(
+                args.encoder_dim, args.dec_hidden_size, decay=getattr(args, 'sparse_decay', 0.)
+            )
         self.pointer = None
         if getattr(args, 'atom_pointer', False):
             if self.density is None:
@@ -1001,7 +1003,7 @@ class Decoder(nn.Module):
                 raise ValueError('Coordinate refinement requires discrete atoms and edges')
             decoder['atom_refinement'] = AtomRefinement(
                 args.dec_hidden_size, args.encoder_dim // 4, args.coord_bins,
-                density_scaled=getattr(args, 'graph_density', False),
+                density_scaled=getattr(args, 'graph_density', False), decay=getattr(args, 'sparse_decay', 0.),
             )
         self.decoder = nn.ModuleDict(decoder)
         self.compute_confidence = args.compute_confidence

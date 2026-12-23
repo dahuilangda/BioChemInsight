@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from training.long_graphs.calibrate import select_decay, token_changes
 from training.long_graphs.density import attach, density_loss, density_targets
 from training.long_graphs.test_history import Tokenizer
 from utils.MolNexTR.components import TransformerDecoderAR
@@ -79,3 +80,30 @@ def test_graph_adapters_preserve_initial_logits_and_incremental_decode():
         sample = slice(row, row + 1)
         solo = restored(features[sample], labels[sample], None, local_features=local[sample])
         torch.testing.assert_close(logits[row], solo[0][0], atol=1e-5, rtol=1e-5)
+
+
+def test_sparse_decay_preserves_dense_grids():
+    atoms = torch.tensor([0., 1., 6., 11., 12., 13., 24.])
+    base = density_scale(atoms, 12)
+    scaled = density_scale(atoms, 12, 4.)
+    assert torch.isfinite(scaled).all() and scaled[0] == 0
+    assert (scaled[1:4] < base[1:4]).all()
+    assert (scaled.diff() > 0).all()
+    torch.testing.assert_close(scaled[4:], base[4:], rtol=0, atol=0)
+    for invalid in [-1., float('nan'), float('inf')]:
+        with pytest.raises(ValueError, match='decay'):
+            GraphDensity(32, 16, decay=invalid)
+
+
+def test_decay_selection_protects_correct_tokens_and_ignores_padding():
+    targets = torch.tensor([[7, 3, 2, 0]])
+    original = torch.tensor([[7, 4, 2, 0]])
+    changed = token_changes(targets, original, torch.tensor([[8, 3, 2, 0]]))
+    safe = token_changes(targets, original, torch.tensor([[7, 3, 2, 5]]))
+    assert changed == dict(tokens=3, lost=1, gained=1)
+    assert safe == dict(tokens=3, lost=0, gained=1)
+    assert select_decay({8: safe, 0: changed, 2: safe}) == 2
+    with pytest.raises(ValueError, match='preserved'):
+        select_decay({0: changed})
+    with pytest.raises(ValueError, match='preserved'):
+        select_decay({})

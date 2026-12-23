@@ -1,3 +1,5 @@
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -5,16 +7,23 @@ from torch.nn import functional as F
 from .image_pose import ImageAtomPose
 
 
-def density_scale(atoms, patches):
-    ratio = (atoms.float() / patches).pow(4)
-    return ratio / (1 + ratio)
+def density_scale(atoms, patches, decay=0.):
+    occupancy = atoms.float() / patches
+    ratio = occupancy.pow(4)
+    scale = ratio / (1 + ratio)
+    if decay:
+        scale = scale * torch.exp(-decay * occupancy.clamp(1e-6, 1).log().square())
+    return scale
 
 
 class GraphDensity(nn.Module):
     stride = 4
 
-    def __init__(self, encoder_width, width):
+    def __init__(self, encoder_width, width, *, decay=0.):
         super().__init__()
+        if not math.isfinite(decay) or decay < 0:
+            raise ValueError('Sparse decay must be finite and nonnegative')
+        self.decay = decay
         self.local = nn.Sequential(nn.LayerNorm(encoder_width // 4), nn.Linear(encoder_width // 4, 32))
         self.fuse = nn.Sequential(
             nn.Linear(encoder_width + 32 * self.stride ** 2, width), nn.GELU(), nn.LayerNorm(width)
@@ -34,6 +43,7 @@ class GraphDensity(nn.Module):
         context = self.fuse(torch.cat((features, tiles.flatten(2).transpose(1, 2)), -1))
         rates = F.softplus(self.counts(context).float())
         maps = F.pixel_shuffle(rates.transpose(1, 2).reshape(batch, -1, height, width), self.stride)
-        scale = density_scale(maps[:, 0].detach().sum((1, 2), keepdim=True), height * width)
+        atoms = maps[:, 0].detach().sum((1, 2), keepdim=True)
+        scale = density_scale(atoms, height * width, self.decay)
         delta = self.update(torch.cat((context, rates.to(context.dtype)), -1))
         return delta, scale, maps

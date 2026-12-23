@@ -21,8 +21,9 @@ def bond_geometry(points, logits, valid):
 
 
 class AtomRefinement(nn.Module):
-    def __init__(self, width, image_width, bins, *, density_scaled=False):
+    def __init__(self, width, image_width, bins, *, density_scaled=False, decay=0.):
         super().__init__()
+        self.decay = decay
         self.density_scaled = density_scaled
         self.scale = bins - 1
         axis = torch.arange(-2, 3)
@@ -50,5 +51,5 @@ class AtomRefinement(nn.Module):
         residual = self.output(features).float().tanh() * valid.unsqueeze(-1)
         if self.density_scaled:
             patches = grid.size(-2) * grid.size(-1) // GraphDensity.stride ** 2
-            residual = residual * density_scale(valid.sum(1)[:, None, None], patches)
+            residual = residual * density_scale(valid.sum(1)[:, None, None], patches, self.decay)
         return (points + residual / self.scale).clamp(0, 1)
