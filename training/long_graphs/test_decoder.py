@@ -29,6 +29,20 @@ class LongContextTest(unittest.TestCase):
             self.assertEqual(torch.count_nonzero(parameter.grad).item(), 0)
 
 
+class SpatialProbeTest(unittest.TestCase):
+    def test_targets_roundtrip_across_encoder_scales(self):
+        from training.long_graphs.spatial_probe import design, patches, reconstruct
+
+        targets = torch.arange(2 * 96 * 96, dtype=torch.float32).view(2, 96, 96)
+        for side in (12, 24, 48, 96):
+            vectors, scale = patches(torch.randn(2, side ** 2, 8))
+            labels = design(targets, scale)
+            self.assertEqual(vectors.shape, (len(labels), 9))
+            torch.testing.assert_close(reconstruct(labels, scale), targets)
+        with self.assertRaises(ValueError):
+            patches(torch.empty(1, 15, 8))
+
+
 class CoordinateSamplingTest(unittest.TestCase):
     def test_only_adjacent_predictions_replace_inputs(self):
         from types import SimpleNamespace

@@ -143,3 +143,18 @@ def test_real_panel_excludes_ambiguous_images_before_scoring(tmp_path):
     assert not select([dict(row, SMILES='CC'), row])
     group = select([dict(row, SMILES='NCC(=O)' * 32 + '*')])
     assert group[0]['kind'] == 'rgroup_large'
+
+
+def test_layout_audit_counts_only_interior_crossings():
+    from training.long_graphs.layout_audit import geometry, longest_line
+
+    row = dict(SMILES='CCCC', file_path='test', edges='[[0,1,1],[1,2,1],[2,3,1]]',
+               node_coords='[[0,0],[1,1],[0,1],[1,0]]')
+    assert geometry(row)['crossings'] == 1
+    row['node_coords'] = '[[0,0],[1,0],[1,1],[0,1]]'
+    assert geometry(row)['crossings'] == 0
+    image = np.full((128, 128), 255, np.uint8)
+    with pytest.raises(ValueError):
+        longest_line(image)
+    cv2.line(image, (10, 10), (100, 100), 0, 2)
+    assert longest_line(image) > 1024
