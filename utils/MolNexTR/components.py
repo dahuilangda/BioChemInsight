@@ -24,6 +24,7 @@ def _label_classifier():
 
 is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
+from .atom_refinement import AtomRefinement
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
 from .attachment_extension import (
@@ -964,6 +965,10 @@ class Decoder(nn.Module):
                 )
             else:
                 decoder[format_] = TransformerDecoderAR(args, tokenizer[format_])
+        if getattr(args, 'atom_refinement', False):
+            if not {'chartok_coords', 'edges'} <= decoder.keys() or args.continuous_coords:
+                raise ValueError('Coordinate refinement requires discrete atoms and edges')
+            decoder['atom_refinement'] = AtomRefinement(args.dec_hidden_size, args.encoder_dim // 4, args.coord_bins)
         self.decoder = nn.ModuleDict(decoder)
         self.compute_confidence = args.compute_confidence
         pose_mode = getattr(args, "atom_pose_mode", "")
@@ -1231,6 +1236,12 @@ class Decoder(nn.Module):
                         del hidden, indices, pred, prob, edge_score, edge_pred
                         continue
                     predictions[i]['edges'] = edge_pred
+                    if 'atom_refinement' in self.decoder and indices.numel():
+                        atoms = predictions[i][atom_format]
+                        points = torch.as_tensor(atoms['coords'], dtype=torch.float32, device=hidden.device)
+                        refined = self.decoder['atom_refinement'](
+                            hidden, indices, hiddens[1][i:i + 1], points[None], pred['edges'])
+                        atoms['coords'] = refined[0].tolist()
                     if compute:
                         predictions[i]['edge_scores'] = edge_score
                         edge_score_values = list(edge_score.values())

@@ -43,14 +43,14 @@ def batches(groups, rng):
     return result
 
 
-def train(args, attach, update):
+def train(args, attach, update, *, with_points=False, parameter_groups=None):
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     feature_model = getattr(args, 'feature_model', args.model)
-    samples, train_info = load(args.data, feature_model)
+    samples, train_info = load(args.data, feature_model, with_points=with_points)
     sources = [train_info['data']]
     for path in args.additional_data:
-        additional, info = load(path, feature_model)
+        additional, info = load(path, feature_model, with_points=with_points)
         if info['data'] in sources:
             raise ValueError('Duplicate training set')
         sources.append(info['data'])
@@ -64,7 +64,10 @@ def train(args, attach, update):
     max_tokens, max_atoms = configure_length(model, args.max_tokens)
     groups = batch_groups(samples, args.batch, max_tokens, max_atoms)
     steps = sum((len(rows) + size - 1) // size for size, rows in groups.items())
+    params = parameter_groups(module, args.lr) if parameter_groups else [dict(params=module.parameters(), lr=args.lr)]
+    rates = [group['lr'] for group in params]
     config = dict(model=digest(args.model), feature_model=train_info['model'],
+                  with_points=with_points, learning_rates=rates,
                   data=sources[0], additional_data=sources[1:], replay=replay_info['data'],
                   max_tokens=max_tokens, max_atoms=max_atoms,
                   reference=replay_info['reference'], examples=len(samples), replay_batches=len(replay),
@@ -72,9 +75,9 @@ def train(args, attach, update):
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
     args.output.mkdir(parents=True)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))
-    optimizer = torch.optim.AdamW(module.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW(params)
     schedule = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, args.lr, epochs=args.epochs, steps_per_epoch=steps, pct_start=0.1)
+        optimizer, rates, epochs=args.epochs, steps_per_epoch=steps, pct_start=0.1)
     print(json.dumps(config), flush=True)
     for epoch in range(args.epochs):
         for step, batch in enumerate(batches(groups, rng)):

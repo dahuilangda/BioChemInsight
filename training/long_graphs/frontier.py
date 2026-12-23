@@ -66,9 +66,24 @@ def attach(model):
     return decoder.requires_grad_(True)
 
 
+def position_loss(refinement, tokenizer, grid, inputs, hidden, indices, scores, points):
+    position = indices.clamp_min(1)
+    x = inputs.gather(1, position - 1) - tokenizer.offset
+    y = inputs.gather(1, position) - tokenizer.offset - tokenizer.maxx
+    valid = indices.ne(0)
+    cells = torch.stack((x, y), -1).masked_fill(~valid.unsqueeze(-1), 0)
+    prediction = refinement(hidden, indices, grid, cells.float() / refinement.scale, scores)
+    target = pad_sequence(points, batch_first=True).to(indices.device)
+    distances = F.smooth_l1_loss(prediction * refinement.scale, target * refinement.scale,
+                                 beta=.2, reduction='none')
+    return (distances.mean(-1) * valid).sum() / valid.sum().clamp_min(1)
+
+
 def update(decoder, batch, replay, sampling, retention):
     head = decoder['chartok_coords']
-    features, local, tokens, positions, bonds = zip(*batch)
+    features, local, tokens, positions, bonds, *targets = zip(*batch, strict=True)
+    if bool(targets) != ('atom_refinement' in decoder):
+        raise ValueError('Refinement requires continuous coordinate targets')
     labels = pad_sequence(tokens, batch_first=True, padding_value=PAD_ID).cuda()
     indices = pad_sequence(positions, batch_first=True).cuda()
     memory, grid = torch.stack(features).cuda(), torch.stack(local).cuda()
@@ -80,6 +95,9 @@ def update(decoder, batch, replay, sampling, retention):
         tokens_loss = F.cross_entropy(logits.transpose(1, 2), labels[:, 1:], ignore_index=PAD_ID)
         locations = frontier_loss(logits, head.tokenizer, labels, inputs, indices, edges)
         loss = tokens_loss + locations + pair_nll(scores, edges, pairs)
+        if targets:
+            loss = loss + position_loss(decoder['atom_refinement'], head.tokenizer, grid,
+                                        inputs, hidden, indices, scores, *targets)
     loss.backward()
     memory, local, *targets = replay
     with torch.autocast('cuda', dtype=torch.bfloat16):

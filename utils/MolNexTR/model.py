@@ -620,6 +620,11 @@ class MolnextrModel:
             raise ValueError('Atom history configuration and weights disagree')
         if any('.history.' in key for key in missing):
             raise ValueError('Incomplete atom history weights')
+        has_refinement = any('.atom_refinement.' in key for key in states['decoder'])
+        if has_refinement != bool(getattr(args, 'atom_refinement', False)):
+            raise ValueError('Atom refinement configuration and weights disagree')
+        if any('.atom_refinement.' in key for key in missing):
+            raise ValueError('Incomplete atom refinement weights')
         has_context = any('.long_context.' in key for key in states['decoder'])
         if has_context != (getattr(args, 'long_context_start', None) is not None):
             raise ValueError('Long-context configuration and weights disagree')

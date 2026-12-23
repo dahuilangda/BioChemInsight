@@ -27,7 +27,7 @@ def configure_length(model, max_tokens):
     return decode_limits(model._args)
 
 
-def prepare(model, row, *, syntax_atoms=None):
+def prepare(model, row, *, syntax_atoms=None, with_points=False):
     raw = Path(row['file_path']).read_bytes()
     if row.get('sha256') and hashlib.sha256(raw).hexdigest() != row['sha256']:
         raise ValueError(row['file_path'])
@@ -51,7 +51,10 @@ def prepare(model, row, *, syntax_atoms=None):
             raise ValueError(row['file_path'])
         edges[i, j] = bond
         edges[j, i] = bond if bond <= 4 else 11 - bond
-    return data['image'], (torch.tensor(labels), torch.tensor(indices), edges)
+    targets = torch.tensor(labels), torch.tensor(indices), edges
+    if with_points:
+        targets += (torch.as_tensor(coords, dtype=torch.float32),)
+    return data['image'], targets
 
 
 @torch.no_grad()
