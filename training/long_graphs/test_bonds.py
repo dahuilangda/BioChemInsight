@@ -36,10 +36,11 @@ def test_padding_does_not_contribute_to_pair_loss():
     assert not scores.grad[0, :, :, 2].any()
 
 
-def test_feature_cache_rejects_modified_encoder(tmp_path):
+@pytest.mark.parametrize('prefix', ['', 'module.'])
+def test_feature_cache_rejects_modified_encoder(tmp_path, prefix):
     path = tmp_path / 'model.pt'
     encoder = torch.nn.Linear(3, 4)
-    torch.save({'encoder': encoder.state_dict()}, path)
+    torch.save({'encoder': {prefix + k: v for k, v in encoder.state_dict().items()}}, path)
     check_encoder(encoder, path)
     with torch.no_grad():
         encoder.bias[0] += 1

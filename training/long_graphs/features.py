@@ -5,6 +5,7 @@ from itertools import batched
 from pathlib import Path
 
 import torch
+from torch.nn.modules.utils import consume_prefix_in_state_dict_if_present
 
 from training.long_graphs.train import configure_length, digest, prepare
 from utils.MolNexTR.model import MolnextrModel
@@ -13,6 +14,8 @@ from utils.MolNexTR.model import MolnextrModel
 def check_encoder(encoder, checkpoint):
     reference = torch.load(checkpoint, weights_only=True, map_location='cpu', mmap=True)['encoder']
     current = encoder.state_dict()
+    if reference.keys() != current.keys() and all(k.startswith('module.') for k in reference):
+        consume_prefix_in_state_dict_if_present(reference, 'module.')
     if current.keys() != reference.keys() or any(not torch.equal(v, reference[k]) for k, v in current.items()):
         raise ValueError('Cached features require the same encoder')
 
