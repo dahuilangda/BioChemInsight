@@ -26,7 +26,7 @@ is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
 from .atom_pointer import AtomPointer
 from .atom_transition import AtomTransition
-from .graph_density import GraphDensity
+from .graph_density import GraphDensity, sparse_attenuation
 from .atom_refinement import AtomRefinement
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
@@ -39,6 +39,7 @@ from .tokenization import SOS_ID, EOS_ID, PAD_ID, MASK_ID
 from .decoding import GreedySearch
 from .models import TransformerDecoder, Embeddings
 
+REVERSE_EDGE_CLASSES = (0, 1, 2, 3, 4, 6, 5)
 MAX_DECODE_ATOMS = 240
 MAX_DECODE_BONDS = 160
 MAX_DECODE_BOND_RATIO = 2.5
@@ -339,7 +340,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
         if self.transition is not None:
             image = (*image, self.transition.project(features, self.pointer.positions))
             if self.transition.coordinates is not None:
-                image = (*image, maps[:, 0].sum((1, 2), keepdim=True))
+                total = maps[:, 0].sum((1, 2), keepdim=True)
+                image = (*image, total)
+                if getattr(self.args, 'bounded_transition', False):
+                    patches = math.prod(maps.shape[-2:]) // self.density.stride ** 2
+                    image = (*image, sparse_attenuation(total.detach() / patches, self.density.decay))
         return image
 
     def predict_atoms(self, hidden, tokens, image, scale):
@@ -815,7 +820,7 @@ def get_edge_prediction(edge_prob):
     if edge_prob.size == 0:
         return [], {}
     row, col = np.triu_indices(edge_prob.shape[0], k=1)
-    reverse = [0, 1, 2, 3, 4, 6, 5]
+    reverse = REVERSE_EDGE_CLASSES
     forward = (edge_prob[row, col] + edge_prob[col, row][:, reverse]) / 2
     edge_prob[row, col] = forward
     edge_prob[col, row] = forward[:, reverse]

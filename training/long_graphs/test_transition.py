@@ -6,7 +6,7 @@ from torch.nn import functional as F
 
 from training.long_graphs import density, pointer, transition
 from training.long_graphs.test_history import Tokenizer
-from utils.MolNexTR.atom_transition import coverage_features
+from utils.MolNexTR.atom_transition import AtomTransition, coverage_features
 from utils.MolNexTR.components import TransformerDecoderAR
 
 
@@ -32,8 +32,28 @@ def test_transition_targets_follow_branches_and_ring_closures():
     assert cells.tolist() == [[35, 35, -100, 20, 20, -100, 53, 53, 53, -100, 65, 65, -100, -100, -100, -100]]
 
 
-@pytest.mark.parametrize('adaptive,coverage', [(False, False), (True, False), (True, True)])
-def test_transition_training_and_incremental_decode_agree(adaptive, coverage):
+@torch.no_grad()
+def test_sparse_attenuation_bounds_saturated_atom_and_bond_updates():
+    module = AtomTransition(Tokenizer(), 16, 8, adaptive=True, coverage=True)
+    module.strength.weight.zero_()
+    module.strength.bias.fill_(100.)
+    module.output[-1].bias.fill_(1.)
+    logits = torch.zeros(3, 1, len(Tokenizer()))
+    hidden = torch.zeros(3, 1, 16)
+    tokens = torch.ones(3, 1, dtype=torch.long)
+    image = torch.zeros(3, module.channels, 16 * 16)
+    prior = torch.zeros(3, 1, 16, 16)
+    scale = torch.full((3, 1, 1), 1e-8)
+    limit = torch.tensor([0., .25, 1.]).view(3, 1, 1)
+    symbols, bonds, _, _ = module(logits, hidden, tokens, image, prior, scale, scale, limit)
+    torch.testing.assert_close(symbols[..., :10], limit.expand(-1, -1, 10))
+    torch.testing.assert_close(bonds, limit.expand_as(hidden))
+
+
+@pytest.mark.parametrize('adaptive,coverage,bounded', [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+])
+def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded):
     torch.manual_seed(87)
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
@@ -61,6 +81,9 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage):
         module.output[-1].weight.normal_(std=.1)
         if coverage:
             module.coordinates.weight.normal_(std=.1)
+    if bounded:
+        args.bounded_transition = True
+        args.sparse_decay = 1.
     restored = TransformerDecoderAR(args, Tokenizer()).eval()
     restored.load_state_dict(head.state_dict())
     logits, _, hidden, parents, cells = restored(features, labels, None, local_features=local, return_transition=True)

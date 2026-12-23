@@ -68,7 +68,7 @@ class AtomTransition(nn.Module):
         scores = scores.masked_fill(~allowed, -torch.inf)
         return scores, torch.bmm(scores.softmax(-1), visits), visits[:, -hidden.size(1):], valid
 
-    def forward(self, logits, hidden, tokens, image, prior, scale, total=None):
+    def forward(self, logits, hidden, tokens, image, prior, scale, total=None, attenuation=None):
         parents, context, current, valid = self.parents(hidden, tokens, image)
         query = self.cell_query(torch.cat((hidden, context), -1))
         query, x, y = query.split((self.channels, self.nx, self.ny), -1)
@@ -91,7 +91,10 @@ class AtomTransition(nn.Module):
             gains = self.strength(torch.cat((features, density), -1))
             if self.coordinates is not None:
                 gains = gains + scale.clamp_min(1e-12).log()
-            symbol_scale, bond_scale = gains.sigmoid().float().chunk(2, -1)
+            gains = gains.sigmoid().float()
+            if attenuation is not None:
+                gains = gains * attenuation
+            symbol_scale, bond_scale = gains.chunk(2, -1)
         symbols, bonds = self.output(features).split((self.start, hidden.size(-1)), -1)
         symbols = logits[..., :self.start] + (symbols * symbol_scale).to(logits.dtype)
         updated = torch.cat((symbols, logits[..., self.start:]), -1)

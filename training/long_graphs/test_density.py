@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from training.long_graphs.calibrate import select_decay, token_changes
+from training.long_graphs.calibrate import bond_changes, bond_classes, select_decay, token_changes
 from training.long_graphs.density import attach, density_loss, density_targets
 from training.long_graphs.test_history import Tokenizer
 from utils.MolNexTR.components import TransformerDecoderAR
@@ -107,3 +107,23 @@ def test_decay_selection_protects_correct_tokens_and_ignores_padding():
         select_decay({0: changed})
     with pytest.raises(ValueError, match='preserved'):
         select_decay({})
+
+
+def test_calibration_distinguishes_wedge_directions_and_nonedges():
+    logits = torch.zeros(1, 7, 3, 3)
+    logits[0, 5, 0, 1] = 5
+    logits[0, 6, 1, 0] = 5
+    logits[0, 4, 2, 0] = 4
+    classes = bond_classes(logits)
+    assert classes.tolist() == [[[0, 5, 4], [6, 0, 0], [4, 0, 0]]]
+    pairs = torch.ones_like(classes, dtype=torch.bool).triu(1)
+    altered = classes.clone()
+    altered[0, 0, 1] = 6
+    altered[0, 1, 2] = 1
+    altered[0, 0, 0] = 2
+    changes = bond_changes(classes, pairs, classes, altered)
+    assert changes == dict(pairs=3, lost_pairs=2, gained_pairs=0)
+    assert bond_changes(classes, pairs, altered, classes)['gained_pairs'] == 2
+    tokens = torch.tensor([[1, 3, 2]])
+    safe = token_changes(tokens, tokens, tokens)
+    assert select_decay({0: safe + changes, 2: safe}) == 2

@@ -7,12 +7,16 @@ from torch.nn import functional as F
 from .image_pose import ImageAtomPose
 
 
+def sparse_attenuation(occupancy, decay):
+    return torch.exp(-decay * occupancy.clamp(1e-6, 1).log().square())
+
+
 def density_scale(atoms, patches, decay=0.):
     occupancy = atoms.float() / patches
     ratio = occupancy.pow(4)
     scale = ratio / (1 + ratio)
     if decay:
-        scale = scale * torch.exp(-decay * occupancy.clamp(1e-6, 1).log().square())
+        scale = scale * sparse_attenuation(occupancy, decay)
     return scale
 
 
