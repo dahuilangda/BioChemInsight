@@ -647,6 +647,9 @@ class MolnextrModel:
         forecast = any('.transition.forecast.' in key for key in states['decoder'])
         if forecast != bool(getattr(args, 'bond_forecast', False)):
             raise ValueError('Bond forecast configuration and weights disagree')
+        affinity = any('.transition.affinity.' in key for key in states['decoder'])
+        if affinity != bool(getattr(args, 'bond_affinity', False)):
+            raise ValueError('Bond affinity configuration and weights disagree')
         if any('.transition.' in key for key in missing):
             raise ValueError('Incomplete atom transition weights')
         has_context = any('.long_context.' in key for key in states['decoder'])

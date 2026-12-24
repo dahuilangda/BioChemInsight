@@ -297,6 +297,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 raise ValueError('Atom pointer requires graph density')
             self.pointer = AtomPointer(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
         self.transition = None
+        affinity = getattr(args, 'bond_affinity', False)
+        if affinity and not all(getattr(args, flag, False) for flag in (
+            'atom_transition', 'transition_coverage', 'bounded_transition'
+        )):
+            raise ValueError('Bond affinity requires bounded atom transitions')
         if getattr(args, 'atom_transition', False):
             if self.pointer is None:
                 raise ValueError('Atom transitions require an atom pointer')
@@ -305,6 +310,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 adaptive=getattr(args, 'adaptive_transition', False),
                 coverage=getattr(args, 'transition_coverage', False),
                 forecast=getattr(args, 'bond_forecast', False),
+                affinity=affinity,
             )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
@@ -346,6 +352,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 if getattr(self.args, 'bounded_transition', False):
                     patches = math.prod(maps.shape[-2:]) // self.density.stride ** 2
                     image = (*image, sparse_attenuation(total.detach() / patches, self.density.decay))
+                    if self.transition.affinity is not None:
+                        image = (*image, *self.transition.affinity.encode(features))
         return image
 
     def predict_atoms(self, hidden, tokens, image, scale):

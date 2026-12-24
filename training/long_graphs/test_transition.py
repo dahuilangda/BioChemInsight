@@ -88,11 +88,11 @@ def test_forecast_loss_without_bonds_only_scores_valid_roots():
     assert all(p.grad.count_nonzero() == 0 for p in prediction[1:])
 
 
-@pytest.mark.parametrize('adaptive,coverage,bounded,forecast', [
-    (False, False, False, False), (True, False, False, False), (True, True, False, False),
-    (True, True, True, False), (True, True, True, True),
+@pytest.mark.parametrize('adaptive,coverage,bounded,forecast,affinity', [
+    (False, False, False, False, False), (True, False, False, False, False), (True, True, False, False, False),
+    (True, True, True, False, False), (True, True, True, True, False), (True, True, True, False, True),
 ])
-def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded, forecast):
+def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded, forecast, affinity):
     torch.manual_seed(87)
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
@@ -126,6 +126,9 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bo
         module.output[-1].weight.normal_(std=.1)
         if coverage:
             module.coordinates.weight.normal_(std=.1)
+    if affinity:
+        from training.long_graphs.affinity import attach
+        attach(model)
     restored = TransformerDecoderAR(args, Tokenizer()).eval()
     restored.load_state_dict(head.state_dict())
     logits, _, hidden, parents, cells = restored(features, labels, None, local_features=local, return_transition=True)

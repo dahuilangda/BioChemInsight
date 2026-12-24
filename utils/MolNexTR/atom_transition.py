@@ -5,6 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .atom_pointer import atom_cells, refine_coordinates
+from .bond_affinity import BondAffinity
 from .image_pose import ImageAtomPose
 
 
@@ -44,7 +45,8 @@ class AtomTransition(nn.Module):
     channels = 64
     max_lag = 64
 
-    def __init__(self, tokenizer, width, image_width, *, adaptive=False, coverage=False, forecast=False):
+    def __init__(self, tokenizer, width, image_width, *, adaptive=False, coverage=False, forecast=False,
+                 affinity=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -78,6 +80,7 @@ class AtomTransition(nn.Module):
         nn.init.zeros_(self.output[-1].weight)
         nn.init.zeros_(self.output[-1].bias)
         self.forecast = BondForecast(width, size, self.nx, self.ny) if forecast else None
+        self.affinity = BondAffinity(image_width, self.nx, self.ny) if affinity else None
 
     def project(self, features, positions):
         local = self.image(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
@@ -100,7 +103,7 @@ class AtomTransition(nn.Module):
         context = torch.bmm(weights, visits)
         return scores, context, visits[:, -hidden.size(1):], cells, valid, weights
 
-    def forward(self, logits, hidden, tokens, image, prior, scale, total=None, attenuation=None):
+    def forward(self, logits, hidden, tokens, image, prior, scale, total=None, attenuation=None, *affinity):
         parents, context, current, cells, valid, weights = self.parents(hidden, tokens, image)
         state = torch.cat((hidden, context), -1)
         query, x, y = self.cell_query(state).split((self.channels, self.nx, self.ny), -1)
@@ -120,8 +123,10 @@ class AtomTransition(nn.Module):
         if self.coordinates is not None:
             progress = coverage_features(valid, total, hidden.size(1))
             features = torch.cat((features, progress.to(features.dtype)), -1)
-            weights = self.coordinates(features).float().tanh() * scale
-            logits = refine_coordinates(logits, tokens, scores.view_as(prior), weights, self.start)
+            gains = self.coordinates(features).float().tanh() * scale
+            logits = refine_coordinates(logits, tokens, scores.view_as(prior), gains, self.start)
+        if self.affinity is not None:
+            logits = self.affinity(logits, tokens, cells, valid, weights, scale, self.start, *affinity)
         symbol_scale = bond_scale = scale
         if self.strength is not None:
             density = scale.expand(-1, hidden.size(1), -1)
