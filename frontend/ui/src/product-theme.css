@@ -159,6 +159,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .jobs-panel__header p, .page-card__label { color: #64748b; }
 .jobs-panel__title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
 .jobs-panel__title-row h2 { margin: 0; }
+.agent-connection { display: flex; align-items: center; justify-content: space-between; padding-top: 8px; margin-top: 10px; border-top: 1px solid #e2e8f0; }
+.agent-connection button { padding: 4px 0; color: #315e97; background: transparent; border: 0; cursor: pointer; }
 .jobs-panel .verification-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 5px 9px; border: 1px solid #dce3ec; border-radius: 6px; background: #fff; color: #52647a; font-size: 12px; font-weight: 500; box-shadow: none; cursor: pointer; }
 .jobs-panel .verification-toggle:hover, .jobs-panel .verification-toggle--active { background: #eff6ff; border-color: #b9d1ef; color: #245c98; }
 .verification { max-width: none; margin: 0 0 16px; padding: 20px; border: 1px solid #dfe6ee; border-radius: 10px; background: #f8fafc; }

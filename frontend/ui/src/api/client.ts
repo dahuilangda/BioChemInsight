@@ -56,7 +56,22 @@ export const api = axios.create({
   timeout: 600000,
 });
 
+const agentConnections = '/task-sessions/connections';
+
+export async function getAgentConnections(signal: AbortSignal): Promise<string[]> {
+  return (await api.get<string[]>(agentConnections, { signal })).data;
+}
+
+export async function linkAgentJobs(code: string): Promise<string[]> {
+  return (await api.post<string[]>(agentConnections, { code })).data;
+}
+
+export async function unlinkAgentJobs(id: string): Promise<string[]> {
+  return (await api.delete<string[]>(`${agentConnections}/${encodeURIComponent(id)}`)).data;
+}
+
 const taskSubmissionPaths = new Set([
+  agentConnections,
   '/tasks/full-pipeline', '/tasks/auto-detect', '/tasks/structures', '/tasks/assays',
   '/tasks/merge', '/patents/fetch', '/workspaces/import',
 ]);

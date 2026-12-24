@@ -10,6 +10,7 @@ import { moveBefore, recordColumns, storeReviewLayout, useReviewLayout, reviewPa
 import ErrorNotice from './components/ErrorNotice';
 import ExtractionOptions, { type AssemblyAvailability } from './components/ExtractionOptions';
 import ReviewAccess from './components/ReviewAccess';
+import AgentJobs from './components/AgentJobs';
 import DeleteRow from './components/DeleteRow';
 import MeasurementHeading from './components/MeasurementHeading';
 import ReviewValueInput from './components/ReviewValueInput';
@@ -1668,12 +1669,12 @@ const App: React.FC = () => {
     const panel = document.querySelector<HTMLElement>('.jobs-panel');
     panel?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !(event.target as HTMLElement)?.closest('[aria-modal="true"]')) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !(event.target as HTMLElement)?.closest('[aria-modal="true"]')) {
         event.preventDefault(); setJobsOpen(false);
       }
     };
     const onPointer = (event: PointerEvent) => {
-      if (!(event.target as HTMLElement)?.closest('.jobs-panel,.jobs-button,[aria-modal="true"]')) setJobsOpen(false);
+      if (!(event.target as HTMLElement)?.closest('.jobs-panel,.jobs-button,.agent-jobs,[aria-modal="true"]')) setJobsOpen(false);
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointerdown', onPointer);
@@ -5031,6 +5032,11 @@ const App: React.FC = () => {
                   </svg>
                   Structure review
                 </button>
+                <AgentJobs onChange={() => {
+                  jobsRevisionRef.current = null;
+                  setJobsInfo(null);
+                  void loadJobs({ force: true });
+                }} />
               </div>
               <p>
                 Running {jobsInfo?.running_count ?? 0}/{jobsInfo?.max_concurrent_tasks ?? '-'} slots · {jobsInfo?.pending_count ?? 0} queued

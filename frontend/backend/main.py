@@ -120,6 +120,7 @@ from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
 from utils.review_sources import restore_sequences
 from utils.extraction_contract import Extraction, extraction, extraction_gaps
+from . import agent_jobs
 from .task_mail import TaskMail, email_address
 from .task_paths import TASK_OUTPUT_ROOT, artifact_task_id, task_directory
 from .task_connection import (
@@ -2450,7 +2451,11 @@ def _normalize_patent_number(raw: str) -> str:
 @app.post("/api/patents/fetch", response_model=TaskStatusResponse, status_code=202)
 def queue_patent_import(payload: dict) -> TaskStatusResponse:
     number = _normalize_patent_number(payload.get("number", ""))
-    task = _create_task("patent_import", params={"number": number})
+    request = http_request.get()
+    metadata = {}
+    if request and request.headers.get("authorization"):
+        metadata["connection"] = require_connection(task_manager)
+    task = _create_task("patent_import", params={"number": number}, metadata=metadata)
     _enqueue_work_item(task, task.type, args=[], kwargs={"number": number})
     return _task_status_response(_get_task_or_404(task.id))
 
@@ -3718,6 +3723,37 @@ def create_task_connection():
                         headers={"Cache-Control": "no-store"})
 
 
+@app.post("/api/task-connections/pairing", status_code=201)
+def issue_jobs_pairing():
+    return JSONResponse(agent_jobs.issue_pairing(task_manager), status_code=201, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/task-connections/pairing", status_code=204)
+def revoke_jobs_pairings():
+    agent_jobs.revoke_pairings(task_manager)
+
+
+class JobsPairingRequest(BaseModel):
+    code: str = Field(pattern=r"^BCI-[A-Za-z0-9_-]{24}$", repr=False)
+
+
+@app.get("/api/task-sessions/connections")
+def list_jobs_connections():
+    return JSONResponse(list(agent_jobs.linked_connections(task_manager)), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/task-sessions/connections")
+def connect_agent_jobs(payload: JobsPairingRequest):
+    agent_jobs.link_jobs(task_manager, payload.code)
+    return list_jobs_connections()
+
+
+@app.delete("/api/task-sessions/connections/{identifier}")
+def disconnect_agent_jobs(identifier: str):
+    agent_jobs.unlink_jobs(task_manager, identifier)
+    return list_jobs_connections()
+
+
 @app.post("/api/tasks/{task_id}/review-links", status_code=201)
 def create_task_review_link(task_id: str):
     task = _get_task_or_404(task_id)
@@ -3824,13 +3860,14 @@ def list_tasks(
         page_size = max(1, min(int(limit or 20), 500))
 
     tasks = []
-    for summary in task_manager.user_summaries(workbench_owner(task_manager), bearer_digest()):
+    linked = set(agent_jobs.linked_connections(task_manager).values())
+    for summary in task_manager.user_summaries(workbench_owner(task_manager), bearer_digest(), linked=linked):
         if summary.get("status") == "deleted" or summary.get("archived_at"):
             continue
         if summary["type"] == "region_extraction" or summary["task_id"] in PROTECTED_EXAMPLE_TASKS:
             continue
         access = _access_fields(summary["task_id"], summary["type"], summary["status"], summary)
-        if access["can_manage"]:
+        if access["can_manage"] or summary.get("connection") in linked:
             tasks.append({**summary, **access})
     queue_positions = get_queue_positions()
     running_count = sum(1 for task in tasks if task.get("status") == "running")

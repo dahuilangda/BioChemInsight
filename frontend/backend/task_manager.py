@@ -209,7 +209,8 @@ class TaskManager:
             self.save(task, transaction)
         return task
 
-    def user_summaries(self, browser: str | None, token: str | None) -> List[Dict[str, Any]]:
+    def user_summaries(self, browser: str | None, token: str | None, *,
+                       linked: set[str] | None = None) -> List[Dict[str, Any]]:
         if not browser and not token:
             return []
         with self.database.connect() as db:
@@ -217,13 +218,14 @@ class TaskManager:
                 SELECT summary FROM tasks
                 WHERE json_extract(summary, '$.browser_owner') = :browser
                    OR json_extract(summary, '$.connection') = :token
+                   OR json_extract(summary, '$.connection') IN (SELECT value FROM json_each(:linked))
                    OR id IN (
                        SELECT scope FROM task_credentials
                        WHERE (kind IN ('mail_edit','browser_edit') AND digest = :browser AND expires_at > :now)
                           OR (kind = 'mail_token' AND digest = :token)
                    )
                 ORDER BY created_at DESC, id DESC
-            """, {"browser": browser, "token": token, "now": time()})
+            """, {"browser": browser, "token": token, "linked": json.dumps(sorted(linked or ())), "now": time()})
             return [json.loads(row[0]) for row in rows]
 
     def list_summaries(self) -> List[Dict[str, Any]]:
