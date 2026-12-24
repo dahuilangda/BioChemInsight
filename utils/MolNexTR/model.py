@@ -668,6 +668,12 @@ class MolnextrModel:
         calibrated = any('.neighborhood.response.' in key for key in states['decoder'])
         if calibrated != bool(getattr(args, 'coordinate_gain', False)) or (calibrated and not neighborhood):
             raise ValueError('Coordinate gain configuration and weights disagree')
+        branch = any('.neighborhood.branch.' in key for key in states['decoder'])
+        response = any('.neighborhood.branch_response.' in key for key in states['decoder'])
+        if branch != bool(getattr(args, 'branch_decoder', False)) or (branch and not calibrated):
+            raise ValueError('Branch decoder configuration and weights disagree')
+        if response != branch or response != bool(getattr(args, 'branch_calibrated', False)):
+            raise ValueError('Branch gain configuration and weights disagree')
         if any('.neighborhood.' in key for key in missing):
             raise ValueError('Incomplete bond neighborhood weights')
         if any('.transition.' in key for key in missing):

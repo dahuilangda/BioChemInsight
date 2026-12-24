@@ -4,6 +4,7 @@ from torch.nn import functional as F
 
 from .atom_pointer import _adjust_axis, atom_cells
 from .bond_affinity import SpatialBlock
+from .branch_decoder import BranchDecoder, branch_inputs
 from .image_pose import ImageAtomPose
 
 
@@ -41,8 +42,11 @@ class BondNeighborhood(nn.Module):
     radius = 5
     width = 96
 
-    def __init__(self, tokenizer, image_width, hidden_width, *, coverage=False, calibrated=False):
+    def __init__(self, tokenizer, image_width, hidden_width, *, coverage=False, calibrated=False,
+                 branch=False):
         super().__init__()
+        if branch and not calibrated:
+            raise ValueError('Branch prediction requires calibrated coordinates')
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
         self.side = 2 * self.radius + 1
@@ -67,6 +71,8 @@ class BondNeighborhood(nn.Module):
         )
         self.coverage = BondCoverage() if coverage else None
         self.response = CoordinateGain() if calibrated else None
+        self.branch = BranchDecoder(self.start, hidden_width, width, self.side) if branch else None
+        self.branch_response = CoordinateGain() if branch else None
         self.gain = nn.Parameter(torch.ones(2))
         axis = torch.arange(-self.radius, self.radius + 1)
         self.register_buffer('offsets', axis, persistent=False)
@@ -152,4 +158,12 @@ class BondNeighborhood(nn.Module):
         dy = self.rows(rows, anchor, column)
         active = active & (column >= 0) & (column < self.nx)
         y = _adjust_axis(y, dy, strength * self.gain[1] * active.unsqueeze(-1))
-        return torch.cat((logits[..., :self.start], x, y, logits[..., end:]), -1), state
+        symbols = logits[..., :self.start]
+        if self.branch is not None:
+            length = hidden.size(1)
+            inputs = branch_inputs(self, image, cells[:, -length:], seen)
+            delta, _ = self.branch(*inputs, hidden, symbols)
+            gain = scale * self.response(scale)
+            gain = gain * self.branch_response(gain) * valid[:, -length:, None]
+            symbols = _adjust_axis(symbols, delta, gain)
+        return torch.cat((symbols, x, y, logits[..., end:]), -1), state
