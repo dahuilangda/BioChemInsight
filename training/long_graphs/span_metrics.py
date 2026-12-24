@@ -14,6 +14,7 @@ from training.long_graphs.graph_metrics import align_atoms
 from training.long_graphs.train import adjacent_coordinates, configure_length, digest, prepare
 from utils.MolNexTR.components import get_edge_prediction
 from utils.MolNexTR.model import MolnextrModel
+from utils.MolNexTR.tokenization import PAD_ID
 
 
 def validate_series(rows):
@@ -59,7 +60,10 @@ def decode(model, group, targets):
         if 'decoded_graph' not in output:
             if output.get('predicted_smiles') or not output.get('quality_issues'):
                 raise ValueError('Missing decoded graph without a rejection')
-            yield Counter(n=1, rejected=1, aligned=0, connected=0, correct=0, exact=0)
+            stats = Counter(n=1, rejected=1, aligned=0, connected=0, correct=0, exact=0)
+            reason = output['quality_issues'][0].partition(':')[0]
+            stats[f'rejection/{reason}'] = 1
+            yield stats
             continue
         stats = decoded_score(row, target, truth, output['decoded_graph'], model._args.coord_bins)
         stats['rejected'] = 0
@@ -86,6 +90,45 @@ def score(row, target, tokens, edges, tokenizer):
         extra=int(np.triu((truth == 0) & (found != 0), 1).sum()),
         full=int(np.array_equal(np.triu(truth, 1), np.triu(found, 1))),
     )
+
+
+def predict_endpoint(head, memory, local, prefixes):
+    tokenizer = head.tokenizer
+    if not tokenizer.sep_xy or tokenizer.continuous_coords:
+        raise ValueError('Expected separate coordinate tokens')
+    context = pad_sequence(prefixes, batch_first=True, padding_value=PAD_ID).to(memory.device)
+    context = torch.nn.functional.pad(context, (0, 2), value=PAD_ID)
+    rows = torch.arange(len(prefixes), device=memory.device)
+    start = torch.tensor([len(prefix) for prefix in prefixes], device=memory.device)
+    for column in (start, start + 1):
+        logits, *_ = head(memory, context, None, local_features=local)
+        scores = logits[rows, column - 1]
+        if tokenizer.output_constraint:
+            previous = context[rows, column - 1].tolist()
+            masks = [tokenizer.get_output_mask(token) for token in previous]
+            scores.masked_fill_(torch.tensor(masks, dtype=torch.bool, device=scores.device), -torch.inf)
+        if getattr(tokenizer, 'sep_id', None) is not None:
+            scores[:, tokenizer.sep_id] = -torch.inf
+        context[rows, column] = scores.argmax(-1)
+    return torch.stack((context[rows, start], context[rows, start + 1]), dim=1).cpu()
+
+
+def locate(model, group, images, targets):
+    head = model.decoder.decoder['chartok_coords']
+    prefixes, expected = [], []
+    for row, (labels, indices, truth) in zip(group, targets, strict=True):
+        end = indices[max(endpoints(row, truth))].item()
+        prefixes.append(labels[:end - 1])
+        expected.append(labels[end - 1:end + 1])
+    memory, layers = model.encoder(torch.stack(images).to(model.device))
+    size = len(group) if getattr(model._args, 'batch_invariant_embedding', False) else 1
+    for start in range(0, len(group), size):
+        sl = slice(start, start + size)
+        found = predict_endpoint(head, memory[sl], layers[1][sl], prefixes[sl])
+        xy = torch.stack(expected[sl])
+        hit = found.eq(xy) | adjacent_coordinates(xy, found, head.tokenizer)
+        for x, y in hit.tolist():
+            yield Counter(n=1, x_near=int(x), endpoint_near=int(x and y))
 
 
 def teacher_forced(model, group, images, targets):
@@ -126,7 +169,12 @@ def evaluate(args):
     with args.output.open('x') as output:
         for group in batched(rows, args.batch):
             images, targets = zip(*(prepare(model, row) for row in group))
-            scores = decode(model, group, targets) if args.decode else teacher_forced(model, group, images, targets)
+            if args.decode:
+                scores = decode(model, group, targets)
+            elif args.locate:
+                scores = locate(model, group, images, targets)
+            else:
+                scores = teacher_forced(model, group, images, targets)
             for row, counts in zip(group, scores, strict=True):
                 result = dict(source=row['source'], factor=row['factor'], **counts)
                 key = row['factor']
@@ -143,7 +191,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for name in ('model', 'data', 'output'):
         parser.add_argument(name, type=Path)
-    parser.add_argument('--decode', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--decode', action='store_true')
+    mode.add_argument('--locate', action='store_true')
     parser.add_argument('--batch', type=int, default=6)
     parser.add_argument('--device', choices=('cuda', 'cpu'), default='cpu')
     parser.add_argument('--max-tokens', type=int)

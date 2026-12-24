@@ -134,7 +134,7 @@ def test_decoded_span_uses_element_position_and_bond_direction():
 
 def test_decoded_span_keeps_rejections_in_denominator(monkeypatch):
     monkeypatch.setattr(span_metrics, 'read_image', lambda row: None)
-    result = dict(predicted_smiles='', quality_issues=['disconnected'])
+    result = dict(predicted_smiles='', quality_issues=['molnextr_decode_atom_limit_exceeded:321'])
     tokenizer = SimpleNamespace(sequence_to_smiles=lambda labels: dict(coords=[[0., 0.], [1., 1.]]))
     model = SimpleNamespace(tokenizer={'chartok_coords': tokenizer},
                             predict_images=lambda images, return_graph: [result])
@@ -142,10 +142,43 @@ def test_decoded_span_keeps_rejections_in_denominator(monkeypatch):
     targets = [(torch.tensor([1]), [0, 1], torch.tensor([[0, 1], [1, 0]]))]
     stats, = span_metrics.decode(model, rows, targets)
     assert stats['n'] == stats['rejected'] == 1
+    assert stats['rejection/molnextr_decode_atom_limit_exceeded'] == 1
     assert stats['exact'] == stats['aligned'] == stats['correct'] == 0
     result.clear()
     with pytest.raises(ValueError, match='Missing decoded graph'):
         list(span_metrics.decode(model, rows, targets))
+
+
+def test_endpoint_uses_predicted_x_and_never_reads_target_coordinates():
+    tokenizer, labels, indices, truth = example()
+    tokenizer.continuous_coords = False
+    tokenizer.output_constraint = True
+    tokenizer.sep_id = 21
+    tokenizer.get_output_mask = lambda t: [i < 13 for i in range(22)] if t == 9 else [False] * 22
+    inputs = []
+
+    def head(memory, context, lengths, local_features):
+        inputs.append(context.clone())
+        scores = torch.zeros(*context.shape, 22)
+        scores[:, :, 21] = 3
+        scores[:, :, 9] = 2
+        scores[:, :, 18] = 1
+        return scores, None, None
+
+    head.tokenizer = tokenizer
+    model = SimpleNamespace(
+        device='cpu', decoder=SimpleNamespace(decoder={'chartok_coords': head}),
+        encoder=lambda images: (images, [None, images]), _args=SimpleNamespace(batch_invariant_embedding=True),
+    )
+    rows = [dict(a=1, b=0), dict(a=0, b=2)]
+    target = labels[0], indices[0, :3], truth[0, :3, :3]
+    first, second = span_metrics.locate(model, rows, [torch.zeros(1)] * 2, [target] * 2)
+    assert first['endpoint_near'] and not second['endpoint_near']
+    for index, start in enumerate((5, 8)):
+        torch.testing.assert_close(inputs[0][index, :start], labels[0, :start])
+        assert not inputs[0][index, start:].any()
+        assert inputs[1][index, start] == 9
+        assert not inputs[1][index, start + 1:].any()
 
 
 def test_span_metrics_require_complete_matched_groups():
