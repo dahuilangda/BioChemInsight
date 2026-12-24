@@ -90,6 +90,7 @@ def calibrate(model, graph, replay, replay_weight):
         raise ValueError('Invalid coordinate gain')
     head.neighborhood.response = module.float().to(head.pointer.positions.device)
     model._args.coordinate_gain = True
+    model._args.repair_graph = False
     return dict(loss=loss, weight=module.weight.item(), bias=module.bias.item())
 
 

@@ -35,8 +35,9 @@ def main():
     parser.add_argument('model')
     parser.add_argument('data')
     parser.add_argument('output')
+    parser.add_argument('--no-repair', action='store_true')
     args = parser.parse_args()
-    model = MolnextrModel(args.model, torch.device('cuda'), max_inference_batch_size=16)
+    model = MolnextrModel(args.model, torch.device('cuda'), max_inference_batch_size=16, repair_graph=not args.no_repair)
     counts = Counter()
     with open(args.data) as source, open(args.output, 'x') as output:
         for batch in batched(csv.DictReader(source), 16):

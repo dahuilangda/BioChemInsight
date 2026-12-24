@@ -1343,8 +1343,11 @@ def _overloaded_graph(edges):
 
 
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
-                             return_notes=False):
-    edges, letters = _repaired_edges(coords, symbols, edges)
+                             return_notes=False, *, repair=True):
+    if repair:
+        edges, letters = _repaired_edges(coords, symbols, edges)
+    else:
+        letters = _variable_letter_atoms(symbols, edges)
     if _overloaded_graph(edges):
         if debug:
             return '<invalid>', '', None, False, 'molnextr_overloaded_graph', []
@@ -1382,7 +1385,7 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
                 mol.AddBond(start, end, Chem.BondType.SINGLE)
                 mol.GetBondBetweenAtoms(start, end).SetBondDir(direction)
 
-    recovered = _recover_aromatic_hydrogen(mol)
+    recovered = _recover_aromatic_hydrogen(mol) if repair else None
     if recovered is not None:
         mol = recovered
 
@@ -1428,15 +1431,13 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
 
 
 def convert_graph_to_smiles(coords, symbols, edges, images=None, num_workers=16,
-                            return_notes=False):
+                            return_notes=False, *, repair=True):
     if images is None:
         args_zip = zip(coords, symbols, edges)
     else:
         args_zip = zip(coords, symbols, edges, images)
 
-    worker = _convert_graph_to_smiles
-    if return_notes:
-        worker = functools.partial(_convert_graph_to_smiles, return_notes=True)
+    worker = functools.partial(_convert_graph_to_smiles, return_notes=return_notes, repair=repair)
 
     if num_workers <= 1:
         results = itertools.starmap(worker, args_zip)

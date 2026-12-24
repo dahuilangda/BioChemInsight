@@ -222,6 +222,8 @@ class MolnextrModel:
         moe_config_path=None,
         stereo_head_path=None,
         confidence_path=None,
+        *,
+        repair_graph=True,
     ):
         model_states = torch.load(model_path, map_location=torch.device('cpu'))
         args = self._get_args(model_states['args'])
@@ -277,6 +279,7 @@ class MolnextrModel:
         self._ocr_longest_edge = 1820
         self.moe_decoder = None
         self._args = args
+        self.repair_graph = repair_graph and getattr(args, 'repair_graph', True)
         self.tokenizer = get_tokenizer(args)
         self.encoder, self.decoder = self._get_model(args, self.tokenizer, self.device, model_states)
         self.stereo_head = None
@@ -1061,6 +1064,8 @@ class MolnextrModel:
                 ):
                     if _meta_key in pred:
                         pred_dict[_meta_key] = pred[_meta_key]
+                if return_graph:
+                    pred_dict["decoded_graph"] = pred
                 if pred.get("decode_quality_issue"):
                     pred_dict["quality_issues"] = [pred["decode_quality_issue"]]
                     pred_dict["decode_atom_count"] = pred.get("decode_atom_count")
@@ -1126,8 +1131,6 @@ class MolnextrModel:
                                     bond_dict["confidence"] = pred["edge_scores"].get((i, j))
                                 bond_list.append(bond_dict)
                     pred_dict["bond_sets"] = bond_list
-                if return_graph:
-                    pred_dict["decoded_graph"] = pred
                 if scored:
                     pred_dict["confidence"] = confidences[item_index][0]
                 if return_statistics and confidences[item_index][1] is not None:
@@ -1162,6 +1165,7 @@ class MolnextrModel:
             images=images,
             num_workers=self.postprocess_workers,
             return_notes=True,
+            repair=self.repair_graph,
         )
         revision = [index for index, (_, pred) in enumerate(items)
                     if '_stereo_proposal' in pred and not issues[index]]
@@ -1173,6 +1177,7 @@ class MolnextrModel:
                 images=[images[index] for index in revision],
                 num_workers=self.postprocess_workers,
                 return_notes=True,
+                repair=self.repair_graph,
             )
             smiles_list, molblock_list, notes = list(smiles_list), list(molblock_list), list(notes)
             for index, smiles, block, issue, block_notes in zip(

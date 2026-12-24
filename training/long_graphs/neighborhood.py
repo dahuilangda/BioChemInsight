@@ -172,6 +172,7 @@ def train(args):
     torch.backends.cuda.matmul.allow_tf32 = True
     head.neighborhood = module.cuda()
     model._args.bond_neighborhood = True
+    model._args.repair_graph = False
     optimizer = torch.optim.AdamW(module.parameters(), lr=args.lr, weight_decay=.02, fused=True)
     steps = math.ceil(len(samples) / args.batch)
     schedule = torch.optim.lr_scheduler.OneCycleLR(
