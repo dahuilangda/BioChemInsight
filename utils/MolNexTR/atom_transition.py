@@ -13,11 +13,38 @@ def coverage_features(valid, total, steps):
     return torch.cat((count.log1p() - total.log1p(), (total - count).asinh()), -1)
 
 
+def displacement_bias(logits, anchors, weights):
+    bins = (logits.size(-1) + 1) // 2
+    mass = weights.new_zeros(*weights.shape[:2], bins)
+    mass.scatter_add_(2, anchors[:, None].expand_as(weights), weights)
+    windows = logits.unfold(-1, bins, 1)
+    return (mass.flip(-1).unsqueeze(-1) * windows).sum(-2)
+
+
+class BondForecast(nn.Module):
+    kinds = 7
+
+    def __init__(self, width, channels, nx, ny):
+        super().__init__()
+        self.ny = ny
+        self.sizes = self.kinds, 2 * nx - 1, 2 * ny - 1
+        self.predict = nn.Sequential(
+            nn.Linear(width + channels, width), nn.GELU(), nn.Linear(width, sum(self.sizes))
+        )
+        self.gain = nn.Parameter(torch.tensor(.25))
+
+    def forward(self, query, cells, weights):
+        kind, dx, dy = self.predict(query).split(self.sizes, -1)
+        x = displacement_bias(dx, cells // self.ny, weights)
+        y = displacement_bias(dy, cells % self.ny, weights)
+        return self.gain * x, self.gain * y, (kind, dx, dy)
+
+
 class AtomTransition(nn.Module):
     channels = 64
     max_lag = 64
 
-    def __init__(self, tokenizer, width, image_width, *, adaptive=False, coverage=False):
+    def __init__(self, tokenizer, width, image_width, *, adaptive=False, coverage=False, forecast=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -37,6 +64,8 @@ class AtomTransition(nn.Module):
         if coverage and not adaptive:
             raise ValueError('Coverage requires adaptive transitions')
         inputs = width + 3 * size + (2 if coverage else 0)
+        if forecast:
+            inputs += BondForecast.kinds
         self.coordinates = nn.Linear(inputs, 2) if coverage else None
         if coverage:
             nn.init.zeros_(self.coordinates.weight)
@@ -48,6 +77,7 @@ class AtomTransition(nn.Module):
         )
         nn.init.zeros_(self.output[-1].weight)
         nn.init.zeros_(self.output[-1].bias)
+        self.forecast = BondForecast(width, size, self.nx, self.ny) if forecast else None
 
     def project(self, features, positions):
         local = self.image(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
@@ -66,12 +96,17 @@ class AtomTransition(nn.Module):
         scores = torch.bmm(query, visits.transpose(1, 2)) / math.sqrt(self.channels)
         scores = scores + bias.gather(2, lag.clamp(0, self.max_lag).expand_as(scores))
         scores = scores.masked_fill(~allowed, -torch.inf)
-        return scores, torch.bmm(scores.softmax(-1), visits), visits[:, -hidden.size(1):], valid
+        weights = scores.softmax(-1)
+        context = torch.bmm(weights, visits)
+        return scores, context, visits[:, -hidden.size(1):], cells, valid, weights
 
     def forward(self, logits, hidden, tokens, image, prior, scale, total=None, attenuation=None):
-        parents, context, current, valid = self.parents(hidden, tokens, image)
-        query = self.cell_query(torch.cat((hidden, context), -1))
-        query, x, y = query.split((self.channels, self.nx, self.ny), -1)
+        parents, context, current, cells, valid, weights = self.parents(hidden, tokens, image)
+        state = torch.cat((hidden, context), -1)
+        query, x, y = self.cell_query(state).split((self.channels, self.nx, self.ny), -1)
+        if self.forecast is not None:
+            dx, dy, forecast = self.forecast(state, cells, weights * valid[:, None])
+            x, y = x + dx, y + dy
         scores = torch.bmm(query, image) / math.sqrt(self.channels)
         scores = scores + (x.unsqueeze(-1) + y.unsqueeze(-2)).flatten(2)
         scores = scores + self.prior_weight * prior.flatten(2)
@@ -80,6 +115,8 @@ class AtomTransition(nn.Module):
         if self.visual_norm is not None:
             evidence = self.visual_norm(evidence)
         features = torch.cat((hidden, evidence), -1)
+        if self.forecast is not None:
+            features = torch.cat((features, forecast[0].softmax(-1).to(features.dtype)), -1)
         if self.coordinates is not None:
             progress = coverage_features(valid, total, hidden.size(1))
             features = torch.cat((features, progress.to(features.dtype)), -1)
@@ -98,4 +135,5 @@ class AtomTransition(nn.Module):
         symbols, bonds = self.output(features).split((self.start, hidden.size(-1)), -1)
         symbols = logits[..., :self.start] + (symbols * symbol_scale).to(logits.dtype)
         updated = torch.cat((symbols, logits[..., self.start:]), -1)
-        return updated, hidden + (bonds * bond_scale).to(hidden.dtype), parents, scores
+        result = updated, hidden + (bonds * bond_scale).to(hidden.dtype), parents, scores
+        return (*result, forecast) if self.forecast is not None else result

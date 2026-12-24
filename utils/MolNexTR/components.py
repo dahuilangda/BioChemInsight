@@ -304,6 +304,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 tokenizer, args.dec_hidden_size, args.encoder_dim // 4,
                 adaptive=getattr(args, 'adaptive_transition', False),
                 coverage=getattr(args, 'transition_coverage', False),
+                forecast=getattr(args, 'bond_forecast', False),
             )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
@@ -350,16 +351,18 @@ class TransformerDecoderAR(TransformerDecoderBase):
     def predict_atoms(self, hidden, tokens, image, scale):
         logits = self.output_layer(hidden)
         scores = parents = cells = None
+        auxiliary = ()
         if self.pointer is not None:
             logits, scores = self.pointer(logits, hidden, tokens, image[:2], scale)
         if self.transition is not None:
-            logits, hidden, parents, cells = self.transition(
+            logits, hidden, parents, cells, *auxiliary = self.transition(
                 logits, hidden, tokens, image[2], scores, scale, *image[3:]
             )
-        return logits, hidden, scores, parents, cells
+        return logits, hidden, scores, parents, cells, *auxiliary
 
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
-                ocr_memory=None, local_features=None, return_spatial=False, return_transition=False):
+                ocr_memory=None, local_features=None, return_spatial=False, return_transition=False,
+                return_forecast=False):
         mem_pad_mask = None
         if ocr_memory is not None:
             ocr_mem, mem_pad_mask = ocr_memory
@@ -386,10 +389,14 @@ class TransformerDecoderAR(TransformerDecoderBase):
                                    src_pad_mask=src_pad_mask, context_scale=scale)
 
         image = self.project_atoms(local_features, maps)
-        logits, dec_out, scores, parents, cells = self.predict_atoms(dec_out, labels, image, scale)
+        logits, dec_out, scores, parents, cells, *auxiliary = self.predict_atoms(dec_out, labels, image, scale)
         if logit_bias is not None:
             logits = logits + logit_bias.to(logits.device, dtype=logits.dtype).unsqueeze(1)
         result = logits[:, :-1], labels[:, 1:], dec_out
+        if return_forecast:
+            if not auxiliary:
+                raise ValueError('Bond forecast is not enabled')
+            return *result, parents, cells, *auxiliary
         if return_transition:
             return *result, parents, cells
         return (*result, maps, scores) if return_spatial else result

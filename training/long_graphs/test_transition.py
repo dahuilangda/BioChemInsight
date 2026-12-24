@@ -6,7 +6,7 @@ from torch.nn import functional as F
 
 from training.long_graphs import density, pointer, transition
 from training.long_graphs.test_history import Tokenizer
-from utils.MolNexTR.atom_transition import AtomTransition, coverage_features
+from utils.MolNexTR.atom_transition import AtomTransition, coverage_features, displacement_bias
 from utils.MolNexTR.components import TransformerDecoderAR
 
 
@@ -50,10 +50,49 @@ def test_sparse_attenuation_bounds_saturated_atom_and_bond_updates():
     torch.testing.assert_close(bonds, limit.expand_as(hidden))
 
 
-@pytest.mark.parametrize('adaptive,coverage,bounded', [
-    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+def test_displacement_uses_the_whole_parent_distribution():
+    anchors = torch.tensor([[0, 1, 3]])
+    weights = torch.tensor([[[0., .75, .25], [0., 0., 0.]]], requires_grad=True)
+    logits = torch.arange(14.).square().view(1, 2, 7).requires_grad_()
+    bias = displacement_bias(logits, anchors, weights)
+    expected = logits[0, 0, 2:6] * .75 + logits[0, 0, :4] * .25
+    torch.testing.assert_close(bias[0, 0], expected)
+    torch.testing.assert_close(bias[0, 1], torch.zeros(4))
+    bias.sum().backward()
+    assert weights.grad.abs().sum() and logits.grad.abs().sum()
+
+
+def test_forecast_uses_emitted_parent_and_directed_bond():
+    indices = torch.tensor([[3, 6, 9, 0]])
+    labels = torch.tensor([[1, 5, 10, 41, 5, 16, 31, 6, 25, 26, 2]])
+    inputs = labels.clone()
+    inputs[0, 2] += 1
+    edges = torch.zeros(1, 4, 4, dtype=torch.long)
+    edges[0, 0, 1] = edges[0, 1, 0] = 4
+    edges[0, 0, 2], edges[0, 2, 0] = 5, 6
+    kind, x, y = transition.forecast_targets(Tokenizer(), labels, inputs, indices, edges)
+    assert kind.tolist() == [[0, 4, 5, -100]]
+    assert x.tolist() == [[-100, 20, 29, -100]]
+    assert y.tolist() == [[-100, 5, 0, -100]]
+
+
+def test_forecast_loss_without_bonds_only_scores_valid_roots():
+    labels = torch.tensor([[1, 5, 10, 41, 2]])
+    indices = torch.tensor([[3, 0]])
+    edges = torch.zeros(1, 2, 2, dtype=torch.long)
+    truth = transition.forecast_targets(Tokenizer(), labels, labels, indices, edges)
+    prediction = tuple(torch.randn(1, 5, k, requires_grad=True) for k in (7, 31, 31))
+    loss = transition.forecast_loss(prediction, truth, indices)
+    torch.testing.assert_close(loss, -prediction[0][0, 1].log_softmax(-1)[0])
+    loss.backward()
+    assert all(p.grad.count_nonzero() == 0 for p in prediction[1:])
+
+
+@pytest.mark.parametrize('adaptive,coverage,bounded,forecast', [
+    (False, False, False, False), (True, False, False, False), (True, True, False, False),
+    (True, True, True, False), (True, True, True, True),
 ])
-def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded):
+def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded, forecast):
     torch.manual_seed(87)
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
@@ -77,7 +116,8 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bo
         with pytest.raises(ValueError, match='sparse decay'):
             transition.attach(model, bounded=True)
         args.sparse_decay = head.density.decay = 1.
-    module = transition.attach(model, adaptive=adaptive, coverage=coverage and not bounded, bounded=bounded)
+    module = transition.attach(model, adaptive=adaptive, coverage=coverage and not bounded,
+                               bounded=bounded, forecast=forecast)
     assert args.bounded_transition == bounded and args.transition_coverage == coverage
     assert set(module.parameters()) == {p for p in decoder.parameters() if p.requires_grad}
     initial = head(features, labels, None, local_features=local)
@@ -101,6 +141,11 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bo
     assert parents[1, 4].isfinite().nonzero().flatten().tolist() == [0, 3]
     parent, cell = transition.targets(Tokenizer(), labels, indices, edges)
     loss = F.cross_entropy(parents.transpose(1, 2), parent) + F.cross_entropy(cells.transpose(1, 2), cell)
+    if forecast:
+        *normal, prediction = restored(features, labels, None, local_features=local, return_forecast=True)
+        torch.testing.assert_close((normal[0], *normal[2:]), (logits, hidden, parents, cells))
+        truth = transition.forecast_targets(Tokenizer(), labels, labels, indices, edges)
+        loss = loss + transition.forecast_loss(prediction, truth, indices)
     (loss + logits.square().mean() + hidden.square().mean()).backward()
     for param in restored.transition.parameters():
         assert torch.isfinite(param.grad).all() and param.grad.abs().sum() > 0
