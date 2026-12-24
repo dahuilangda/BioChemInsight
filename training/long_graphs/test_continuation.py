@@ -1,0 +1,101 @@
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from training.long_graphs.continuation import objective, scores
+from training.long_graphs.rollout import load_rollouts, rollout_targets
+from training.long_graphs.train import digest
+from utils.MolNexTR.atom_pointer import atom_cells
+from utils.MolNexTR.bond_affinity import BondAffinity, BondContinuation
+
+
+def chain():
+    labels = torch.tensor([1, 5, 10, 22, 5, 11, 21, 6, 15, 19, 2])
+    positions = torch.tensor([3, 6, 9])
+    edges = torch.tensor([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
+    tokenizer = SimpleNamespace(offset=10, maxx=8, maxy=8)
+    return labels, positions, edges, tokenizer
+
+
+def test_supervise_only_unique_unvisited_neighbors_after_divergence():
+    labels, positions, edges, tokenizer = chain()
+    for source, token in ((labels, 2), (torch.tensor([1, 6, 15, 19, 5, 11, 21, 2]), 0)):
+        generated = source.clone()
+        generated[1] = 7
+        steps, start, end = rollout_targets(generated, labels, positions, edges, tokenizer)
+        assert steps.tolist() == [6]
+        assert start.tolist() == [1]
+        assert end.tolist() == [token]
+    for prefix in ([], labels.tolist(), [1, 5, 10, 22, 7, 11, 21],
+                   [1, 7, 10, 22, 6, 15, 19, 5, 11, 21, 2],
+                   [1, 7, 10, 22, 5, 10, 22, 5, 11, 21, 2]):
+        tokens = torch.tensor(prefix, dtype=torch.long)
+        assert not len(rollout_targets(tokens, labels, positions, edges, tokenizer)[0])
+
+
+@pytest.mark.parametrize('ambiguity', ['overlap', 'branch', 'double'])
+def test_no_continuation_label_for_ambiguous_action(ambiguity):
+    labels, positions, edges, tokenizer = chain()
+    generated = labels.clone()
+    generated[1] = 7
+    if ambiguity == 'overlap':
+        labels[8:10] = labels[5:7]
+    elif ambiguity == 'branch':
+        labels = torch.cat((labels[:-1], torch.tensor([5, 13, 23, 2])))
+        positions = torch.tensor([3, 6, 9, 12])
+        edges = torch.nn.functional.pad(edges, (0, 1, 0, 1))
+        edges[1, 3] = edges[3, 1] = 1
+    else:
+        edges[1, 2] = edges[2, 1] = 2
+    assert not len(rollout_targets(generated, labels, positions, edges, tokenizer)[0])
+
+
+def test_trajectory_integrity(tmp_path):
+    path = tmp_path / 'example.jsonl'
+    row = '{"index": 0, "tokens": [1, 5, 10, 22, 2]}\n'
+    path.write_text(row)
+    meta = dict(sha256=digest(path), count=1)
+    assert load_rollouts(tmp_path, 'example', meta, 1, 10, 26)[0].tolist() == [1, 5, 10, 22, 2]
+    path.write_text(row + row)
+    with pytest.raises(ValueError, match='Changed'):
+        load_rollouts(tmp_path, 'example', meta, 1, 10, 26)
+    meta.update(sha256=digest(path), count=2)
+    with pytest.raises(ValueError, match='index'):
+        load_rollouts(tmp_path, 'example', meta, 1, 10, 26)
+
+
+def test_cached_actions_start_unchanged_and_learn_only_on_open_edges():
+    layer = BondContinuation(8)
+    states = torch.randn(3, 28)
+    states[:, 16:20] = torch.tensor([[1., 0., .9, .8], [1., 1., .9, .8], [0., 0., .9, .8]])
+    updated, base = scores(layer, states)
+    torch.testing.assert_close(updated, base)
+    objective(layer, (states, torch.tensor([2, 3, 4]), torch.ones(3)), torch.arange(3)).backward()
+    torch.optim.SGD(layer.parameters(), lr=.1).step()
+    updated, _ = scores(layer, states)
+    torch.testing.assert_close(updated[1:], base[1:])
+    assert updated[0].log_softmax(-1)[2] > base[0].log_softmax(-1)[2]
+
+
+def test_continuation_is_causal_in_incremental_decode():
+    torch.manual_seed(3)
+    layer = BondAffinity(8, 8, 8, 10, continuation=True)
+    with torch.no_grad():
+        layer.continuation.fusion[-1].weight.normal_()
+    inputs = chain()[0][None]
+    cells, valid = atom_cells(inputs, 10, 8, 8)
+    anchors = torch.rand(1, 64, 4)
+    keys = torch.rand(1, 3, 64)
+    values = torch.rand(1, 64, 64)
+    logits = torch.randn(1, inputs.size(1), 26)
+    scale = torch.full((1, 1, 1), .6)
+    weights = torch.eye(inputs.size(1))[None]
+    full = layer(logits, inputs, cells, valid, weights, scale, 10, anchors, keys, values)
+    for end in range(1, inputs.size(1) + 1):
+        step = slice(end - 1, end)
+        result = layer(logits[:, step], inputs[:, :end], cells[:, :end], valid[:, :end],
+                       weights[:, step, :end], scale, 10, anchors, keys, values)
+        torch.testing.assert_close(result, full[:, step])
+        if not valid[0, end - 1]:
+            torch.testing.assert_close(result[..., :10], logits[:, step, :10])

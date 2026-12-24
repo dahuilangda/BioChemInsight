@@ -46,7 +46,7 @@ class AtomTransition(nn.Module):
     max_lag = 64
 
     def __init__(self, tokenizer, width, image_width, *, adaptive=False, coverage=False, forecast=False,
-                 affinity=False, endpoint_symbols=False):
+                 affinity=False, endpoint_symbols=False, continuation=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -82,7 +82,10 @@ class AtomTransition(nn.Module):
         self.forecast = BondForecast(width, size, self.nx, self.ny) if forecast else None
         self.affinity = None
         if affinity:
-            self.affinity = BondAffinity(image_width, self.nx, self.ny, self.start if endpoint_symbols else None)
+            self.affinity = BondAffinity(
+                image_width, self.nx, self.ny, self.start if endpoint_symbols else None,
+                continuation=continuation,
+            )
 
     def project(self, features, positions):
         local = self.image(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)

@@ -299,6 +299,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
         self.transition = None
         affinity = getattr(args, 'bond_affinity', False)
         endpoint_symbols = getattr(args, 'endpoint_symbols', False)
+        continuation = getattr(args, 'bond_continuation', False)
+        if continuation and not endpoint_symbols:
+            raise ValueError('Bond continuation requires endpoint symbols')
         if endpoint_symbols and not affinity:
             raise ValueError('Endpoint symbols require bond affinity')
         if affinity and not all(getattr(args, flag, False) for flag in (
@@ -313,7 +316,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 adaptive=getattr(args, 'adaptive_transition', False),
                 coverage=getattr(args, 'transition_coverage', False),
                 forecast=getattr(args, 'bond_forecast', False),
-                affinity=affinity, endpoint_symbols=endpoint_symbols,
+                affinity=affinity, endpoint_symbols=endpoint_symbols, continuation=continuation,
             )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
