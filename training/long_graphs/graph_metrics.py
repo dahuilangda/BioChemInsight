@@ -11,6 +11,8 @@ import numpy as np
 import torch
 from rdkit import Chem, rdBase
 from scipy.optimize import linear_sum_assignment
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import maximum_bipartite_matching
 from scipy.spatial.distance import cdist
 from torch.nn.utils.rnn import pad_sequence
 
@@ -79,6 +81,19 @@ def align_atoms(target, found, bins):
     rows, columns = linear_sum_assignment(np.where(valid, distance, 1e5))
     match = {i: j for i, j in zip(rows, columns, strict=True) if valid[i, j]}
     return match, valid, labels[:, 0], detected
+
+
+def aligned_prefix(valid):
+    candidates = csr_matrix(valid.T)
+    low, high = 0, min(candidates.shape) + 1
+    while high - low > 1:
+        end = (low + high) // 2
+        assignment = maximum_bipartite_matching(candidates[:end], perm_type='column')
+        if np.all(assignment >= 0):
+            low = end
+        else:
+            high = end
+    return low
 
 
 def positioned_graph(symbols, bonds):
@@ -157,6 +172,11 @@ def score(target, bonds, prediction, bins):
         competing_detections=int(competing.sum()),
         bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),
     )
+    prefix = len(actual) if len(match) == len(actual) else aligned_prefix(valid)
+    counts['aligned_prefix'] = prefix
+    if prefix < len(actual):
+        key = 'first_competing_atom' if valid[:, prefix].any() else 'first_unlocated_atom'
+        counts[key] = 1
     counts['joint_graph_exact'] = int(
         counts['fully_aligned'] and not counts['decode_failures'] and counts['bonds'] == counts['predicted_bonds']
         and joint_graph_match(target, bonds, found, edges, valid)

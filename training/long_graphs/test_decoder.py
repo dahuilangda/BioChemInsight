@@ -137,9 +137,38 @@ class GraphMetricsTest(unittest.TestCase):
         self.assertEqual(result['detected'], 3)
         self.assertEqual(result['competing_detections'], 1)
         self.assertEqual(result['overcount'], 1)
+        self.assertEqual(result['aligned_prefix'], 2)
+        self.assertEqual(result['first_competing_atom'], 1)
+        self.assertEqual(result['first_unlocated_atom'], 0)
         self.assertEqual(result['fully_aligned'], 0)
         self.assertEqual(result['correct_bonds'], 1)
         self.assertEqual(score(target, [[0, 1, 6]], pred, 64)['correct_bonds'], 0)
+
+    def test_prefix_can_reassign_an_ambiguous_atom(self):
+        import numpy as np
+        from training.long_graphs.graph_metrics import aligned_prefix
+
+        valid = np.array([[1, 1, 1, 0], [1, 0, 0, 0], [0, 0, 0, 1]], dtype=bool)
+        self.assertEqual(aligned_prefix(valid), 2)
+        self.assertEqual(aligned_prefix(valid[:, [0, 1, 3]]), 3)
+        self.assertEqual(aligned_prefix(valid[:, :0]), 0)
+        self.assertEqual(aligned_prefix(valid[:0, :]), 0)
+        self.assertEqual(aligned_prefix(valid[:2, [3, 0, 1]]), 0)
+
+    def test_prefix_distinguishes_missing_atoms_and_wrong_elements(self):
+        from training.long_graphs.graph_metrics import score
+
+        target = dict(coords=[[0, 0], [1, 1]], symbols=['C', 'N'])
+        found = dict(coords=[[1, 1]], symbols=['N'])
+        result = score(target, [[0, 1, 1]], dict(chartok_coords=found, edges=[[0]]), 64)
+        self.assertEqual(result['aligned_prefix'], 1)
+        self.assertEqual(result['first_unlocated_atom'], 0)
+        self.assertEqual(result['first_competing_atom'], 0)
+        found['symbols'] = ['O']
+        result = score(target, [[0, 1, 1]], dict(chartok_coords=found, edges=[[0]]), 64)
+        self.assertEqual(result['aligned_prefix'], 0)
+        self.assertEqual(result['first_unlocated_atom'], 1)
+        self.assertEqual(result['first_competing_atom'], 0)
 
     def test_joint_alignment_preserves_bonds_between_nearby_atoms(self):
         from training.long_graphs.graph_metrics import score
