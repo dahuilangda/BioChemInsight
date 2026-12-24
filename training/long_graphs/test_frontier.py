@@ -181,6 +181,37 @@ def test_endpoint_uses_predicted_x_and_never_reads_target_coordinates():
         assert not inputs[1][index, start + 1:].any()
 
 
+def test_next_atom_requires_branch_and_label_before_coordinates():
+    tokenizer = SimpleNamespace(offset=5, maxx=8, maxy=8, sep_xy=True, continuous_coords=False,
+                                output_constraint=False)
+    inputs = []
+    emissions = torch.tensor([[3, 8, 17, 0], [4, 3, 8, 17], [4, 2, 8, 17], [4, 3, 8, 20]])
+
+    def head(memory, context, lengths, local_features):
+        step = len(inputs)
+        inputs.append(context.clone())
+        scores = torch.zeros(*context.shape, 21)
+        scores[torch.arange(4), 3 + step, emissions[:, step]] = 1
+        return scores, None, None
+
+    head.tokenizer = tokenizer
+    model = SimpleNamespace(
+        device='cpu', decoder=SimpleNamespace(decoder={'chartok_coords': head}),
+        encoder=lambda images: (images, [None, images]), _args=SimpleNamespace(batch_invariant_embedding=True),
+    )
+    bond = torch.tensor([[0, 1], [1, 0]])
+    plain = torch.tensor([1, 3, 8, 16, 3, 8, 17, 2]), torch.tensor([3, 6]), bond
+    branch = torch.tensor([1, 3, 8, 16, 4, 3, 8, 17, 2]), torch.tensor([3, 7]), bond
+    targets = [plain, branch, branch, branch]
+    scores = list(span_metrics.locate(model, [dict(a=0, b=1)] * 4, [torch.zeros(1)] * 4, targets,
+                                      predict_label=True))
+    assert [s['label_exact'] for s in scores] == [1, 1, 0, 1]
+    assert [s['endpoint_near'] for s in scores] == [1, 1, 0, 0]
+    for step, context in enumerate(inputs):
+        assert not context[:, 4 + step:].any()
+        torch.testing.assert_close(context[:, 4:4 + step], emissions[:, :step])
+
+
 def test_span_metrics_require_complete_matched_groups():
     row = dict(source='s1', split='dev', SMILES='CCC', a=0, b=1, factor=1.)
     pair = [row, dict(row, factor=2.)]

@@ -92,15 +92,16 @@ def score(row, target, tokens, edges, tokenizer):
     )
 
 
-def predict_endpoint(head, memory, local, prefixes):
+def predict_endpoint(head, memory, local, prefixes, steps):
     tokenizer = head.tokenizer
     if not tokenizer.sep_xy or tokenizer.continuous_coords:
         raise ValueError('Expected separate coordinate tokens')
     context = pad_sequence(prefixes, batch_first=True, padding_value=PAD_ID).to(memory.device)
-    context = torch.nn.functional.pad(context, (0, 2), value=PAD_ID)
+    context = torch.nn.functional.pad(context, (0, steps), value=PAD_ID)
     rows = torch.arange(len(prefixes), device=memory.device)
     start = torch.tensor([len(prefix) for prefix in prefixes], device=memory.device)
-    for column in (start, start + 1):
+    columns = start[:, None] + torch.arange(steps, device=memory.device)
+    for column in columns.unbind(1):
         logits, *_ = head(memory, context, None, local_features=local)
         scores = logits[rows, column - 1]
         if tokenizer.output_constraint:
@@ -110,25 +111,33 @@ def predict_endpoint(head, memory, local, prefixes):
         if getattr(tokenizer, 'sep_id', None) is not None:
             scores[:, tokenizer.sep_id] = -torch.inf
         context[rows, column] = scores.argmax(-1)
-    return torch.stack((context[rows, start], context[rows, start + 1]), dim=1).cpu()
+    return context.gather(1, columns).cpu()
 
 
-def locate(model, group, images, targets):
+def locate(model, group, images, targets, *, predict_label=False):
     head = model.decoder.decoder['chartok_coords']
     prefixes, expected = [], []
     for row, (labels, indices, truth) in zip(group, targets, strict=True):
-        end = indices[max(endpoints(row, truth))].item()
-        prefixes.append(labels[:end - 1])
-        expected.append(labels[end - 1:end + 1])
+        atom = max(endpoints(row, truth))
+        end = indices[atom].item()
+        start = indices[atom - 1].item() + 1 if predict_label else end - 1
+        prefixes.append(labels[:start])
+        expected.append(labels[start:end + 1])
     memory, layers = model.encoder(torch.stack(images).to(model.device))
     size = len(group) if getattr(model._args, 'batch_invariant_embedding', False) else 1
     for start in range(0, len(group), size):
         sl = slice(start, start + size)
-        found = predict_endpoint(head, memory[sl], layers[1][sl], prefixes[sl])
-        xy = torch.stack(expected[sl])
-        hit = found.eq(xy) | adjacent_coordinates(xy, found, head.tokenizer)
-        for x, y in hit.tolist():
-            yield Counter(n=1, x_near=int(x), endpoint_near=int(x and y))
+        steps = max(map(len, expected[sl]))
+        found = predict_endpoint(head, memory[sl], layers[1][sl], prefixes[sl], steps)
+        for target, tokens in zip(expected[sl], found, strict=True):
+            label = target[:-2]
+            matched = torch.equal(tokens[:len(label)], label)
+            xy = tokens[len(label):len(target)]
+            hit = xy.eq(target[-2:]) | adjacent_coordinates(target[-2:], xy, head.tokenizer)
+            counts = Counter(n=1, x_near=int(matched and hit[0]), endpoint_near=int(matched and hit.all()))
+            if predict_label:
+                counts.update(first_token=int(tokens[0] == label[0]), label_exact=int(matched))
+            yield counts
 
 
 def teacher_forced(model, group, images, targets):
@@ -171,8 +180,8 @@ def evaluate(args):
             images, targets = zip(*(prepare(model, row) for row in group))
             if args.decode:
                 scores = decode(model, group, targets)
-            elif args.locate:
-                scores = locate(model, group, images, targets)
+            elif args.locate or args.next_atom:
+                scores = locate(model, group, images, targets, predict_label=args.next_atom)
             else:
                 scores = teacher_forced(model, group, images, targets)
             for row, counts in zip(group, scores, strict=True):
@@ -194,6 +203,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--decode', action='store_true')
     mode.add_argument('--locate', action='store_true')
+    mode.add_argument('--next-atom', action='store_true',
+                      help='Predict branch tokens, atom label and coordinates from the previous atom')
     parser.add_argument('--batch', type=int, default=6)
     parser.add_argument('--device', choices=('cuda', 'cpu'), default='cpu')
     parser.add_argument('--max-tokens', type=int)
