@@ -104,9 +104,9 @@ def objective(module, positions, batch):
     targets = edge_targets(points * points.new_tensor([nx - 1, ny - 1]), bonds, atoms, module.side, ny)
     error = F.binary_cross_entropy_with_logits(logits, targets, reduction='none')
     adjacency = (error * valid).sum(-1)
-    grid, strength = module.score(image, hidden.float(), anchor, confidence, seen, scale.unsqueeze(-1))
+    grid, rows, strength = module.score(image, hidden.float(), anchor, confidence, seen, scale.unsqueeze(-1))
     dx = module.columns(grid, anchor)
-    dy = module.rows(grid, anchor, column)
+    dy = module.rows(rows, anchor, column)
     lx = x.float() + dx * strength * module.gain[0]
     ly = y.float() + dy * strength * module.gain[1]
     loss_x = F.cross_entropy(lx.transpose(1, 2), column, reduction='none')

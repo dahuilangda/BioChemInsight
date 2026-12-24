@@ -3,18 +3,20 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from training.long_graphs.bond_coverage import objective as coverage_loss
+from training.long_graphs.bond_coverage import pending_ends, trace_batch
 from training.long_graphs.neighborhood import collate, edge_targets, examples, objective
 from training.long_graphs.test_history import Tokenizer
-from utils.MolNexTR.bond_neighborhood import BondNeighborhood
+from utils.MolNexTR.bond_neighborhood import BondCoverage, BondNeighborhood
 from utils.MolNexTR.components import TransformerDecoderAR
 
 
-def decoder(enabled):
+def decoder(enabled, coverage=False):
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16, dec_num_layers=2,
         dec_attn_heads=2, hidden_dropout=0., attn_dropout=0., max_relative_positions=0,
         batch_invariant_embedding=True, long_context_start=0, atom_history=True, graph_density=True,
-        atom_pointer=True, atom_transition=True, bond_neighborhood=enabled,
+        atom_pointer=True, atom_transition=True, bond_neighborhood=enabled, bond_coverage=coverage,
     )
     return TransformerDecoderAR(args, Tokenizer()).eval()
 
@@ -42,10 +44,13 @@ def test_bond_scores_are_symmetric_at_image_boundaries():
     assert (valid[0, 8] & cells[0, 8].eq(9)).sum() == 0
 
 
-def test_coordinate_distribution_survives_batch_shrink_and_matches_training():
+@pytest.mark.parametrize('coverage', [False, True])
+def test_coordinate_distribution_survives_batch_shrink_and_matches_training(coverage):
     torch.manual_seed(914)
-    head = decoder(True)
+    head = decoder(True, coverage)
     with torch.no_grad():
+        if coverage:
+            head.neighborhood.coverage.layers[-1].weight.normal_(std=.2)
         head.transition.parent_query.bias[head.transition.channels + 1] = 50.
     memory = torch.randn(2, 4, 32)
     local = torch.randn(2, 8, 8, 8)
@@ -88,3 +93,31 @@ def test_training_uses_causal_decoder_states_and_masks_padding():
     assert all(p.grad is None for p in head.parameters())
     with pytest.raises(ValueError, match='limits'):
         list(examples(head, data, 1, (3, 5)))
+
+def test_only_unambiguous_unvisited_endpoints_supervise_trajectories():
+    cells = torch.tensor([0, 1, 2, 3, 3])
+    bonds = torch.tensor([[0, 1, 1, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 1, 0],
+                          [0, 0, 1, 0, 0], [0, 0, 0, 0, 0]])
+    seen = torch.zeros(6, 5)
+    seen[1, 1] = seen[2, 1] = seen[2, 2] = seen[3, 0] = 1
+    anchors = torch.tensor([0, 0, 0, 2, 3, 4])
+    assert pending_ends(cells, bonds, anchors, seen).tolist() == [-1, 2, -1, -1, -1, -1]
+
+
+def test_coverage_trains_on_prefixes_without_overwriting_the_reference():
+    torch.manual_seed(371)
+    head = decoder(True).requires_grad_(False)
+    with torch.no_grad():
+        head.transition.parent_query.bias[head.transition.channels + 1] = 50.
+    tokens = torch.tensor([1, 5, 10, 26, 6, 10, 26, 2])
+    batch = [(torch.randn(4, 32), torch.randn(8, 8, 8), tokens, torch.tensor([0, 17]),
+              torch.tensor([[0, 1], [1, 0]]))]
+    states = trace_batch(head, batch)
+    assert states[-1].tolist() == [False, True]
+    assert states[-2][-1].item() == 17
+    head.neighborhood.coverage = BondCoverage()
+    loss = coverage_loss(head, states, .35)
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert head.neighborhood.coverage.layers[-1].weight.grad.abs().sum() > 0
+    assert head.neighborhood.gain.grad is None

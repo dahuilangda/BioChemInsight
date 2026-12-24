@@ -659,6 +659,9 @@ class MolnextrModel:
         neighborhood = any('.neighborhood.' in key for key in states['decoder'])
         if neighborhood != bool(getattr(args, 'bond_neighborhood', False)):
             raise ValueError('Bond neighborhood configuration and weights disagree')
+        bond_coverage = any('.neighborhood.coverage.' in key for key in states['decoder'])
+        if bond_coverage != bool(getattr(args, 'bond_coverage', False)) or (bond_coverage and not neighborhood):
+            raise ValueError('Bond coverage configuration and weights disagree')
         if any('.neighborhood.' in key for key in missing):
             raise ValueError('Incomplete bond neighborhood weights')
         if any('.transition.' in key for key in missing):

@@ -323,7 +323,10 @@ class TransformerDecoderAR(TransformerDecoderBase):
         if getattr(args, 'bond_neighborhood', False):
             if self.transition is None:
                 raise ValueError('Bond neighborhoods require atom transitions')
-            self.neighborhood = BondNeighborhood(tokenizer, args.encoder_dim // 4, args.dec_hidden_size)
+            self.neighborhood = BondNeighborhood(
+                tokenizer, args.encoder_dim // 4, args.dec_hidden_size,
+                coverage=getattr(args, 'bond_coverage', False),
+            )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(

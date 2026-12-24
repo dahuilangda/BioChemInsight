@@ -12,11 +12,26 @@ def parent_cells(parents, cells, valid):
     return cells.gather(1, index), confidence * valid.gather(1, index)
 
 
+class BondCoverage(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Conv2d(3, 16, 3, padding=1), nn.SiLU(), nn.Conv2d(16, 1, 1)
+        )
+        nn.init.zeros_(self.layers[-1].weight)
+        nn.init.zeros_(self.layers[-1].bias)
+
+    def forward(self, grid, edges, visited):
+        inputs = torch.stack((grid.sigmoid(), edges.view_as(grid).sigmoid(), visited.view_as(grid)), 2)
+        delta = self.layers(inputs.flatten(0, 1)).view_as(grid).float()
+        return delta.masked_fill(grid.isneginf(), 0.)
+
+
 class BondNeighborhood(nn.Module):
     radius = 5
     width = 96
 
-    def __init__(self, tokenizer, image_width, hidden_width):
+    def __init__(self, tokenizer, image_width, hidden_width, *, coverage=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -40,6 +55,7 @@ class BondNeighborhood(nn.Module):
             nn.Linear(2 * width + 2 * size, 256), nn.SiLU(),
             nn.Linear(256, 256), nn.SiLU(), nn.Linear(256, size),
         )
+        self.coverage = BondCoverage() if coverage else None
         self.gain = nn.Parameter(torch.ones(2))
         axis = torch.arange(-self.radius, self.radius + 1)
         self.register_buffer('offsets', axis, persistent=False)
@@ -70,7 +86,7 @@ class BondNeighborhood(nn.Module):
         incoming = field.flatten(1).gather(1, indices.flatten(1)).view_as(outgoing)
         return outgoing.float() + incoming.float()
 
-    def score(self, image, hidden, anchor, confidence, seen, scale):
+    def evidence(self, image, hidden, anchor, seen):
         features, field = image
         cells, valid = self.window(anchor)
         edges = self.bonds(field, anchor, cells)
@@ -79,7 +95,16 @@ class BondNeighborhood(nn.Module):
         inputs = torch.cat((self.state(hidden), context, edges.sigmoid() * valid, visited), -1)
         energy = edges + self.next_bond(inputs).float()
         grid = energy.masked_fill(~valid, -torch.inf).unflatten(-1, (self.side, self.side))
-        return grid, scale * confidence.unsqueeze(-1)
+        return grid, edges, visited
+
+    def score(self, image, hidden, anchor, confidence, seen, scale):
+        grid, edges, visited = self.evidence(image, hidden, anchor, seen)
+        rows = F.softplus(grid)
+        if self.coverage is not None:
+            delta = self.coverage(grid, edges, visited)
+            grid = grid + delta
+            rows = rows + delta
+        return grid, rows, scale * confidence.unsqueeze(-1)
 
     def columns(self, grid, anchor):
         x = anchor.unsqueeze(-1) // self.ny + self.offsets
@@ -90,15 +115,15 @@ class BondNeighborhood(nn.Module):
         x = column - anchor // self.ny + self.radius
         y = anchor.unsqueeze(-1) % self.ny + self.offsets
         index = x.clamp(0, self.side - 1)[..., None, None]
-        values = F.softplus(grid.gather(2, index.expand(-1, -1, 1, self.side)).squeeze(2))
+        values = grid.gather(2, index.expand(-1, -1, 1, self.side)).squeeze(2)
         values = values * ((x >= 0) & (x < self.side)).unsqueeze(-1)
         return values.new_zeros(*anchor.shape, self.ny).scatter_add_(2, y.clamp(0, self.ny - 1), values)
 
     def forward(self, logits, hidden, tokens, parents, image, seen, scale, previous=None):
         cells, valid = atom_cells(tokens, self.start, self.nx, self.ny)
         anchor, confidence = parent_cells(parents, cells, valid)
-        grid, strength = self.score(image, hidden, anchor, confidence, seen, scale)
-        state = grid, anchor, strength
+        grid, rows, strength = self.score(image, hidden, anchor, confidence, seen, scale)
+        state = rows, anchor, strength
         current = tokens[:, -hidden.size(1):]
         column = current - self.start
         end = self.start + self.nx + self.ny
@@ -110,8 +135,8 @@ class BondNeighborhood(nn.Module):
             active = torch.arange(current.size(1), device=current.device) > 0
         else:
             active = True
-        grid, anchor, strength = previous
-        dy = self.rows(grid, anchor, column)
+        rows, anchor, strength = previous
+        dy = self.rows(rows, anchor, column)
         active = active & (column >= 0) & (column < self.nx)
         y = _adjust_axis(y, dy, strength * self.gain[1] * active.unsqueeze(-1))
         return torch.cat((logits[..., :self.start], x, y, logits[..., end:]), -1), state
