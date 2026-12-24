@@ -119,8 +119,9 @@ def train(args):
     model = MolnextrModel(args.model, torch.device('cpu'))
     check_encoder(model.encoder, args.feature_model)
     head = model.decoder.decoder['chartok_coords']
-    if head.neighborhood is None or head.neighborhood.coverage is not None:
-        raise ValueError('Expected an uncalibrated bond neighborhood')
+    neighborhood = head.neighborhood
+    if neighborhood is None or neighborhood.coverage is not None or neighborhood.response is not None:
+        raise ValueError('Expected a neighborhood without coverage or calibration')
     model.decoder.eval().requires_grad_(False)
     head.cuda()
     manifest = json.loads((args.rollouts / 'manifest.json').read_text())

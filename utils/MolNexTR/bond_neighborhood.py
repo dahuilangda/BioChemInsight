@@ -12,6 +12,16 @@ def parent_cells(parents, cells, valid):
     return cells.gather(1, index), confidence * valid.gather(1, index)
 
 
+class CoordinateGain(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(()))
+        self.bias = nn.Parameter(torch.zeros(()))
+
+    def forward(self, scale):
+        return (self.weight * torch.logit(scale, eps=1e-6) + self.bias).sigmoid()
+
+
 class BondCoverage(nn.Module):
     def __init__(self):
         super().__init__()
@@ -31,7 +41,7 @@ class BondNeighborhood(nn.Module):
     radius = 5
     width = 96
 
-    def __init__(self, tokenizer, image_width, hidden_width, *, coverage=False):
+    def __init__(self, tokenizer, image_width, hidden_width, *, coverage=False, calibrated=False):
         super().__init__()
         self.start = tokenizer.offset
         self.nx, self.ny = tokenizer.maxx, tokenizer.maxy
@@ -56,6 +66,7 @@ class BondNeighborhood(nn.Module):
             nn.Linear(256, 256), nn.SiLU(), nn.Linear(256, size),
         )
         self.coverage = BondCoverage() if coverage else None
+        self.response = CoordinateGain() if calibrated else None
         self.gain = nn.Parameter(torch.ones(2))
         axis = torch.arange(-self.radius, self.radius + 1)
         self.register_buffer('offsets', axis, persistent=False)
@@ -104,6 +115,8 @@ class BondNeighborhood(nn.Module):
             delta = self.coverage(grid, edges, visited)
             grid = grid + delta
             rows = rows + delta
+        if self.response is not None:
+            scale = scale * self.response(scale)
         return grid, rows, scale * confidence.unsqueeze(-1)
 
     def columns(self, grid, anchor):

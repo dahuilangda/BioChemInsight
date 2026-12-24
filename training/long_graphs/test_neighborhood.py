@@ -5,18 +5,20 @@ import torch
 
 from training.long_graphs.bond_coverage import objective as coverage_loss
 from training.long_graphs.bond_coverage import pending_ends, trace_batch
+from training.long_graphs.coordinate_gain import energy, fit_response
 from training.long_graphs.neighborhood import collate, edge_targets, examples, objective
 from training.long_graphs.test_history import Tokenizer
-from utils.MolNexTR.bond_neighborhood import BondCoverage, BondNeighborhood
+from utils.MolNexTR.bond_neighborhood import BondCoverage, BondNeighborhood, CoordinateGain
 from utils.MolNexTR.components import TransformerDecoderAR
 
 
-def decoder(enabled, coverage=False):
+def decoder(enabled, coverage=False, calibrated=False):
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16, dec_num_layers=2,
         dec_attn_heads=2, hidden_dropout=0., attn_dropout=0., max_relative_positions=0,
         batch_invariant_embedding=True, long_context_start=0, atom_history=True, graph_density=True,
         atom_pointer=True, atom_transition=True, bond_neighborhood=enabled, bond_coverage=coverage,
+        coordinate_gain=calibrated,
     )
     return TransformerDecoderAR(args, Tokenizer()).eval()
 
@@ -44,10 +46,10 @@ def test_bond_scores_are_symmetric_at_image_boundaries():
     assert (valid[0, 8] & cells[0, 8].eq(9)).sum() == 0
 
 
-@pytest.mark.parametrize('coverage', [False, True])
-def test_coordinate_distribution_survives_batch_shrink_and_matches_training(coverage):
+@pytest.mark.parametrize('coverage, calibrated', [(False, False), (True, False), (True, True)])
+def test_coordinate_distribution_survives_batch_shrink_and_matches_training(coverage, calibrated):
     torch.manual_seed(914)
-    head = decoder(True, coverage)
+    head = decoder(True, coverage, calibrated)
     with torch.no_grad():
         if coverage:
             head.neighborhood.coverage.layers[-1].weight.normal_(std=.2)
@@ -94,6 +96,7 @@ def test_training_uses_causal_decoder_states_and_masks_padding():
     with pytest.raises(ValueError, match='limits'):
         list(examples(head, data, 1, (3, 5)))
 
+
 def test_only_unambiguous_unvisited_endpoints_supervise_trajectories():
     cells = torch.tensor([0, 1, 2, 3, 3])
     bonds = torch.tensor([[0, 1, 1, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 1, 0],
@@ -121,3 +124,34 @@ def test_coverage_trains_on_prefixes_without_overwriting_the_reference():
     assert torch.isfinite(loss)
     assert head.neighborhood.coverage.layers[-1].weight.grad.abs().sum() > 0
     assert head.neighborhood.gain.grad is None
+
+
+def test_replay_calibration_preserves_low_density_logits():
+    graph = torch.tensor([[.48, 1.], [.8, 2.]], dtype=torch.double)
+    replay = torch.tensor([[.1, .02], [.2, .5]], dtype=torch.double)
+    gain = CoordinateGain().double()
+    fit_response(gain, graph, replay, 1e8)
+    response = gain(torch.tensor([0., .1, .2, .48, .8, 1.], dtype=torch.double))
+    assert response.isfinite().all()
+    assert (response.diff() >= 0).all()
+    assert response[2] < .001
+    assert response[3] > .95
+    for invalid in (replay[:0], replay * 0, replay * torch.nan, -replay):
+        with pytest.raises(ValueError, match='evidence'):
+            fit_response(gain, graph, invalid, 1.)
+
+
+def test_energy_measures_only_completed_atoms_and_removes_the_hook():
+    torch.manual_seed(35)
+    head = decoder(True, True)
+    with torch.no_grad():
+        head.transition.parent_query.bias[head.transition.channels + 1] = 50.
+    memory = torch.randn(2, 4, 32)
+    local = torch.randn(2, 8, 8, 8)
+    labels = torch.tensor([[1, 5, 12, 29, 2, 0, 0, 0], [1, 5, 10, 26, 6, 12, 28, 2]])
+    stats = energy(head, memory, local, labels)
+    assert stats.shape == (2, 2)
+    assert stats[0, 1] == 0
+    assert stats[1, 1] > 0
+    torch.testing.assert_close(stats[:1], energy(head, memory[:1], local[:1], labels[:1, :5]))
+    assert not head.neighborhood._forward_hooks

@@ -326,6 +326,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
             self.neighborhood = BondNeighborhood(
                 tokenizer, args.encoder_dim // 4, args.dec_hidden_size,
                 coverage=getattr(args, 'bond_coverage', False),
+                calibrated=getattr(args, 'coordinate_gain', False),
             )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
