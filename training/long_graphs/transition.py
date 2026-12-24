@@ -14,12 +14,16 @@ from utils.MolNexTR.atom_transition import AtomTransition
 from utils.MolNexTR.tokenization import PAD_ID
 
 
-def attach(model, *, adaptive=False, coverage=False):
+def attach(model, *, adaptive=False, coverage=False, bounded=False):
     decoder = model.decoder.decoder
     head = decoder['chartok_coords']
     if head.pointer is None or head.transition is not None:
         raise ValueError('Expected an atom pointer checkpoint without transitions')
+    if bounded and not head.density.decay:
+        raise ValueError('Bounded transitions require calibrated sparse decay')
+    coverage = coverage or bounded
     args = model._args
+    args.bounded_transition = bounded
     args.atom_transition = True
     args.adaptive_transition = adaptive or coverage
     args.transition_coverage = coverage
@@ -73,6 +77,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--adaptive-transition', action='store_true')
     parser.add_argument('--transition-coverage', action='store_true')
+    parser.add_argument('--bounded-transition', action='store_true')
     args = arguments(epochs=4, lr=4e-4, retention=2., feature_model=True, spans=True, parser=parser)
-    setup = partial(attach, adaptive=args.adaptive_transition, coverage=args.transition_coverage)
+    setup = partial(attach, adaptive=args.adaptive_transition, coverage=args.transition_coverage,
+                    bounded=args.bounded_transition)
     train(args, setup, partial(update, span_weight=args.span_weight))

@@ -73,7 +73,12 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bo
     density.attach(model)
     pointer.attach(model)
     base = head(features, labels, None, local_features=local)
-    module = transition.attach(model, adaptive=adaptive, coverage=coverage)
+    if bounded:
+        with pytest.raises(ValueError, match='sparse decay'):
+            transition.attach(model, bounded=True)
+        args.sparse_decay = head.density.decay = 1.
+    module = transition.attach(model, adaptive=adaptive, coverage=coverage and not bounded, bounded=bounded)
+    assert args.bounded_transition == bounded and args.transition_coverage == coverage
     assert set(module.parameters()) == {p for p in decoder.parameters() if p.requires_grad}
     initial = head(features, labels, None, local_features=local)
     torch.testing.assert_close(initial, base, atol=0, rtol=0)
@@ -81,12 +86,10 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bo
         module.output[-1].weight.normal_(std=.1)
         if coverage:
             module.coordinates.weight.normal_(std=.1)
-    if bounded:
-        args.bounded_transition = True
-        args.sparse_decay = 1.
     restored = TransformerDecoderAR(args, Tokenizer()).eval()
     restored.load_state_dict(head.state_dict())
     logits, _, hidden, parents, cells = restored(features, labels, None, local_features=local, return_transition=True)
+    torch.testing.assert_close((logits, hidden), head(features, labels, None, local_features=local)[::2])
     if coverage:
         assert not torch.equal(logits[..., 10:], base[0][..., 10:])
         for sl in (slice(10, 26), slice(26, 42)):

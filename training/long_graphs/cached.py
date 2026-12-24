@@ -70,7 +70,7 @@ def train(args, attach, update, *, with_points=False, parameter_groups=None):
                   retention=args.retention, coordinate_sampling=args.coordinate_sampling)
     if hasattr(args, 'span_weight'):
         config['span_weight'] = args.span_weight
-    for key in ('adaptive_transition', 'transition_coverage'):
+    for key in ('adaptive_transition', 'transition_coverage', 'bounded_transition', 'sparse_decay'):
         if hasattr(model._args, key):
             config[key] = getattr(model._args, key)
     prefixes = []
