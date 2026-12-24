@@ -141,6 +141,31 @@ class GraphMetricsTest(unittest.TestCase):
         self.assertEqual(result['correct_bonds'], 1)
         self.assertEqual(score(target, [[0, 1, 6]], pred, 64)['correct_bonds'], 0)
 
+    def test_joint_alignment_preserves_bonds_between_nearby_atoms(self):
+        from training.long_graphs.graph_metrics import score
+
+        points = [[0.1, 0.3], [0.11, 0.3], [0.7, 0.9]]
+        target = dict(coords=points, symbols=['C', 'C', 'N'])
+        pred = dict(chartok_coords=target, edges=[[0, 1, 5], [1, 0, 0], [6, 0, 0]])
+        bonds = [[0, 1, 1], [1, 2, 5]]
+        result = score(target, bonds, pred, 64)
+        self.assertEqual(result['correct_bonds'], 1)
+        self.assertEqual(result['joint_graph_exact'], 1)
+        for kind in (1, 6):
+            result = score(target, [[0, 1, 1], [1, 2, kind]], pred, 64)
+            self.assertEqual(result['joint_graph_exact'], 0)
+        points[1] = [0.2, 0.3]
+        self.assertEqual(score(target, bonds, pred, 64)['joint_graph_exact'], 0)
+
+    def test_joint_alignment_requires_the_same_atom_identities(self):
+        from training.long_graphs.graph_metrics import score
+
+        target = dict(coords=[[0, 0], [1, 1]], symbols=['C', 'N'])
+        for symbol in ('[15N]', '[NH3+]', 'O'):
+            found = dict(coords=target['coords'], symbols=['C', symbol])
+            pred = dict(chartok_coords=found, edges=[[0, 1], [1, 0]])
+            self.assertEqual(score(target, [[0, 1, 1]], pred, 64)['joint_graph_exact'], 0)
+
     def test_missing_bonds_with_competing_endpoints(self):
         from training.long_graphs.graph_metrics import score
 

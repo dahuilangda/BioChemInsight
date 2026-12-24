@@ -1,10 +1,12 @@
 import argparse
 import csv
 import json
+import operator
 from collections import Counter, defaultdict
 from itertools import batched, combinations
 from pathlib import Path
 
+import networkx as nx
 import numpy as np
 import torch
 from rdkit import Chem, rdBase
@@ -12,7 +14,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 from torch.nn.utils.rnn import pad_sequence
 
-from utils.MolNexTR.components import get_edge_prediction
+from utils.MolNexTR.components import REVERSE_EDGE_CLASSES, get_edge_prediction
 from utils.MolNexTR.model import MolnextrModel
 from utils.MolNexTR.tokenization import PAD_ID
 from training.long_graphs.revisits import repeated_points
@@ -79,6 +81,28 @@ def align_atoms(target, found, bins):
     return match, valid, labels[:, 0], detected
 
 
+def positioned_graph(symbols, bonds):
+    graph = nx.DiGraph()
+    for i, symbol in enumerate(symbols):
+        atom = Chem.AtomFromSmiles(symbol)
+        graph.add_node(i, index=i, charge=atom.GetFormalCharge(), isotope=atom.GetIsotope())
+    for i, j, kind in bonds:
+        graph.add_edge(i, j, kind=kind)
+        graph.add_edge(j, i, kind=REVERSE_EDGE_CLASSES[kind])
+    return graph
+
+
+def joint_graph_match(target, bonds, found, edges, valid):
+    def compatible(a, b):
+        return (valid[a['index'], b['index']] and a['charge'] == b['charge']
+                and a['isotope'] == b['isotope'])
+
+    rows, cols = np.triu(edges, 1).nonzero()
+    reference = positioned_graph(target['symbols'], bonds)
+    predicted = positioned_graph(found['symbols'], zip(rows, cols, edges[rows, cols], strict=True))
+    return nx.is_isomorphic(reference, predicted, node_match=compatible, edge_match=operator.eq)
+
+
 def score(target, bonds, prediction, bins):
     found = prediction['chartok_coords']
     match, valid, labels, detected = align_atoms(target, found, bins)
@@ -101,6 +125,10 @@ def score(target, bonds, prediction, bins):
         fully_aligned=int(len(expected) == len(match) == len(actual)),
         competing_detections=int(competing.sum()),
         bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),
+    )
+    counts['joint_graph_exact'] = int(
+        counts['fully_aligned'] and not counts['decode_failures'] and counts['bonds'] == counts['predicted_bonds']
+        and joint_graph_match(target, bonds, found, edges, valid)
     )
     counts.update(branch_order(bonds, match, edges))
     counts.update(revisits(actual, bins))
