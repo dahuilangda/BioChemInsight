@@ -141,6 +141,20 @@ class GraphMetricsTest(unittest.TestCase):
         self.assertEqual(result['correct_bonds'], 1)
         self.assertEqual(score(target, [[0, 1, 6]], pred, 64)['correct_bonds'], 0)
 
+    def test_missing_bonds_with_competing_endpoints(self):
+        from training.long_graphs.graph_metrics import score
+
+        points = [[0.1, 0.3], [0.4, 0.6], [0.7, 0.9]]
+        target = dict(coords=points, symbols=['C', 'N', 'C'])
+        found = dict(coords=points + [[0.11, 0.3], [0.71, 0.9]], symbols=['C', 'N', 'C', 'C', 'O'])
+        pred = dict(chartok_coords=found, edges=[[0] * 5 for _ in range(5)])
+        pred['edges'][1][3] = pred['edges'][3][1] = 1
+        result = score(target, [[0, 1, 1], [1, 2, 1]], pred, 64)
+        self.assertEqual(result['competing_detections'], 1)
+        self.assertEqual(result['missing_bond'], 2)
+        self.assertEqual(result['missing_bond_with_competing_endpoint'], 1)
+        self.assertEqual(result['correct_bonds'], 0)
+
     def test_missing_graph_counts_as_missed(self):
         from training.long_graphs.graph_metrics import score
 

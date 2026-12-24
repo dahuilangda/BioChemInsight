@@ -88,6 +88,10 @@ def score(target, bonds, prediction, bins):
         edges = edges.reshape(0, 0)
     if edges.shape != (len(actual), len(actual)):
         raise ValueError('Atom and bond dimensions disagree')
+    indices = list(match.values())
+    competing = valid.any(axis=0)
+    competing[indices] = False
+    contested = valid[:, competing].any(axis=1)
     counts = Counter(
         images=1, decode_failures=int(bool(prediction.get('decode_quality_issue'))),
         atoms=len(expected), detected=len(actual), aligned=len(match),
@@ -95,7 +99,7 @@ def score(target, bonds, prediction, bins):
         same_count=int(len(actual) == len(expected)),
         same_composition=int(np.all(labels >= 0) and Counter(labels) == Counter(detected)),
         fully_aligned=int(len(expected) == len(match) == len(actual)),
-        competing_detections=int(valid.any(axis=0).sum()) - len(match),
+        competing_detections=int(competing.sum()),
         bonds=len(bonds), predicted_bonds=int(np.count_nonzero(np.triu(edges, 1))),
     )
     counts.update(branch_order(bonds, match, edges))
@@ -108,6 +112,8 @@ def score(target, bonds, prediction, bins):
         predicted = edges[match[i], match[j]]
         if not predicted:
             counts['missing_bond'] += 1
+            if contested[i] or contested[j]:
+                counts['missing_bond_with_competing_endpoint'] += 1
             continue
         counts['connected_pairs'] += 1
         if predicted == value:
@@ -121,7 +127,6 @@ def score(target, bonds, prediction, bins):
         else:
             counts['wrong_order'] += 1
     counts['extra_bonds'] = counts['predicted_bonds'] - counts['connected_pairs']
-    indices = list(match.values())
     aligned_edges = np.count_nonzero(np.triu(edges[np.ix_(indices, indices)], 1))
     counts['extra_aligned_bonds'] = int(aligned_edges) - counts['connected_pairs']
     return counts
