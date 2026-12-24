@@ -180,6 +180,38 @@ class GraphMetricsTest(unittest.TestCase):
         self.assertEqual(result['missing_bond_with_competing_endpoint'], 1)
         self.assertEqual(result['correct_bonds'], 0)
 
+    def test_bonds_to_copies_remain_errors(self):
+        from training.long_graphs.graph_metrics import score
+
+        target = dict(coords=[[0, 0], [.5, .5], [1, 1]], symbols=['C', 'O', 'N'])
+        found = dict(coords=target['coords'] + [[.01, 0], [.49, .5], [.8, .1]],
+                     symbols=['C', 'O', 'N', 'C', 'O', 'N'])
+        edges = [[0] * 6 for _ in range(6)]
+        for i, j in [(0, 2), (1, 2), (3, 1), (3, 4), (4, 2), (3, 2), (5, 3)]:
+            edges[i][j] = edges[j][i] = 1
+        result = score(target, [[0, 1, 1], [1, 2, 1]], dict(chartok_coords=found, edges=edges), 64)
+        self.assertEqual(result['missing_bond'], 1)
+        self.assertEqual(result['missing_bond_on_copy'], 1)
+        self.assertEqual(result['extra_bonds'], 6)
+        self.assertEqual(result['extra_aligned_bonds'], 1)
+        self.assertEqual(result['extra_split_bonds'], 2)
+        self.assertEqual(result['extra_duplicate_bonds'], 1)
+        self.assertEqual(result['extra_unrelated_bonds'], 1)
+        self.assertEqual(result['extra_unlocated_bonds'], 1)
+        self.assertEqual(result['correct_bonds'], 1)
+        self.assertFalse(result['joint_graph_exact'])
+
+    def test_ambiguous_copy_does_not_explain_a_missing_bond(self):
+        from training.long_graphs.graph_metrics import score
+
+        target = dict(coords=[[0, 0], [.04, 0]], symbols=['C', 'C'])
+        found = dict(coords=target['coords'] + [[.02, 0]], symbols=['C'] * 3)
+        pred = dict(chartok_coords=found, edges=[[0, 0, 0], [0, 0, 1], [0, 1, 0]])
+        result = score(target, [[0, 1, 1]], pred, 64)
+        self.assertEqual(result['extra_ambiguous_bonds'], 1)
+        self.assertEqual(result['missing_bond_on_copy'], 0)
+        self.assertEqual(result['missing_bond'], 1)
+
     def test_missing_graph_counts_as_missed(self):
         from training.long_graphs.graph_metrics import score
 

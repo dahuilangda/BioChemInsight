@@ -103,6 +103,37 @@ def joint_graph_match(target, bonds, found, edges, valid):
     return nx.is_isomorphic(reference, predicted, node_match=compatible, edge_match=operator.eq)
 
 
+def competing_bonds(bonds, match, valid, edges):
+    counts = Counter()
+    if len(match) == len(edges):
+        return counts
+    aligned = {j: i for i, j in match.items()}
+    owners = dict(aligned)
+    candidates = valid.sum(axis=0)
+    for j in np.flatnonzero(candidates == 1):
+        owners[j] = valid[:, j].argmax()
+    reference = {tuple(sorted((a, b))) for a, b, _ in bonds}
+    split = set()
+    for i, j in zip(*np.triu(edges, 1).nonzero(), strict=True):
+        if i in aligned and j in aligned:
+            continue
+        if not candidates[i] or not candidates[j]:
+            counts['extra_unlocated_bonds'] += 1
+        elif i not in owners or j not in owners:
+            counts['extra_ambiguous_bonds'] += 1
+        else:
+            a, b = sorted((owners[i], owners[j]))
+            if (a, b) not in reference:
+                counts['extra_unrelated_bonds'] += 1
+            elif edges[match[a], match[b]]:
+                counts['extra_duplicate_bonds'] += 1
+            else:
+                counts['extra_split_bonds'] += 1
+                split.add((a, b))
+    counts['missing_bond_on_copy'] = len(split)
+    return counts
+
+
 def score(target, bonds, prediction, bins):
     found = prediction['chartok_coords']
     match, valid, labels, detected = align_atoms(target, found, bins)
@@ -130,6 +161,7 @@ def score(target, bonds, prediction, bins):
         counts['fully_aligned'] and not counts['decode_failures'] and counts['bonds'] == counts['predicted_bonds']
         and joint_graph_match(target, bonds, found, edges, valid)
     )
+    counts.update(competing_bonds(bonds, match, valid, edges))
     counts.update(branch_order(bonds, match, edges))
     counts.update(revisits(actual, bins))
     counts['reference_revisits'] = revisits(expected, bins)['revisits']
