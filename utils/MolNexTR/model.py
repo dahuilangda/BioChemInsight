@@ -656,6 +656,11 @@ class MolnextrModel:
         continuation = any('.transition.affinity.continuation.' in key for key in states['decoder'])
         if continuation != bool(getattr(args, 'bond_continuation', False)):
             raise ValueError('Bond continuation configuration and weights disagree')
+        neighborhood = any('.neighborhood.' in key for key in states['decoder'])
+        if neighborhood != bool(getattr(args, 'bond_neighborhood', False)):
+            raise ValueError('Bond neighborhood configuration and weights disagree')
+        if any('.neighborhood.' in key for key in missing):
+            raise ValueError('Incomplete bond neighborhood weights')
         if any('.transition.' in key for key in missing):
             raise ValueError('Incomplete atom transition weights')
         has_context = any('.long_context.' in key for key in states['decoder'])

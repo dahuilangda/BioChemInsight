@@ -26,6 +26,7 @@ is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
 from .atom_pointer import AtomPointer
 from .atom_transition import AtomTransition
+from .bond_neighborhood import BondNeighborhood
 from .graph_density import GraphDensity, sparse_attenuation
 from .atom_refinement import AtomRefinement
 from .bond_segments import BondSegmentHead
@@ -318,6 +319,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 forecast=getattr(args, 'bond_forecast', False),
                 affinity=affinity, endpoint_symbols=endpoint_symbols, continuation=continuation,
             )
+        self.neighborhood = None
+        if getattr(args, 'bond_neighborhood', False):
+            if self.transition is None:
+                raise ValueError('Bond neighborhoods require atom transitions')
+            self.neighborhood = BondNeighborhood(tokenizer, args.encoder_dim // 4, args.dec_hidden_size)
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)
         self.embeddings = Embeddings(
@@ -360,19 +366,27 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     image = (*image, sparse_attenuation(total.detach() / patches, self.density.decay))
                     if self.transition.affinity is not None:
                         image = (*image, *self.transition.affinity.encode(features))
+        if self.neighborhood is not None:
+            image = (*image, *self.neighborhood.encode(features, self.pointer.positions))
         return image
 
-    def predict_atoms(self, hidden, tokens, image, scale):
+    def predict_atoms(self, hidden, tokens, image, scale, previous=None):
+        state = None
+        if self.neighborhood is not None:
+            image, field = image[:-2], image[-2:]
         logits = self.output_layer(hidden)
         scores = parents = cells = None
         auxiliary = ()
         if self.pointer is not None:
-            logits, scores = self.pointer(logits, hidden, tokens, image[:2], scale)
+            seen = self.pointer.visits(tokens, hidden.size(1) == 1)
+            logits, scores = self.pointer(logits, hidden, tokens, image[:2], scale, seen)
         if self.transition is not None:
             logits, hidden, parents, cells, *auxiliary = self.transition(
                 logits, hidden, tokens, image[2], scores, scale, *image[3:]
             )
-        return logits, hidden, scores, parents, cells, *auxiliary
+        if self.neighborhood is not None:
+            logits, state = self.neighborhood(logits, hidden, tokens, parents, field, seen, scale, previous)
+        return logits, hidden, state, scores, parents, cells, *auxiliary
 
     def forward(self, encoder_out, labels, label_lengths, logit_bias=None,
                 ocr_memory=None, local_features=None, return_spatial=False, return_transition=False,
@@ -403,7 +417,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                                    src_pad_mask=src_pad_mask, context_scale=scale)
 
         image = self.project_atoms(local_features, maps)
-        logits, dec_out, scores, parents, cells, *auxiliary = self.predict_atoms(dec_out, labels, image, scale)
+        logits, dec_out, _, scores, parents, cells, *auxiliary = self.predict_atoms(dec_out, labels, image, scale)
         if logit_bias is not None:
             logits = logits + logit_bias.to(logits.device, dtype=logits.dtype).unsqueeze(1)
         result = logits[:, :-1], labels[:, 1:], dec_out
@@ -499,6 +513,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
         grid = self.history.project(local_features) if self.history is not None else None
         prefix = None
+        neighborhood = None
         for step in range(decode_strategy.max_length):
             emitted_tgt = decode_strategy.current_predictions.view(-1, 1, 1)
             tgt = emitted_tgt
@@ -532,8 +547,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
             attn = dec_attn.get("std", None)
 
-            dec_logits, dec_out, *_ = self.predict_atoms(
-                dec_out, tokens if self.history is not None else None, image, scale
+            dec_logits, dec_out, neighborhood, *_ = self.predict_atoms(
+                dec_out, tokens if self.history is not None else None, image, scale, neighborhood
             )
             dec_logits = dec_logits.squeeze(1)
             if (
@@ -689,6 +704,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     prefix = prefix.index_select(0, select_indices)
                 if grid is not None:
                     grid = grid.index_select(0, select_indices)
+                if neighborhood is not None:
+                    neighborhood = tuple(t.index_select(0, select_indices) for t in neighborhood)
                 if scale is not None:
                     scale = scale.index_select(0, select_indices)
                 if image is not None:

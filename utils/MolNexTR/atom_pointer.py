@@ -58,16 +58,17 @@ class AtomPointer(nn.Module):
         seen.scatter_(2, cells.unsqueeze(-1), valid.float().unsqueeze(-1))
         return seen.cumsum(1)
 
-    def scores(self, hidden, tokens, image):
+    def scores(self, hidden, visited, image):
         keys, prior = image
         query, x, y = self.query(hidden).split((self.channels, self.nx, self.ny), dim=-1)
         visual = torch.bmm(query, keys) / math.sqrt(self.channels)
-        visited = self.visits(tokens, hidden.size(1) == 1)
         scores = visual + prior - F.softplus(self.penalty) * visited
         return scores.unflatten(2, (self.nx, self.ny)) + x.unsqueeze(-1) + y.unsqueeze(-2)
 
-    def forward(self, logits, hidden, tokens, image, scale):
-        scores = self.scores(hidden, tokens, image)
+    def forward(self, logits, hidden, tokens, image, scale, visited=None):
+        if visited is None:
+            visited = self.visits(tokens, hidden.size(1) == 1)
+        scores = self.scores(hidden, visited, image)
         return refine_coordinates(logits, tokens, scores, scale * self.gain, self.start), scores
 
 
