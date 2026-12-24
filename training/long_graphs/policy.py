@@ -58,10 +58,10 @@ def observe(head, module, memory, local, tokens, rows, steps):
     hook = module.register_forward_pre_hook(capture)
     try:
         with torch.autocast('cuda', dtype=torch.bfloat16):
-            logits, *_ = head(memory.cuda(), tokens.cuda(), None, local_features=local.cuda())
+            head(memory.cuda(), tokens.cuda(), None, local_features=local.cuda())
     finally:
         hook.remove()
-    return torch.cat((*captured, logits[rows, steps, :head.tokenizer.offset]), -1).half().cpu()
+    return torch.cat(captured, -1).half().cpu()
 
 
 def encode(head, module, samples, batch_size, limits):

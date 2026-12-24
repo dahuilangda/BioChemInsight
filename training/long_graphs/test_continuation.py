@@ -99,3 +99,28 @@ def test_continuation_is_causal_in_incremental_decode():
         torch.testing.assert_close(result, full[:, step])
         if not valid[0, end - 1]:
             torch.testing.assert_close(result[..., :10], logits[:, step, :10])
+
+
+def test_policy_observes_transition_bias_before_choosing_a_label():
+    layer = BondAffinity(8, 2, 2, 4, continuation=True)
+    logits = torch.zeros(1, 1, 8)
+    tokens = torch.tensor([[1, 4, 6]])
+    cells, valid = atom_cells(tokens, 4, 2, 2)
+    weights = torch.tensor([[[0., 0., 1.]]])
+    scale = torch.ones(1, 1, 1)
+    anchors = torch.ones(1, 4, 2)
+    keys = torch.tensor([[[0., 0., 0., 5.]]])
+    values = torch.rand(1, 4, 64)
+    bias = torch.randn(1, 1, 4)
+    captured = []
+    layer.continuation.register_forward_pre_hook(lambda module, inputs: captured.append(inputs))
+    result = layer(logits, tokens, cells, valid, weights, scale, 4, anchors, keys, values, symbol_bias=bias)
+    prior, evidence, state, actions = captured[0]
+    torch.testing.assert_close(actions, prior + bias)
+    torch.testing.assert_close(result[..., :4], actions)
+    features = torch.cat((prior, evidence, state, actions), -1)
+    with torch.no_grad():
+        layer.continuation.fusion[-1].weight.normal_()
+    learned = layer(logits, tokens, cells, valid, weights, scale, 4, anchors, keys, values, symbol_bias=bias)
+    updated, _ = scores(layer.continuation, features)
+    torch.testing.assert_close(learned[..., :4], updated)

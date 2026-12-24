@@ -52,17 +52,17 @@ class BondContinuation(nn.Module):
     def __init__(self, symbols):
         super().__init__()
         self.fusion = nn.Sequential(
-            nn.Linear(2 * symbols + 4, 64), nn.SiLU(),
+            nn.Linear(3 * symbols + 4, 64), nn.SiLU(),
             nn.Linear(64, 64), nn.SiLU(),
             nn.Linear(64, symbols + 2),
         )
         nn.init.zeros_(self.fusion[-1].weight)
         nn.init.zeros_(self.fusion[-1].bias)
 
-    def forward(self, prior, evidence, state):
-        language = prior.float().log_softmax(-1)
+    def forward(self, prior, evidence, state, actions):
+        language = actions.float().log_softmax(-1)
         visual = evidence.float().log_softmax(-1)
-        features = torch.cat((language.exp(), visual.exp(), state.float()), -1)
+        features = torch.cat((prior.float().softmax(-1), language.exp(), visual.exp(), state.float()), -1)
         visual_gain, prior_gain, bias = self.fusion(features).split((1, 1, prior.size(-1)), -1)
         active, occupied, _, scale = state.float().unbind(-1)
         weight = active.square() * (1 - occupied) * scale
@@ -117,7 +117,8 @@ class BondAffinity(nn.Module):
         grid = self.positions.expand(len(features), -1, -1, -1)
         return *encoded, self.symbols.sample(features, grid)
 
-    def forward(self, logits, tokens, cells, valid, weights, scale, start, anchors, key, values=None):
+    def forward(self, logits, tokens, cells, valid, weights, scale, start, anchors, key, values=None,
+                *, symbol_bias=None):
         visits = anchors.gather(1, cells.unsqueeze(-1).expand(-1, -1, anchors.size(-1)))
         mass = weights * valid[:, None]
         context = torch.bmm(mass, visits.to(mass.dtype))
@@ -131,14 +132,16 @@ class BondAffinity(nn.Module):
         past = steps <= steps[-scores.size(1):, None]
         occupied = seen.masked_fill(~(past & valid[:, None]), -torch.inf).amax(-1, keepdim=True).exp()
         strength = context[..., -1:].float().square() * (1 - occupied) * scale
+        symbols = logits[..., :start]
         if self.symbols is not None:
             attention = scores.softmax(-1)
             evidence = self.symbols(attention, values)
-            symbols = logits[..., :start] + (strength * current * evidence).to(logits.dtype)
-            if self.continuation is not None:
-                state = torch.cat((context[..., -1:], occupied, attention.amax(-1, keepdim=True),
-                                   scale.expand_as(occupied)), -1)
-                symbols = symbols + current * self.continuation(symbols, evidence, state)
-            logits = torch.cat((symbols, logits[..., start:]), -1)
+            symbols = symbols + (strength * current * evidence).to(logits.dtype)
+        actions = symbols if symbol_bias is None else symbols + symbol_bias
+        if self.continuation is not None:
+            state = torch.cat((context[..., -1:], occupied, attention.amax(-1, keepdim=True),
+                               scale.expand_as(occupied)), -1)
+            actions = actions + current * self.continuation(symbols, evidence, state, actions)
+        logits = torch.cat((actions, logits[..., start:]), -1)
         grid = scores.clamp_min(-16).unflatten(-1, (self.nx, self.ny))
         return refine_coordinates(logits, tokens, grid, strength * self.gain, start)

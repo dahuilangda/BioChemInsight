@@ -130,8 +130,6 @@ class AtomTransition(nn.Module):
             features = torch.cat((features, progress.to(features.dtype)), -1)
             gains = self.coordinates(features).float().tanh() * scale
             logits = refine_coordinates(logits, tokens, scores.view_as(prior), gains, self.start)
-        if self.affinity is not None:
-            logits = self.affinity(logits, tokens, cells, valid, weights, scale, self.start, *affinity)
         symbol_scale = bond_scale = scale
         if self.strength is not None:
             density = scale.expand(-1, hidden.size(1), -1)
@@ -143,7 +141,11 @@ class AtomTransition(nn.Module):
                 gains = gains * attenuation
             symbol_scale, bond_scale = gains.chunk(2, -1)
         symbols, bonds = self.output(features).split((self.start, hidden.size(-1)), -1)
-        symbols = logits[..., :self.start] + (symbols * symbol_scale).to(logits.dtype)
-        updated = torch.cat((symbols, logits[..., self.start:]), -1)
+        bias = (symbols * symbol_scale).to(logits.dtype)
+        if self.affinity is not None:
+            updated = self.affinity(logits, tokens, cells, valid, weights, scale, self.start, *affinity,
+                                    symbol_bias=bias)
+        else:
+            updated = torch.cat((logits[..., :self.start] + bias, logits[..., self.start:]), -1)
         result = updated, hidden + (bonds * bond_scale).to(hidden.dtype), parents, scores
         return (*result, forecast) if self.forecast is not None else result

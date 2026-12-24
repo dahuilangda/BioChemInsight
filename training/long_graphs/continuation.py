@@ -25,7 +25,7 @@ def data(directory, manifest):
 def scores(module, states):
     symbols = (states.size(-1) - 4) // 3
     prior, evidence, state, logits = states.float().split((symbols, symbols, 4, symbols), -1)
-    return logits + module(prior, evidence, state), logits
+    return logits + module(prior, evidence, state, logits), logits
 
 
 def objective(module, samples, index):
