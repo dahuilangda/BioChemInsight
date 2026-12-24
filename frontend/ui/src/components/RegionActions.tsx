@@ -45,7 +45,10 @@ export default function RegionActions({ viewport, release, children }: Props) {
         } else if (rect.top - top > bottom - rect.bottom) y = top;
       }
       element.style.left = Math.round(Math.max(left, Math.min(right - width, x)) - origin.left - pane.clientLeft) + 'px';
-      element.style.top = Math.round(Math.max(top, Math.min(bottom - height, y)) - origin.top - pane.clientTop) + 'px';
+      const panelTop = Math.max(top, Math.min(bottom - height, y));
+      const anchorBottom = rect && panelTop + height <= rect.top;
+      element.style.top = anchorBottom ? 'auto' : Math.round(panelTop - origin.top - pane.clientTop) + 'px';
+      element.style.bottom = anchorBottom ? Math.round(origin.bottom - pane.clientTop - panelTop - height) + 'px' : 'auto';
     };
     const observer = new ResizeObserver(place);
     observer.observe(root);
