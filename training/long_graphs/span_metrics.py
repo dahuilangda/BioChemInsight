@@ -113,7 +113,13 @@ def teacher_forced(model, group, images, targets):
 def evaluate(args):
     with args.data.open() as stream:
         rows = list(csv.DictReader(stream))
-    validate_series(rows)
+    crossings = bool(rows and 'crossed' in rows[0])
+    if crossings:
+        from training.long_graphs.crossings import validate_pairs
+
+        validate_pairs(rows)
+    else:
+        validate_series(rows)
     model = MolnextrModel(args.model, torch.device(args.device), max_inference_batch_size=args.batch)
     configure_length(model, args.max_tokens)
     totals = defaultdict(Counter)
@@ -122,8 +128,13 @@ def evaluate(args):
             images, targets = zip(*(prepare(model, row) for row in group))
             scores = decode(model, group, targets) if args.decode else teacher_forced(model, group, images, targets)
             for row, counts in zip(group, scores, strict=True):
-                totals[row['factor']].update(counts)
-                print(json.dumps(dict(source=row['source'], factor=row['factor'], **counts)), file=output)
+                result = dict(source=row['source'], factor=row['factor'], **counts)
+                key = row['factor']
+                if crossings:
+                    result['crossed'] = int(row['crossed'])
+                    key = 'crossed' if result['crossed'] else 'control'
+                totals[key].update(counts)
+                print(json.dumps(result), file=output)
             output.flush()
     print(json.dumps(dict(model=digest(args.model), data=digest(args.data), totals=totals)))
 

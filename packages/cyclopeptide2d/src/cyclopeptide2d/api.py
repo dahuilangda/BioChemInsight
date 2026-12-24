@@ -14,7 +14,7 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import rdAbbreviations
 from rdkit.Chem.Draw import rdMolDraw2D
-from rdkit.Geometry import Point3D
+from rdkit.Geometry import Point2D, Point3D
 from threadpoolctl import threadpool_limits
 
 from .accelerator import SearchScorer
@@ -71,7 +71,31 @@ def depict(
     )
 
 
-def depict_source_pose(molecule: Chem.Mol) -> LayoutResult:
+def _overpass(molecule, bonds, positions, index):
+    from .geometry import crossing_bonds
+
+    first, second = crossing_bonds(np.asarray(bonds), positions)
+    if len(first) != 1 or index not in (first[0], second[0]):
+        return None
+    other = int(second[0] if index == first[0] else first[0])
+    drawing = rdMolDraw2D.PrepareMolForDrawing(molecule, addChiralHs=False)
+    for i in (index, other):
+        bond = drawing.GetBondWithIdx(i)
+        if bond.GetBondType() != Chem.BondType.SINGLE or bond.GetIsAromatic() or bond.GetBondDir() != Chem.BondDir.NONE:
+            return None
+    a, b = bonds[index]
+    c, d = bonds[other]
+    u, v = positions[b] - positions[a], positions[d] - positions[c]
+    axes = np.column_stack((u, -v))
+    if abs(np.linalg.det(axes)) < 0.65 * np.linalg.norm(u) * np.linalg.norm(v):
+        return None
+    t, s = np.linalg.solve(axes, positions[c] - positions[a])
+    if not (0.35 <= s <= 0.65 and 0.1 <= t <= 0.9):
+        return None
+    return a, b, float(t)
+
+
+def depict_source_pose(molecule: Chem.Mol, *, overpass: int | None = None) -> LayoutResult:
     from .chemistry import _adjacency, peptide_macroring
     from .geometry import DEFAULT_CONFIG, _layout_metrics
 
@@ -93,8 +117,12 @@ def depict_source_pose(molecule: Chem.Mol) -> LayoutResult:
         dict(enumerate(map(tuple, positions))), _adjacency(molecule), backbone, bonds,
         DEFAULT_CONFIG, small_rings=[ring for ring in molecule.GetRingInfo().AtomRings() if len(ring) <= 8],
     )
+    crossing = None
+    if overpass is not None and metrics["bond_crossings"] == 1:
+        crossing = _overpass(molecule, bonds, positions, overpass)
     accepted = (
-        metrics["bond_crossings"] == 0 and metrics["n_ring_intrusions"] == 0
+        metrics["bond_crossings"] == int(overpass is not None) and (overpass is None or crossing is not None)
+        and metrics["n_ring_intrusions"] == 0
         and metrics["min_bond_ratio"] >= 0.5 and metrics["min_nonbonded_ratio"] >= 0.55
         and stereo_roundtrip_ok(molecule)
     )
@@ -104,7 +132,10 @@ def depict_source_pose(molecule: Chem.Mol) -> LayoutResult:
     laid_conformer = laid.GetConformer()
     for atom, (x, y) in enumerate(positions):
         laid_conformer.SetAtomPosition(atom, Point3D(float(x), float(y), 0.0))
-    return LayoutResult(laid, {"qa_pass": True, "engine": "source_pose", "metrics": metrics})
+    report = {"qa_pass": True, "engine": "source_pose", "metrics": metrics}
+    if crossing is not None:
+        report["overpass"] = crossing
+    return LayoutResult(laid, report)
 
 
 def depict_many(
@@ -523,6 +554,19 @@ def render_annotated_png(
     return drawer.GetDrawingText(), coordinates, molecule
 
 
+def _draw_overpass(drawer, a, b, fraction):
+    start, end = drawer.GetDrawCoords(a), drawer.GetDrawCoords(b)
+    axis = np.array([end.x - start.x, end.y - start.y])
+    center = np.array([start.x, start.y]) + fraction * axis
+    width = drawer.drawOptions().bondLineWidth
+    unit = axis / np.linalg.norm(axis)
+    for color, stroke, length in ((1., 3., 1.5), (0., 1., 2.5)):
+        drawer.SetColour((color, color, color))
+        drawer.SetLineWidth(width * stroke)
+        delta = length * width * unit
+        drawer.DrawLine(Point2D(*(center - delta)), Point2D(*(center + delta)), True)
+
+
 def _draw_molecule(
     result: LayoutResult, width: int | None, height: int | None, *,
     image_format: Literal["png", "svg"] = "svg",
@@ -551,6 +595,8 @@ def _draw_molecule(
     options.fixedBondLength = 1
     _apply_drawing_style(options, bond_pixels)
     drawer.DrawMolecule(work)
+    if "overpass" in result.report:
+        _draw_overpass(drawer, *result.report["overpass"])
     drawer.FinishDrawing()
     return drawer, work
 

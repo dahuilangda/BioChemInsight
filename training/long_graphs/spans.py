@@ -41,13 +41,17 @@ def layout_at(molecule, points, bridge, factor):
     first, second, group = bridge
     xy = points.copy()
     xy[list(group)] += (points[second] - points[first]) * (factor - 1.)
+    return source_layout(molecule, xy)
+
+
+def source_layout(molecule, xy, *, overpass=None):
     con = Chem.Conformer(len(xy))
     con.Set3D(False)
     for i, (x, y) in enumerate(xy):
         con.SetAtomPosition(i, (float(x), -float(y), 0.))
     drawn = Chem.Mol(molecule)
     drawn.AddConformer(con)
-    return depict_source_pose(drawn)
+    return depict_source_pose(drawn, overpass=overpass)
 
 
 def draw_set(row, output, factors):
