@@ -22,11 +22,37 @@ class SpatialBlock(nn.Module):
         return image + self.layers(image)
 
 
+class EndpointSymbols(nn.Module):
+    def __init__(self, image_width, symbols):
+        super().__init__()
+        width = 64
+        self.input = nn.Sequential(nn.LayerNorm(image_width), nn.Linear(image_width, width))
+        self.context = nn.Sequential(
+            SpatialBlock(width, 1),
+            SpatialBlock(width, 2),
+            nn.GroupNorm(8, width),
+            nn.Conv2d(width, width * 4, 1),
+            nn.PixelShuffle(2),
+            nn.GELU(),
+        )
+        self.readout = nn.Linear(width, symbols)
+        self.gain = nn.Parameter(torch.ones(1))
+
+    def sample(self, features, grid):
+        image = self.input(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
+        maps = self.context(image)
+        values = F.grid_sample(maps.float(), grid, padding_mode='border', align_corners=False)
+        return values.flatten(2).transpose(1, 2)
+
+    def forward(self, attention, values):
+        return self.readout(torch.bmm(attention, values)) * self.gain
+
+
 class BondAffinity(nn.Module):
     width = 64
     channels = 24
 
-    def __init__(self, image_width, nx, ny):
+    def __init__(self, image_width, nx, ny, symbols=None):
         super().__init__()
         self.nx, self.ny = nx, ny
         x, y = torch.linspace(-1, 1, nx), torch.linspace(-1, 1, ny)
@@ -42,6 +68,7 @@ class BondAffinity(nn.Module):
         )
         self.output = nn.Conv2d(self.width, self.channels * 2 + 4, 1)
         self.gain = nn.Parameter(torch.ones(2))
+        self.symbols = EndpointSymbols(image_width, symbols) if symbols is not None else None
 
     def project(self, features):
         image = self.input(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
@@ -59,18 +86,29 @@ class BondAffinity(nn.Module):
 
     def encode(self, features):
         query, key, active, _, _ = self.project(features)
-        return torch.cat((query, active.sigmoid()), -1), key
+        encoded = torch.cat((query, active.sigmoid()), -1), key
+        if self.symbols is None:
+            return encoded
+        grid = self.positions.expand(len(features), -1, -1, -1)
+        return *encoded, self.symbols.sample(features, grid)
 
-    def forward(self, logits, tokens, cells, valid, weights, scale, start, anchors, key):
+    def forward(self, logits, tokens, cells, valid, weights, scale, start, anchors, key, values=None):
         visits = anchors.gather(1, cells.unsqueeze(-1).expand(-1, -1, anchors.size(-1)))
         mass = weights * valid[:, None]
         context = torch.bmm(mass, visits.to(mass.dtype))
+        current = valid[:, -context.size(1):, None]
+        if self.symbols is not None:
+            context = torch.where(current, visits[:, -context.size(1):].to(context.dtype), context)
         scores = torch.bmm(context[..., :-1], key.to(context.dtype)).float()
         scores = scores - scores.amax(-1, keepdim=True)
         seen = scores.gather(2, cells[:, None].expand(-1, scores.size(1), -1))
         steps = torch.arange(cells.size(1), device=cells.device)
         past = steps <= steps[-scores.size(1):, None]
         occupied = seen.masked_fill(~(past & valid[:, None]), -torch.inf).amax(-1, keepdim=True).exp()
-        scores = scores.clamp_min(-16).unflatten(-1, (self.nx, self.ny))
-        strength = context[..., -1:].float().square() * (1 - occupied) * self.gain * scale
-        return refine_coordinates(logits, tokens, scores, strength, start)
+        strength = context[..., -1:].float().square() * (1 - occupied) * scale
+        if self.symbols is not None:
+            evidence = self.symbols(scores.softmax(-1), values)
+            delta = (strength * current * evidence).to(logits.dtype)
+            logits = torch.cat((logits[..., :start] + delta, logits[..., start:]), -1)
+        grid = scores.clamp_min(-16).unflatten(-1, (self.nx, self.ny))
+        return refine_coordinates(logits, tokens, grid, strength * self.gain, start)

@@ -298,6 +298,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
             self.pointer = AtomPointer(tokenizer, args.dec_hidden_size, args.encoder_dim // 4)
         self.transition = None
         affinity = getattr(args, 'bond_affinity', False)
+        endpoint_symbols = getattr(args, 'endpoint_symbols', False)
+        if endpoint_symbols and not affinity:
+            raise ValueError('Endpoint symbols require bond affinity')
         if affinity and not all(getattr(args, flag, False) for flag in (
             'atom_transition', 'transition_coverage', 'bounded_transition'
         )):
@@ -310,7 +313,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 adaptive=getattr(args, 'adaptive_transition', False),
                 coverage=getattr(args, 'transition_coverage', False),
                 forecast=getattr(args, 'bond_forecast', False),
-                affinity=affinity,
+                affinity=affinity, endpoint_symbols=endpoint_symbols,
             )
         self.decoder_token_positions = getattr(args, 'decoder_token_positions', False)
         self.output_layer = nn.Linear(args.dec_hidden_size, self.vocab_size, bias=True)

@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from training.long_graphs import density, pointer, transition
+from training.long_graphs import affinity, density, pointer, transition
 from training.long_graphs.test_history import Tokenizer
 from utils.MolNexTR.atom_transition import AtomTransition, coverage_features, displacement_bias
 from utils.MolNexTR.components import TransformerDecoderAR
@@ -88,11 +88,12 @@ def test_forecast_loss_without_bonds_only_scores_valid_roots():
     assert all(p.grad.count_nonzero() == 0 for p in prediction[1:])
 
 
-@pytest.mark.parametrize('adaptive,coverage,bounded,forecast,affinity', [
+@pytest.mark.parametrize('adaptive,coverage,bounded,forecast,endpoint', [
     (False, False, False, False, False), (True, False, False, False, False), (True, True, False, False, False),
-    (True, True, True, False, False), (True, True, True, True, False), (True, True, True, False, True),
+    (True, True, True, False, False), (True, True, True, True, False), (True, True, True, False, 'coordinates'),
+    (True, True, True, False, 'symbols'),
 ])
-def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded, forecast, affinity):
+def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bounded, forecast, endpoint):
     torch.manual_seed(87)
     args = SimpleNamespace(
         encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16,
@@ -126,9 +127,10 @@ def test_transition_training_and_incremental_decode_agree(adaptive, coverage, bo
         module.output[-1].weight.normal_(std=.1)
         if coverage:
             module.coordinates.weight.normal_(std=.1)
-    if affinity:
-        from training.long_graphs.affinity import attach
-        attach(model)
+    if endpoint:
+        affinity.attach(model)
+        if endpoint == 'symbols':
+            affinity.attach_symbols(model)
     restored = TransformerDecoderAR(args, Tokenizer()).eval()
     restored.load_state_dict(head.state_dict())
     logits, _, hidden, parents, cells = restored(features, labels, None, local_features=local, return_transition=True)

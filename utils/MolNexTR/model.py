@@ -650,6 +650,9 @@ class MolnextrModel:
         affinity = any('.transition.affinity.' in key for key in states['decoder'])
         if affinity != bool(getattr(args, 'bond_affinity', False)):
             raise ValueError('Bond affinity configuration and weights disagree')
+        symbols = any('.transition.affinity.symbols.' in key for key in states['decoder'])
+        if symbols != bool(getattr(args, 'endpoint_symbols', False)):
+            raise ValueError('Endpoint symbol configuration and weights disagree')
         if any('.transition.' in key for key in missing):
             raise ValueError('Incomplete atom transition weights')
         has_context = any('.long_context.' in key for key in states['decoder'])

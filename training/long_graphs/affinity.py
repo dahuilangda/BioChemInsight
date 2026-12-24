@@ -10,7 +10,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from training.long_graphs.features import check_encoder, load
 from training.long_graphs.train import digest
-from utils.MolNexTR.bond_affinity import BondAffinity
+from utils.MolNexTR.bond_affinity import BondAffinity, EndpointSymbols
 from utils.MolNexTR.model import MolnextrModel
 
 
@@ -79,6 +79,42 @@ def attach(model):
     return module
 
 
+def attach_symbols(model):
+    head = model.decoder.decoder['chartok_coords']
+    if head.transition is None or head.transition.affinity is None:
+        raise ValueError('Expected bond affinity weights')
+    if head.transition.affinity.symbols is not None:
+        raise ValueError('Endpoint symbols already configured')
+    model.decoder.decoder.requires_grad_(False)
+    model._args.endpoint_symbols = True
+    module = EndpointSymbols(model._args.encoder_dim // 4, head.tokenizer.offset)
+    head.transition.affinity.symbols = module.to(model.device)
+    return module
+
+
+def symbol_targets(labels, indices, is_atom, offset, nx, ny):
+    previous = F.pad(indices[:-1], (1, 0))
+    symbols = is_atom[labels].nonzero().flatten()
+    offsets = torch.searchsorted(symbols, previous + 1)
+    if (offsets == len(symbols)).any() or (symbols[offsets] >= indices - 1).any():
+        raise ValueError('Missing atom label before coordinates')
+    x = (labels[indices - 1] - offset) / (nx - 1)
+    y = (labels[indices] - offset - nx) / (ny - 1)
+    return torch.stack((2 * x - 1, 2 * y - 1, labels[symbols[offsets]]), -1)
+
+
+def symbol_loss(module, local, targets):
+    grid = targets[:, :, None, :2]
+    values = module.sample(local, grid)
+    return F.cross_entropy(module.readout(values).transpose(1, 2), targets[..., 2].long(), ignore_index=0)
+
+
+def segment_loss(module, local, segments):
+    if not segments.size(1):
+        segments = segments.new_zeros(len(local), 1, 2, 2)
+    return affinity_loss(module, local, segments, segments[:, :, 0].ne(segments[:, :, 1]).any(-1))
+
+
 def train(args):
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
@@ -86,7 +122,14 @@ def train(args):
     model = MolnextrModel(args.model, torch.device('cuda'))
     model.encoder.cpu()
     check_encoder(model.encoder, args.feature_model)
-    module = attach(model)
+    if args.symbols:
+        module = attach_symbols(model)
+        objective = symbol_loss
+        tokenizer = model.decoder.decoder['chartok_coords'].tokenizer
+        lookup = torch.tensor([tokenizer.is_atom(i) for i in range(len(tokenizer))])
+    else:
+        module = attach(model)
+        objective = segment_loss
     samples = []
     datasets = {}
     for directory in args.data:
@@ -94,13 +137,19 @@ def train(args):
         if info['data'] in datasets:
             raise ValueError('Duplicate feature manifest')
         datasets[info['data']] = len(features)
-        samples.extend((local, span_segments(points, bonds)) for _, local, _, _, bonds, points in features)
-    positives = sum(len(segments) for _, segments in samples)
+        for _, local, labels, indices, bonds, points in features:
+            if args.symbols:
+                target = symbol_targets(labels, indices, lookup, tokenizer.offset, tokenizer.maxx, tokenizer.maxy)
+            else:
+                target = span_segments(points, bonds)
+            samples.append((local, target))
+    positives = sum(len(target) for _, target in samples)
     if not positives:
-        raise ValueError('Expected at least one elongated bond')
+        raise ValueError('No supervision targets')
     config = dict(model=digest(args.model), encoder=digest(args.feature_model), datasets=datasets,
-                  examples=len(samples), spans=positives, epochs=args.epochs, batch=args.batch,
+                  examples=len(samples), epochs=args.epochs, batch=args.batch,
                   seed=args.seed, lr=args.lr)
+    config['symbols' if args.symbols else 'spans'] = positives
     args.output.mkdir(parents=True)
     (args.output / 'run.json').write_text(json.dumps(config, indent=2))
     print(json.dumps(config), flush=True)
@@ -110,16 +159,12 @@ def train(args):
     for epoch in range(1, args.epochs + 1):
         rng.shuffle(samples)
         for step, group in enumerate(batched(samples, args.batch), 1):
-            local, segments = zip(*group, strict=True)
+            local, targets = zip(*group, strict=True)
             image = torch.stack(local).cuda()
-            padded = pad_sequence(segments, batch_first=True)
-            if not padded.size(1):
-                padded = padded.new_zeros(len(group), 1, 2, 2)
-            padded = padded.cuda()
-            mask = padded[:, :, 0].ne(padded[:, :, 1]).any(-1)
+            padded = pad_sequence(targets, batch_first=True).cuda()
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast('cuda', dtype=torch.bfloat16):
-                loss = affinity_loss(module, image, padded, mask)
+                loss = objective(module, image, padded)
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(module.parameters(), 2., error_if_nonfinite=True)
             optimizer.step()
@@ -139,6 +184,7 @@ if __name__ == '__main__':
     parser.add_argument('feature_model', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('data', type=Path, nargs='+')
+    parser.add_argument('--symbols', action='store_true')
     parser.add_argument('--seed', type=int, default=113)
     parser.add_argument('--lr', type=float, default=.001)
     parser.add_argument('--epochs', type=int, default=12)
