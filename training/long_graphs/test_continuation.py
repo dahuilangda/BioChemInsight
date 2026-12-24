@@ -10,6 +10,10 @@ from utils.MolNexTR.atom_pointer import atom_cells
 from utils.MolNexTR.bond_affinity import BondAffinity, BondContinuation
 
 
+def tokenizer(size):
+    return SimpleNamespace(offset=size, is_atom=lambda i: i in (1, 2, 3, 5, 7))
+
+
 def chain():
     labels = torch.tensor([1, 5, 10, 22, 5, 11, 21, 6, 15, 19, 2])
     positions = torch.tensor([3, 6, 9])
@@ -66,7 +70,8 @@ def test_trajectory_integrity(tmp_path):
 
 
 def test_cached_actions_start_unchanged_and_learn_only_on_open_edges():
-    layer = BondContinuation(8)
+    torch.manual_seed(4)
+    layer = BondContinuation(tokenizer(8))
     states = torch.randn(3, 28)
     states[:, 16:20] = torch.tensor([[1., 0., .9, .8], [1., 1., .9, .8], [0., 0., .9, .8]])
     updated, base = scores(layer, states)
@@ -80,7 +85,7 @@ def test_cached_actions_start_unchanged_and_learn_only_on_open_edges():
 
 def test_continuation_is_causal_in_incremental_decode():
     torch.manual_seed(3)
-    layer = BondAffinity(8, 8, 8, 10, continuation=True)
+    layer = BondAffinity(8, 8, 8, 10, continuation=BondContinuation(tokenizer(10)))
     with torch.no_grad():
         layer.continuation.fusion[-1].weight.normal_()
     inputs = chain()[0][None]
@@ -102,7 +107,7 @@ def test_continuation_is_causal_in_incremental_decode():
 
 
 def test_policy_observes_transition_bias_before_choosing_a_label():
-    layer = BondAffinity(8, 2, 2, 4, continuation=True)
+    layer = BondAffinity(8, 2, 2, 4, continuation=BondContinuation(tokenizer(4)))
     logits = torch.zeros(1, 1, 8)
     tokens = torch.tensor([[1, 4, 6]])
     cells, valid = atom_cells(tokens, 4, 2, 2)
@@ -124,3 +129,31 @@ def test_policy_observes_transition_bias_before_choosing_a_label():
     learned = layer(logits, tokens, cells, valid, weights, scale, 4, anchors, keys, values, symbol_bias=bias)
     updated, _ = scores(layer.continuation, features)
     torch.testing.assert_close(learned[..., :4], updated)
+
+
+def test_atom_scores_preserve_branch_probabilities():
+    torch.manual_seed(17)
+    layer = BondContinuation(tokenizer(8))
+    with torch.no_grad():
+        layer.fusion[-1].weight.normal_()
+    prior, evidence, actions = torch.randn(3, 2, 7, 8)
+    state = torch.rand(2, 7, 4)
+    delta = layer(prior, evidence, state, actions)
+    assert delta[..., layer.indices].abs().sum() > 0
+    assert not delta[..., [0, 4, 6]].count_nonzero()
+    updated = (actions + delta).softmax(-1)
+    previous = actions.softmax(-1)
+    torch.testing.assert_close(updated[..., [0, 4, 6]], previous[..., [0, 4, 6]])
+    torch.testing.assert_close(updated[..., layer.indices].sum(-1), previous[..., layer.indices].sum(-1))
+
+
+def test_generated_loss_ignores_competing_syntax():
+    layer = BondContinuation(tokenizer(8))
+    states = torch.randn(3, 28)
+    targets = torch.tensor([1, 5, 7])
+    batch = states, targets, torch.ones(3)
+    index = torch.arange(3)
+    value = objective(layer, batch, index, conditional=True)
+    states[:, -2] += 30
+    torch.testing.assert_close(value, objective(layer, batch, index, conditional=True))
+    assert objective(layer, batch, index) > value

@@ -25,7 +25,7 @@ def attach(model):
     if affinity is None or affinity.symbols is None or affinity.continuation is not None:
         raise ValueError('Expected an endpoint symbol checkpoint without continuation weights')
     model._args.bond_continuation = True
-    affinity.continuation = BondContinuation(head.tokenizer.offset).to(next(head.parameters()).device)
+    affinity.continuation = BondContinuation(head.tokenizer).to(next(head.parameters()).device)
     return head, affinity.continuation
 
 

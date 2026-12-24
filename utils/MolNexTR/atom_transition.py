@@ -5,7 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .atom_pointer import atom_cells, refine_coordinates
-from .bond_affinity import BondAffinity
+from .bond_affinity import BondAffinity, BondContinuation
 from .image_pose import ImageAtomPose
 
 
@@ -84,7 +84,7 @@ class AtomTransition(nn.Module):
         if affinity:
             self.affinity = BondAffinity(
                 image_width, self.nx, self.ny, self.start if endpoint_symbols else None,
-                continuation=continuation,
+                continuation=BondContinuation(tokenizer) if continuation else None,
             )
 
     def project(self, features, positions):

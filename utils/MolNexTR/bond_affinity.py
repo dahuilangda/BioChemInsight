@@ -49,12 +49,14 @@ class EndpointSymbols(nn.Module):
 
 
 class BondContinuation(nn.Module):
-    def __init__(self, symbols):
+    def __init__(self, tokenizer):
         super().__init__()
+        indices = [i for i in range(tokenizer.offset) if tokenizer.is_atom(i)]
+        self.register_buffer('indices', torch.tensor(indices), persistent=False)
         self.fusion = nn.Sequential(
-            nn.Linear(3 * symbols + 4, 64), nn.SiLU(),
+            nn.Linear(3 * tokenizer.offset + 4, 64), nn.SiLU(),
             nn.Linear(64, 64), nn.SiLU(),
-            nn.Linear(64, symbols + 2),
+            nn.Linear(64, len(indices) + 2),
         )
         nn.init.zeros_(self.fusion[-1].weight)
         nn.init.zeros_(self.fusion[-1].bias)
@@ -63,18 +65,21 @@ class BondContinuation(nn.Module):
         language = actions.float().log_softmax(-1)
         visual = evidence.float().log_softmax(-1)
         features = torch.cat((prior.float().softmax(-1), language.exp(), visual.exp(), state.float()), -1)
-        visual_gain, prior_gain, bias = self.fusion(features).split((1, 1, prior.size(-1)), -1)
+        visual_gain, prior_gain, bias = self.fusion(features).split((1, 1, self.indices.numel()), -1)
         active, occupied, _, scale = state.float().unbind(-1)
-        weight = active.square() * (1 - occupied) * scale
-        delta = visual_gain * visual + prior_gain * language + bias
-        return (weight.unsqueeze(-1) * delta).to(prior.dtype)
+        strength = active.square() * (1 - occupied) * scale
+        atoms = language.index_select(-1, self.indices)
+        values = visual.index_select(-1, self.indices)
+        delta = strength.unsqueeze(-1) * (visual_gain * values + prior_gain * atoms + bias)
+        shift = atoms.logsumexp(-1, keepdim=True) - (atoms + delta).logsumexp(-1, keepdim=True)
+        return torch.zeros_like(prior).index_copy(-1, self.indices, (delta + shift).to(prior.dtype))
 
 
 class BondAffinity(nn.Module):
     width = 64
     channels = 24
 
-    def __init__(self, image_width, nx, ny, symbols=None, *, continuation=False):
+    def __init__(self, image_width, nx, ny, symbols=None, *, continuation=None):
         super().__init__()
         self.nx, self.ny = nx, ny
         x, y = torch.linspace(-1, 1, nx), torch.linspace(-1, 1, ny)
@@ -91,9 +96,9 @@ class BondAffinity(nn.Module):
         self.output = nn.Conv2d(self.width, self.channels * 2 + 4, 1)
         self.gain = nn.Parameter(torch.ones(2))
         self.symbols = EndpointSymbols(image_width, symbols) if symbols is not None else None
-        if continuation and symbols is None:
+        if continuation is not None and symbols is None:
             raise ValueError('Bond continuation requires endpoint symbols')
-        self.continuation = BondContinuation(symbols) if continuation else None
+        self.continuation = continuation
 
     def project(self, features):
         image = self.input(ImageAtomPose.image_grid(features)).permute(0, 3, 1, 2)
