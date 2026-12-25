@@ -674,6 +674,10 @@ class MolnextrModel:
             raise ValueError('Branch decoder configuration and weights disagree')
         if response != branch or response != bool(getattr(args, 'branch_calibrated', False)):
             raise ValueError('Branch gain configuration and weights disagree')
+        binding = any('.neighborhood.binding.' in key for key in states['decoder'])
+        gain = any('.neighborhood.binding_response.' in key for key in states['decoder'])
+        if binding != bool(getattr(args, 'atom_binding', False)) or binding != gain:
+            raise ValueError('Atom binding configuration and weights disagree')
         if any('.neighborhood.' in key for key in missing):
             raise ValueError('Incomplete bond neighborhood weights')
         if any('.transition.' in key for key in missing):

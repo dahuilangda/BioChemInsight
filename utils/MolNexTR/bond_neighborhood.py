@@ -2,6 +2,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .atom_binding import AtomBinding, binding_inputs
 from .atom_pointer import _adjust_axis, atom_cells
 from .bond_affinity import SpatialBlock
 from .branch_decoder import BranchDecoder, branch_inputs
@@ -43,8 +44,10 @@ class BondNeighborhood(nn.Module):
     width = 96
 
     def __init__(self, tokenizer, image_width, hidden_width, *, coverage=False, calibrated=False,
-                 branch=False):
+                 branch=False, binding=False):
         super().__init__()
+        if binding and not branch:
+            raise ValueError('Atom binding requires branch prediction')
         if branch and not calibrated:
             raise ValueError('Branch prediction requires calibrated coordinates')
         self.start = tokenizer.offset
@@ -73,6 +76,8 @@ class BondNeighborhood(nn.Module):
         self.response = CoordinateGain() if calibrated else None
         self.branch = BranchDecoder(self.start, hidden_width, width, self.side) if branch else None
         self.branch_response = CoordinateGain() if branch else None
+        self.binding = AtomBinding(tokenizer, hidden_width, width, self.side) if binding else None
+        self.binding_response = CoordinateGain() if binding else None
         self.gain = nn.Parameter(torch.ones(2))
         axis = torch.arange(-self.radius, self.radius + 1)
         self.register_buffer('offsets', axis, persistent=False)
@@ -138,7 +143,7 @@ class BondNeighborhood(nn.Module):
         values = values * ((x >= 0) & (x < self.side)).unsqueeze(-1)
         return values.new_zeros(*anchor.shape, self.ny).scatter_add_(2, y.clamp(0, self.ny - 1), values)
 
-    def forward(self, logits, hidden, tokens, parents, image, seen, scale, previous=None):
+    def forward(self, logits, hidden, tokens, parents, image, seen, scale, previous=None, endpoints=None):
         cells, valid = atom_cells(tokens, self.start, self.nx, self.ny)
         anchor, confidence = parent_cells(parents, cells, valid)
         grid, rows, strength = self.score(image, hidden, anchor, confidence, seen, scale)
@@ -154,16 +159,23 @@ class BondNeighborhood(nn.Module):
             active = torch.arange(current.size(1), device=current.device) > 0
         else:
             active = True
-        rows, anchor, strength = previous
-        dy = self.rows(rows, anchor, column)
+        previous_rows, previous_anchor, previous_strength = previous[:3]
+        dy = self.rows(previous_rows, previous_anchor, column)
         active = active & (column >= 0) & (column < self.nx)
-        y = _adjust_axis(y, dy, strength * self.gain[1] * active.unsqueeze(-1))
+        y = _adjust_axis(y, dy, previous_strength * self.gain[1] * active.unsqueeze(-1))
         symbols = logits[..., :self.start]
         if self.branch is not None:
             length = hidden.size(1)
             inputs = branch_inputs(self, image, cells[:, -length:], seen)
             delta, _ = self.branch(*inputs, hidden, symbols)
-            gain = scale * self.response(scale)
-            gain = gain * self.branch_response(gain) * valid[:, -length:, None]
+            density = scale * self.response(scale)
+            gain = density * self.branch_response(density) * valid[:, -length:, None]
             symbols = _adjust_axis(symbols, delta, gain)
-        return torch.cat((symbols, x, y, logits[..., end:]), -1), state
+        logits = torch.cat((symbols, x, y, logits[..., end:]), -1)
+        if self.binding is not None:
+            transition, labels = endpoints
+            inputs = binding_inputs(self, image, anchor, seen, grid, transition, labels)
+            strength = strength * self.binding_response(density)
+            logits, joint = self.binding(logits, tokens, hidden, inputs, anchor, strength, previous[3:] or None)
+            state = (*state, *joint)
+        return logits, state

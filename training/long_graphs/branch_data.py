@@ -7,6 +7,7 @@ from typing import NamedTuple
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
+from training.long_graphs import binding_data
 from training.long_graphs.features import check_encoder, load
 from training.long_graphs.rollout import load_rollouts
 from training.long_graphs.train import digest
@@ -138,6 +139,7 @@ def build(model, path, args, trace, info):
                                   trace['max_tokens'], len(head.tokenizer))
     if args.traces_only and not sequences:
         raise ValueError(f'Missing trajectories for {path}')
+    collect = binding_data.batch_states if args.task == 'binding' else batch_states
     modes = (False,) if args.traces_only else (True, False)
     for teacher in modes:
         rows = []
@@ -151,15 +153,18 @@ def build(model, path, args, trace, info):
         chunks = []
         for batch in batched(rows, args.batch):
             ids, data = zip(*batch, strict=True)
-            *values, index = batch_states(head, data, teacher)
-            chunks.append((*values, torch.tensor(ids)[index]))
-        states = BranchBatch(*(torch.cat(v) for v in zip(*chunks, strict=True)))
+            states = collect(head, data, teacher)
+            chunks.append(states._replace(index=torch.tensor(ids)[states.index]))
+        states = type(chunks[0])(*(torch.cat(v) for v in zip(*chunks, strict=True)))
         filename = f'{key}-{"truth" if teacher else "trace"}.pt'
         dest = args.output / filename
         if filename in info:
-            raise ValueError(f'Duplicate branch states for {path}')
+            raise ValueError(f'Duplicate decoder states for {path}')
         torch.save(list(states), dest)
-        info[filename] = dict(sha256=digest(dest), data=key, teacher=teacher, images=len(rows), steps=len(states.index))
+        info[filename] = {
+            'sha256': digest(dest), 'data': key, 'teacher': teacher,
+            'images': len(rows), 'steps': len(states.index),
+        }
         print(path, dest.stem.split('-')[-1], len(rows), len(states.index), int(states.action.ge(0).sum()), flush=True)
 
 
@@ -176,16 +181,25 @@ def cache(args):
         raise ValueError('Expected a positive batch size')
     if args.traces_only and not trace:
         raise ValueError('Expected decoder trajectories')
-    grid = model.decoder.decoder['chartok_coords'].neighborhood
-    if grid is None or grid.response is None or grid.branch is not None:
-        raise ValueError('Expected calibrated coordinate evidence')
+    head = model.decoder.decoder['chartok_coords']
+    grid = head.neighborhood
+    if grid is None or grid.response is None or grid.binding is not None:
+        raise ValueError('Expected calibrated coordinate evidence without atom binding')
+    if args.task == 'binding':
+        affinity = head.transition.affinity
+        if grid.branch is None or affinity is None or affinity.symbols is None:
+            raise ValueError('Atom binding requires branch prediction and endpoint symbols')
+        if head.tokenizer.offset > 256:
+            raise ValueError('Endpoint labels exceed byte storage')
+    elif grid.branch is not None:
+        raise ValueError('Expected a decoder without branch prediction')
     args.output.mkdir(parents=True)
     info = {}
     for path in args.data:
         build(model, path, args, trace, info)
     if not info:
-        raise ValueError('No branch states')
-    manifest = dict(task='branch', model=signature, rollouts=trace, files=info)
+        raise ValueError('No decoder states')
+    manifest = {'task': args.task, 'model': signature, 'rollouts': trace, 'files': info}
     (args.output / 'manifest.json').write_text(json.dumps(manifest, indent=2))
 
 
@@ -194,6 +208,7 @@ if __name__ == '__main__':
     for name in ('model', 'feature_model', 'output'):
         parser.add_argument(name, type=Path)
     parser.add_argument('data', type=Path, nargs='+')
+    parser.add_argument('--task', choices=('branch', 'binding'), default='branch')
     parser.add_argument('--rollouts', type=Path)
     parser.add_argument('--traces-only', action='store_true')
     parser.add_argument('--batch', type=int, default=6)
