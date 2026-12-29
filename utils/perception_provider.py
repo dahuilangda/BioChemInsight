@@ -643,11 +643,21 @@ def _meter_served(request_id: str, task_name: str, started: float) -> None:
 REASK_LIMIT = 3
 
 
+def _release_request(request_id: str) -> None:
+    record = _stored_record(request_dir(), request_id)
+    for path in [record.get("sheet"), *(record.get("extra_sheets") or [])] if record else []:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
 def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                     response_schema=None, task_name, context=None, max_rejections=None):
     def wrapped(response_text):
         try:
-            return parse(response_text)
+            parsed = parse(response_text)
         except Exception as exc:
             from utils.model_harness import (
                 ModelEvidenceError, PerceptionAnswerLimitError)
@@ -687,6 +697,8 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
             with _SERVED_LOCK:
                 _SERVED.discard(request_id)
             raise PerceptionPromptNeeded(request_id, request_dir()) from exc
+        _release_request(_digest(prompt, image_path, context, extra_image_paths, response_schema, task_name))
+        return parsed
     return wrapped
 
 
