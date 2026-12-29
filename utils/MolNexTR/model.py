@@ -74,6 +74,11 @@ def _pad_chartok_for_sep(module, states):
     return states
 
 
+def sampler_agrees(saved, module):
+    return ({key.replace('module.', '') for key in saved if 'atom_refiner.' in key}
+            == {key for key in module if key.startswith('atom_refiner.')})
+
+
 def loading(module, module_states):
     def remove_prefix(state_dict):
         return {k.replace('module.', ''): v for k, v in state_dict.items()}
@@ -628,6 +633,9 @@ class MolnextrModel:
             raise ValueError('Atom refinement configuration and weights disagree')
         if any('.atom_refinement.' in key for key in missing):
             raise ValueError('Incomplete atom refinement weights')
+        if (not sampler_agrees(states['decoder'], decoder.state_dict())
+                or any(key.startswith('atom_refiner.') for key in missing)):
+            raise ValueError('Atom refiner configuration and weights disagree')
         has_density = any('.density.' in key for key in states['decoder'])
         if has_density != bool(getattr(args, 'graph_density', False)):
             raise ValueError('Graph density configuration and weights disagree')
@@ -1094,6 +1102,10 @@ class MolnextrModel:
                     symbols, coords = chartok['symbols'], chartok['coords']
                     spatial = pred.get('_spatial_atom_pose')
                     coordinate_source = 'chartok'
+                    refiner = pred.get('_atom_refiner')
+                    if refiner is not None:
+                        coords = chartok['_refined_coords']
+                        coordinate_source = 'atom_refiner'
                     if spatial is not None and spatial[:2] == (tuple(symbols), tuple(map(tuple, coords))):
                         coords = spatial[2]
                         coordinate_source = 'spatial_atom_pose'
@@ -1103,6 +1115,10 @@ class MolnextrModel:
                         if positions is not None and positions[0] == (tuple(symbols), tuple(map(tuple, chartok['coords'])))
                         else {}
                     )
+                    if refiner is not None:
+                        position_payload['refined'] = refiner['trusted']
+                        position_payload['coordinate_spread'] = [
+                            max(spread) * self._args.input_size for spread in refiner['spread']]
                     symbol_count = len(symbols)
                     pred_dict['input_pixel_projection'] = {
                         **position_payload,
@@ -1218,6 +1234,9 @@ class MolnextrModel:
         chartok = graph["chartok_coords"]
         coords = to_atom_box(view_to_page(chartok["coords"], *frame, rotation)).tolist()
         order = (tuple(chartok["symbols"]), tuple(map(tuple, coords)))
+        for name in ("_token_coords", "_refined_coords"):
+            if name in chartok:
+                chartok[name] = to_atom_box(view_to_page(chartok[name], *frame, rotation)).tolist()
         graph = {**graph, "chartok_coords": {**chartok, "coords": coords}}
         spatial = graph.get("_spatial_atom_pose")
         if spatial is not None:

@@ -31,6 +31,7 @@ from .atom_binding import endpoint_labels
 from .bond_neighborhood import BondNeighborhood
 from .graph_density import GraphDensity, sparse_attenuation
 from .atom_refinement import AtomRefinement
+from .atom_refiner import AtomRefiner, reanchor
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
 from .attachment_extension import (
@@ -1127,6 +1128,45 @@ class Decoder(nn.Module):
             MarkushPositionHead(args.dec_hidden_size) if getattr(args, 'position_head', False)
             else None
         )
+        self.atom_refiner_fine = bool(getattr(args, 'atom_refiner_fine', False))
+        self.atom_refiner_trust = getattr(args, 'atom_refiner_trust', 1.)
+        self.atom_refiner_graph_atoms = getattr(args, 'atom_refiner_graph_atoms', 100)
+        self.atom_refiner = None
+        if getattr(args, 'atom_refiner', False):
+            if 'chartok_coords' not in decoder or args.continuous_coords:
+                raise ValueError('Atom refinement by sampling requires discrete chartok coordinates')
+            scales = [args.encoder_dim // 4]
+            if self.atom_refiner_fine:
+                scales.insert(0, args.encoder_dim // 8)
+            self.atom_refiner = AtomRefiner(
+                args.dec_hidden_size, scales, layers=getattr(args, 'atom_refiner_layers', 3), uncertainty=True,
+            )
+
+    def atom_context(self, hidden, indices, tokens, stages):
+        tokenizer = self.tokenizer['chartok_coords']
+        indices = indices.to(hidden.device)
+        hidden = hidden.gather(1, indices.clamp_min(0)[..., None].expand(-1, -1, hidden.size(-1))).float()
+        scales = [ImageAtomPose.image_grid(stage).permute(0, 3, 1, 2).float() for stage in stages]
+        return hidden, scales, tokenizer.sequence_points(tokens.to(hidden.device), indices)
+
+    def refine_atoms(self, hidden, indices, tokens, stages):
+        if self.atom_refiner is None:
+            raise ValueError('Atom refinement by sampling is disabled')
+        atoms, scales, reference = self.atom_context(hidden, indices, tokens, stages)
+        indices = indices.to(hidden.device)
+        refined = [self.refine_image(atoms[b:b + 1], [scale[b:b + 1] for scale in scales], reference[b:b + 1],
+                                     indices[b:b + 1].gt(0)) for b in range(hidden.size(0))]
+        return tuple(torch.cat(part) for part in zip(*refined, strict=True))
+
+    def refine_image(self, atoms, scales, reference, valid):
+        position, _, _, spread = self.atom_refiner(atoms, scales, reference)
+        trusted = (spread.amax(-1) < self.atom_refiner_trust) & valid
+        moved = reanchor(reference[0], torch.where(trusted[..., None], position, reference)[0], trusted[0])
+        if moved is not None and (moved - reference[0]).norm(dim=-1).max() > 2 / scales[-1].shape[-1]:
+            reference = moved[None]
+            position, _, _, spread = self.atom_refiner(atoms, scales, reference)
+            trusted = (spread.amax(-1) < self.atom_refiner_trust) & valid
+        return (torch.where(trusted[..., None], position, reference), spread / scales[-1].shape[-1], trusted)
 
     def forward(self, encoder_out, hiddens, refs, logit_biases=None,
                 ocr_memory=None):
@@ -1178,6 +1218,8 @@ class Decoder(nn.Module):
         compute_confidence: bool | None = None,
     ):
         compute = self.compute_confidence if compute_confidence is None else compute_confidence
+        if self.atom_refiner is not None and hiddens is None:
+            raise ValueError('Atom refinement by sampling requires encoder features')
         results = {}
         predictions = []
         logit_biases = logit_biases or {}
@@ -1373,7 +1415,21 @@ class Decoder(nn.Module):
                         del hidden, indices, pred, prob, edge_score, edge_pred
                         continue
                     predictions[i]['edges'] = edge_pred
-                    if 'atom_refinement' in self.decoder and indices.numel():
+                    if self.atom_refiner is not None and indices.numel():
+                        refined, spread, trusted = self.refine_atoms(
+                            hidden, indices,
+                            torch.tensor([SOS_ID, *predictions[i][atom_format]['_token_sequence']], device=hidden.device)[None],
+                            [hiddens[level][i:i + 1] for level in ((0, 1) if self.atom_refiner_fine else (1,))],
+                        )
+                        atoms = predictions[i][atom_format]
+                        atoms['_token_coords'] = atoms['coords']
+                        atoms['_refined_coords'] = refined[0].tolist()
+                        if len(atoms['symbols']) >= self.atom_refiner_graph_atoms:
+                            atoms['coords'] = atoms['_refined_coords']
+                        predictions[i]['_atom_refiner'] = {
+                            'spread': spread[0].tolist(), 'trusted': trusted[0].tolist(),
+                        }
+                    elif 'atom_refinement' in self.decoder and indices.numel():
                         atoms = predictions[i][atom_format]
                         points = torch.as_tensor(atoms['coords'], dtype=torch.float32, device=hidden.device)
                         refined = self.decoder['atom_refinement'](

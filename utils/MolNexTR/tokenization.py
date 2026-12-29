@@ -2,6 +2,7 @@ import os
 import json
 import random
 import numpy as np
+import torch
 from SmilesPE.pretokenizer import atomwise_tokenizer
 
 PAD_ID = 0
@@ -178,6 +179,11 @@ class NodeTokenizer(Tokenizer):
         if self.sep_xy:
             return (id - self.offset - self.maxx) / (self.maxy - 1)
         return (id - self.offset) / (self.maxy - 1)
+
+    def sequence_points(self, tokens, indices):
+        x = tokens.gather(1, (indices - 1).clamp_min(0))
+        y = tokens.gather(1, indices)
+        return torch.stack((self.id_to_x(x), self.id_to_y(y)), -1)
 
     def get_output_mask(self, id):
         mask = [False] * len(self)
