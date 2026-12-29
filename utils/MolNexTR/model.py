@@ -14,7 +14,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from rdkit import Chem
 
 from .dataset import get_transforms
-from .components import Encoder, Decoder
+from .components import Encoder, Decoder, draftable_decode
 from .confidence import (
     DecodeConfidence,
     decode_statistics,
@@ -53,6 +53,14 @@ def long_graph_draft(prediction, issue):
     if not issue:
         return ''
     chartok = prediction['chartok_coords']
+    return draft_molblock(chartok['coords'], chartok['symbols'], prediction['edges'])
+
+
+def decode_draft(prediction):
+    issue = prediction.get('decode_quality_issue')
+    chartok = prediction.get('chartok_coords') or {}
+    if not draftable_decode(issue) or 'edges' not in prediction or not chartok.get('symbols'):
+        return ''
     return draft_molblock(chartok['coords'], chartok['symbols'], prediction['edges'])
 
 
@@ -1072,7 +1080,7 @@ class MolnextrModel:
                 smiles = smiles_by_index[item_index]
                 molfile = molblock_by_index[item_index]
                 issue = long_graph_issue(pred, smiles)
-                draft = long_graph_draft(pred, issue)
+                draft = long_graph_draft(pred, issue) or decode_draft(pred)
                 if issue:
                     pred["decode_quality_issue"] = issue
                     smiles, molfile = "", ""

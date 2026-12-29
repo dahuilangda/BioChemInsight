@@ -1044,6 +1044,13 @@ def decode_bond_limit(atom_count):
     return max(MAX_DECODE_BONDS, int(np.ceil(MAX_DECODE_BOND_RATIO * max(atom_count, 1))))
 
 
+DRAFT_DECODE_ISSUES = ('molnextr_decode_invalid_symbols:', 'molnextr_decode_missing_eos')
+
+
+def draftable_decode(issue):
+    return str(issue or '').startswith(DRAFT_DECODE_ISSUES)
+
+
 def _balanced(text: str) -> bool:
     depth = 0
     for char in text:
@@ -1364,12 +1371,9 @@ class Decoder(nn.Module):
                     self.atom_pose.image_features(hiddens[1], hiddens[0]) if self.pose_conditioned_edges else None
                 )
                 for i in range(len(dec_out)):
-                    if (
-                        predictions[i].get('decode_quality_issue')
-                        or i >= len(dec_out)
-                        or len(dec_out[i]) == 0
-                    ):
-                        if not predictions[i].get('decode_quality_issue'):
+                    issue = predictions[i].get('decode_quality_issue')
+                    if (issue and not draftable_decode(issue)) or i >= len(dec_out) or len(dec_out[i]) == 0:
+                        if not issue:
                             predictions[i]['decode_quality_issue'] = 'molnextr_decode_missing_eos'
                         atom_count = len(predictions[i][atom_format].get('symbols') or [])
                         predictions[i]['edges'] = [[0] * atom_count for _ in range(atom_count)]
@@ -1430,6 +1434,9 @@ class Decoder(nn.Module):
                         del hidden, indices, pred, prob, edge_score, edge_pred
                         continue
                     predictions[i]['edges'] = edge_pred
+                    if issue:
+                        del hidden, indices, pred, prob, edge_score, edge_pred
+                        continue
                     if self.atom_refiner is not None and indices.numel():
                         refined, spread, trusted = self.refine_atoms(
                             hidden, indices,

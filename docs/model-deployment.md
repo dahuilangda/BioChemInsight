@@ -40,7 +40,10 @@ converts. Such a prediction carries `decoder_fallback` `base`. A graph of more
 than 128 atoms that does not convert, or that falls
 apart, is returned as `draft_molblock`, written from the decoded atoms and bonds
 in the orientation of the crop, so the structure can be corrected by hand
-instead of being lost. A graph that RDKit cannot write gives no draft.
+instead of being lost. A decode that reads a symbol which is not an atom, or
+that stops without an end token, gets the same draft: the bonds the bond head
+reads between its atoms are kept, and the unreadable text stays on its atom as
+a label. A graph that RDKit cannot write gives no draft.
 
 ## Decode confidence
 
