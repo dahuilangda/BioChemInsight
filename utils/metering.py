@@ -7,6 +7,8 @@ import time
 from collections import defaultdict
 from typing import Any
 
+from utils.file_utils import read_jsonl
+
 _METER_LOCK = threading.Lock()
 METER_DIR = os.environ.get("METER_DIR") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "output", "metering")
@@ -66,17 +68,7 @@ def record_model(task_name: str, channel: str, ok: bool, attempts: int,
 
 
 def _read_ledger(name: str) -> list[dict]:
-    path = _ledger_path(name)
-    if not os.path.isfile(path):
-        return []
-    out = []
-    with open(path, "r", encoding="utf-8") as handle:
-        for line in handle:
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue
-    return out
+    return read_jsonl(_ledger_path(name))
 
 
 def task_usage(task_id: str) -> dict:

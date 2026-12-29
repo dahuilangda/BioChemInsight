@@ -1,6 +1,7 @@
 import hashlib
 import os
 import json
+import threading
 from functools import lru_cache
 
 
@@ -13,6 +14,34 @@ def _digest(path, size, mtime_ns):
 def file_sha256(path):
     stat = os.stat(path)
     return _digest(os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
+
+
+_JSONL_CACHE = {}
+_JSONL_CACHE_LOCK = threading.Lock()
+
+
+def read_jsonl(path):
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return []
+    key = (stat.st_size, stat.st_mtime_ns)
+    with _JSONL_CACHE_LOCK:
+        cached = _JSONL_CACHE.get(path)
+        if cached and cached[0] == key:
+            return list(cached[1])
+    rows = []
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    with _JSONL_CACHE_LOCK:
+        if len(_JSONL_CACHE) >= 512:
+            _JSONL_CACHE.clear()
+        _JSONL_CACHE[path] = (key, tuple(rows))
+    return rows
 
 
 def read_text_file(file_path, encoding='utf-8'):

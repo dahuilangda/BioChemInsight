@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
 from .task_manager import Task
+from utils.file_utils import read_jsonl
 
 
 FULL_PIPELINE_PLAN = (
@@ -27,17 +27,9 @@ def execution_status(task: Task, directory: Path) -> dict:
     now_ms = int(time.time() * 1000)
     steps = {}
     child_started = (task.metadata or {}).get("child_started_at") or 0
-    try:
-        with (directory / "task_steps.jsonl").open(encoding="utf-8") as stream:
-            for line in stream:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                key = (row["step"], row["started_at_ms"])
-                steps[key] = row
-    except FileNotFoundError:
-        pass
+    for row in read_jsonl(directory / "task_steps.jsonl"):
+        key = (row["step"], row["started_at_ms"])
+        steps[key] = row
 
     timeline = {}
     for (name, started), entry in sorted(steps.items(), key=lambda item: item[0][1]):
