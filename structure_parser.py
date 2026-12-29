@@ -1572,9 +1572,8 @@ def process_page(
                 del page, masks, segments, bboxes, detected_structures
             except Exception:
                 pass
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            for padded in _FsPath(segmented_dir).glob(f'segment_{i}_*_pad_*.png'):
+                padded.unlink(missing_ok=True)
 
     process_thread = threading.Thread(target=run_process_page)
     process_thread.daemon = True
