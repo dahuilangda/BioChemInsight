@@ -297,89 +297,6 @@ def chirality_sign(coords):
     cross = v1[0]*v2[1] - v1[1]*v2[0]
     return np.sign(cross)
 
-def align_chirality(smiles1, smiles2):
-    try:
-        mol1 = Chem.MolFromSmiles(smiles1)
-        mol2 = Chem.MolFromSmiles(smiles2)
-
-        res = rdFMCS.FindMCS([mol1, mol2],
-                             atomCompare=rdFMCS.AtomCompare.CompareElements,
-                             bondCompare=rdFMCS.BondCompare.CompareOrder)
-        mcs_mol = Chem.MolFromSmarts(res.smartsString)
-        match1 = mol1.GetSubstructMatch(mcs_mol)
-        match2 = mol2.GetSubstructMatch(mcs_mol)
-        if not match1 or not match2:
-            print("MCS映射失败，输出原始smiles2")
-            return smiles2
-
-        rdDepictor.Compute2DCoords(mol1)
-        rdDepictor.Compute2DCoords(mol2)
-        coords1 = [mol1.GetConformer().GetAtomPosition(i) for i in match1]
-        coords2 = [mol2.GetConformer().GetAtomPosition(i) for i in match2]
-        sign1 = chirality_sign(coords1)
-        sign2 = chirality_sign(coords2)
-        is_mirror = (sign1 != sign2)
-
-        chiral1 = list(Chem.FindMolChiralCenters(mol1, includeUnassigned=False, includeCIP=True))
-        chiral2 = list(Chem.FindMolChiralCenters(mol2, includeUnassigned=False, includeCIP=True))
-
-        if len(chiral1) == 0:
-            stereo1 = get_smiles_stereo_list(smiles1)
-            stereo2 = get_smiles_stereo_list(smiles2)
-            flip_indices = []
-            for i, (s1, s2) in enumerate(zip(stereo1, stereo2)):
-                target = s1 if not is_mirror else ('@@' if s1 == '@' else '@')
-                if s2 != target:
-                    flip_indices.append(i)
-            output_smiles2 = flip_stereo_in_smiles(smiles2, flip_indices)
-            return output_smiles2
-        if len(chiral1) != 0 and len(chiral2) != len(chiral1):
-            return smiles2
-
-        mol2_edit = Chem.RWMol(mol2)
-        chiral1_dict = dict(chiral1)
-        chiral2_dict = dict(chiral2)
-        for i, idx1 in enumerate(match1):
-            idx2 = match2[i]
-            if idx1 in chiral1_dict:
-                ref_chirality = chiral1_dict[idx1]
-                if is_mirror:
-                    ref_chirality = {'R':'S','S':'R'}.get(ref_chirality, ref_chirality)
-                rs2 = chiral2_dict.get(idx2, None)
-                if rs2 is None:
-                    pass
-                elif ref_chirality == rs2:
-                    pass
-                else:
-                    atom = mol2_edit.GetAtomWithIdx(idx2)
-                    tag = atom.GetChiralTag()
-                    if tag == Chem.CHI_TETRAHEDRAL_CW:
-                        atom.SetChiralTag(Chem.CHI_TETRAHEDRAL_CCW)
-                    elif tag == Chem.CHI_TETRAHEDRAL_CCW:
-                        atom.SetChiralTag(Chem.CHI_TETRAHEDRAL_CW)
-
-        mol2_new = mol2_edit.GetMol()
-        Chem.SanitizeMol(mol2_new)
-        smiles2_new = Chem.MolToSmiles(mol2_new, isomericSmiles=True)
-        return smiles2_new
-
-    except Exception as e:
-        print(f"发生异常，输出原始smiles2: {e}")
-        return smiles2
-
-
-def is_valid_mol(s, format_='atomtok'):
-    if format_ == 'atomtok':
-        mol = Chem.MolFromSmiles(s)
-    elif format_ == 'inchi':
-        if not s.startswith('InChI=1S'):
-            s = f"InChI=1S/{s}"
-        mol = Chem.MolFromInchi(s)
-    else:
-        raise NotImplemented
-    return mol is not None
-
-
 def _convert_smiles_to_inchi(smiles):
     try:
         mol = Chem.MolFromSmiles(smiles)
@@ -387,26 +304,6 @@ def _convert_smiles_to_inchi(smiles):
     except:
         inchi = None
     return inchi
-
-
-def convert_smiles_to_inchi(smiles_list, num_workers=16):
-    with multiprocessing.Pool(num_workers) as p:
-        inchi_list = p.map(_convert_smiles_to_inchi, smiles_list, chunksize=128)
-    n_success = sum([x is not None for x in inchi_list])
-    r_success = n_success / len(inchi_list)
-    inchi_list = [x if x else 'InChI=1S/H2O/h1H2' for x in inchi_list]
-    return inchi_list, r_success
-
-
-def merge_inchi(inchi1, inchi2):
-    replaced = 0
-    inchi1 = copy.deepcopy(inchi1)
-    for i in range(len(inchi1)):
-        if inchi1[i] == 'InChI=1S/H2O/h1H2':
-            inchi1[i] = inchi2[i]
-            replaced += 1
-    return inchi1, replaced
-
 
 def _get_num_atoms(smiles):
     try:
@@ -1429,7 +1326,7 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
 
     try:
         pred_smiles = rdkit.Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
-    except Exception as e:
+    except Exception:
         pred_smiles = '<invalid>'
     pred_molblock = ''
     success = False
@@ -1440,7 +1337,6 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         pred_molblock = _molblock_with_aromatic_hydrogen(graph_mol)
 
         mol = _verify_chirality(mol, coords, symbols, edges, debug)
-        smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug, keep_labels=markush)
         with rdkit.rdBase.BlockLogs():
             if not pred_smiles or Chem.MolFromSmiles(pred_smiles) is None:
@@ -1535,28 +1431,6 @@ def _postprocess_smiles(smiles, coords=None, symbols=None, edges=None, molblock=
         return pred_smiles, pred_molblock, success, quality_issue, list(expand_notes)
     return pred_smiles, pred_molblock, success, quality_issue
 
-
-def postprocess_smiles(smiles, coords=None, symbols=None, edges=None, molblock=False,
-                       num_workers=16, return_notes=False):
-    worker = _postprocess_smiles
-    if return_notes:
-        worker = functools.partial(_postprocess_smiles, return_notes=True)
-    with multiprocessing.Pool(num_workers) as p:
-        if coords is not None and symbols is not None and edges is not None:
-            results = p.starmap(worker, zip(smiles, coords, symbols, edges), chunksize=128)
-        else:
-            results = p.map(worker, smiles, chunksize=128)
-    if return_notes:
-        smiles_list, molblock_list, success, quality_issues, quality_notes = zip(*results)
-        r_success = np.mean(success)
-        return smiles_list, molblock_list, r_success, quality_issues, [
-            list(notes) for notes in quality_notes
-        ]
-    smiles_list, molblock_list, success, quality_issues = zip(*results)
-    r_success = np.mean(success)
-    return smiles_list, molblock_list, r_success, quality_issues
-
-
 def _keep_main_molecule(smiles, debug=False):
     try:
         mol = Chem.MolFromSmiles(smiles)
@@ -1565,17 +1439,10 @@ def _keep_main_molecule(smiles, debug=False):
             num_atoms = [m.GetNumAtoms() for m in frags]
             main_mol = frags[np.argmax(num_atoms)]
             smiles = Chem.MolToSmiles(main_mol)
-    except Exception as e:
+    except Exception:
         if debug:
             print(traceback.format_exc())
     return smiles
-
-
-def keep_main_molecule(smiles, num_workers=16):
-    with multiprocessing.Pool(num_workers) as p:
-        results = p.map(_keep_main_molecule, smiles, chunksize=128)
-    return results
-
 
 DRAFT_SCALE = 25.0
 

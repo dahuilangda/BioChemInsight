@@ -1096,41 +1096,6 @@ class StructureRecognizer:
                     )
                 except Exception as exc:
                     logger.warning("attachment graft failed; base result kept: %s", exc)
-        if prior_fusion_active and frag_idx:
-            for i in frag_idx:
-                if not isinstance(results[i], dict):
-                    continue
-                prior_dets = attachment_priors[i] if i < len(attachment_priors) else None
-                if not prior_dets:
-                    continue
-                atom_sets = results[i].get("atom_sets") or []
-                dummy_atoms = [
-                    (idx, a) for idx, a in enumerate(atom_sets)
-                    if isinstance(a, dict) and "*" in str(a.get("atom_symbol") or "")
-                ]
-                if len(dummy_atoms) <= len(prior_dets):
-                    continue
-                det_pts = [(float(d.get("cx", 0.5)), float(d.get("cy", 0.5))) for d in prior_dets]
-                scored = []
-                for as_idx, atom in dummy_atoms:
-                    coords = atom.get("coords")
-                    if not coords or len(coords) < 2:
-                        continue
-                    dx, dy = float(coords[0]), float(coords[1])
-                    min_dist = min(((dx - cx) ** 2 + (dy - cy) ** 2) ** 0.5 for cx, cy in det_pts)
-                    scored.append((min_dist, as_idx))
-                scored.sort()
-                keep_count = min(len(prior_dets), len(scored))
-                keep_indices = {as_idx for _, as_idx in scored[:keep_count]}
-                prune_indices = {as_idx for _, as_idx in scored[keep_count:]}
-                if not prune_indices:
-                    continue
-                results[i]["detector_dummy_prune"] = {
-                    "decoder_dummies": len(dummy_atoms),
-                    "detector_marks": len(prior_dets),
-                    "pruned": len(prune_indices),
-                    "pruned_indices": sorted(prune_indices),
-                }
         predictions = []
         for result_index, (result, expected_type) in enumerate(zip(results, expected_structure_types)):
             if isinstance(result, dict):
@@ -1241,11 +1206,7 @@ class StructureRecognizer:
             points, _ = dummy_points_from_raw(result)
             if not points:
                 return smiles, molblock
-            from utils.markush_label_reader import (
-                labels_to_numbers,
-                read_labels_for_points,
-                rewrite_dummy_isotopes,
-            )
+            from utils.markush_label_reader import rewrite_dummy_isotopes
             image = cv2.imread(segment_file) if segment_file else None
             if image is None:
                 return smiles, molblock

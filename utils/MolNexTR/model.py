@@ -9,8 +9,6 @@ from typing import List
 import cv2
 import torch
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_agg import FigureCanvasAgg
 from rdkit import Chem
 
 from .dataset import get_transforms
@@ -63,13 +61,6 @@ def decode_draft(prediction):
         return ''
     return draft_molblock(chartok['coords'], chartok['symbols'], prediction['edges'])
 
-
-def _markush_config_enabled(config):
-    if not isinstance(config, dict):
-        return False
-    return bool((config.get("structure_conditioning") or {}).get("enabled")) or bool(
-        (config.get("attachment_count_head") or {}).get("enabled")
-    )
 
 def _pad_chartok_for_sep(module, states):
     import torch
@@ -1355,12 +1346,6 @@ class MolnextrModel:
                             break
             results.append((score, statistics, replacement))
         return results
-
-    def predict_image(self, image, return_atoms_bonds=False, return_confidence=False, *,
-                      recover_chartok_stereo: bool = False):
-        return self.predict_images([
-            image], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence,
-            recover_chartok_stereo=recover_chartok_stereo)[0]
 
     def predict_image_files(
         self,
