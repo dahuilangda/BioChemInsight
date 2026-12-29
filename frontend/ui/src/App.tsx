@@ -6439,6 +6439,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         onCancel={handleStructureEditorCancel}
         proposalName={!editorState.replacement && editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
         sourceImage={editorState.replacement ? undefined : editorRow?.segmentImage ?? undefined}
+        segmentSource={editorState.replacement ? undefined : editorRow?.segmentSource || undefined}
         sourceReference={editorState.replacement
           ? renderPdfPreview(Number(editorState.replacement.PAGE_NUM), 'Original structure reference',
               String(editorState.replacement.BOX_COORDS_FILE), null, String(editorState.replacement.SEGMENT_FILE))

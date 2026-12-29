@@ -1,5 +1,5 @@
 import React from 'react';
-import { prepareJSMEMolblock, renderSmiles, validateCorrection } from '../api/client';
+import { fetchArtifact, prepareJSMEMolblock, renderSmiles, validateCorrection } from '../api/client';
 import {
   buildJSMEInitOptions,
   getJSMEMolfile,
@@ -11,6 +11,8 @@ import { trimWhitespace } from '../utils/trimWhitespace';
 import './structure-editor.css';
 
 const SOURCE_SHARE = { min: 24, max: 66, key: 'bci:structure-editor:source-share', initial: 36 };
+type ReferenceKey = 'source' | 'reference';
+interface VisualSize { width: number; height: number }
 
 const clampShare = (value: number) => Math.min(SOURCE_SHARE.max, Math.max(SOURCE_SHARE.min, Math.round(value)));
 
@@ -28,6 +30,7 @@ interface StructureEditorModalProps {
   initialMolblock?: string;
   draft?: boolean;
   sourceImage?: string;
+  segmentSource?: string;
   sourceReference?: React.ReactNode;
   extractedImage?: string;
   showExtractedReference?: boolean;
@@ -65,6 +68,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   initialMolblock,
   draft = false,
   sourceImage,
+  segmentSource,
   sourceReference,
   extractedImage,
   showExtractedReference = false,
@@ -88,8 +92,24 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   const [zoomed, setZoomed] = React.useState<{ label: string; image: string } | null>(null);
   const [sourceShare, setSourceShare] = React.useState(readSourceShare);
   const [trimmedSource, setTrimmedSource] = React.useState<string | undefined>(undefined);
-  const [collapsed, setCollapsed] = React.useState<Partial<Record<'source' | 'reference', boolean>>>({});
+  const [segmentImage, setSegmentImage] = React.useState<string | undefined>(undefined);
+  const [segmentFailed, setSegmentFailed] = React.useState(false);
+  const [trimmedReference, setTrimmedReference] = React.useState<string | undefined>(undefined);
+  const [ratios, setRatios] = React.useState<Partial<Record<ReferenceKey, number>>>({});
+  const [collapsed, setCollapsed] = React.useState<Partial<Record<ReferenceKey, boolean>>>({});
+  const [visualSizes, setVisualSizes] = React.useState<Partial<Record<ReferenceKey, VisualSize>>>({});
+  const originalBase = sourceImage ?? segmentImage;
+  const originalImage = trimmedSource ?? originalBase;
+  const rendered = showExtractedReference && Boolean(initialSmiles || initialMolblock)
+    ? (renderedReference?.smiles === initialSmiles && renderedReference.molblock === initialMolblock
+      ? renderedReference.image : undefined) || extractedImage
+    : undefined;
+  const referenceImage = trimmedReference;
+  const hasReferences = Boolean(originalBase || sourceReference || proposalName || rendered);
   const [resizing, setResizing] = React.useState(false);
+  const asideRef = React.useRef<HTMLElement | null>(null);
+  const ratiosRef = React.useRef(ratios);
+  ratiosRef.current = ratios;
   const workspaceRef = React.useRef<HTMLDivElement | null>(null);
   const zoomRef = React.useRef<HTMLDivElement | null>(null);
   const zoomTriggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -136,12 +156,82 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   }, [sourceShare]);
 
   React.useEffect(() => {
-    setTrimmedSource(undefined);
-    if (!open || !sourceImage) return;
+    setSegmentImage(undefined);
+    setSegmentFailed(false);
+    if (!open || sourceImage || !segmentSource) return;
     let active = true;
-    void trimWhitespace(sourceImage).then(image => { if (active) setTrimmedSource(image); });
+    void fetchArtifact(segmentSource).then(artifact => {
+      if (!active) return;
+      if (artifact.mime_type.startsWith('image/')) {
+        setSegmentImage(`data:${artifact.mime_type};base64,${artifact.content}`);
+      } else setSegmentFailed(true);
+    }).catch(() => { if (active) setSegmentFailed(true); });
     return () => { active = false; };
-  }, [open, sourceImage]);
+  }, [open, sourceImage, segmentSource]);
+
+  React.useEffect(() => {
+    setTrimmedSource(undefined);
+    if (!open || !originalBase) return;
+    let active = true;
+    void trimWhitespace(originalBase).then(image => { if (active) setTrimmedSource(image); });
+    return () => { active = false; };
+  }, [open, originalBase]);
+
+  React.useEffect(() => {
+    setTrimmedReference(undefined);
+    if (!open || !rendered) return;
+    let active = true;
+    void trimWhitespace(rendered).then(image => { if (active) setTrimmedReference(image); });
+    return () => { active = false; };
+  }, [open, rendered]);
+
+  const fitReferences = React.useCallback(() => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    if (window.matchMedia('(max-width: 700px)').matches) { setVisualSizes({}); return; }
+    const figures = [...aside.querySelectorAll<HTMLElement>('figure[data-reference]')]
+      .filter(figure => !figure.dataset.collapsed);
+    const entries = figures.map(figure => {
+      const visual = figure.querySelector<HTMLElement>('.structure-editor__visual');
+      const canvas = visual?.querySelector('canvas');
+      const key = figure.dataset.reference as ReferenceKey;
+      const ratio = ratiosRef.current[key] ?? (canvas?.width && canvas?.height ? canvas.width / canvas.height : undefined);
+      const bounds = figure.getBoundingClientRect();
+      return {
+        key, ratio, width: bounds.width,
+        chrome: bounds.height - (visual?.getBoundingClientRect().height ?? 0),
+        height: ratio && visual ? bounds.width / ratio : 0,
+      };
+    });
+    const style = getComputedStyle(aside);
+    const available = aside.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+      - Math.max(0, figures.length - 1) * (parseFloat(style.rowGap) || 0)
+      - entries.reduce((sum, entry) => sum + entry.chrome, 0);
+    const wanted = entries.reduce((sum, entry) => sum + entry.height, 0);
+    const scale = wanted > available && wanted > 0 ? Math.max(0, available) / wanted : 1;
+    const next: Partial<Record<ReferenceKey, VisualSize>> = Object.fromEntries(entries.map(entry => {
+      const height = Math.floor(entry.height * scale);
+      return [entry.key, { width: Math.min(entry.width, Math.floor(height * (entry.ratio ?? 1))), height }];
+    }));
+    setVisualSizes(previous => (Object.keys(next).length === Object.keys(previous).length
+      && Object.entries(next).every(([key, size]) => {
+        const current = previous[key as ReferenceKey];
+        return current?.width === size.width && current.height === size.height;
+      }) ? previous : next));
+  }, []);
+
+  React.useLayoutEffect(() => {
+    fitReferences();
+  }, [fitReferences, ratios, collapsed, sourceShare, originalImage, referenceImage, proposalName]);
+
+  React.useEffect(() => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    const observer = new ResizeObserver(fitReferences);
+    observer.observe(aside);
+    aside.querySelectorAll('figure').forEach(figure => observer.observe(figure));
+    return () => observer.disconnect();
+  }, [fitReferences, hasReferences, collapsed, open]);
 
   const applyEditorSize = React.useCallback(() => {
     const host = editorHostRef.current;
@@ -176,6 +266,10 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
       setErrorMessage(null);
       setZoomed(null);
       setCollapsed({});
+      setRatios({});
+      setVisualSizes({});
+      setTrimmedReference(undefined);
+      setSegmentFailed(false);
       dragRef.current = null;
       return;
     }
@@ -435,17 +529,17 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   }, [open]);
 
   if (!open) return null;
-  const referenceImage = (
-    renderedReference?.smiles === initialSmiles && renderedReference.molblock === initialMolblock
-      ? renderedReference.image : undefined
-  ) || extractedImage;
   const enlarge = (label: string, image: string) => (event: React.MouseEvent<HTMLButtonElement>) => {
     zoomTriggerRef.current = event.currentTarget;
     setZoomed({ label, image });
   };
   const referenceLabel = draft ? 'Draft structure' : 'Extracted structure';
-  const originalImage = trimmedSource ?? sourceImage;
-  const hasReferences = Boolean(originalImage || sourceReference || proposalName || referenceImage);
+  const visualStyle = (key: ReferenceKey) => visualSizes[key];
+  const rememberRatio = (key: ReferenceKey) => (event: React.SyntheticEvent<HTMLImageElement>) => {
+    const { naturalWidth, naturalHeight } = event.currentTarget;
+    const ratio = naturalHeight && naturalWidth ? naturalWidth / naturalHeight : undefined;
+    setRatios(state => (state[key] === ratio ? state : { ...state, [key]: ratio }));
+  };
 
   return (
     <div className="floating-layer floating-layer--structure" role="presentation">
@@ -485,29 +579,30 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           <div ref={workspaceRef} className={`structure-editor__workspace${resizing ? ' structure-editor__workspace--resizing' : ''}`}
             style={{ '--source-share': `${sourceShare}%` } as React.CSSProperties}>
           {hasReferences && (
-            <aside className="structure-editor__source" aria-label="Structure references">
-              {(originalImage || sourceReference || proposalName) && (
-                <figure data-collapsed={collapsed.source || undefined}>
+            <aside ref={asideRef} className="structure-editor__source" aria-label="Structure references">
+              {(originalBase || sourceReference || proposalName) && (
+                <figure data-reference="source" data-collapsed={collapsed.source || undefined}>
                   <figcaption><button type="button" className="structure-editor__caption" aria-expanded={!collapsed.source}
                     onClick={() => setCollapsed(state => ({ ...state, source: !state.source }))}>
                     {proposalName ? 'Source chemical name' : 'Original structure'}
                   </button></figcaption>
                   {originalImage
-                    ? <button type="button" className="structure-editor__visual" aria-label="Enlarge original structure" onClick={enlarge('Original structure', originalImage)}>
-                        <img src={originalImage} alt="Original structure reference" />
+                    ? <button type="button" className="structure-editor__visual" style={visualStyle('source')} aria-label="Enlarge original structure" onClick={enlarge('Original structure', originalImage)}>
+                        <img src={originalImage} alt="Original structure reference" onLoad={rememberRatio('source')} />
                       </button>
-                    : sourceReference}
+                    : segmentSource && !segmentFailed ? null
+                    : sourceReference && <div className="structure-editor__visual structure-editor__visual--fallback" style={visualStyle('source')}>{sourceReference}</div>}
                   {proposalName && <p>{proposalName}</p>}
                 </figure>
               )}
               {referenceImage && (
-                <figure data-collapsed={collapsed.reference || undefined}>
+                <figure data-reference="reference" data-collapsed={collapsed.reference || undefined}>
                   <figcaption><button type="button" className="structure-editor__caption" aria-expanded={!collapsed.reference}
                     onClick={() => setCollapsed(state => ({ ...state, reference: !state.reference }))}>
                     {draft ? 'Draft · Needs correction' : 'Extracted 2D structure'}
                   </button></figcaption>
-                  <button type="button" className="structure-editor__visual" aria-label={`Enlarge ${referenceLabel.toLowerCase()}`} onClick={enlarge(referenceLabel, referenceImage)}>
-                    <img src={referenceImage} alt="Extracted 2D structure reference" />
+                  <button type="button" className="structure-editor__visual" style={visualStyle('reference')} aria-label={`Enlarge ${referenceLabel.toLowerCase()}`} onClick={enlarge(referenceLabel, referenceImage)}>
+                    <img src={referenceImage} alt="Extracted 2D structure reference" onLoad={rememberRatio('reference')} />
                   </button>
                   {initialSmiles.includes('*') && <p>Attachment points may be unresolved.</p>}
                 </figure>
