@@ -153,6 +153,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
         started = time.monotonic()
         status_read_failures = 0
         lease_deadline = started + execution_lease_seconds()
+        renew_at = started + execution_lease_seconds() / 3
         while True:
             return_code = process.poll()
             if return_code is not None:
@@ -165,17 +166,19 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
 
             if time.monotonic() >= lease_deadline:
                 raise ExecutionLeaseLostError()
-            renewed_at = time.monotonic()
-            try:
-                renewed = renew_execution_lock(task_id, lock_token)
-            except OperationalError as exc:
-                print(f"Could not renew the execution lease of {task_id}: {exc}")
-                if time.monotonic() >= lease_deadline:
-                    raise ExecutionLeaseLostError() from exc
-            else:
-                if not renewed:
-                    raise ExecutionLeaseLostError()
-                lease_deadline = renewed_at + execution_lease_seconds()
+            if time.monotonic() >= renew_at:
+                renewed_at = time.monotonic()
+                try:
+                    renewed = renew_execution_lock(task_id, lock_token)
+                except OperationalError as exc:
+                    print(f"Could not renew the execution lease of {task_id}: {exc}")
+                    if time.monotonic() >= lease_deadline:
+                        raise ExecutionLeaseLostError() from exc
+                else:
+                    if not renewed:
+                        raise ExecutionLeaseLostError()
+                    lease_deadline = renewed_at + execution_lease_seconds()
+                    renew_at = renewed_at + execution_lease_seconds() / 3
             try:
                 task = main.task_manager.get(task_id)
             except OperationalError as exc:
