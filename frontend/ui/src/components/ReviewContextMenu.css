@@ -34,3 +34,10 @@
   background: #edf4fc;
   outline: none;
 }
+.review-context-menu button.danger {
+  color: #a4453b;
+}
+.review-context-menu button.danger:is(:hover, :focus-visible) {
+  color: #8c2f25;
+  background: #fbecea;
+}

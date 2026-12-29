@@ -1447,14 +1447,14 @@ const App: React.FC = () => {
     ...(showSourceStructure ? ['source'] : []), ...(showExtractedStructure ? ['structure'] : []),
     ...(hasSmiles ? ['smiles'] : []),
     ...structureColumnsToRender.filter((column) => column !== peptideSequenceColumn && column !== 'CHAIN_ROLE' && column !== 'SEQUENCE_REF').map((column) => `meta:${column}`),
-    ...assayColumnNames.map((column) => `assay:${column}`), 'actions'];
+    ...assayColumnNames.map((column) => `assay:${column}`)];
   const [insertion, setInsertion] = React.useState<{ anchor: string; after: boolean; column: string }>();
   const displayedGridColumns = gridColumnKeys.filter(key => {
     if (gridLayout.hiddenColumns.includes(key)) return insertion?.column === key;
     return key === 'preview' ? showPageThumbnails : key === 'smiles' ? showReviewSmiles : key.startsWith('meta:') ? activeMetadataColumns.has(key.slice(5)) : key.startsWith('assay:') ? !hiddenMeasurements.has(key.slice(6)) : true;
   });
   const arrangedGridColumns = [...gridLayout.columns.filter((key) => displayedGridColumns.includes(key)), ...displayedGridColumns.filter((key) => !gridLayout.columns.includes(key))];
-  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', 'sequence-label': 'Source label', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', actions: 'Actions', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
+  const gridColumnLabel = (key: string) => ({ page: 'Page', preview: 'PDF preview', id: 'Compound ID', 'seq-id': 'Seq ID', 'sequence-label': 'Source label', sample: 'Sample', chain: 'Chain', source: 'Source structure', structure: 'Extracted structure', smiles: 'SMILES', [sequenceGridKey]: peptideSequenceLabel }[key] || (key.startsWith('meta:') ? STRUCTURE_COLUMN_LABELS[key.slice(5)] || key.slice(5) : key.slice(6)));
   const moveGridColumn = (from: string, to: string, after = false) => {
     const sequence = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))];
     gridLayout.update({ columns: moveBefore(sequence, from, to, after) });
@@ -4831,6 +4831,7 @@ const App: React.FC = () => {
     const insert: MenuAction[] = [];
     const query: MenuAction[] = [];
     const layout: MenuAction[] = [];
+    const remove: MenuAction[] = [];
     const copy = async (text: string) => {
       try {
         await navigator.clipboard.writeText(text);
@@ -4840,6 +4841,8 @@ const App: React.FC = () => {
     const value = row ? formatCellValue(getReviewColumnValue(row, column)) : '';
     if (row) {
       const target = cellTarget(row, key);
+      const rowEditable = !readOnlyReview && !row.group && index < editedStructures.length;
+      if (rowEditable && isMolecularReviewRow(row.record)) actions.push({ label: 'Edit structure', run: () => handleOpenStructureEditor(index) });
       if (target && !capture) actions.push({ label: 'Fill from PDF', run: () => beginCapture({ target }) });
       if (value) actions.push({ label: 'Copy cell', run: () => copy(value) });
       if (row.record.SMILES && key !== 'smiles') actions.push({ label: 'Copy SMILES', run: () => copy(String(row.record.SMILES)) });
@@ -4850,9 +4853,7 @@ const App: React.FC = () => {
       const inline = cell.querySelector<HTMLButtonElement>('button.review-inline-value:enabled');
       if (inline && !readOnlyReview) actions.push({ label: 'Edit cell', run: () => inline.click() });
       if (input && !readOnlyReview) actions.push({ label: 'Edit cell', run: () => { input.focus(); input.select(); } });
-      if (key === 'structure' && index < editedStructures.length && isMolecularReviewRow(row.record) && !readOnlyReview) {
-        actions.push({ label: 'Edit structure', run: () => handleOpenStructureEditor(index) });
-      }
+      if (rowEditable && editableTaskId) remove.push({ label: 'Delete row', run: () => handleDeleteStructureRow(index), danger: true });
       if (editableTaskId && !capture && !row.group && row.record.STRUCTURE_TYPE !== 'sequence_only') {
         const anchor = reviewRowKey(row);
         const start = (after: boolean) => {
@@ -4885,7 +4886,7 @@ const App: React.FC = () => {
       layout.push({ label: 'Hide column', run: () => setRecordColumnVisible(key, false) });
     }
     if (measurement) layout.push({ label: 'Hide column', run: () => setHiddenMeasurements(previous => new Set([...previous, measurement])) });
-    setReviewMenu({ anchor: cell, x: event.clientX, y: event.clientY, groups: [actions, insert, query, layout].filter(group => group.length) });
+    setReviewMenu({ anchor: cell, x: event.clientX, y: event.clientY, groups: [actions, insert, query, layout, remove].filter(group => group.length) });
   };
 
   const cardLocate = useEventCallback(locateRowInPdf);
@@ -5946,9 +5947,6 @@ const App: React.FC = () => {
                             {!readOnlyReview && <button type="button" className="review-remove-measurement" aria-label={`Remove measurement ${column}`} disabled={!editableTaskId} onClick={() => removeMeasurement(column)}>×</button>}
                           </th>
                         ))}
-                        <th data-column="actions" className="column-header">
-                          <span className="column-header__inner">Actions</span>
-                        </th>
                       </ReviewGridRow>
                     </thead>
                     <tbody ref={tableBodyRef}>
@@ -6111,6 +6109,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </div>
                             </td>
                             {showCompoundId && <td data-column="id" className="review-table__cell review-table__cell--id">
+                              {!displayedGridColumns.includes('page') && rowHandle}
                               {resultOnly && <strong className="review-result-id">{compoundIdValue}</strong>}
                               {molecularRow && <CompoundIdInput
                                 initialValue={compoundIdValue}
@@ -6235,23 +6234,6 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   onSave={(value) => handleMeasurementSave(index, column, value)} />
                               </td>
                             ))}
-                            <td data-column="actions" className="review-table__cell review-table__cell--actions">
-                              {!displayedGridColumns.includes('page') && rowHandle}
-                              {canEditStructure ? (
-                                <div className="review-row-actions">
-                                {molecularRow && <button type="button" className="small-btn" aria-label="Edit structure" title="Edit structure" onClick={() => handleOpenStructureEditor(index)}>Edit structure</button>}
-                                <button
-                                  type="button"
-                                  className="small-btn danger"
-                                  onClick={() => handleDeleteStructureRow(index)}
-                                >
-                                  Delete
-                                </button>
-                                </div>
-                              ) : displayedGridColumns.includes('page') && (
-                                <span className="muted">—</span>
-                              )}
-                            </td>
                           </ReviewGridRow>}
                           {insertion?.after && newRow}
                           </React.Fragment>

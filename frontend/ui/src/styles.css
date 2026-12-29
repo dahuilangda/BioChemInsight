@@ -967,14 +967,6 @@ button.secondary, a.secondary {
   vertical-align: middle;
 }
 
-.review-table__cell--actions {
-  background: #ffffff;
-  min-width: 120px;
-  text-align: center;
-  vertical-align: middle;
-  white-space: nowrap;
-}
-
 .review-table__cell--assay {
   background: #ffffff;
   width: auto;

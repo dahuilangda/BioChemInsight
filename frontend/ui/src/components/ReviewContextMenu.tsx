@@ -2,7 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import './ReviewContextMenu.css';
 
-export type MenuAction = { label: string; run: () => void };
+export type MenuAction = { label: string; run: () => void; danger?: boolean };
 export type ReviewMenu = { anchor?: Element; label?: string; x: number; y: number; groups: MenuAction[][] };
 
 export default function ReviewContextMenu({ menu, close }: { menu: ReviewMenu; close: () => void }) {
@@ -54,7 +54,7 @@ export default function ReviewContextMenu({ menu, close }: { menu: ReviewMenu; c
         items[(next + items.length) % items.length].focus();
       }}>
       {menu.groups.map(group => <div key={group[0].label} role="group">
-        {group.map(({ label, run }) => <button type="button" key={label} role="menuitem" tabIndex={-1}
+        {group.map(({ label, run, danger }) => <button type="button" key={label} role="menuitem" tabIndex={-1} className={danger ? 'danger' : undefined}
           onClick={() => { close(); run(); }}>{label}</button>)}
       </div>)}
     </div>,
