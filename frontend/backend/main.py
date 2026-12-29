@@ -605,6 +605,14 @@ def _image_data_url(drawing: bytes | str, image_format: str) -> str:
     return f"data:{mime_type};base64,{encoded}"
 
 
+def _remember_render(cache_key: str, image: str) -> str:
+    with _RENDER_IMAGE_CACHE_LOCK:
+        _RENDER_IMAGE_CACHE[cache_key] = image
+        if len(_RENDER_IMAGE_CACHE) > _RENDER_IMAGE_CACHE_MAX:
+            _RENDER_IMAGE_CACHE.popitem(last=False)
+    return image
+
+
 def _render_peptide(
     mol: Chem.Mol, width: int, height: int, image_format: str, *, has_source_pose: bool, preserve_source_pose: bool,
 ) -> str | None:
@@ -678,7 +686,7 @@ def render_smiles_to_image(
                                             atom_labels=labels, image_format=fmt, highlight_atoms=flagged)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=422, detail="Cannot render draft structure") from exc
-        return _image_data_url(drawing, fmt)
+        return _remember_render(cache_key, _image_data_url(drawing, fmt))
 
     if structure_type == "complete_compound" and normalized_smiles:
         graph = Chem.MolFromSmiles(normalized_smiles)
@@ -746,11 +754,7 @@ def render_smiles_to_image(
         )
         image = _image_data_url(drawing, small_format)
 
-    with _RENDER_IMAGE_CACHE_LOCK:
-        _RENDER_IMAGE_CACHE[cache_key] = image
-        if len(_RENDER_IMAGE_CACHE) > _RENDER_IMAGE_CACHE_MAX:
-            _RENDER_IMAGE_CACHE.popitem(last=False)
-    return image
+    return _remember_render(cache_key, image)
 
 
 def smiles_to_graph(smiles: str) -> MoleculeGraph:
