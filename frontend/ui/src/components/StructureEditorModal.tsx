@@ -7,7 +7,20 @@ import {
   loadJSME,
   type JsmeApplet,
 } from '../utils/jsme';
+import { trimWhitespace } from '../utils/trimWhitespace';
 import './structure-editor.css';
+
+const SOURCE_SHARE = { min: 24, max: 66, key: 'bci:structure-editor:source-share', initial: 36 };
+
+const clampShare = (value: number) => Math.min(SOURCE_SHARE.max, Math.max(SOURCE_SHARE.min, Math.round(value)));
+
+function readSourceShare() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(SOURCE_SHARE.key) ?? String(SOURCE_SHARE.initial));
+    return typeof stored === 'number' && Number.isFinite(stored)
+      ? Math.min(SOURCE_SHARE.max, Math.max(SOURCE_SHARE.min, stored)) : SOURCE_SHARE.initial;
+  } catch { return SOURCE_SHARE.initial; }
+}
 
 interface StructureEditorModalProps {
   open: boolean;
@@ -73,6 +86,11 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     smiles: string; molblock?: string; image: string;
   } | null>(null);
   const [zoomed, setZoomed] = React.useState<{ label: string; image: string } | null>(null);
+  const [sourceShare, setSourceShare] = React.useState(readSourceShare);
+  const [trimmedSource, setTrimmedSource] = React.useState<string | undefined>(undefined);
+  const [collapsed, setCollapsed] = React.useState<Partial<Record<'source' | 'reference', boolean>>>({});
+  const [resizing, setResizing] = React.useState(false);
+  const workspaceRef = React.useRef<HTMLDivElement | null>(null);
   const zoomRef = React.useRef<HTMLDivElement | null>(null);
   const zoomTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const panelRef = React.useRef<HTMLDivElement | null>(null);
@@ -113,6 +131,18 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     else zoomTriggerRef.current?.focus({ preventScroll: true });
   }, [zoomed]);
 
+  React.useEffect(() => {
+    try { localStorage.setItem(SOURCE_SHARE.key, JSON.stringify(sourceShare)); } catch { return; }
+  }, [sourceShare]);
+
+  React.useEffect(() => {
+    setTrimmedSource(undefined);
+    if (!open || !sourceImage) return;
+    let active = true;
+    void trimWhitespace(sourceImage).then(image => { if (active) setTrimmedSource(image); });
+    return () => { active = false; };
+  }, [open, sourceImage]);
+
   const applyEditorSize = React.useCallback(() => {
     const host = editorHostRef.current;
     const mount = editorMountRef.current;
@@ -145,6 +175,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
       setIsLoading(true);
       setErrorMessage(null);
       setZoomed(null);
+      setCollapsed({});
       dragRef.current = null;
       return;
     }
@@ -235,12 +266,16 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
       resizeObserver = new ResizeObserver(handleResize);
       resizeObserver.observe(panelRef.current);
     }
+    let hostObserver: ResizeObserver | null = null;
+    if (window.ResizeObserver && editorHostRef.current) {
+      hostObserver = new ResizeObserver(applyEditorSize);
+      hostObserver.observe(editorHostRef.current);
+    }
 
     return () => {
       window.removeEventListener('resize', handleResize);
-      if (resizeObserver) {
-        resizeObserver.disconnect();
-      }
+      resizeObserver?.disconnect();
+      hostObserver?.disconnect();
     };
   }, [applyEditorSize, open]);
 
@@ -409,6 +444,8 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     setZoomed({ label, image });
   };
   const referenceLabel = draft ? 'Draft structure' : 'Extracted structure';
+  const originalImage = trimmedSource ?? sourceImage;
+  const hasReferences = Boolean(originalImage || sourceReference || proposalName || referenceImage);
 
   return (
     <div className="floating-layer floating-layer--structure" role="presentation">
@@ -445,23 +482,30 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           </button>
         </div>
         <div className="floating-panel__body floating-panel__body--structure">
-          <div className="structure-editor__workspace">
-          {(sourceImage || sourceReference || proposalName || referenceImage) && (
+          <div ref={workspaceRef} className={`structure-editor__workspace${resizing ? ' structure-editor__workspace--resizing' : ''}`}
+            style={{ '--source-share': `${sourceShare}%` } as React.CSSProperties}>
+          {hasReferences && (
             <aside className="structure-editor__source" aria-label="Structure references">
-              {(sourceImage || sourceReference || proposalName) && (
-                <figure>
-                  <figcaption>{proposalName ? 'Source chemical name' : 'Original structure'}</figcaption>
-                  {sourceImage
-                    ? <button type="button" className="structure-editor__visual" aria-label="Enlarge original structure" onClick={enlarge('Original structure', sourceImage)}>
-                        <img src={sourceImage} alt="Original structure reference" />
+              {(originalImage || sourceReference || proposalName) && (
+                <figure data-collapsed={collapsed.source || undefined}>
+                  <figcaption><button type="button" className="structure-editor__caption" aria-expanded={!collapsed.source}
+                    onClick={() => setCollapsed(state => ({ ...state, source: !state.source }))}>
+                    {proposalName ? 'Source chemical name' : 'Original structure'}
+                  </button></figcaption>
+                  {originalImage
+                    ? <button type="button" className="structure-editor__visual" aria-label="Enlarge original structure" onClick={enlarge('Original structure', originalImage)}>
+                        <img src={originalImage} alt="Original structure reference" />
                       </button>
                     : sourceReference}
                   {proposalName && <p>{proposalName}</p>}
                 </figure>
               )}
               {referenceImage && (
-                <figure>
-                  <figcaption>{draft ? 'Draft · Needs correction' : 'Extracted 2D structure'}</figcaption>
+                <figure data-collapsed={collapsed.reference || undefined}>
+                  <figcaption><button type="button" className="structure-editor__caption" aria-expanded={!collapsed.reference}
+                    onClick={() => setCollapsed(state => ({ ...state, reference: !state.reference }))}>
+                    {draft ? 'Draft · Needs correction' : 'Extracted 2D structure'}
+                  </button></figcaption>
                   <button type="button" className="structure-editor__visual" aria-label={`Enlarge ${referenceLabel.toLowerCase()}`} onClick={enlarge(referenceLabel, referenceImage)}>
                     <img src={referenceImage} alt="Extracted 2D structure reference" />
                   </button>
@@ -469,6 +513,29 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
                 </figure>
               )}
             </aside>
+          )}
+          {hasReferences && (
+            <div className="structure-editor__divider" role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize references"
+              aria-valuemin={SOURCE_SHARE.min} aria-valuemax={SOURCE_SHARE.max} aria-valuenow={sourceShare}
+              onPointerDown={event => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                setResizing(true);
+              }}
+              onPointerMove={event => {
+                if (!resizing) return;
+                const bounds = workspaceRef.current?.getBoundingClientRect();
+                if (bounds?.width) setSourceShare(clampShare((event.clientX - bounds.left) / bounds.width * 100));
+              }}
+              onPointerUp={() => setResizing(false)} onPointerCancel={() => setResizing(false)}
+              onDoubleClick={() => setSourceShare(SOURCE_SHARE.initial)}
+              onKeyDown={event => {
+                const next = { ArrowLeft: sourceShare - 2, ArrowRight: sourceShare + 2, Home: SOURCE_SHARE.initial }[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                setSourceShare(clampShare(next));
+              }} />
           )}
           <div className="structure-editor">
             <div className="structure-editor__editor-wrapper">
