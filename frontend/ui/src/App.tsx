@@ -19,7 +19,7 @@ import SequenceReadings, { groupSequences } from './components/SequenceReadings'
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import { AssemblySources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { draftBlock, saveIdentifier, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
+import { draftBlock, draftRejectionReason, saveIdentifier, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewPopover from './components/ReviewPopover';
@@ -6167,7 +6167,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   type="button"
                                   className={structurePreview ? 'structure-image-btn' : 'smiles-chip'}
                                   data-draft={draft ? 'true' : undefined}
-                                  title={draft ? 'Correct draft in JSME' : molecularRow ? "Open in JSME" : "Sequence-derived structure"}
+                                  title={draft ? ['Correct draft in JSME', draftRejectionReason(record)].filter(Boolean).join(' — ') : molecularRow ? "Open in JSME" : "Sequence-derived structure"}
                                   disabled={molecularRow ? !canOpenStructure : !structurePreview}
                                   onClick={() => molecularRow ? handleOpenStructureEditor(index) : void openArtifact(structurePreview, 'Sequence-derived structure')}
                                 >
@@ -6437,6 +6437,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         initialMolblock={editorState.molblock}
         draft={Boolean(editorState.replacement || (editorRow && draftBlock(editorRow.record)))}
         onCancel={handleStructureEditorCancel}
+        referenceNote={editorState.replacement || editorState.rowIndex === null ? undefined : draftRejectionReason(editedStructures[editorState.rowIndex]) || undefined}
         proposalName={!editorState.replacement && editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
         sourceImage={editorState.replacement ? undefined : editorRow?.segmentImage ?? undefined}
         segmentSource={editorState.replacement ? undefined : editorRow?.segmentSource || undefined}

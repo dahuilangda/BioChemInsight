@@ -92,3 +92,9 @@ export function structureReviewIssue(record: StructureRecord): string | null {
   }
   return null;
 }
+
+export function draftRejectionReason(record: StructureRecord): string {
+  const status = String(record.STRUCTURE_CONFIDENCE_REVIEW || '');
+  if (!draftBlock(record) || !status.startsWith('rejected:')) return '';
+  return status.slice('rejected:'.length).split(';').map(item => item.trim()).filter(Boolean).join(' ');
+}
