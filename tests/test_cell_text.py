@@ -35,7 +35,20 @@ def test_read_selected_cell(tmp_path, monkeypatch, text, multiple):
         crops.append((image.width, image.height, min(image.samples)))
         return parser(json.dumps({"text": text, "multiple": multiple}))
 
+    scopes = []
+
+    def scope():
+        from contextlib import contextmanager
+
+        @contextmanager
+        def entered():
+            scopes.append(True)
+            yield
+
+        return entered()
+
     monkeypatch.setitem(sys.modules, "utils.llm_utils", SimpleNamespace(run_vision_json_task=recognize))
+    monkeypatch.setitem(sys.modules, "utils.perception_provider", SimpleNamespace(direct_model_scope=scope))
     region = SimpleNamespace(page=2, x=.1, y=.25, w=.2, h=.05)
     if multiple or not text:
         with pytest.raises(HTTPException) as error:
@@ -43,4 +56,4 @@ def test_read_selected_cell(tmp_path, monkeypatch, text, multiple):
         assert error.value.status_code == 422
     else:
         assert read_cell(path, region) == {"text": text}
-    assert crops == [(600, 240, 0)]
+    assert crops == [(600, 240, 0)] and scopes == [True]

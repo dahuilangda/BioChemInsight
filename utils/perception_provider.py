@@ -86,7 +86,25 @@ def current_connection() -> str:
         return _CURRENT_CONNECTION
 
 
+_DIRECT_SCOPE = 0
+_SCOPE_LOCK = threading.Lock()
+
+
+@contextmanager
+def direct_model_scope():
+    global _DIRECT_SCOPE
+    with _SCOPE_LOCK:
+        _DIRECT_SCOPE += 1
+    try:
+        yield
+    finally:
+        with _SCOPE_LOCK:
+            _DIRECT_SCOPE -= 1
+
+
 def provider() -> str:
+    if _DIRECT_SCOPE:
+        return "deployment"
     declared = _DECLARED_PROVIDER.strip().lower()
     if declared in {"agent", "deployment"}:
         return declared
