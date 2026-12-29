@@ -30,6 +30,18 @@ checkpoint names the frozen encoder it was trained with, and
 configured expert that cannot be loaded fails the decode of every segment that
 needs it, instead of being skipped.
 
+A checkpoint that carries long-graph heads decodes each crop in one of two
+ways, chosen by the atom count the density head predicts for the crop. Below the
+checkpoint's `long_graph_min_atoms` the heads are not run and the decode is the
+base decoder's, token for token. From that count up the heads take part in the
+decode; when a graph of at most 128 atoms read with the heads does not convert,
+the crop is decoded once more without them, and that reading is kept when it
+converts. Such a prediction carries `decoder_fallback` `base`. A graph of more
+than 128 atoms that does not convert, or that falls
+apart, is returned as `draft_molblock`, written from the decoded atoms and bonds
+in the orientation of the crop, so the structure can be corrected by hand
+instead of being lost. A graph that RDKit cannot write gives no draft.
+
 ## Decode confidence
 
 `STRUCTURE_RECOGNITION_CONFIDENCE_HEAD` names a confidence head for the served
@@ -67,6 +79,12 @@ replaced reading are placed approximately: the decoder positions atoms in a
 box of their own, so rotating that box back only roughly follows the crop.
 `decode_statistics`, `atom_sets` and `predicted_molfile` describe the replaced
 reading.
+
+A graph of more than 128 atoms is not read again from rotated copies: each
+reading would cost two more long decodes. Its `confidence` is the first
+estimate passed through the head's `long_graph` map when the head carries one,
+a logistic function of the estimate's logit and the atom count; a head without
+the map leaves the estimate as it is.
 
 Each rotated reading costs one more decode of a reviewed crop. A head is fitted
 with `training/molnextr_markush/tools/train_decode_confidence.py`, from

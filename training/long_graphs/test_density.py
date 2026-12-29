@@ -186,8 +186,10 @@ def test_closed_heads_decode_like_the_plain_trunk():
         trunk = plain.decode(features, **options)[0]
         routed = headed.decode(features, local_features=local, **options)[0]
     read = lambda decoded: [[int(token) for token in row[0]] for row in decoded]
-    assert read(trunk) == read(routed)
+    assert read(trunk) == read(routed) and headed.gate == [0., 0.]
     headed.density.min_atoms = 0.
     with torch.no_grad():
         opened = headed.decode(features, local_features=local, **options)[0]
+        again = headed.decode(features, local_features=local, heads=False, **options)[0]
     assert read(opened) != read(trunk)
+    assert read(again) == read(trunk) and headed.gate == [0., 0.]

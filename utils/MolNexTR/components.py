@@ -366,11 +366,13 @@ class TransformerDecoderAR(TransformerDecoderBase):
         assert emb.dim() == 3
         return emb, tgt_pad_mask
 
-    def visual_context(self, encoder_out, local_features):
+    def visual_context(self, encoder_out, local_features, heads=True):
         memory = self.enc_transform(encoder_out)
         if self.density is None:
             return memory, None, None
         delta, scale, maps = self.density(encoder_out, local_features)
+        if not heads:
+            scale = torch.zeros_like(scale)
         return memory + (delta * scale).to(memory.dtype), scale, maps
 
     def project_atoms(self, features, maps):
@@ -474,6 +476,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
         keep_topk: int = 1,
         return_step_stats: bool = False,
         local_features=None,
+        heads: bool = True,
     ):
         if int(beam_size) != 1:
             import warnings
@@ -484,7 +487,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
             )
             beam_size = 1
         batch_size, max_len, _ = encoder_out.size()
-        memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
+        memory_bank, scale, maps = self.visual_context(encoder_out, local_features, heads)
+        self.gate = scale.reshape(-1).tolist() if scale is not None else None
         closed = scale is not None and not scale.count_nonzero()
         self.route(memory_bank)
         image = None if closed else self.project_atoms(local_features, maps)
@@ -1221,6 +1225,7 @@ class Decoder(nn.Module):
         keep_topk: int = 1,
         unique_pose_cells: bool = False,
         compute_confidence: bool | None = None,
+        heads: bool = True,
     ):
         compute = self.compute_confidence if compute_confidence is None else compute_confidence
         if self.atom_refiner is not None and hiddens is None:
@@ -1251,7 +1256,9 @@ class Decoder(nn.Module):
                     keep_topk=int(keep_topk),
                     return_step_stats=bool(compute),
                     local_features=hiddens[1] if self.decoder[format_].history is not None else None,
+                    heads=heads,
                 )
+                gates = self.decoder[format_].gate
                 outputs, scores, token_scores, _, second_scores, entropy_scores = results[format_]
                 beam_preds = [[self.tokenizer[format_].sequence_to_smiles(x.tolist()) for x in pred]
                               for pred in outputs]
@@ -1271,6 +1278,8 @@ class Decoder(nn.Module):
                     atom_count = len(symbols)
                     pred['decode_atom_count'] = atom_count
                     pred[format_]['_token_sequence'] = list(sequence)
+                    if gates is not None:
+                        pred['long_graph_gate'] = float(gates[i])
                     if EOS_ID not in sequence:
                         pred['decode_quality_issue'] = 'molnextr_decode_missing_eos'
                     elif atom_count > atom_limit:

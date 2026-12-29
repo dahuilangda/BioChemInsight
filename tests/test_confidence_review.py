@@ -1,8 +1,9 @@
 from types import SimpleNamespace
 
 import numpy as np
+import torch
 
-from utils.MolNexTR.model import LONG_GRAPH_ATOMS, is_long_graph, long_graph_issue
+from utils.MolNexTR.model import LONG_GRAPH_ATOMS, is_long_graph, long_graph_issue, MolnextrModel
 
 
 class Head:
@@ -33,8 +34,6 @@ def prediction(atoms):
 
 
 def confidences(atoms):
-    from utils.MolNexTR.model import MolnextrModel
-
     calls = []
 
     def read(images, **options):
@@ -58,3 +57,30 @@ def test_the_long_graph_boundary_is_shared_by_the_check_and_the_review():
     assert not is_long_graph(prediction(LONG_GRAPH_ATOMS)) and is_long_graph(prediction(LONG_GRAPH_ATOMS + 1))
     assert long_graph_issue(prediction(LONG_GRAPH_ATOMS + 1), '') == 'molnextr_invalid_long_graph'
     assert long_graph_issue(prediction(LONG_GRAPH_ATOMS), '') is None
+
+
+def test_a_heads_decode_that_fails_to_convert_is_read_again_by_the_base_decoder():
+    calls = []
+
+    def decode(features, hiddens, **options):
+        assert torch.is_inference_mode_enabled()
+        calls.append((features.tolist(), [hidden.tolist() for hidden in hiddens], options))
+        return [{'decode_quality_issue': 'molnextr_decode_missing_eos'}, {'edges': [[0]]}][:len(features)] if len(features) > 1 \
+            else [{'edges': [[0]]}]
+
+    def convert(items, batch_images, return_confidence):
+        assert [index for index, _ in items] == [1]
+        return ['CC'], ['block'], [''], [['note']]
+
+    stub = SimpleNamespace(decoder=SimpleNamespace(decode=decode), _graph_results=convert)
+    features = np.arange(12.0).reshape(4, 3, 1)
+    hiddens = (np.zeros((4, 2, 1)), np.ones((4, 2, 1)))
+    recovered = MolnextrModel._decode_without_heads(stub, [(3, object()), (1, object())], features, hiddens, [], False, False)
+    assert recovered == {1: ({'edges': [[0]]}, 'CC', 'block', ['note'])}
+    rows, levels, options = calls[0]
+    assert rows == [features[3].tolist(), features[1].tolist()] and levels[1] == [hiddens[1][3].tolist(), hiddens[1][1].tolist()]
+    assert options == dict(unique_pose_cells=False, compute_confidence=False, heads=False)
+    stub._graph_results = lambda *args: ([''], [''], ['molnextr_invalid_graph_smiles'], [[]])
+    assert MolnextrModel._decode_without_heads(stub, [(1, object())], features, hiddens, [], False, False) == {}
+    stub.decoder.decode = lambda *args, **options: [{'decode_quality_issue': 'molnextr_decode_missing_eos'}]
+    assert MolnextrModel._decode_without_heads(stub, [(1, object())], features, hiddens, [], False, False) == {}

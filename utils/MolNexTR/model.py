@@ -1047,6 +1047,18 @@ class MolnextrModel:
                         quality_issues_by_index[item_index].append(issue)
                     else:
                         smiles_by_index[item_index] = smiles
+            retry = [(item_index, pred) for item_index, pred in valid_items
+                     if not smiles_by_index[item_index] and pred.get('long_graph_gate')
+                     and not is_long_graph(pred)]
+            if retry:
+                recovered = self._decode_without_heads(
+                    retry, features, hiddens, batch_images, unique_pose_cells, compute)
+                for item_index, (pred, smiles, molfile, notes_) in recovered.items():
+                    pred['decoder_fallback'] = 'base'
+                    batch_predictions[item_index] = pred
+                    smiles_by_index[item_index] = smiles
+                    molblock_by_index[item_index] = molfile
+                    quality_issues_by_index[item_index] = notes_
             confidences = [None] * len(batch_predictions)
             if scored or return_statistics:
                 confidences = self._confidences(
@@ -1098,6 +1110,7 @@ class MolnextrModel:
                     "attachment_set_transaction",
                     "attachment_graph_consistency",
                     "attachment_extension",
+                    "decoder_fallback",
                 ):
                     if _meta_key in pred:
                         pred_dict[_meta_key] = pred[_meta_key]
@@ -1197,6 +1210,22 @@ class MolnextrModel:
         del input_images
         _trim_process_memory()
         return outputs
+
+    def _decode_without_heads(self, items, features, hiddens, batch_images, unique_pose_cells, compute):
+        rows = [item_index for item_index, _ in items]
+        with torch.inference_mode():
+            again = self.decoder.decode(
+                features[rows], tuple(hidden[rows] for hidden in hiddens),
+                unique_pose_cells=unique_pose_cells, compute_confidence=compute, heads=False)
+        retried = [(item_index, pred) for (item_index, _), pred in zip(items, again, strict=True)
+                   if not pred.get('decode_quality_issue')]
+        if not retried:
+            return {}
+        smiles_list, molblock_list, issues, notes = self._graph_results(retried, batch_images, True)
+        return {item_index: (pred, smiles, molfile, list(notes_))
+                for (item_index, pred), smiles, molfile, issue, notes_ in zip(
+                    retried, smiles_list, molblock_list, issues, notes, strict=True)
+                if smiles and not issue}
 
     def _graph_results(self, items, batch_images, return_confidence):
         node_coords = [pred['chartok_coords']['coords'] for _, pred in items]
