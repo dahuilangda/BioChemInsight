@@ -127,3 +127,67 @@ def test_calibration_distinguishes_wedge_directions_and_nonedges():
     tokens = torch.tensor([[1, 3, 2]])
     safe = token_changes(tokens, tokens, tokens)
     assert select_decay({0: safe + changes, 2: safe}) == 2
+
+
+def test_density_floor_keeps_the_heads_off_below_a_predicted_count():
+    class Rates(torch.nn.Module):
+        def forward(self, context):
+            rates = context.new_tensor([-2., 3.])[:, None, None].expand(-1, context.size(1), 32)
+            return rates[:context.size(0)]
+
+    context, local = torch.randn(2, 4, 32), torch.randn(2, 8, 8, 8)
+    plain = GraphDensity(32, 16)
+    plain.counts = Rates()
+    _, scale, maps = plain(context, local)
+    floored = GraphDensity(32, 16, min_atoms=40.)
+    floored.counts = Rates()
+    _, gated, gated_maps = floored(context, local)
+    assert maps[:, 0].sum((1, 2))[0] < 40 < maps[:, 0].sum((1, 2))[1]
+    assert not gated[0].count_nonzero() and gated[1] > 0
+    torch.testing.assert_close(gated[1], scale[1])
+    torch.testing.assert_close(gated_maps, maps)
+    head = TransformerDecoderAR(SimpleNamespace(
+        encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16, dec_num_layers=2,
+        dec_attn_heads=2, hidden_dropout=0., attn_dropout=0., max_relative_positions=0,
+        batch_invariant_embedding=True, long_context_start=0, atom_history=True, graph_density=True,
+        long_graph_min_atoms=48,
+    ), Tokenizer()).eval()
+    assert head.density.min_atoms == 48
+    with pytest.raises(ValueError, match='floor'):
+        GraphDensity(32, 16, min_atoms=-1)
+
+
+def heads(flags, **extra):
+    args = SimpleNamespace(
+        encoder_dim=32, dec_hidden_size=16, enc_pos_emb=False, coord_bins=16, dec_num_layers=2,
+        dec_attn_heads=2, hidden_dropout=0., attn_dropout=0., max_relative_positions=0,
+        batch_invariant_embedding=True, long_context_start=0, **flags,
+    )
+    for key, value in extra.items():
+        setattr(args, key, value)
+    return TransformerDecoderAR(args, Tokenizer()).eval()
+
+
+def test_closed_heads_decode_like_the_plain_trunk():
+    torch.manual_seed(29)
+    off = dict(atom_history=False, graph_density=False, atom_pointer=False, atom_transition=False,
+               bond_neighborhood=False)
+    plain = heads(off)
+    headed = heads(dict(atom_history=True, graph_density=True, atom_pointer=True, atom_transition=True,
+                        bond_neighborhood=True), long_graph_min_atoms=10 ** 9)
+    headed.load_state_dict({**headed.state_dict(), **plain.state_dict()}, strict=False)
+    for name, parameter in headed.named_parameters():
+        if name.split('.')[0] in ('density', 'history', 'pointer', 'transition', 'neighborhood'):
+            torch.nn.init.normal_(parameter, std=.2)
+    plain.load_state_dict({k: v for k, v in headed.state_dict().items() if k in plain.state_dict()})
+    features, local, labels = torch.randn(2, 4, 32), torch.randn(2, 8, 8, 8), torch.zeros(2, 8, dtype=torch.long)
+    options = dict(beam_size=1, n_best=1, max_length=9)
+    with torch.no_grad():
+        trunk = plain.decode(features, **options)[0]
+        routed = headed.decode(features, local_features=local, **options)[0]
+    read = lambda decoded: [[int(token) for token in row[0]] for row in decoded]
+    assert read(trunk) == read(routed)
+    headed.density.min_atoms = 0.
+    with torch.no_grad():
+        opened = headed.decode(features, local_features=local, **options)[0]
+    assert read(opened) != read(trunk)

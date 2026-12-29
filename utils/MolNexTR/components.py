@@ -297,7 +297,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
             if self.history is None or self.decoder.long_context is None:
                 raise ValueError('Graph density requires atom history and context layers')
             self.density = GraphDensity(
-                args.encoder_dim, args.dec_hidden_size, decay=getattr(args, 'sparse_decay', 0.)
+                args.encoder_dim, args.dec_hidden_size, decay=getattr(args, 'sparse_decay', 0.),
+                min_atoms=getattr(args, 'long_graph_min_atoms', 0),
             )
         self.pointer = None
         if getattr(args, 'atom_pointer', False):
@@ -484,8 +485,9 @@ class TransformerDecoderAR(TransformerDecoderBase):
             beam_size = 1
         batch_size, max_len, _ = encoder_out.size()
         memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
+        closed = scale is not None and not scale.count_nonzero()
         self.route(memory_bank)
-        image = self.project_atoms(local_features, maps)
+        image = None if closed else self.project_atoms(local_features, maps)
         orig_labels = labels
 
         decode_strategy = GreedySearch(
@@ -574,10 +576,13 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
             attn = dec_attn.get("std", None)
 
-            dec_logits, dec_out, neighborhood, *_ = self.predict_atoms(
-                dec_out, tokens if self.history is not None else None, image, scale, neighborhood
-            )
-            dec_logits = dec_logits.squeeze(1)
+            if closed:
+                dec_logits, neighborhood = self.output_layer(dec_out).squeeze(1), None
+            else:
+                dec_logits, dec_out, neighborhood, *_ = self.predict_atoms(
+                    dec_out, tokens if self.history is not None else None, image, scale, neighborhood
+                )
+                dec_logits = dec_logits.squeeze(1)
             if (
                 not allow_sep
                 and sep_id is not None

@@ -23,11 +23,14 @@ def density_scale(atoms, patches, decay=0.):
 class GraphDensity(nn.Module):
     stride = 4
 
-    def __init__(self, encoder_width, width, *, decay=0.):
+    def __init__(self, encoder_width, width, *, decay=0., min_atoms=0):
         super().__init__()
         if not math.isfinite(decay) or decay < 0:
             raise ValueError('Sparse decay must be finite and nonnegative')
+        if not math.isfinite(min_atoms) or min_atoms < 0:
+            raise ValueError('The long-graph floor must be finite and nonnegative')
         self.decay = decay
+        self.min_atoms = float(min_atoms)
         self.local = nn.Sequential(nn.LayerNorm(encoder_width // 4), nn.Linear(encoder_width // 4, 32))
         self.fuse = nn.Sequential(
             nn.Linear(encoder_width + 32 * self.stride ** 2, width), nn.GELU(), nn.LayerNorm(width)
@@ -49,5 +52,7 @@ class GraphDensity(nn.Module):
         maps = F.pixel_shuffle(rates.transpose(1, 2).reshape(batch, -1, height, width), self.stride)
         atoms = maps[:, 0].detach().sum((1, 2), keepdim=True)
         scale = density_scale(atoms, height * width, self.decay)
+        if self.min_atoms:
+            scale = scale * (atoms >= self.min_atoms).to(scale.dtype)
         delta = self.update(torch.cat((context, rates.to(context.dtype)), -1))
         return delta, scale, maps
