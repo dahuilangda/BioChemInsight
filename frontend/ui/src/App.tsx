@@ -126,7 +126,7 @@ function hashPreviewInput(value: string): string {
 }
 
 const STRUCTURE_IGNORED_COLUMNS = new Set([
-  'USER_CELL_SOURCES', 'USER_ORIGINAL_SAMPLE_ID', 'REVIEW_ASSAY_SOURCE', 'RECORD_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
+  'USER_CELL_SOURCES', 'USER_ORIGINAL_SAMPLE_ID', 'REVIEW_ASSAY_SOURCE', 'RECORD_ID', 'SUBJECT_ID', 'BIOACTIVITY_OBSERVATIONS', 'RESULT_ONLY', 'MEASUREMENT_NOTES', 'MEASUREMENT_LINK_STATUS', 'NAME_STRUCTURE_CANDIDATE', 'NAME_STRUCTURE_SOURCE', 'NAME_STRUCTURE_CID', 'STRUCTURE_RECOVERY_STATUS', 'PEPTIDE_GRAPH_VALIDATION', 'PEPTIDE_GRAPH_STATUS',
   'PEPTIDE_NOTATION',
   'Structure',
   'Segment',
@@ -686,7 +686,7 @@ function isEditableColumn(key: string, value: unknown): boolean {
 
 function isAssayMetadataColumn(key: string): boolean {
   const field = key.toLowerCase();
-  return key === 'RECORD_ID' || [
+  return key === 'RECORD_ID' || key === 'SUBJECT_ID' || [
     'method', 'description', 'confidence', 'reason', 'source_kind', 'source_page', 'source_cell', 'structure_id_supported',
   ].some(suffix => field.endsWith(`__${suffix}`));
 }
