@@ -24,6 +24,7 @@ def _label_classifier():
 
 is_markush_label = _label_classifier()
 from .atom_history import AtomHistory
+from .domain_adapter import DomainAdapter
 from .atom_pointer import AtomPointer
 from .atom_transition import AtomTransition
 from .atom_binding import endpoint_labels
@@ -264,6 +265,10 @@ class TransformerDecoderBase(nn.Module):
             pos_ffn_activation_fn='gelu'
         )
 
+    def route(self, memory_bank):
+        if self.domain is not None:
+            self.domain.route = self.domain.weights(self.domain.logits(memory_bank))
+
     def enc_transform(self, encoder_out):
         batch_size = encoder_out.size(0)
         encoder_dim = encoder_out.size(-1)
@@ -341,6 +346,11 @@ class TransformerDecoderAR(TransformerDecoderBase):
             word_padding_idx=PAD_ID,
             position_encoding=True,
             dropout=args.hidden_dropout)
+        self.domain = None
+        if getattr(args, 'domain_adapter', False):
+            self.domain = DomainAdapter(args.dec_hidden_size, getattr(args, 'domain_rank', 8),
+                                        getattr(args, 'domain_routes', 1))
+            self.domain.attach(self.decoder.transformer_layers)
 
     def dec_embedding(self, tgt, step=None):
         pad_idx = self.embeddings.word_padding_idx
@@ -412,6 +422,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
             encoder_out = torch.cat([ocr_mem, encoder_out], dim=1)
         batch_size, max_len, _ = encoder_out.size()
         memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
+        self.route(memory_bank)
 
         tgt = labels.unsqueeze(-1)
         tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
@@ -472,6 +483,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
             beam_size = 1
         batch_size, max_len, _ = encoder_out.size()
         memory_bank, scale, maps = self.visual_context(encoder_out, local_features)
+        self.route(memory_bank)
         image = self.project_atoms(local_features, maps)
         orig_labels = labels
 
@@ -767,6 +779,8 @@ class TransformerDecoderAR(TransformerDecoderBase):
 
         if self.decoder.state["cache"] is not None:
             _recursive_map(self.decoder.state["cache"])
+        if self.domain is not None and self.domain.route is not None:
+            self.domain.route = fn(self.domain.route, 0)
 
     def _step_logits(self, tgt_token, memory_bank, step, logit_bias=None):
         tgt = tgt_token.view(-1, 1, 1)

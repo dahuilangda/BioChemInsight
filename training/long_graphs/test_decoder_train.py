@@ -20,13 +20,13 @@ from training.long_graphs.train import digest
 from utils.MolNexTR.components import GraphPredictor
 
 
-def sample(symbols, bonds, anchor=False, opened=False):
+def sample(symbols, bonds, anchor=False, opened=False, domain=-1):
     labels = torch.tensor([1, *(value for symbol in symbols for value in (symbol, 12, 28)), 2])
     edges = torch.zeros(len(symbols), len(symbols), dtype=torch.long)
     for i, j, kind in bonds:
         edges[i, j] = edges[j, i] = kind
     return (torch.randn(4, 32), torch.randn(8, 8, 8, dtype=torch.bfloat16), labels,
-            torch.arange(2, len(labels) - 1, 3), edges, anchor, opened)
+            torch.arange(2, len(labels) - 1, 3), edges, anchor, opened, domain)
 
 
 def module():
@@ -103,7 +103,7 @@ def test_loss_covers_every_token_and_bonded_pair_and_reaches_the_decoder():
 def test_training_steps_change_the_weights_and_report_losses():
     model = module()
     before = [parameter.detach().clone() for parameter in model.parameters()]
-    report = epoch_pass(model, [[sample((5, 6), ((0, 1, 1),))]], SimpleNamespace(sampling=0., retention=0.), torch.device('cpu'),
+    report = epoch_pass(model, [[sample((5, 6), ((0, 1, 1),))]], SimpleNamespace(sampling=0., retention=0., routing=0.), torch.device('cpu'),
                         torch.optim.SGD(trainable(model, False), lr=.1))
     assert set(report) == {'nll', 'links', 'wrong', 'adjacent', 'tokens', 'drift', 'anchored'}
     assert report['tokens'] == 7 and report['anchored'] == 0

@@ -682,6 +682,11 @@ class MolnextrModel:
             raise ValueError('Incomplete bond neighborhood weights')
         if any('.transition.' in key for key in missing):
             raise ValueError('Incomplete atom transition weights')
+        domain = any('.domain.' in key for key in states['decoder'])
+        if domain != bool(getattr(args, 'domain_adapter', False)):
+            raise ValueError('Domain adapter configuration and weights disagree')
+        if any('.domain.' in key for key in missing):
+            raise ValueError('Incomplete domain adapter weights')
         has_context = any('.long_context.' in key for key in states['decoder'])
         if has_context != (getattr(args, 'long_context_start', None) is not None):
             raise ValueError('Long-context configuration and weights disagree')
