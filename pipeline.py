@@ -6,7 +6,6 @@ os.environ.setdefault('NUMEXPR_NUM_THREADS', '4')
 os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
-import sys
 import argparse
 import json
 import hashlib
@@ -815,8 +814,6 @@ def load_auto_detect_page_markdowns(pdf_file, page_numbers, lang=DEFAULT_OCR_LAN
 
     def fetch_group(group):
         expected_pages = list(group)
-        page_start = min(expected_pages)
-        page_end = max(expected_pages)
 
         def request_ocr_pages(batch_pages, _retry_count=0):
             if check_cancel:
@@ -3852,43 +3849,6 @@ def _render_structure_for_confidence_review(molblock):
     except Exception:
         return None
 
-
-def _build_cropped_structure_image(source_image_file, box_coords_file, upscale=4):
-    import cv2 as _cv2
-    source = _resolve_app_path(source_image_file)
-    if not source or not os.path.exists(source):
-        return None
-    img = _cv2.imread(source)
-    if img is None:
-        return None
-    box_path = _resolve_app_path(box_coords_file) if box_coords_file else None
-    if not box_path or not os.path.exists(box_path):
-        return None
-    try:
-        with open(box_path, 'r') as _fh:
-            coords_data = json.load(_fh)
-        box = coords_data.get('box')
-        if not box or len(box) != 4:
-            return None
-        x1, y1, x2, y2 = box
-        h, w = img.shape[:2]
-        y1 = max(0, min(int(y1), h))
-        y2 = max(0, min(int(y2), h))
-        x1 = max(0, min(int(x1), w))
-        x2 = max(0, min(int(x2), w))
-        if y2 <= y1 or x2 <= x1:
-            return None
-        crop = img[y1:y2, x1:x2]
-        crop = _cv2.resize(crop, (crop.shape[1] * upscale, crop.shape[0] * upscale),
-                           interpolation=_cv2.INTER_LANCZOS4)
-        path = tempfile.mktemp(suffix='_vlm_crop.png')
-        if not _cv2.imwrite(path, crop):
-            return None
-        return path
-    except Exception:
-        return None
-
-
 def _build_confidence_review_composite(source_image_file, rendered_image,
                                        box_coords_file=None, upscale=3):
     import cv2 as _cv2
@@ -4021,7 +3981,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
             progress_callback(reviewed, total,
                               f'Visual verification: {record.get("COMPOUND_ID", "?")} ({structure_type})')
 
-        from utils.llm_utils import review_structure_confidence
         from utils.molecule_2d_layout import (
             mol_from_smiles_coordgen,
             normalize_molblock_header,
@@ -4100,7 +4059,7 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
                 or len(pending_batch) >= batch_size
                 or page_changed):
             _flush_confidence_review_batch(
-                pending_batch, audit_path, reviewed_total=None)
+                pending_batch, audit_path)
 
     if pending_batch:
         _flush_confidence_review_batch(pending_batch, audit_path)
@@ -4108,7 +4067,7 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
     return structures
 
 
-def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=None):
+def _flush_confidence_review_batch(pending_batch, audit_path):
     if not pending_batch:
         return
 
@@ -4142,7 +4101,6 @@ def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=Non
             }
         return review
 
-    import sys as _sys
     print(f"[batch-flush] n={len(pending_batch)} review start", flush=True)
     try:
         if len(pending_batch) == 1:
@@ -4150,10 +4108,7 @@ def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=Non
             review = _review_single(item)
             _apply(item['record'], review, item['image_file'])
         else:
-            from utils.llm_utils import (
-                review_structure_confidence,
-                review_structure_confidence_batch,
-            )
+            from utils.llm_utils import review_structure_confidence_batch
             letters = 'ABCDEFGH'
             items = []
             for index, item in enumerate(pending_batch):
@@ -4182,7 +4137,7 @@ def _flush_confidence_review_batch(pending_batch, audit_path, reviewed_total=Non
                     print(f"[batch-flush] SystemExit in apply label={item['label']}: {_se}", flush=True)
                     raise
                 except BaseException as _be:
-                    import traceback, sys as _s
+                    import traceback
                     tb = traceback.format_exc()
                     print(f"[batch-flush] APPLY ERROR label={item['label']}: "
                           f"{type(_be).__name__}: {str(_be)[:200]}\n{tb}", flush=True)
@@ -5016,84 +4971,6 @@ def extract_structures(
         write_json_file(os.path.join(output_dir, 'coverage_report.json'), harness.coverage_report([]))
     print("No structures were extracted")
     return None
-
-
-def extract_assay(pdf_file, assay_pages, assay_name, compound_id_list, output_dir, lang=DEFAULT_OCR_LANG, progress_callback=None):
-    if isinstance(assay_pages, (int, tuple)):
-        if isinstance(assay_pages, tuple) and len(assay_pages) == 2:
-            start, end = assay_pages
-            page_list = list(range(start, end + 1))
-        else:
-            page_list = [assay_pages] if isinstance(assay_pages, int) else list(assay_pages)
-    elif isinstance(assay_pages, list):
-        page_list = assay_pages
-    else:
-        raise ValueError("assay_pages must be int, list, or tuple")
-
-    print(f"Extracting assay '{assay_name}' from pages: {page_list}")
-
-    all_assay_data = {}
-
-    def group_consecutive_pages(pages):
-        pages = sorted(list(set(pages)))
-        if not pages: return []
-        groups = []
-        current_group = [pages[0]]
-        for i in range(1, len(pages)):
-            if pages[i] == pages[i-1] + 1:
-                current_group.append(pages[i])
-            else:
-                groups.append(current_group)
-                current_group = [pages[i]]
-        groups.append(current_group)
-        return groups
-
-    page_groups = group_consecutive_pages(page_list)
-    print(f"Assay page groups for processing: {page_groups}")
-    from activity_parser import extract_activity_data
-
-    total_pages_in_assay = len(page_list)
-    pages_completed_so_far = 0
-
-    for group_idx, group in enumerate(page_groups):
-        start_page = min(group)
-        end_page = max(group)
-
-        print(f"Processing assay group {group_idx + 1}: pages {start_page}-{end_page}")
-
-        def group_progress_callback(page_idx_in_group, total_pages_in_group, message):
-            if progress_callback:
-                global_pages_processed = pages_completed_so_far + page_idx_in_group
-                progress_callback(global_pages_processed, total_pages_in_assay, message)
-
-        assay_dict = extract_activity_data(
-            pdf_file=pdf_file,
-            assay_page_start=start_page,
-            assay_page_end=end_page,
-            assay_name=f"{assay_name}_Group_{group_idx}",
-            pages_per_chunk=3,
-            compound_id_list=compound_id_list,
-            output_dir=output_dir,
-            lang=lang,
-            progress_callback=group_progress_callback if progress_callback else None
-        )
-
-        pages_completed_so_far += len(group)
-
-        if assay_dict:
-            all_assay_data.update(assay_dict)
-
-    print(f"Assay data extracted for {assay_name}: {len(all_assay_data)} compounds")
-
-    assay_name_clean = assay_name.replace(' ', '_').replace('/', '_')
-    assay_json = os.path.join(output_dir, f"{assay_name_clean}_assay_data.json")
-    import json
-    with open(assay_json, 'w', encoding='utf-8') as f:
-        json.dump(all_assay_data, f, ensure_ascii=False, indent=2)
-    print(f"Assay data saved to {assay_json}")
-
-    return all_assay_data
-
 
 def synthesize_series_members_stage(output_dir, structures_df=None, audit_path=None):
     from utils.structure_mode import markush_assembly_enabled

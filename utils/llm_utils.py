@@ -3,7 +3,6 @@ import warnings
 warnings.filterwarnings("ignore")
 
 import time
-import requests
 import json
 import base64
 import logging
@@ -11,7 +10,6 @@ import hashlib
 import math
 import re
 import sys
-import signal
 import threading
 from contextvars import ContextVar
 
@@ -56,13 +54,10 @@ from utils.model_harness import (
     ModelOutputLimitError,
     classify_exception,
     contract_correction,
-    extract_json_content,
     parse_validated_json_object,
     require_confidence_value,
-    require_decision_contract,
     require_json_object,
     require_object_contract,
-    require_required_keys,
     retry_after_seconds,
     run_json_task,
     is_retryable_exception,
@@ -153,12 +148,6 @@ def sanitize_model_response_text(response_text):
     response_text = re.sub(r'<\|begin_of_box\|>(.*?)<\|end_of_box\|>', r'\1', response_text, flags=re.DOTALL)
     return response_text.strip()
 
-
-def preview_text(value, limit=LOG_PREVIEW_CHARS):
-    text = '' if value is None else str(value)
-    return text[:limit] + ('...' if len(text) > limit else '')
-
-
 def _tvc(verifier):
     def wrapped(*args, **kwargs):
         try:
@@ -166,43 +155,6 @@ def _tvc(verifier):
         except ModelContractError as exc:
             raise ModelDownstreamVerificationError(str(exc)) from exc
     return wrapped
-
-
-def build_content_to_dict_prompt(content, assay_name, compound_id_list=None, assay_context_names=None):
-    if compound_id_list is None:
-        compound_id_list_block = (
-            '本次主抽取 prompt 未提供化合物ID allowlist。仍必须从 OCR 表格/正文中可见的最终 '
-            'Example / Compound / No. / ID / 实施例 / 化合物 单元格抽取 compound_id，'
-            '并用页面内可见的完整 ID 文本作为 JSON key；不要因为没有 allowlist 就返回空对象。'
-            '后续步骤会再做规范 ID 校验。\n\n开始提取数据...\n\n'
-        )
-    else:
-        compound_id_list = list(dict.fromkeys(compound_id_list))
-        compounds = ', '.join([f'"{cid}"' for cid in compound_id_list])
-        compound_id_list_block = '已知结构编号如下。对其他有原文支持的受测对象，保留原文标识：\n'
-        compound_id_list_block += f"{compounds}\n\n"
-        compound_id_list_block += '\n开始提取数据: \n'
-    assay_context_names = [str(item).strip() for item in (assay_context_names or []) if str(item).strip()]
-    if str(assay_name or '').strip() and str(assay_name).strip() not in assay_context_names:
-        assay_context_names = [str(assay_name).strip(), *assay_context_names]
-    assay_context_names = list(dict.fromkeys(assay_context_names))
-    requested_assays_context_block = (
-        '本次任务请求的所有 assay 名称如下。当前只抽取目标 assay，但必须用这个列表判断'
-        '候选列最应该归属哪个 assay：\n'
-        f"{json.dumps(assay_context_names, ensure_ascii=False)}\n\n"
-    )
-
-    return render_skill_reference(
-        'biocheminsight-text-models',
-        'references/content_to_dict_prompt.md',
-        {
-            'ASSAY_NAME': assay_name,
-            'MARKDOWN_TEXT': content,
-            'COMPOUND_ID_LIST_BLOCK': compound_id_list_block,
-            'REQUESTED_ASSAYS_CONTEXT_BLOCK': requested_assays_context_block,
-        },
-    )
-
 
 def build_content_to_multi_assay_dict_prompt(content, assay_names, compound_id_list=None):
     assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
@@ -229,31 +181,6 @@ def build_content_to_multi_assay_dict_prompt(content, assay_names, compound_id_l
             'COMPOUND_ID_LIST_BLOCK': compound_id_list_block,
         },
     )
-
-
-def build_route_assays_for_content_prompt(content, assay_names):
-    assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
-    return render_skill_reference(
-        'biocheminsight-text-models',
-        'references/route_assays_for_content_prompt.md',
-        {
-            'ASSAY_NAMES_JSON': json.dumps(assay_names, ensure_ascii=False, indent=2),
-            'OCR_CONTEXT': str(content or ''),
-        },
-    )
-
-
-def build_plan_assay_extraction_context_prompt(page_contexts, assay_names):
-    assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
-    return render_skill_reference(
-        'biocheminsight-text-models',
-        'references/plan_assay_extraction_context_prompt.md',
-        {
-            'ASSAY_NAMES_JSON': json.dumps(assay_names, ensure_ascii=False, indent=2),
-            'PAGE_CONTEXTS_JSON': json.dumps(page_contexts or [], ensure_ascii=False, indent=2),
-        },
-    )
-
 
 def build_plan_markush_structure_context_prompt(page_contexts, structure_candidates):
     return render_skill_reference(
@@ -347,17 +274,6 @@ def build_reconcile_assay_values_with_visual_report_prompt(ocr_context, assay_di
             'VISUAL_REPORT_JSON': json.dumps(visual_report or {}, ensure_ascii=False, indent=2),
         },
     )
-
-
-def build_description_to_id_prompt(description):
-    return render_skill_reference(
-        'biocheminsight-text-models',
-        'references/get_compound_id_from_description_prompt.md',
-        {
-            'DESCRIPTION': description,
-        },
-    )
-
 
 def build_resolve_compound_id_alias_prompt(raw_id, compound_id_list, context=''):
     allowlist = [str(item).strip() for item in (compound_id_list or []) if str(item).strip()]
@@ -470,18 +386,6 @@ def build_review_markush_fragment_pose_prompt(relationship, fragment_candidate, 
             'PAGE_CONTEXT_JSON': json.dumps(page_context or {}, ensure_ascii=False, indent=2),
         },
     )
-
-
-def build_review_markush_substituent_cell_prompt(candidate, page_context):
-    return render_skill_reference(
-        'biocheminsight-vision-models',
-        'references/review_markush_substituent_cell_prompt.md',
-        {
-            'CANDIDATE_JSON': json.dumps(candidate or {}, ensure_ascii=False, indent=2),
-            'PAGE_CONTEXT_JSON': json.dumps(page_context or {}, ensure_ascii=False, indent=2),
-        },
-    )
-
 
 def build_review_markush_fragment_candidate_prompt(fragment_candidate, page_context, relationship=None):
     return render_skill_reference(
@@ -1084,14 +988,6 @@ def get_system_prompt(skill_runtime, channel, key, default):
     value = prompts.get(key, default) if isinstance(prompts, dict) else default
     return value if isinstance(value, str) and value.strip() else default
 
-
-def sleep_before_retry(attempt, retry, delays):
-    if attempt >= retry - 1:
-        return
-    delay = delays[attempt] if attempt < len(delays) else (1 + attempt)
-    time.sleep(max(0.0, float(delay)))
-
-
 def validate_required_keys(payload, schema):
     if not isinstance(payload, dict):
         return False
@@ -1527,156 +1423,6 @@ def verify_compound_id_assignments(
         },
     )
 
-
-def route_assays_for_content(
-    content,
-    assay_names,
-    retry=2,
-    audit_path=None,
-    metadata=None,
-    timeout_seconds=None,
-):
-    assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
-    assay_names = list(dict.fromkeys(assay_names))
-    if not assay_names:
-        return {}
-    if len(assay_names) == 1:
-        return {assay_names[0]: True}
-    assay_set = set(assay_names)
-
-    def _parser(response_text):
-        payload = parse_validated_json_object(
-            response_text,
-            TEXT_MODEL_OUTPUT_SCHEMAS.get('route_assays_for_content', {}),
-            'route_assays_for_content',
-        )
-        decisions = payload.get('assays')
-        if not isinstance(decisions, dict):
-            raise ModelContractError("route_assays_for_content payload has invalid assays object")
-        missing = [assay_name for assay_name in assay_names if assay_name not in decisions]
-        if missing:
-            raise ModelContractError(
-                "route_assays_for_content payload missing requested assays: "
-                + ", ".join(missing[:10])
-            )
-        routed = {}
-        for assay_name in assay_names:
-            decision = decisions.get(assay_name)
-            if not isinstance(decision, dict):
-                raise ModelContractError(f"route_assays_for_content item {assay_name!r} is not an object")
-            if not isinstance(decision.get('extract'), bool):
-                raise ModelContractError(f"route_assays_for_content item {assay_name!r} has non-boolean extract")
-            confidence = require_confidence_value(
-                decision.get('confidence'),
-                'route_assays_for_content',
-                key=f'{assay_name}.confidence',
-            )
-            reason = str(decision.get('reason') or '').strip()
-            if not reason:
-                raise ModelContractError(f"route_assays_for_content item {assay_name!r} has empty reason")
-            if assay_name not in assay_set:
-                raise ModelContractError(f"route_assays_for_content returned unexpected assay: {assay_name!r}")
-            routed[assay_name] = decision['extract'] or confidence != 'high'
-        return routed
-
-    return run_text_json_task(
-        task_name='route_assays_for_content',
-        prompt=build_route_assays_for_content_prompt(content, assay_names),
-        parser=_parser,
-        retry=retry,
-        audit_path=audit_path,
-        timeout_seconds=timeout_seconds,
-        metadata={
-            'assay_context_count': len(assay_names),
-            'content_chars': len(str(content or '')),
-            **(metadata or {}),
-        },
-    )
-
-
-def plan_assay_extraction_context(
-    page_contexts,
-    assay_names,
-    retry=2,
-    audit_path=None,
-    metadata=None,
-    timeout_seconds=None,
-):
-    page_contexts = [item for item in (page_contexts or []) if isinstance(item, dict)]
-    assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
-    page_numbers = []
-    for item in page_contexts:
-        try:
-            page_numbers.append(int(item.get('page')))
-        except (TypeError, ValueError):
-            continue
-    page_numbers = list(dict.fromkeys(page_numbers))
-    if not page_numbers:
-        return {'pages': []}
-    page_set = set(page_numbers)
-    schema = TEXT_MODEL_OUTPUT_SCHEMAS.get('plan_assay_extraction_context', {})
-
-    def _parser(response_text):
-        payload = parse_validated_json_object(
-            response_text,
-            schema,
-            'plan_assay_extraction_context',
-        )
-        decisions = payload.get('pages')
-        if not isinstance(decisions, list):
-            raise ModelContractError("plan_assay_extraction_context payload has invalid pages array")
-        by_page = {}
-        for decision in decisions:
-            require_decision_contract(decision, schema, 'plan_assay_extraction_context')
-            page = decision.get('page')
-            if page not in page_set:
-                raise ModelContractError(f"plan_assay_extraction_context returned unexpected page: {page}")
-            role = str(decision.get('role') or '').strip().lower()
-            use_prior_context = decision.get('use_prior_context')
-            entity_anchor_strategy = str(decision.get('entity_anchor_strategy') or 'unknown').strip().lower()
-            context_source = decision.get('context_source_page')
-            if context_source is not None:
-                if context_source not in page_set or context_source >= page:
-                    raise ModelContractError(
-                        f"plan_assay_extraction_context page {page} uses invalid context source: {context_source}"
-                    )
-            if use_prior_context is True and context_source is None:
-                raise ModelContractError(
-                    f"plan_assay_extraction_context page {page} requests prior context without source page"
-                )
-            reason = str(decision.get('reason') or '').strip()
-            by_page[page] = {
-                'page': page,
-                'role': role,
-                'use_prior_context': bool(use_prior_context),
-                'context_source_page': context_source,
-                'entity_anchor_strategy': entity_anchor_strategy,
-                'confidence': str(decision.get('confidence') or '').strip().lower(),
-                'reason': reason,
-            }
-        missing = [page for page in page_numbers if page not in by_page]
-        if missing:
-            raise ModelContractError(
-                "plan_assay_extraction_context payload missing pages: "
-                + ", ".join(str(page) for page in missing[:10])
-            )
-        return {'pages': [by_page[page] for page in page_numbers]}
-
-    return run_text_json_task(
-        task_name='plan_assay_extraction_context',
-        prompt=build_plan_assay_extraction_context_prompt(page_contexts, assay_names),
-        parser=_parser,
-        retry=retry,
-        audit_path=audit_path,
-        timeout_seconds=timeout_seconds,
-        metadata={
-            'page_count': len(page_numbers),
-            'assay_context_count': len(assay_names),
-            **(metadata or {}),
-        },
-    )
-
-
 def plan_markush_structure_context(
     page_contexts,
     structure_candidates,
@@ -2008,22 +1754,6 @@ def _normalize_confidence_text(value, default='medium'):
         return normalized
     return default
 
-
-def extract_confident_compound_id(payload, fallback=None, none_value=None):
-    if not isinstance(payload, dict):
-        return fallback
-    confidence = _normalize_confidence_text(payload.get("CONFIDENCE"), default='medium')
-    if confidence == 'low':
-        return none_value
-    compound_id = payload.get("COMPOUND_ID", fallback)
-    if compound_id is None:
-        return none_value
-    compound_id_text = str(compound_id).strip()
-    if not compound_id_text or compound_id_text.lower() == 'none':
-        return none_value
-    return compound_id_text
-
-
 def parse_compound_id_payload(response_text, schema_name, task_name, allowed_ids=None, none_value=None):
     schema = TEXT_MODEL_OUTPUT_SCHEMAS.get(schema_name, {})
     payload = parse_validated_json_object(response_text, schema, task_name)
@@ -2136,40 +1866,6 @@ def parse_markush_fragment_pose_review_payload(response_text):
         'evidence': evidence,
     }
 
-
-def parse_markush_substituent_cell_review_payload(response_text):
-    task_name = 'review_markush_substituent_cell'
-    schema = VISION_MODEL_OUTPUT_SCHEMAS.get(task_name, {})
-    payload = parse_validated_json_object(response_text, schema, task_name)
-    require_object_contract(payload, schema, task_name, prefix='payload')
-
-    visual_role = str(payload.get('visual_role') or '').strip().lower()
-    compound_id = str(payload.get('compound_id') or '').strip()
-    if compound_id.lower() in {'null', 'unknown', 'n/a', 'na'}:
-        compound_id = 'None'
-    compound_id_source = str(payload.get('compound_id_source') or '').strip().lower()
-    variable_position = str(payload.get('variable_position') or '').strip()
-    substituent_text = str(payload.get('substituent_text') or '').strip()
-    has_visual_structure = payload.get('has_visual_structure')
-    has_attachment_evidence = payload.get('has_attachment_evidence')
-    confidence = str(payload.get('confidence') or '').strip().lower()
-    evidence = str(payload.get('evidence') or '').strip()
-    if visual_role != 'substituent_cell' and confidence == 'high':
-        raise ValueError(f"{task_name} payload high confidence requires visual_role=substituent_cell")
-
-    return {
-        'visual_role': visual_role,
-        'compound_id': compound_id,
-        'compound_id_source': compound_id_source,
-        'variable_position': variable_position,
-        'substituent_text': substituent_text,
-        'has_visual_structure': bool(has_visual_structure),
-        'has_attachment_evidence': bool(has_attachment_evidence),
-        'confidence': confidence,
-        'evidence': evidence,
-    }
-
-
 def parse_markush_fragment_candidate_review_payload(response_text):
     task_name = 'review_markush_fragment_candidate'
     schema = VISION_MODEL_OUTPUT_SCHEMAS.get(task_name, {})
@@ -2241,100 +1937,6 @@ def parse_review_assay_values_payload(response_text):
             'evidence': str(item.get('evidence') or '').strip(),
         })
     return {'corrections': normalized}
-
-
-def content_to_dict(
-    content,
-    assay_name,
-    compound_id_list=None,
-    assay_context_names=None,
-    retry=3,
-    audit_path=None,
-    metadata=None,
-    timeout_seconds=None,
-):
-    _require_text_model()
-
-    logger.info("Converting content to dict using OpenAI-compatible model.")
-    prompt_compound_id_list = compound_id_list
-    if (
-        ASSAY_EXTRACTION_PROMPT_MAX_COMPOUND_IDS > 0
-        and compound_id_list
-        and len(compound_id_list) > ASSAY_EXTRACTION_PROMPT_MAX_COMPOUND_IDS
-    ):
-        prompt_compound_id_list = None
-
-    def _parser(response_text):
-        payload = parse_validated_json_object(
-            response_text,
-            TEXT_MODEL_OUTPUT_SCHEMAS.get('content_to_dict', {}),
-            'content_to_dict',
-        )
-        requested_assays = assay_context_names or [assay_name]
-        normalized = normalize_single_assay_dict_payload(
-            payload,
-            expected_assay_name=assay_name,
-            requested_assay_names=requested_assays,
-        )
-        if compound_id_list:
-            normalized = _tvc(verify_compound_id_assignments)(
-                content,
-                compound_id_list,
-                normalized,
-                retry=2,
-                audit_path=audit_path,
-                timeout_seconds=timeout_seconds,
-                metadata={
-                    'source_task': 'content_to_dict',
-                    **(metadata or {}),
-                },
-            )
-        normalized = _tvc(verify_assay_match_assignments)(
-            content,
-            assay_name,
-            requested_assays,
-            normalized,
-            retry=2,
-            audit_path=audit_path,
-            timeout_seconds=timeout_seconds,
-            metadata={
-                'source_task': 'content_to_dict',
-                **(metadata or {}),
-            },
-        )
-        normalized = _tvc(verify_assay_value_assignments)(
-            content,
-            assay_name,
-            requested_assays,
-            normalized,
-            retry=1,
-            audit_path=audit_path,
-            timeout_seconds=timeout_seconds,
-            metadata={
-                'source_task': 'content_to_dict',
-                **(metadata or {}),
-            },
-        )
-        return normalized
-
-    return run_text_json_task(
-        task_name='content_to_dict',
-        prompt=build_content_to_dict_prompt(content, assay_name, prompt_compound_id_list, assay_context_names),
-        parser=_parser,
-        retry=retry,
-        repair_contract=True,
-        audit_path=audit_path,
-        timeout_seconds=timeout_seconds,
-        metadata={
-            'assay_name': assay_name,
-            'compound_id_count': len(compound_id_list or []),
-            'prompt_compound_id_count': len(prompt_compound_id_list or []),
-            'assay_context_count': len(assay_context_names or []),
-            'content_chars': len(str(content or '')),
-            **(metadata or {}),
-        },
-    )
-
 
 def identify_assay_visual_review_requests(ocr_context, assay_dicts, parsed_tables=None, retry=2, audit_path=None, metadata=None):
     if not isinstance(assay_dicts, dict) or not assay_dicts:
@@ -2666,13 +2268,6 @@ def _close_model_client(client):
 
 def _uses_vision_provider(url):
     return str(url).rstrip("/") == str(VISUAL_MODEL_URL).rstrip("/")
-
-
-def text_model_capacity():
-    if _uses_vision_provider(LLM_TEXT_MODEL_URL):
-        return VISION_MODEL_CONCURRENCY
-    return LLM_TEXT_MODEL_CONCURRENCY
-
 
 def _shared_vision_provider_slots(url):
     directory = os.environ.get("VISION_MODEL_SLOT_DIR")
@@ -3152,60 +2747,6 @@ def run_vision_json_task(
         },
     )
 
-
-def normalize_structure_type(value):
-    if not isinstance(value, str):
-        return 'uncertain'
-
-    normalized = value.strip().lower().replace('-', '_').replace(' ', '_')
-    alias_map = {
-        'complete': 'complete_compound',
-        'complete_molecule': 'complete_compound',
-        'complete_compound': 'complete_compound',
-        'full_compound': 'complete_compound',
-        'full_molecule': 'complete_compound',
-        'molecule': 'complete_compound',
-        'specific_molecule': 'complete_compound',
-        'markush': 'markush',
-        'markush_structure': 'markush',
-        'fragment': 'fragment',
-        'partial': 'fragment',
-        'partial_structure': 'fragment',
-        'noise': 'noise',
-        'artifact': 'noise',
-        'non_molecule': 'noise',
-        'non_molecular': 'noise',
-        'uncertain': 'uncertain',
-        'unknown': 'uncertain',
-        'ambiguous': 'uncertain',
-    }
-    if normalized in alias_map:
-        return alias_map[normalized]
-    if 'markush' in normalized or 'rgroup' in normalized or 'r_group' in normalized:
-        return 'markush'
-    if 'fragment' in normalized or 'partial' in normalized or 'substituent' in normalized:
-        return 'fragment'
-    if 'noise' in normalized or 'artifact' in normalized or 'reaction' in normalized or 'text' in normalized:
-        return 'noise'
-    if 'complete' in normalized or 'full' in normalized or 'specific' in normalized:
-        return 'complete_compound'
-    return 'uncertain'
-
-
-def coerce_bool(value):
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {'true', 'yes', '1', 'y'}:
-            return True
-        if normalized in {'false', 'no', '0', 'n'}:
-            return False
-    return None
-
-
 def analyze_border_contact(image_file, dark_threshold=245, band_width=4, ratio_threshold=0.035):
     if PIL is None:
         return {
@@ -3466,7 +3007,6 @@ def structure_to_id(image_file, prompt=None, audit_path=None, metadata=None):
 
     if prompt is None:
         prompt = build_structure_to_id_prompt()
-    response_text = ''
     try:
         def _parse_structure_to_id_response(text):
             parsed = parse_visual_structure_id_payload(text)
@@ -3595,55 +3135,6 @@ def review_markush_fragment_pose(
             'error_type': classify_exception(e),
             'output_contract_error': str(e),
         }
-
-
-def review_markush_substituent_cell(
-    image_file,
-    candidate,
-    page_context,
-    prompt=None,
-    audit_path=None,
-    metadata=None,
-):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for review_markush_substituent_cell not found: {image_file}")
-
-    if prompt is None:
-        prompt = build_review_markush_substituent_cell_prompt(candidate, page_context)
-    try:
-        def _parse_substituent_cell_response(text):
-            parsed = parse_markush_substituent_cell_review_payload(text)
-            parsed['raw_response'] = text or ''
-            return parsed
-
-        payload = run_vision_json_task(
-            task_name='review_markush_substituent_cell',
-            image_file=image_file,
-            prompt=prompt,
-            parser=_parse_substituent_cell_response,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("review_markush_substituent_cell failed for %s: %s", image_file, e)
-        return {
-            'visual_role': 'unknown',
-            'compound_id': 'None',
-            'compound_id_source': 'none',
-            'variable_position': '',
-            'substituent_text': '',
-            'has_visual_structure': False,
-            'has_attachment_evidence': False,
-            'confidence': 'low',
-            'evidence': f'model_call_failed: {e}',
-            'raw_response': '',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-            'output_contract_error': str(e),
-        }
-
 
 def review_markush_fragment_candidate(
     image_file,
@@ -3774,32 +3265,6 @@ def review_assembled_structure(
             'error_type': classify_exception(e),
             'output_contract_error': str(e),
         }
-
-
-def get_compound_id_from_description(description, audit_path=None, metadata=None):
-    prompt = build_description_to_id_prompt(description)
-    retry = 3
-
-    def _parser(response_text):
-        return parse_compound_id_payload(
-            response_text,
-            'get_compound_id_from_description',
-            'get_compound_id_from_description',
-            none_value="None",
-        )
-
-    return run_text_json_task(
-        task_name='get_compound_id_from_description',
-        prompt=prompt,
-        parser=_parser,
-        retry=retry,
-        audit_path=audit_path,
-        metadata={
-            'description_chars': len(str(description or '')),
-            **(metadata or {}),
-        },
-    )
-
 
 def resolve_compound_id_alias(raw_id, compound_id_list, context='', audit_path=None, metadata=None):
     prompt = build_resolve_compound_id_alias_prompt(raw_id, compound_id_list, context=context)

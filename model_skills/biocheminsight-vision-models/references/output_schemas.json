@@ -315,56 +315,6 @@
     },
     "description": "Visual red-box audit for Markush fragment pose and MolNexTR consistency."
   },
-  "review_markush_substituent_cell": {
-    "type": "object",
-    "required_keys": [
-      "visual_role",
-      "compound_id",
-      "compound_id_source",
-      "variable_position",
-      "substituent_text",
-      "has_visual_structure",
-      "has_attachment_evidence",
-      "confidence",
-      "evidence"
-    ],
-    "payload_boolean_keys": [
-      "has_visual_structure",
-      "has_attachment_evidence"
-    ],
-    "payload_string_keys": [
-      "variable_position",
-      "substituent_text"
-    ],
-    "payload_non_empty_string_keys": [
-      "visual_role",
-      "compound_id",
-      "compound_id_source",
-      "confidence",
-      "evidence"
-    ],
-    "payload_allowed_values": {
-      "visual_role": [
-        "substituent_cell",
-        "table_header",
-        "scaffold",
-        "noise",
-        "unknown"
-      ],
-      "compound_id_source": [
-        "row_label",
-        "local_label",
-        "none",
-        "unknown"
-      ],
-      "confidence": [
-        "high",
-        "medium",
-        "low"
-      ]
-    },
-    "description": "Visual red-box audit for Markush/R-group table substituent cells."
-  },
   "review_markush_fragment_candidate": {
     "type": "object",
     "required_keys": [

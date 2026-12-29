@@ -1869,8 +1869,6 @@ def load_assay_page_contents(
                     "scope": "assay_page_images",
                     "message": "undecodable chart crops: " + ", ".join(undecodable),
                 })
-            if len(page_numbers) == 1 and not str(content_list[0] or '').strip():
-                return content_list
             return content_list
         except (requests.RequestException, ValueError, OcrJobError, _PaddleOCRBatchError) as exc:
             if len(page_numbers) > 1:
@@ -2296,28 +2294,3 @@ def extract_activity_data_multi(
     report_progress(total_pages, total_pages, "Assay extraction finished")
     return assay_dicts
 
-def extract_activity_data(
-    pdf_file,
-    assay_page_start,
-    assay_page_end,
-    assay_name,
-    compound_id_list,
-    output_dir,
-    pages_per_chunk=3,
-    lang=DEFAULT_OCR_LANG,
-    progress_callback=None,
-    structure_records=None,
-):
-    multi_result = extract_activity_data_multi(
-        pdf_file=pdf_file,
-        assay_page_start=assay_page_start,
-        assay_page_end=assay_page_end,
-        assay_names=[assay_name],
-        compound_id_list=compound_id_list,
-        output_dir=output_dir,
-        pages_per_chunk=pages_per_chunk,
-        lang=lang,
-        progress_callback=progress_callback,
-        structure_records=structure_records,
-    )
-    return multi_result.get(assay_name, {})

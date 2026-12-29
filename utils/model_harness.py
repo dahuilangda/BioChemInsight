@@ -628,29 +628,6 @@ def parse_validated_json_object(response_text: str, schema: Mapping[str, Any] | 
     require_required_keys(payload, schema or {}, task_name)
     return payload
 
-
-def run_with_retries(
-    *,
-    task_name: str,
-    channel: str,
-    operation: Callable[[], str],
-    retry: int,
-    retry_delays: list[float] | tuple[float, ...] | None = None,
-    audit_path: str | Path | None = None,
-    metadata: Mapping[str, Any] | None = None,
-) -> str:
-    return run_json_task(
-        task_name=task_name,
-        channel=channel,
-        operation=operation,
-        parser=lambda response: response,
-        retry=retry,
-        retry_delays=retry_delays,
-        audit_path=audit_path,
-        metadata=metadata,
-    )
-
-
 def contract_correction(prompt: str, error: BaseException | str) -> str:
     return (
         f"{prompt}\n\nThe previous response failed output validation: {str(error)[:2000]}\n"
