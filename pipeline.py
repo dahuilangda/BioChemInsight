@@ -42,7 +42,6 @@ except ImportError:
     ImageDraw = None
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-sys.stderr = open(os.devnull, 'w')
 import warnings
 warnings.filterwarnings("ignore")
 
