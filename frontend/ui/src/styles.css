@@ -1297,11 +1297,6 @@ button.secondary, a.secondary {
   color: #6b21a8;
 }
 
-.badge-processing {
-  background: rgba(102, 134, 168, 0.12);
-  color: #47688c;
-}
-
 .card {
   background: #fff;
   border-radius: 12px;
@@ -1766,10 +1761,6 @@ button.secondary, a.secondary {
 
 .page-card.active-mode-assay {
   box-shadow: 0 12px 28px rgba(105, 141, 136, 0.28);
-}
-
-.page-card--processing {
-  border-color: rgba(102, 134, 168, 0.46);
 }
 
 .page-card--processing-structure {

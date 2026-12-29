@@ -2789,7 +2789,8 @@ const App: React.FC = () => {
                 handleCardClick(page, event);
               }
             }}
-            aria-label={`Page ${page}`}
+            aria-label={isProcessing ? `Page ${page}, processing` : `Page ${page}`}
+            aria-busy={isProcessing}
             aria-pressed={isActiveSelected}
             role="button"
             tabIndex={0}
@@ -2798,25 +2799,25 @@ const App: React.FC = () => {
             <div className="page-card__inner">
               <div className="page-card__body">
                 {renderPdfPreview(page, `Page ${page}`)}
+                {isProcessing && <span className="page-card__status">Processing</span>}
               </div>
               <div className="page-card__footer">
                 <div className="page-card__magnify">
-                <button
-                  className="magnify-btn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    pdfLocateSequenceRef.current += 1;
-                    landingRef.current.navigated = true; setActiveReviewRowIndex(null); setPdfTarget(null); setDocumentPage(page); setDocumentCollapsed(false);
-                  }}
-                  type="button"
-                  title="Read this page in the PDF" aria-label={`Enlarge page ${page}`}
-                >
-                  <Icon name="search" className="button-icon button-icon--small" />
-                </button>
-              </div>
+                  <button
+                    className="magnify-btn"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      pdfLocateSequenceRef.current += 1;
+                      landingRef.current.navigated = true; setActiveReviewRowIndex(null); setPdfTarget(null); setDocumentPage(page); setDocumentCollapsed(false);
+                    }}
+                    type="button"
+                    title="Read this page in the PDF" aria-label={`Enlarge page ${page}`}
+                  >
+                    <Icon name="search" className="button-icon button-icon--small" />
+                  </button>
+                </div>
                 <span className="page-card__label">Page {page}</span>
                 <div className="flex-gap">
-                  {isProcessing && <span className="badge badge-processing">Processing</span>}
                   {isStructureSelected && <span className="badge badge-structure">S</span>}
                   {isAssaySelected && <span className="badge badge-assay">A</span>}
                 </div>
