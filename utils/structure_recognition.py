@@ -647,6 +647,21 @@ def _load_molnextr(
         return _molnextr_model
 
 
+_ATTACHMENT_DETECTORS: dict[tuple[str, str, int], Any] = {}
+_ATTACHMENT_DETECTORS_LOCK = threading.Lock()
+
+
+def _shared_attachment_detector(checkpoint_path: str, device, num_classes: int):
+    key = (str(checkpoint_path), str(device or ""), int(num_classes))
+    with _ATTACHMENT_DETECTORS_LOCK:
+        if key not in _ATTACHMENT_DETECTORS:
+            from utils.MolNexTR.attachment_detector import AttachmentDetector
+
+            _ATTACHMENT_DETECTORS[key] = AttachmentDetector(checkpoint_path=key[0], device=device, num_classes=key[2])
+            _ATTACHMENT_DETECTORS[key]._ensure_loaded()
+        return _ATTACHMENT_DETECTORS[key]
+
+
 class StructureRecognizer:
     def __init__(
         self,
@@ -667,6 +682,7 @@ class StructureRecognizer:
         confidence_head_path: str | None = None,
     ):
         self._fusion_head = None
+        self._lazy_lock = threading.RLock()
         self.detection_confidence = detection_confidence
         self.model_path = model_path
         self.device = device
@@ -739,17 +755,18 @@ class StructureRecognizer:
 
     @property
     def model(self):
-        if self._model is None:
-            self._model = _load_molnextr(
-                self.model_path,
-                self.device,
-                markush_config_path=self.markush_config_path,
-                moe_config_path=self.moe_config_path,
-                disable_moe_config=self.disable_moe_config,
-                stereo_head_path=self.stereo_head_path,
-                confidence_head_path=self.confidence_head_path,
-            )
-        return self._model
+        with self._lazy_lock:
+            if self._model is None:
+                self._model = _load_molnextr(
+                    self.model_path,
+                    self.device,
+                    markush_config_path=self.markush_config_path,
+                    moe_config_path=self.moe_config_path,
+                    disable_moe_config=self.disable_moe_config,
+                    stereo_head_path=self.stereo_head_path,
+                    confidence_head_path=self.confidence_head_path,
+                )
+            return self._model
 
     def _fragment_attachment_enabled(self) -> bool:
         moe_config = (
@@ -770,58 +787,49 @@ class StructureRecognizer:
 
     @property
     def fragment_attachment_runtime(self):
-        if self._fragment_attachment_runtime is None:
-            if self._fragment_attachment_enabled():
-                from utils.MolNexTR.fragment_attachment import FragmentAttachmentFusionRuntime
-                self._fragment_attachment_runtime = FragmentAttachmentFusionRuntime(
-                    checkpoint_path=self.fragment_attachment_checkpoint_path,
-                    base_checkpoint=self.fragment_attachment_base_checkpoint_path or None,
-                    device=self.device,
-                    batch_size=16,
-                    num_workers=0,
-                    allow_debug_checkpoint=self.fragment_attachment_allow_debug_checkpoint,
-                )
-            else:
-                self._fragment_attachment_runtime = False
-        runtime = self._fragment_attachment_runtime
-        return runtime if runtime is not False else None
+        with self._lazy_lock:
+            if self._fragment_attachment_runtime is None:
+                if self._fragment_attachment_enabled():
+                    from utils.MolNexTR.fragment_attachment import FragmentAttachmentFusionRuntime
+                    self._fragment_attachment_runtime = FragmentAttachmentFusionRuntime(
+                        checkpoint_path=self.fragment_attachment_checkpoint_path,
+                        base_checkpoint=self.fragment_attachment_base_checkpoint_path or None,
+                        device=self.device,
+                        batch_size=16,
+                        num_workers=0,
+                        allow_debug_checkpoint=self.fragment_attachment_allow_debug_checkpoint,
+                    )
+                else:
+                    self._fragment_attachment_runtime = False
+            runtime = self._fragment_attachment_runtime
+            return runtime if runtime is not False else None
 
     @property
     def wavy_detector(self):
-        if self._wavy_detector is None:
-            if self.wavy_detect_checkpoint_path:
+        with self._lazy_lock:
+            if self._wavy_detector is None:
                 try:
-                    from utils.MolNexTR.attachment_detector import AttachmentDetector
-                    self._wavy_detector = AttachmentDetector(
-                        checkpoint_path=self.wavy_detect_checkpoint_path,
-                        device=self.device,
-                    )
-                    self._wavy_detector._ensure_loaded()
+                    if not self.wavy_detect_checkpoint_path:
+                        raise FileNotFoundError("wavy detector checkpoint not configured")
+                    self._wavy_detector = _shared_attachment_detector(self.wavy_detect_checkpoint_path, self.device, 2)
                 except Exception:
                     self._wavy_detector = False
-            else:
-                self._wavy_detector = False
-        detector = self._wavy_detector
-        return detector if detector is not False else None
+            detector = self._wavy_detector
+            return detector if detector is not False else None
 
     @property
     def attachment_detector(self):
-        if self._attachment_detector is None:
-            if self.attachment_detect_checkpoint_path:
+        with self._lazy_lock:
+            if self._attachment_detector is None:
                 try:
-                    from utils.MolNexTR.attachment_detector import AttachmentDetector
-                    self._attachment_detector = AttachmentDetector(
-                        checkpoint_path=self.attachment_detect_checkpoint_path,
-                        device=self.device,
-                        num_classes=self.attachment_detect_num_classes,
-                    )
-                    self._attachment_detector._ensure_loaded()
+                    if not self.attachment_detect_checkpoint_path:
+                        raise FileNotFoundError("attachment detector checkpoint not configured")
+                    self._attachment_detector = _shared_attachment_detector(
+                        self.attachment_detect_checkpoint_path, self.device, self.attachment_detect_num_classes)
                 except Exception:
                     self._attachment_detector = False
-            else:
-                self._attachment_detector = False
-        det = self._attachment_detector
-        return det if det is not False else None
+            det = self._attachment_detector
+            return det if det is not False else None
 
     def detect_segments(self, page_bgr: np.ndarray) -> StructureDetectionResult:
         from utils.page_detector import detect_structures_on_page
@@ -849,17 +857,18 @@ class StructureRecognizer:
         from utils.fusion.moldet import MolDetDetector
         from utils.fusion.moldet import expand_boxes as _expand
 
-        if self._fusion_head is None:
-            import constants as _cfg
+        with self._lazy_lock:
+            if self._fusion_head is None:
+                import constants as _cfg
 
-            weights = getattr(
-                _cfg, "STRUCTURE_FUSION_DETECTION_HEAD",
-                "models/moldet_v2_yolo11n_640_general.pt")
-            self._fusion_head = MolDetDetector(
-                weights,
-                device="cuda" if _torch.cuda.is_available() else "cpu",
-                conf=float(getattr(_cfg, "STRUCTURE_FUSION_DETECTION_CONF", 0.10)),
-            )
+                weights = getattr(
+                    _cfg, "STRUCTURE_FUSION_DETECTION_HEAD",
+                    "models/moldet_v2_yolo11n_640_general.pt")
+                self._fusion_head = MolDetDetector(
+                    weights,
+                    device="cuda" if _torch.cuda.is_available() else "cpu",
+                    conf=float(getattr(_cfg, "STRUCTURE_FUSION_DETECTION_CONF", 0.10)),
+                )
         height, width = page_bgr.shape[:2]
         raw_boxes, raw_scores = self._fusion_head.detect(page_bgr, with_scores=True)
         norm_boxes = _expand(raw_boxes, 0.08)
@@ -900,7 +909,7 @@ class StructureRecognizer:
             i for i, t in enumerate(expected_structure_types)
             if str(t or "").strip().lower() in {"fragment", "markush"}
         ]
-        detector = self.attachment_detector
+        detector = self.attachment_detector if frag_idx else None
         attachment_masks_by_index: dict[int, list[dict]] = {}
         attachment_priors: list[list[dict] | None] = [None] * len(segment_files)
         resolved_moe_config = getattr(self.model, "moe_config", None)
