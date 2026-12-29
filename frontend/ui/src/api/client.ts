@@ -411,7 +411,7 @@ export const getDownloadUrl = getTaskDownloadUrl;
 
 export async function renderSmiles(
   smiles: string,
-  options?: { width?: number; height?: number; molblock?: string; draft?: boolean; imageFormat?: 'png' | 'svg'; signal?: AbortSignal },
+  options?: { width?: number; height?: number; molblock?: string; draft?: boolean; imageFormat?: 'png' | 'svg'; preserveSourcePose?: boolean; signal?: AbortSignal },
 ): Promise<string> {
   const response = await api.post<RenderSmilesResponse>('/chem/render', {
     smiles,
@@ -420,6 +420,7 @@ export async function renderSmiles(
     molblock: options?.molblock,
     structure_type: options?.draft ? 'draft' : undefined,
     image_format: options?.imageFormat,
+    preserve_source_pose: options?.preserveSourcePose || undefined,
   }, { signal: options?.signal });
   return response.data.image;
 }

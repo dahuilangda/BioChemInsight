@@ -140,7 +140,9 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   React.useEffect(() => {
     if (!open || !showExtractedReference || (!initialSmiles && !initialMolblock)) return;
     let active = true;
-    void renderSmiles(initialSmiles, { width: 800, height: 560, molblock: initialMolblock, draft, imageFormat: 'svg' })
+    const options = { width: 800, height: 560, molblock: initialMolblock, draft, imageFormat: 'svg' as const };
+    void renderSmiles(initialSmiles, { ...options, preserveSourcePose: Boolean(initialMolblock) })
+      .catch(() => renderSmiles(initialSmiles, options))
       .then(image => {
         if (active) setRenderedReference({ smiles: initialSmiles, molblock: initialMolblock, image });
       })

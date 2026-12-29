@@ -1147,7 +1147,7 @@ const App: React.FC = () => {
   const getMolblockValue = React.useCallback((record: StructureRecord, preferSource = false) => {
     const draft = draftBlock(record);
     if (draft) return draft;
-    if (preferSource && record.STRUCTURE_RECOVERY_STATUS !== 'source_graph_verified' && typeof record.SOURCE_MOLBLOCK === 'string') {
+    if (preferSource && record.STRUCTURE_REVIEW_SOURCE !== 'user' && record.STRUCTURE_RECOVERY_STATUS !== 'source_graph_verified' && typeof record.SOURCE_MOLBLOCK === 'string') {
       const source = record.SOURCE_MOLBLOCK.trimEnd();
       const smiles = String(record.SMILES || record.SEQUENCE_SMILES || '').trim();
       if (source && !rejectedPoses.has(getStructurePreviewKey(smiles, source, record.STRUCTURE_TYPE, true))) return source;
@@ -1159,7 +1159,7 @@ const App: React.FC = () => {
     return typeof raw === 'string' ? raw.trimEnd() : '';
   }, [getStructurePreviewKey, rejectedPoses]);
   const requiresSourcePose = (record: StructureRecord) => Boolean(
-    !draftBlock(record) && record.BOX_COORDS_FILE && record.STRUCTURE_REVIEW_SOURCE !== 'user' &&
+    !draftBlock(record) && (record.STRUCTURE_REVIEW_SOURCE === 'user' ? record.MOLBLOCK : record.BOX_COORDS_FILE) &&
     (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
       !record.STRUCTURE_TYPE)
   );
