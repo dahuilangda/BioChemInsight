@@ -1214,7 +1214,6 @@ class MolnextrModel:
                         decoder.decoder.state["cache"] = None
                         decoder.decoder.state["src"] = None
             del batch_predictions, smiles_by_index, molblock_by_index, quality_issues_by_index
-            _trim_process_memory()
         del input_images
         _trim_process_memory()
         return outputs
@@ -1406,9 +1405,4 @@ class MolnextrModel:
                 )
             )
             del input_images
-            _trim_process_memory()
         return outputs
-
-    def predict_final_results(self, image_file: str, return_atoms_bonds=False, return_confidence=False):
-        return self.predict_image_files(
-            [image_file], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence)[0]

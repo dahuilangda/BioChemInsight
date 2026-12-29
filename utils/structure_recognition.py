@@ -940,23 +940,19 @@ class StructureRecognizer:
         pose_options = {"return_image_pose": True} if return_image_pose else {}
         if return_image_pose and unique_pose_cells:
             pose_options["unique_pose_cells"] = True
-        try:
-            results = self.model.predict_image_files(
-                segment_files,
-                return_atoms_bonds=True,
-                return_confidence=bool(return_confidence),
-                batch_size=max(1, int(batch_size or 1)),
-                beam_size=max(1, int(beam_size or 1)),
-                n_best=max(1, int(n_best or 1)),
-                expected_structure_types=expected_structure_types,
-                attachment_priors=(
-                    attachment_priors if prior_fusion_active else None
-                ),
-                **pose_options,
-            )
-
-        finally:
-            trim_process_memory()
+        results = self.model.predict_image_files(
+            segment_files,
+            return_atoms_bonds=True,
+            return_confidence=bool(return_confidence),
+            batch_size=max(1, int(batch_size or 1)),
+            beam_size=max(1, int(beam_size or 1)),
+            n_best=max(1, int(n_best or 1)),
+            expected_structure_types=expected_structure_types,
+            attachment_priors=(
+                attachment_priors if prior_fusion_active else None
+            ),
+            **pose_options,
+        )
         elapsed = time.monotonic() - start
         per_image_elapsed = elapsed / max(len(segment_files), 1)
         if (
