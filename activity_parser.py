@@ -2046,7 +2046,6 @@ def extract_activity_data_multi(
     from utils.measurement_evidence import unique_assay_names
 
     assay_names = unique_assay_names(str(name).strip() for name in (assay_names or []) if str(name).strip())
-    artifact_stems = assay_artifact_stems(assay_names)
     by_page = not assay_names or ASSAY_EXTRACTION_MODE in {'per_assay_page', 'page_assay', 'single_assay_page'}
 
     total_pages = assay_page_end - assay_page_start + 1
@@ -2109,17 +2108,6 @@ def extract_activity_data_multi(
                         value['assay_match']['structure_id_supported'] = False
                 merge_assay_results(assay_dicts.setdefault(name, {}), records)
             report_progress(offset + 1, total_pages, f"Read measurements on page {page_number}")
-
-        artifact_stems = assay_artifact_stems(list(assay_dicts))
-        for assay_name, assay_dict in assay_dicts.items():
-            assay_name_clean = artifact_stems[assay_name]
-            assay_dir = os.path.join(output_dir, assay_name_clean)
-            os.makedirs(assay_dir, exist_ok=True)
-            assay_json = os.path.join(assay_dir, 'assay_data.json')
-            assay_json_named = os.path.join(assay_dir, f"{assay_name_clean}_assay_data.json")
-            write_json_file(assay_json, assay_dict)
-            write_json_file(assay_json_named, assay_dict)
-            print(f"Saved per-assay page result for {assay_name} to {assay_json}")
 
         record_assay_warnings(output_dir, extraction_warnings, assay_dicts, collected_warnings)
 
@@ -2278,16 +2266,6 @@ def extract_activity_data_multi(
                     if isinstance(value, dict):
                         value.setdefault("source_page", chunk_page_numbers[0])
             merge_assay_results(assay_dicts[assay_name], chunk_assay_dict)
-
-    for assay_name, assay_dict in assay_dicts.items():
-        assay_name_clean = artifact_stems[assay_name]
-        assay_dir = os.path.join(output_dir, assay_name_clean)
-        os.makedirs(assay_dir, exist_ok=True)
-        assay_json = os.path.join(assay_dir, 'assay_data.json')
-        assay_json_named = os.path.join(assay_dir, f"{assay_name_clean}_assay_data.json")
-        write_json_file(assay_json, assay_dict)
-        write_json_file(assay_json_named, assay_dict)
-        print(f"Saved shared multi-assay result for {assay_name} to {assay_json}")
 
     record_assay_warnings(output_dir, extraction_warnings, assay_dicts, collected_warnings)
 

@@ -230,9 +230,11 @@ def test_resolved_names_feed_the_pipeline_output(monkeypatch, tmp_path):
     assert assay_columns.resolved_names(tmp_path) == list(resolved)
     saved = json.loads((Path(tmp_path) / "assay_results.json").read_text(encoding="utf-8"))
     assert list(saved) == list(resolved) and saved["Solubility"] == {"22": {"value": "12", "unit": "µM"}}
-    assert not stale.exists()
-    per_assay = json.loads((tmp_path / "PARP10cat_·_IC50_(µM)" / "assay_data.json").read_text(encoding="utf-8"))
+    written = sorted(path.name for path in Path(tmp_path).glob("*_assay_data.json"))
+    assert written == ["PARP10cat_·_IC50_(µM)_assay_data.json", "PARP10cat_·_pIC50_assay_data.json", "Solubility_assay_data.json"]
+    per_assay = json.loads((tmp_path / "PARP10cat_·_IC50_(µM)_assay_data.json").read_text(encoding="utf-8"))
     assert set(per_assay) == {"22", "23"} and per_assay["22"]["method"] == "PARP10cat · IC50 (µM)"
+    assert (stale / "assay_data.json").read_text(encoding="utf-8") == "{}"
 
 
 def test_records_without_table_columns_are_left_unresolved(tmp_path):

@@ -5142,15 +5142,6 @@ def extract_assays(
         assay_json = os.path.join(output_dir, f"{assay_name_clean}_assay_data.json")
         write_json_file(assay_json, assay_dict)
         print(f"Assay data saved to {assay_json}")
-    import shutil
-
-    for stem in set(assay_artifact_stems(assay_names).values()) - set(artifact_stems.values()):
-        shutil.rmtree(os.path.join(output_dir, stem), ignore_errors=True)
-    for assay_name, stem in artifact_stems.items():
-        assay_dir = os.path.join(output_dir, stem)
-        os.makedirs(assay_dir, exist_ok=True)
-        write_json_file(os.path.join(assay_dir, 'assay_data.json'), all_assay_data_dicts[assay_name])
-        write_json_file(os.path.join(assay_dir, f"{stem}_assay_data.json"), all_assay_data_dicts[assay_name])
 
     print(f"Shared assay extraction finished for {len(assay_names)} assays.")
     return all_assay_data_dicts
