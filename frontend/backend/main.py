@@ -129,7 +129,7 @@ from .task_paths import TASK_OUTPUT_ROOT, artifact_task_id, task_directory
 from .task_connection import (
     REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
     issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
-    bearer_digest, remember_task, review_cookie_name, workbench_owner,
+    bearer_digest, remember_task, review_cookie_name, token_access, workbench_owner,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -4165,8 +4165,9 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
     if task.status in {"completed", "failed", "canceled"}:
         return _task_reference(task)
 
-    if task.metadata.get("connection"):
-        raise HTTPException(status_code=409, detail="Private agent tasks cannot be canceled through the task API")
+    owner = task.metadata.get("connection")
+    if owner and not token_access(task_manager, task.id, owner, task.metadata.get("browser_owner")):
+        raise HTTPException(status_code=409, detail="Private agent tasks can only be canceled by the agent that created them")
 
     with task_manager.database.transaction() as db:
         task = task_manager.get(task_id, transaction=db)
