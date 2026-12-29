@@ -30,13 +30,10 @@ This skill inherits shared runtime conventions from `biocheminsight-model-common
 12. Review uncertain measurement proposals independently. Separate source-supported corrections from unresolved source conflicts, and preserve affected subject identities.
 
 ## Runtime references
-- `references/content_to_dict_prompt.md`
 - `references/content_to_multi_assay_dict_prompt.md`
 - `references/extract_compound_measurements_prompt.md`
 - `references/review_compound_measurements_prompt.md`
 - `references/detect_assay_pages_prompt.md`
-- `references/plan_assay_extraction_context_prompt.md`
-- `references/get_compound_id_from_description_prompt.md`
 - `references/resolve_compound_id_alias_prompt.md`
 - `references/runtime.json`
 - `references/output_schemas.json`

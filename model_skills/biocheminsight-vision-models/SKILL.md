@@ -80,7 +80,7 @@ Identifier, name and role
 - `review_structure_id_prompt.md`, `review_structure_primary_id_prompt.md`, `review_label_only_structure_role_prompt.md`: second readings built on the structure image contract.
 
 Markush structures
-- `review_markush_fragment_candidate_prompt.md`, `review_markush_fragment_pose_prompt.md`, `review_markush_substituent_cell_prompt.md`: visual evidence of a fragment, its attachment and a substituent cell.
+- `review_markush_fragment_candidate_prompt.md`, `review_markush_fragment_pose_prompt.md`: visual evidence of a fragment and its attachment.
 - `pair_fragments_with_scaffold_prompt.md`, `review_assembled_structure_prompt.md`: pairing of fragments with a scaffold and verification of an assembly.
 - `locate_inventory_structures_prompt.md`, `match_compound_captions_prompt.md`, `review_template_scope_prompt.md`: drawings, captions and template scope of a page in the SAR harness.
 

@@ -46,10 +46,6 @@
       "temperature": 0.0,
       "retry_delays_seconds": [1, 2]
     },
-    "review_markush_substituent_cell": {
-      "temperature": 0.0,
-      "retry_delays_seconds": [1, 2]
-    },
     "review_markush_fragment_candidate": {
       "temperature": 0.0,
       "retry_delays_seconds": [1, 2]
