@@ -180,16 +180,27 @@ def test_closed_heads_decode_like_the_plain_trunk():
         if name.split('.')[0] in ('density', 'history', 'pointer', 'transition', 'neighborhood'):
             torch.nn.init.normal_(parameter, std=.2)
     plain.load_state_dict({k: v for k, v in headed.state_dict().items() if k in plain.state_dict()})
+    for name, parameter in headed.named_parameters():
+        if name.startswith('decoder.long_context.'):
+            torch.nn.init.normal_(parameter, std=.2)
     features, local, labels = torch.randn(2, 4, 32), torch.randn(2, 8, 8, 8), torch.zeros(2, 8, dtype=torch.long)
     options = dict(beam_size=1, n_best=1, max_length=9)
+    gated = [0]
+    hooks = [module.register_forward_hook(lambda *args: gated.__setitem__(0, gated[0] + 1))
+             for module in (headed.history, *headed.decoder.long_context)]
     with torch.no_grad():
-        trunk = plain.decode(features, **options)[0]
-        routed = headed.decode(features, local_features=local, **options)[0]
-    read = lambda decoded: [[int(token) for token in row[0]] for row in decoded]
-    assert read(trunk) == read(routed) and headed.gate == [0., 0.]
+        trunk = plain.decode(features, **options)
+        routed = headed.decode(features, local_features=local, **options)
+    read = lambda decoded: [[int(token) for token in row[0]] for row in decoded[0]]
+    flat = lambda value: [item for entry in value for item in flat(entry)] if isinstance(value, (list, tuple)) else [value]
+    exact = lambda first, second: flat(first[2]) == flat(second[2])
+    assert read(trunk) == read(routed) and exact(trunk, routed) and headed.gate == [0., 0.]
+    assert not gated[0]
     headed.density.min_atoms = 0.
     with torch.no_grad():
-        opened = headed.decode(features, local_features=local, **options)[0]
-        again = headed.decode(features, local_features=local, heads=False, **options)[0]
-    assert read(opened) != read(trunk)
-    assert read(again) == read(trunk) and headed.gate == [0., 0.]
+        opened = headed.decode(features, local_features=local, **options)
+        again = headed.decode(features, local_features=local, heads=False, **options)
+    for handle in hooks:
+        handle.remove()
+    assert read(opened) != read(trunk) and gated[0] > 0
+    assert read(again) == read(trunk) and exact(again, trunk) and headed.gate == [0., 0.]

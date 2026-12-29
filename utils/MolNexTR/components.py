@@ -544,7 +544,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 dtype=torch.bool, device=memory_bank.device,
             )
 
-        grid = self.history.project(local_features) if self.history is not None else None
+        grid = self.history.project(local_features) if self.history is not None and not closed else None
         prefix = None
         neighborhood = None
         for step in range(decode_strategy.max_length):
@@ -570,13 +570,14 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 )
             position = step if self.decoder_token_positions else None
             tgt_emb, tgt_pad_mask = self.dec_embedding(tgt, step=position)
-            if self.history is not None:
+            if self.history is not None and not closed:
                 if labels is not None or mask_y_coordinate_context:
                     prefix = tgt[..., 0] if prefix is None else torch.cat((prefix, tgt[..., 0]), dim=1)
                 tokens = prefix if prefix is not None else decode_strategy.alive_seq
                 tgt_emb = self.history(tgt_emb, tokens, grid, scale)
             dec_out, dec_attn, *_ = self.decoder(tgt_emb=tgt_emb, memory_bank=memory_bank,
-                                                 tgt_pad_mask=tgt_pad_mask, step=step, context_scale=scale)
+                                                 tgt_pad_mask=tgt_pad_mask, step=step, context_scale=scale,
+                                                 context=not closed)
 
             attn = dec_attn.get("std", None)
 

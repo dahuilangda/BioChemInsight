@@ -316,7 +316,7 @@ class TransformerDecoder(TransformerDecoderBase):
         self.state["src"] = self.state["src"].detach()
 
     def forward(self, tgt_emb, memory_bank, src_pad_mask=None, tgt_pad_mask=None, step=None,
-                context_scale=None, **kwargs):
+                context_scale=None, context=True, **kwargs):
         if step == 0:
             self._init_cache(memory_bank)
 
@@ -350,7 +350,7 @@ class TransformerDecoder(TransformerDecoderBase):
                 with_align=with_align,
                 future=future
             )
-            if self.long_context is not None:
+            if self.long_context is not None and context:
                 output = self.long_context[i](output, step, context_scale)
             hiddens.append(output)
             if attn_align is not None:
