@@ -36,7 +36,6 @@ interface StructureEditorModalProps {
   extractedImage?: string;
   showExtractedReference?: boolean;
   proposalName?: string;
-  referenceNote?: string;
   compoundLabel?: string;
   demo?: boolean;
   readOnly?: boolean;
@@ -75,7 +74,6 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   extractedImage,
   showExtractedReference = false,
   proposalName,
-  referenceNote,
   compoundLabel,
   demo = false,
   readOnly = false,
@@ -614,7 +612,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
                   <button type="button" className="structure-editor__visual" style={visualStyle('reference')} aria-label={`Enlarge ${referenceLabel.toLowerCase()}`} onClick={enlarge(referenceLabel, referenceImage)}>
                     <img src={referenceImage} alt="Extracted 2D structure reference" onLoad={rememberRatio('reference')} />
                   </button>
-                  {(referenceNote || initialSmiles.includes('*')) && <p>{referenceNote || 'Attachment points may be unresolved.'}</p>}
+                  {initialSmiles.includes('*') && <p>Attachment points may be unresolved.</p>}
                 </figure>
               )}
             </aside>

@@ -6453,7 +6453,6 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
         initialMolblock={editorState.molblock}
         draft={Boolean(editorState.replacement || (editorRow && draftBlock(editorRow.record)))}
         onCancel={handleStructureEditorCancel}
-        referenceNote={editorState.replacement || editorState.rowIndex === null ? undefined : draftRejectionReason(editedStructures[editorState.rowIndex]) || undefined}
         proposalName={!editorState.replacement && editorState.rowIndex !== null && !editedStructures[editorState.rowIndex]?.SMILES && editedStructures[editorState.rowIndex]?.NAME_STRUCTURE_CANDIDATE ? String(editedStructures[editorState.rowIndex]?.COMPOUND_NAME || '') : undefined}
         sourceImage={editorState.replacement ? undefined : editorRow?.segmentImage ?? undefined}
         segmentSource={editorState.replacement ? undefined : editorRow?.segmentSource || undefined}
