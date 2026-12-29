@@ -2069,15 +2069,13 @@ const App: React.FC = () => {
 
   const handleJobsSort = React.useCallback((field: JobSortBy) => {
     setJobsPage(1);
-    setJobsSortBy((current) => {
-      if (current === field) {
-        setJobsSortDir((direction) => (direction === 'asc' ? 'desc' : 'asc'));
-        return current;
-      }
-      setJobsSortDir(field === 'queue_position' ? 'asc' : 'desc');
-      return field;
-    });
-  }, []);
+    if (jobsSortBy === field) {
+      setJobsSortDir((direction) => (direction === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    setJobsSortDir(field === 'queue_position' ? 'asc' : 'desc');
+    setJobsSortBy(field);
+  }, [jobsSortBy]);
 
   const renderJobsSortLabel = React.useCallback(
     (field: JobSortBy, label: string) => (
