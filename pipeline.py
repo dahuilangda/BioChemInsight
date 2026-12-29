@@ -26,7 +26,7 @@ from utils.llm_utils import resolve_compound_id_alias as resolve_compound_id_ali
 from utils.markush_text_substituent import normalize_variable_position
 from utils.source_geometry import page_words, source_box
 from utils.series_id_utils import split_series_member_keys
-from utils.file_utils import file_sha256, write_json_file
+from utils.file_utils import file_sha256, temporary_file, write_json_file
 from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
@@ -1940,7 +1940,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                 doc.close()
             if image_array is None or image_array.size == 0:
                 continue
-            temp_path = tempfile.mktemp(suffix=f'_markush_defs_p{page}.png')
+            temp_path = temporary_file(f'_markush_defs_p{page}.png')
             cv2.imwrite(temp_path, image_array)
         except Exception as exc:
             print(f"Warning: page {page} render for R-definition reading failed: {exc}")
@@ -3776,7 +3776,6 @@ def review_assembled_structures(
 
 
 def _build_assembled_review_composite(assembly, scaffold_candidate, fragment_candidates):
-    import tempfile
     import cv2
 
     def _load_panel(image_file, target_h):
@@ -3807,17 +3806,7 @@ def _build_assembled_review_composite(assembly, scaffold_candidate, fragment_can
         drawer = rdMolDraw2D.MolDraw2DCairo(560, 360)
         drawer.DrawMolecule(mol)
         drawer.FinishDrawing()
-        assembled_png = drawer.GetDrawingText()
-        render_path = tempfile.mktemp(suffix='_assembled_render.png')
-        with open(render_path, 'wb') as handle:
-            handle.write(assembled_png)
-        try:
-            rendered = cv2.imread(render_path)
-        finally:
-            try:
-                os.remove(render_path)
-            except OSError:
-                pass
+        rendered = cv2.imdecode(np.frombuffer(drawer.GetDrawingText(), dtype=np.uint8), cv2.IMREAD_COLOR)
         if rendered is None:
             return None
     except Exception:
@@ -3836,7 +3825,7 @@ def _build_assembled_review_composite(assembly, scaffold_candidate, fragment_can
         panels.append(fragment_img)
     panels.append(rendered)
     composite = cv2.hconcat(panels)
-    composite_path = tempfile.mktemp(suffix='_assembled_review.png')
+    composite_path = temporary_file('_assembled_review.png')
     if not cv2.imwrite(composite_path, composite):
         return None
     return composite_path
@@ -3885,7 +3874,7 @@ def _build_confidence_review_composite(source_image_file, rendered_image,
     composite = compose_review_composite(source_img, rendered_image)
     if composite is None:
         return None
-    path = tempfile.mktemp(suffix='_confidence_review.png')
+    path = temporary_file('_confidence_review.png')
     if not _cv2.imwrite(path, composite):
         return None
     return path

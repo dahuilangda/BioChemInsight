@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import os
-import tempfile
-
 REVIEW_RENDER_WIDTH = 720
 REVIEW_RENDER_MIN_HEIGHT = 240
 REVIEW_RENDER_MAX_ASPECT = 3.2
@@ -116,15 +113,9 @@ def render_mol_own_coords(mol, width=None, height=None):
             pass
         drawer.DrawMolecule(kek_mol if kek_mol is not None else mol)
         drawer.FinishDrawing()
-        path = tempfile.mktemp(suffix='_pose_render.png')
-        with open(path, 'wb') as handle:
-            handle.write(drawer.GetDrawingText())
-        img = cv2.imread(path)
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        return img
+        import numpy as np
+
+        return cv2.imdecode(np.frombuffer(drawer.GetDrawingText(), dtype=np.uint8), cv2.IMREAD_COLOR)
     except Exception:
         return None
 

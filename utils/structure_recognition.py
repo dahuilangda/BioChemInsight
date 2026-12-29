@@ -985,7 +985,8 @@ class StructureRecognizer:
                     )
                     if not changed:
                         continue
-                    tmp_path = tempfile.mktemp(suffix="_wavy_inpainted.png")
+                    descriptor, tmp_path = tempfile.mkstemp(suffix="_wavy_inpainted.png")
+                    os.close(descriptor)
                     _cv2_wavy.imwrite(tmp_path, _cv2_wavy.cvtColor(inpainted, _cv2_wavy.COLOR_RGB2BGR))
                     try:
                         redec = self.model.predict_image_files(

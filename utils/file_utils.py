@@ -1,6 +1,7 @@
 import hashlib
 import os
 import json
+import tempfile
 import threading
 from functools import lru_cache
 
@@ -14,6 +15,12 @@ def _digest(path, size, mtime_ns):
 def file_sha256(path):
     stat = os.stat(path)
     return _digest(os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
+
+
+def temporary_file(suffix: str) -> str:
+    descriptor, path = tempfile.mkstemp(suffix=suffix)
+    os.close(descriptor)
+    return path
 
 
 _JSONL_CACHE = {}
