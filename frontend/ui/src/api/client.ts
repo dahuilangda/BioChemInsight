@@ -168,26 +168,9 @@ export async function fetchPdfInfo(pdfId: string): Promise<UploadPDFResponse> {
   return response.data;
 }
 
-export function getPdfPreviewUrl(pdfId: string, page: number): string {
-  return `${api.defaults.baseURL}/pdfs/${encodeURIComponent(pdfId)}/preview/${page}`;
-}
-
 export function getPdfFileUrl(pdfId: string): string {
   assertUsableId(pdfId, 'PDF ID');
   return `${(api.defaults.baseURL ?? '/api').replace(/\/$/, '')}/pdfs/${encodeURIComponent(pdfId)}/file`;
-}
-
-export async function fetchPdfPage(
-  pdfId: string,
-  page: number,
-  options?: { zoom?: number; maxWidth?: number },
-): Promise<string> {
-  assertUsableId(pdfId, 'PDF ID');
-  const { zoom = 1.5, maxWidth } = options ?? {};
-  const response = await api.get<{ page: number; image: string }>(`/pdfs/${pdfId}/pages/${page}`, {
-    params: { zoom, max_width: maxWidth },
-  });
-  return response.data.image;
 }
 
 export async function queueStructureTask(payload: StructureTaskRequest): Promise<TaskStatus> {
@@ -432,8 +415,6 @@ export async function importWorkspace(file: File, pdfId: string | undefined, onP
   return data;
 }
 
-export const getDownloadUrl = getTaskDownloadUrl;
-
 export async function renderSmiles(
   smiles: string,
   options?: { width?: number; height?: number; molblock?: string; draft?: boolean; imageFormat?: 'png' | 'svg'; preserveSourcePose?: boolean; signal?: AbortSignal },
@@ -534,16 +515,6 @@ interface ParseSmilesResponse extends MoleculeGraph {
 interface BuildMoleculeResponse {
   smiles: string;
   image: string;
-}
-
-export async function parseSmilesToGraph(smiles: string): Promise<ParseSmilesResponse> {
-  const response = await api.post<ParseSmilesResponse>('/chem/parse', { smiles });
-  return response.data;
-}
-
-export async function buildMoleculeFromGraph(graph: MoleculeGraph): Promise<BuildMoleculeResponse> {
-  const response = await api.post<BuildMoleculeResponse>('/chem/build', graph);
-  return response.data;
 }
 
 export async function undoStructureEdit(taskId: string): Promise<StructuresResult> {
