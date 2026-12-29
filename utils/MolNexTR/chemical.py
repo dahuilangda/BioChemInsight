@@ -493,14 +493,13 @@ def _verify_chirality(mol, coords, symbols, edges, debug=False):
             for j in range(n):
                 if j in declared and i not in declared:
                     continue
+                bond = mol.GetBondBetweenAtoms(i, j)
+                if bond is None or bond.GetBondType() != Chem.BondType.SINGLE:
+                    continue
                 if edges[i][j] == 5:
-                    mol.RemoveBond(i, j)
-                    mol.AddBond(i, j, Chem.BondType.SINGLE)
-                    mol.GetBondBetweenAtoms(i, j).SetBondDir(Chem.BondDir.BEGINWEDGE)
+                    bond.SetBondDir(Chem.BondDir.BEGINWEDGE)
                 elif edges[i][j] == 6:
-                    mol.RemoveBond(i, j)
-                    mol.AddBond(i, j, Chem.BondType.SINGLE)
-                    mol.GetBondBetweenAtoms(i, j).SetBondDir(Chem.BondDir.BEGINDASH)
+                    bond.SetBondDir(Chem.BondDir.BEGINDASH)
             Chem.AssignChiralTypesFromBondDirs(mol)
             Chem.AssignStereochemistry(mol, force=True)
 
