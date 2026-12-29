@@ -339,8 +339,15 @@ class TaskStepTimeoutError(Exception):
     pass
 
 
+def _current_task(task_id: str) -> Optional[Task]:
+    try:
+        return task_manager.get(task_id)
+    except OperationalError:
+        return None
+
+
 def _raise_if_task_canceled(task_id: str) -> None:
-    task = task_manager.get(task_id)
+    task = _current_task(task_id)
     if task is not None and task.status == "canceled":
         raise TaskCanceledError()
 
@@ -396,12 +403,13 @@ async def _run_interruptible_step(
 
     try:
         while True:
-            _raise_if_task_canceled(task_id)
+            task = _current_task(task_id)
+            if task is not None and task.status == "canceled":
+                raise TaskCanceledError()
             elapsed = time.monotonic() - started
             if timeout > 0 and elapsed >= timeout:
                 raise TaskStepTimeoutError(f"{label} exceeded {int(timeout)}s")
             if elapsed - last_heartbeat >= heartbeat:
-                task = task_manager.get(task_id)
                 if task is not None and task.status == "running":
                     task_manager.update(task_id, message=task.message or label)
                 last_heartbeat = elapsed
