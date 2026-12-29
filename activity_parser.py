@@ -1314,7 +1314,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
                     'value_verified_by', 'value_verification_confidence', 'value_verification_reason',
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
                     'visual_table_index', 'visual_source_region', 'visual_source_bbox', 'visual_source_cell',
-                'visual_table_caption',
+                    'visual_table_caption', 'visual_conditions', 'visual_parameter', 'visual_column_index',
                 ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
                 'candidate': str(raw_match.get('candidate') or raw_match.get('CANDIDATE') or '').strip(),
@@ -1555,7 +1555,7 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
         subject = record['compound_id']
         for cell in record['observations']:
             assigned = cell.get('assay')
-            assay_name = assigned if assigned in requested and not cell.get('conditions') else cell['column']
+            assay_name = assigned if assigned in requested else cell['column']
             header = cell.get('header_evidence') or ''
             match = {
                 'compound_id_verified_by': 'read_measurement_table',
@@ -1573,11 +1573,13 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                 'best_requested_assay': assay_name,
                 'reason': header,
                 'visual_header': header,
+                'visual_conditions': cell.get('conditions') or '',
+                'visual_parameter': cell.get('parameter') or '',
                 'visual_row': cell.get('evidence') or '',
                 'visual_subject': subject,
                 'visual_page': page_number,
             }
-            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell'):
+            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell', 'column_index'):
                 if cell.get(field) is not None:
                     match[f'visual_{field}'] = cell[field]
             if cell.get('table_caption'):
@@ -1937,8 +1939,10 @@ def _from_another_table(previous, value):
 
 def _table_observation(assay_name, value, caption=''):
     match = value.get('assay_match') or {}
+    qualifier = str(match.get('visual_parameter') or '').strip() or caption
     return {
-        'column': f'{assay_name} · {caption}' if caption else assay_name,
+        'column': f'{assay_name} · {qualifier}' if qualifier else assay_name,
+        'qualifier': qualifier,
         'conditions': caption,
         'value': value.get('value', ''),
         'unit': value.get('unit', ''),
@@ -1947,6 +1951,7 @@ def _table_observation(assay_name, value, caption=''):
         'source_kind': value.get('source_kind', ''),
         'page': match.get('visual_page'),
         'table_index': match.get('visual_table_index'),
+        'table_caption': match.get('visual_table_caption') or '',
         'source_cell': match.get('visual_source_cell'),
         'header_evidence': match.get('visual_header', ''),
         'evidence': match.get('visual_row', ''),

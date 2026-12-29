@@ -1,0 +1,236 @@
+import json
+from pathlib import Path
+
+import pytest
+
+import activity_parser
+from utils import assay_columns, measurement_evidence
+from utils.model_harness import ModelContractError, ModelEvidenceError
+
+EC50 = "PARP10 · IC50 (µM)"
+PIC50 = "PARP10 · pIC50"
+HEADER = "PARP10cat / IC50 (µM)"
+
+
+def _cell(column, value, assay=None, conditions="", grid="C1", page=13, parameter=""):
+    cell = {"endpoint": "IC50", "target": "PARP10cat", "unit": "µM", "source_kind": "experimental", "conditions": conditions,
+            "header_evidence": HEADER, "column": column, "subject_id": "22", "value": value, "evidence": "ID 22", "page": page,
+            "table_index": 0, "table_caption": "TABLE 1", "parameter": parameter, "column_index": 0,
+            "source_cell": {"table": 0, "row": "R1", "column": grid, "box": [0, 0, 1, 1], "page": page}}
+    if assay is not None:
+        cell["assay"] = assay
+    return cell
+
+
+def _report(cells):
+    return {"records": [{"compound_id": "22", "page": cells[0]["page"], "table_index": 0, "notes": [], "observations": cells}],
+            "tables": [], "gaps": [], "window_count": 1, "window_errors": []}
+
+
+def _read(subject, value, page, endpoint, conditions, caption="TABLE 1", grid="C1", assigned=EC50):
+    return {"endpoint": endpoint, "target": "PARP10cat", "source_kind": "experimental", "value": value, "unit": "µM", "method": assigned,
+            "description": "", "confidence": "high", "reason": "header",
+            "assay_match": {"best_requested_assay": assigned, "target": assigned, "value_verified_by": "read_measurement_table",
+                            "visual_page": page, "visual_table_index": 0, "visual_table_caption": caption,
+                            "visual_header": HEADER, "visual_conditions": conditions, "visual_row": subject,
+                            "visual_source_cell": {"table": 0, "row": "R1", "column": grid, "box": [0, 0, 1, 1], "page": page}}}
+
+
+def _stub_page(monkeypatch, pages):
+    monkeypatch.setattr(measurement_evidence, "read_measurement_page",
+                        lambda pdf_file, page_number, *, audit_path=None, assay_names=None: pages[page_number])
+
+
+def test_a_conditioned_cell_stays_with_its_assigned_assay(monkeypatch):
+    _stub_page(monkeypatch, {13: _report([_cell(f"{EC50} · 1 h", "2.7", assay=EC50, conditions="1 h"),
+                                          _cell("PARP11/PARP10", "1", grid="C2")])})
+
+    results = activity_parser._read_page_tables("x.pdf", 13, [EC50])
+
+    assert set(results) == {EC50, "PARP11/PARP10"}
+    assert results[EC50]["22"]["assay_match"]["visual_conditions"] == "1 h"
+    assert results["PARP11/PARP10"]["22"]["assay_match"]["visual_conditions"] == ""
+
+
+def test_a_parameter_qualifier_keeps_its_own_column(monkeypatch):
+    _stub_page(monkeypatch, {13: _report([_cell("Purity · 1", "98", assay="Purity", grid="C1", parameter="1"),
+                                          _cell("Purity · 2", "99", assay="Purity", grid="C1", parameter="2")])})
+
+    results = activity_parser._read_page_tables("x.pdf", 13, ["Purity"])
+
+    assert list(results) == ["Purity"]
+    assert [cell["column"] for cell in results["Purity"]["22"]["condition_observations"]] == ["Purity · 1", "Purity · 2"]
+    assert [cell["value"] for cell in results["Purity"]["22"]["condition_observations"]] == ["98", "99"]
+
+
+def test_request_groups_a_column_read_in_several_windows():
+    assay_dicts = {EC50: {"22": _read("22", "1.8", 17, HEADER, ""), "23": _read("23", "2.7", 17, "IC50", "1 h")},
+                   PIC50: {"22": _read("22", "6.5", 17, "pIC50", "", grid="C2", assigned=PIC50)}}
+
+    request = assay_columns.build_request(assay_dicts, [EC50, PIC50])
+
+    assert [(column["column_id"], column["page"], column["position"], column["requested_id"]) for column in request["columns"]] == [
+        ("c1", 17, "C1", "a1"), ("c2", 17, "C2", "a2")]
+    assert request["columns"][0]["reader"] == {"endpoint": [HEADER, "IC50"], "target": ["PARP10cat"], "unit": ["µM"], "conditions": ["1 h"]}
+    assert request["columns"][0]["records"] == 2
+    assert request["keys"] == {"c1": "17:0:C1", "c2": "17:0:C2"}
+    assert "Standard assay classes" in assay_columns.prompt(request)
+    schema = assay_columns.response_schema(["c1", "c2"], request["requested_ids"], request["classes"])
+    assert schema["properties"]["columns"]["minItems"] == 2
+    assert schema["properties"]["assays"]["items"]["properties"]["requested_id"]["enum"] == ["a1", "a2", None]
+
+
+def _answer(request, *, confidence="high", quote=None, endpoint="IC50"):
+    columns = [{"column_id": column["column_id"], "assay_id": 1 if column["position"] == "C1" else 2, "confidence": confidence,
+                "evidence": [{"source_id": column["sources"][0], "quote": quote or column["header"]}], "reason": "same printed header"}
+               for column in request["columns"]]
+    assays = [{"assay_id": 1, "requested_id": "a1", "target": "PARP10cat", "endpoint": endpoint, "unit": "µM", "conditions": "",
+               "source_kind": "experimental", "assay_class": "Pharmacology", "result_type": "IC50 (µM)",
+               "evidence": [{"source_id": request["sources"][0]["source_id"], "quote": HEADER}], "reason": "enzyme inhibition"},
+              {"assay_id": 2, "requested_id": "a2", "target": "PARP10cat", "endpoint": "pIC50", "unit": "", "conditions": "",
+               "source_kind": "experimental", "assay_class": "Pharmacology", "result_type": "",
+               "evidence": [{"source_id": request["sources"][0]["source_id"], "quote": "IC50"}], "reason": "log form"}]
+    return json.dumps({"status": "completed", "columns": columns, "assays": assays, "reason": "two assays"})
+
+
+def _assay_dicts():
+    return {EC50: {"22": _read("22", "1.8", 17, HEADER, ""), "23": _read("23", "2.7", 18, "IC50", "1 h")},
+            PIC50: {"22": _read("22", "6.5", 17, "pIC50", "", grid="C2", assigned=PIC50)},
+            "Solubility": {"22": {"value": "12", "unit": "µM"}}}
+
+
+def test_parse_groups_columns_and_names_the_assay():
+    request = assay_columns.build_request(_assay_dicts(), [EC50, PIC50, "Solubility"])
+
+    resolution = assay_columns.parse_response(_answer(request), request)
+
+    assert [(group["name"], group["requested"], [column["column_id"] for column in group["columns"]]) for group in resolution["groups"]] == [
+        ("PARP10cat · IC50 (µM)", ["a1"], ["c1", "c2"]), ("PARP10cat · pIC50", ["a2"], ["c3"])]
+    assert resolution["groups"][0]["evidence"] == [{"source_id": "s1", "quote": HEADER}]
+    assert resolution["groups"][0]["columns"][1]["key"] == "18:0:C1"
+    assert resolution["status"] == "completed"
+
+
+@pytest.mark.parametrize("answer, message", [
+    (lambda request: _answer(request, confidence="medium"), "share one assay and each requires high confidence"),
+    (lambda request: _answer(request, quote="PARP10 IC50 values"), "must be copied verbatim"),
+    (lambda request: _answer(request, endpoint="nM"), "must name a measured quantity"),
+])
+def test_parse_rejects_unsupported_decisions(answer, message):
+    request = assay_columns.build_request(_assay_dicts(), [EC50, PIC50, "Solubility"])
+
+    with pytest.raises(ModelContractError, match=message):
+        assay_columns.parse_response(answer(request), request)
+
+
+def test_parse_rejects_partial_and_undecided_columns():
+    request = assay_columns.build_request(_assay_dicts(), [EC50, PIC50, "Solubility"])
+    payload = json.loads(_answer(request))
+    payload["columns"] = payload["columns"][1:]
+    payload["assays"].append({**payload["assays"][0], "assay_id": 3, "requested_id": None, "evidence": [{"source_id": "s1", "quote": "IC50"}]})
+
+    with pytest.raises(ModelContractError, match="missing column IDs c1"):
+        assay_columns.parse_response(json.dumps(payload), request)
+
+
+def test_insufficient_evidence_is_an_evidence_error():
+    request = assay_columns.build_request(_assay_dicts(), [EC50, PIC50])
+    answer = json.dumps({"status": "insufficient_evidence", "columns": [], "assays": [], "reason": "header of c2 unreadable"})
+
+    with pytest.raises(ModelEvidenceError, match="header of c2 unreadable"):
+        assay_columns.parse_response(answer, request)
+    with pytest.raises(ModelContractError, match="requires empty columns"):
+        assay_columns.parse_response(json.dumps({**json.loads(answer), "reason": ""}), request)
+
+
+def test_identical_assay_identities_stay_one_assay():
+    request = assay_columns.build_request(_assay_dicts(), [EC50, PIC50])
+    payload = json.loads(_answer(request))
+    payload["assays"][1].update(endpoint="IC50", unit="µM", result_type="IC50 (µM)")
+
+    resolution = assay_columns.parse_response(json.dumps(payload), request)
+
+    assert len(resolution["groups"]) == 1
+    assert resolution["groups"][0]["requested"] == ["a1", "a2"]
+    assert [column["column_id"] for column in resolution["groups"][0]["columns"]] == ["c1", "c2", "c3"]
+
+
+def test_resolution_rekeys_records_and_keeps_table_qualified_values():
+    assay_dicts = _assay_dicts()
+    activity_parser.merge_assay_results(assay_dicts[EC50], {"22": _read("22", "2.0", 19, HEADER, "", caption="TABLE 2", grid="C3")})
+    request = assay_columns.build_request(assay_dicts, [EC50, PIC50, "Solubility"])
+    assert [(column["column_id"], request["keys"][column["column_id"]]) for column in request["columns"]] == [
+        ("c1", "17:0:C1"), ("c2", "19:0:C3"), ("c3", "18:0:C1"), ("c4", "17:0:C2")]
+    payload = json.loads(_answer(request))
+    for column, assay_id in zip(payload["columns"], [1, 1, 1, 2]):
+        column["assay_id"] = assay_id
+    payload["assays"] = payload["assays"][:2] + [{**payload["assays"][0], "assay_id": 3, "requested_id": "a3", "target": "", "endpoint": "Solubility",
+                                                   "result_type": "", "evidence": [{"source_id": "s2", "quote": "TABLE 1"}]}]
+    resolution = assay_columns.parse_response(json.dumps(payload), request)
+
+    resolved = assay_columns.apply_resolution(assay_dicts, resolution)
+
+    assert [group["name"] for group in resolution["groups"]] == ["PARP10cat · IC50 (µM)", "PARP10cat · pIC50", "Solubility (µM)"]
+    assert set(resolved["PARP10cat · IC50 (µM)"]) == {"22", "23"}
+    record = resolved["PARP10cat · IC50 (µM)"]["22"]
+    assert record["endpoint"] == "IC50" and record["method"] == "PARP10cat · IC50 (µM)"
+    assert record["assay_match"]["best_requested_assay"] == "PARP10cat · IC50 (µM)"
+    values = measurement_evidence.condition_measurement_values(record)
+    assert values["PARP10cat · IC50 (µM)"] == "1.8" and values["PARP10cat · IC50 (µM) · TABLE 2"] == "2.0"
+    assert resolved["Solubility (µM)"]["22"] == {"value": "12", "unit": "µM"}
+    assert resolved["PARP10cat · IC50 (µM)"]["23"]["assay_match"]["visual_conditions"] == "1 h"
+
+
+def test_a_split_requested_assay_keeps_untabulated_reads_under_the_requested_name():
+    assay_dicts = _assay_dicts()
+    request = assay_columns.build_request(assay_dicts, [EC50, PIC50, "Solubility"])
+    payload = json.loads(_answer(request))
+    payload["columns"][1]["assay_id"] = 3
+    payload["assays"].append({**payload["assays"][0], "assay_id": 3, "conditions": "1 h"})
+    resolution = assay_columns.parse_response(json.dumps(payload), request)
+    activity_parser.merge_assay_results(assay_dicts[EC50], {"24": {"value": "3.3", "unit": "µM"}})
+
+    resolved = assay_columns.apply_resolution(assay_dicts, resolution)
+
+    assert resolved["PARP10cat · IC50 (µM) · 1 h"]["23"]["value"] == "2.7"
+    assert resolved[EC50] == {"24": {"value": "3.3", "unit": "µM"}}
+
+
+def test_a_harness_failure_is_not_replaced_by_a_code_decision(monkeypatch, tmp_path):
+    from utils import llm_utils
+
+    def fail(**kwargs):
+        raise ModelContractError("gave up")
+
+    monkeypatch.setattr(llm_utils, "run_text_json_task", fail)
+
+    with pytest.raises(ModelContractError, match="gave up"):
+        assay_columns.resolve_assay_columns(_assay_dicts(), [EC50, PIC50, "Solubility"], tmp_path)
+    assert not (Path(tmp_path) / "assay_columns.json").exists()
+
+
+def test_resolved_names_feed_the_pipeline_output(monkeypatch, tmp_path):
+    import pipeline
+
+    assay_dicts = _assay_dicts()
+    request = assay_columns.build_request(assay_dicts, [EC50, PIC50, "Solubility"])
+    answer = _answer(request)
+    monkeypatch.setattr(activity_parser, "extract_activity_data_multi", lambda **kwargs: {name: dict(rows) for name, rows in assay_dicts.items()})
+    monkeypatch.setattr(activity_parser, "record_assay_warnings", lambda *args, **kwargs: None)
+    monkeypatch.setattr("utils.chart_extraction.load_assay_snapshot_pages", lambda *args, **kwargs: [])
+    monkeypatch.setattr("utils.llm_utils.run_text_json_task", lambda **kwargs: assay_columns.parse_response(answer, request))
+    monkeypatch.setattr("utils.assay_context.load_page_text", lambda output_dir: {})
+
+    resolved = pipeline.extract_assays("x.pdf", [17, 18], [EC50, PIC50, "Solubility"], ["22"], str(tmp_path))
+
+    assert list(resolved) == ["PARP10cat · IC50 (µM)", "PARP10cat · pIC50", "Solubility"]
+    assert assay_columns.resolved_names(tmp_path) == list(resolved)
+    saved = json.loads((Path(tmp_path) / "assay_results.json").read_text(encoding="utf-8"))
+    assert list(saved) == list(resolved) and saved["Solubility"] == {"22": {"value": "12", "unit": "µM"}}
+
+
+def test_records_without_table_columns_are_left_unresolved(tmp_path):
+    resolved = assay_columns.resolve_assay_columns({"Solubility": {"22": {"value": "12"}}}, ["Solubility"], tmp_path)
+
+    assert resolved == {"Solubility": {"22": {"value": "12"}}}
+    assert assay_columns.resolved_names(tmp_path) == ["Solubility"]

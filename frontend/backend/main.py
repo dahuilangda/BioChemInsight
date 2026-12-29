@@ -1431,16 +1431,6 @@ def _clean_unit(value: Any) -> str:
     return unit.strip("[]() ")
 
 
-def _unit_from_assay_name(name: str) -> str:
-    matches = re.findall(r"\(([^()]{1,24})\)", str(name or ""))
-    if not matches:
-        return ""
-    candidate = matches[-1].strip()
-    if re.search(r"[A-Za-z%μµ]", candidate):
-        return _clean_unit(candidate)
-    return ""
-
-
 def _split_value_unit(value: Any) -> tuple[str, str]:
     text = str(value or "").strip()
     match = re.fullmatch(
@@ -1460,7 +1450,7 @@ def _assay_column_name(name: str, unit: str = "") -> str:
 
 def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, Any]]:
     metadata: Dict[str, Any] = {
-        "unit": _unit_from_assay_name(assay_name),
+        "unit": "",
         "method": str(assay_name or "").strip(),
         "description": "",
         "confidence": "",
@@ -1470,7 +1460,7 @@ def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, An
         raw_value = value.get("value") if "value" in value else value.get("VALUE")
         text_value, inline_unit = _split_value_unit(raw_value)
         metadata.update({key: str(value.get(key) or "") for key in ("endpoint", "target", "source_kind")})
-        metadata["unit"] = _clean_unit(value.get("unit") or value.get("UNIT") or inline_unit or metadata["unit"])
+        metadata["unit"] = _clean_unit(value.get("unit") or value.get("UNIT") or inline_unit)
         metadata["method"] = str(value.get("method") or value.get("METHOD") or metadata["method"]).strip()
         metadata["description"] = str(value.get("description") or value.get("DESCRIPTION") or "").strip()
         metadata["confidence"] = str(value.get("confidence") or value.get("CONFIDENCE") or "").strip()
@@ -1482,7 +1472,7 @@ def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, An
     return _stringify(text_value), metadata
 
 
-def _records_from_assay_results(assay_results: Dict[str, Any], requested: List[str] | None = None) -> tuple[List[Dict[str, object]], Dict[str, Dict[str, str]]]:
+def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dict[str, object]], Dict[str, Dict[str, str]]]:
     from utils.measurement_evidence import (
         assigned_assay,
         assay_source_columns,
@@ -1492,23 +1482,9 @@ def _records_from_assay_results(assay_results: Dict[str, Any], requested: List[s
 
     record_map: Dict[str, Dict[str, object]] = {}
     metadata_by_column: Dict[str, Dict[str, str]] = {}
-    known_set = {str(name).strip() for name in (requested or []) if str(name).strip()}
-
-    def _canonical(name: str) -> str:
-        name = name.strip()
-        if not known_set or name in known_set:
-            return name
-        head, _, _ = name.rpartition(" · ")
-        while head:
-            if head in known_set:
-                return head
-            head, _, _ = head.rpartition(" · ")
-        return name
-
     for assay_name, assay_data in (assay_results or {}).items():
         if not is_result_label(assay_name):
             continue
-        assay_name = _canonical(str(assay_name))
         if isinstance(assay_data, dict) and "records" in assay_data:
             for record in assay_data.get("records") or []:
                 if isinstance(record, dict):
@@ -1535,7 +1511,7 @@ def _records_from_assay_results(assay_results: Dict[str, Any], requested: List[s
                 from utils.measurement_evidence import measurement_column
                 column_name = measurement_column(metadata)
             elif assigned:
-                column_name = _assay_column_name(_canonical(str(assigned)), str(metadata.get("unit") or ""))
+                column_name = _assay_column_name(str(assigned), str(metadata.get("unit") or ""))
             else:
                 column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
             if not is_result_label(column_name):
@@ -2355,8 +2331,11 @@ async def launch_assay_task(
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, progress=0.9, message="Compiling assay results")
             csv_path = output_dir / "assays.csv"
+            from utils.assay_columns import resolved_names
 
-            records, assay_metadata = _records_from_assay_results(raw_results, assay_names)
+            selected_assay_names = resolved_names(output_dir) or selected_assay_names
+
+            records, assay_metadata = _records_from_assay_results(raw_results)
             if records:
                 _write_csv(pd.DataFrame(records), csv_path)
                 _write_assay_metadata(assay_metadata, output_dir / "assay_metadata.txt")
@@ -2470,9 +2449,12 @@ async def launch_merge_task(
                         and pdf_id == structure_task.pdf_id
                     ):
                         folder = _task_output_dir(assay_task)
+                        from utils.assay_columns import resolved_names
+
                         saved = _assay_dicts_from_json_files(folder, assay_names)
-                        if assay_names and set(assay_names).issubset(saved):
-                            batch_results = {name: saved[name] for name in assay_names}
+                        names = resolved_names(folder) or assay_names
+                        if names and set(names).issubset(saved):
+                            batch_results = {name: saved[name] for name in names}
                             inputs = output_dir / "assay_inputs" / assay_task_id
                             inputs.mkdir(parents=True, exist_ok=True)
                             for source in [folder / "assay_results.json", *folder.glob("*_assay_data.json")]:
@@ -3391,11 +3373,14 @@ async def launch_full_pipeline_task(
 
             assay_results = await _run_interruptible_step(task_id, "Extracting bioactivity data", assay_runner)
             _raise_if_task_canceled(task_id)
+            from utils.assay_columns import resolved_names
+
+            detected_assay_names = resolved_names(output_dir) or detected_assay_names
 
             assay_records = []
             assay_context: List[Dict[str, Any]] = []
             if assay_results:
-                assay_records, assay_metadata = _records_from_assay_results(assay_results, detected_assay_names)
+                assay_records, assay_metadata = _records_from_assay_results(assay_results)
                 _write_csv(pd.DataFrame(assay_records), output_dir / "assays.csv")
             from utils.assay_context import describe_task_assays, protocol_pages
 

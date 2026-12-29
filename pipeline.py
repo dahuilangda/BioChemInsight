@@ -5251,6 +5251,12 @@ def extract_assays(
                 append_chart_gaps(output_dir, chart_gaps)
                 print(f"Chart gaps recorded: {len(chart_gaps)}")
 
+    from utils.assay_columns import resolve_assay_columns
+
+    all_assay_data_dicts = resolve_assay_columns(
+        all_assay_data_dicts, assay_names, output_dir,
+        audit_path=os.path.join(output_dir, 'model_calls.jsonl'), check_cancel=check_cancel,
+    )
     record_assay_warnings(output_dir, warnings, all_assay_data_dicts)
     write_json_file(os.path.join(output_dir, 'assay_results.json'), all_assay_data_dicts)
 
