@@ -984,13 +984,14 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
         candidate = Path(value[5:])
     if candidate.is_absolute() and candidate.exists():
         return str(candidate)
-    alt = (base_dir / candidate).resolve()
+    alt = base_dir / candidate
     if alt.exists():
         return str(alt)
     return value
 
 
 def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_ids: bool = False) -> List[dict]:
+    base_dir = base_dir.resolve()
     internal_columns = {
         "CANDIDATE_SOURCE",
         "FRAGMENT_SMILES",

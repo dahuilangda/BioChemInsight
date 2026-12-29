@@ -28,6 +28,10 @@ IDENTIFIER_EVIDENCE = {
     'none': 'Whole page reading: no identifier printed for the drawing',
 }
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
+_TRAILING_PARENTHETICAL = re.compile(r'\s*\([^()]*\)\s*$')
+_NUMERIC_OR_UNIT = re.compile(r'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*(?:[pnmuµμ]?M|[µμmunp]?g/mL))?')
+_UNIT_ONLY = re.compile(r'(?:(?i:s\.?[de]\.?m?\.?)|[pnmuµμ]?M|[µμmunp]?g/mL)')
+_CHARACTERIZATION = re.compile(r'\b(?:chemical shifts?|elemental analysis)\b|^(?:[\d ]*[a-z]\s+)?n\s*m\s*r$', re.IGNORECASE)
 
 
 def measurement_reader_prompt():
@@ -55,16 +59,12 @@ def is_result_label(value: object) -> bool:
     if not parts:
         return False
     for part in parts[:2]:
-        endpoint = re.sub(r'\s*\([^()]*\)\s*$', '', part).strip()
-        if not endpoint or re.fullmatch(r'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*(?:[pnmuµμ]?M|[µμmunp]?g/mL))?', endpoint):
+        endpoint = _TRAILING_PARENTHETICAL.sub('', part).strip()
+        if not endpoint or _NUMERIC_OR_UNIT.fullmatch(endpoint):
             return False
-        if re.fullmatch(r'(?:(?i:s\.?[de]\.?m?\.?)|[pnmuµμ]?M|[µμmunp]?g/mL)', endpoint):
+        if _UNIT_ONLY.fullmatch(endpoint):
             return False
-        if re.search(
-            r'\b(?:chemical shifts?|elemental analysis)\b|^(?:[\d ]*[a-z]\s+)?n\s*m\s*r$',
-            endpoint,
-            re.IGNORECASE,
-        ):
+        if _CHARACTERIZATION.search(endpoint):
             return False
     return True
 

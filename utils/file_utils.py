@@ -1,10 +1,18 @@
 import hashlib
 import os
 import json
+from functools import lru_cache
 
-def file_sha256(path):
+
+@lru_cache(maxsize=64)
+def _digest(path, size, mtime_ns):
     with open(path, "rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def file_sha256(path):
+    stat = os.stat(path)
+    return _digest(os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
 
 
 def read_text_file(file_path, encoding='utf-8'):
