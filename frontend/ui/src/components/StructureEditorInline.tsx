@@ -154,6 +154,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
   }, [applyEditorSize]);
 
   React.useEffect(() => {
+    if (initialSmilesRef.current === smiles && initialMolblockRef.current === molblock) return;
     initialSmilesRef.current = smiles;
     initialMolblockRef.current = molblock;
     if (editorRef.current) {
