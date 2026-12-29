@@ -193,7 +193,7 @@ def parse_page_evidence(text):
         raise ValueError('Measurement page review needs `decision` set to results, no_results or unresolved')
     if payload.get('confidence') not in ('high', 'medium', 'low'):
         raise ValueError('Invalid measurement-page confidence')
-    protocol = payload.get('protocol') is True
+    protocol = str(payload.get('protocol')).strip().lower() in {'true', 'yes', 'y', '1'}
     protocol_evidence = payload.get('protocol_evidence')
     if protocol and (not isinstance(protocol_evidence, str) or not protocol_evidence.strip()):
         raise ValueError('A protocol page requires evidence naming its assays')

@@ -78,7 +78,7 @@ DOCUMENT_AUTO_DETECT_CACHE_DIR = (
     os.environ.get('DOCUMENT_AUTO_DETECT_CACHE_DIR')
     or str(getattr(_constants, 'DOCUMENT_AUTO_DETECT_CACHE_DIR', '') or '')
 ).strip()
-DOCUMENT_AUTO_DETECT_CACHE_VERSION = 12
+DOCUMENT_AUTO_DETECT_CACHE_VERSION = 13
 
 
 def normalize_detected_assay_names(assay_names):

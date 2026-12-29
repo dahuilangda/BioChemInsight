@@ -44,6 +44,10 @@ def test_page_review_reports_protocol_pages():
         review(protocol=True, protocol_evidence=' ')
     legacy = parse_page_evidence(json.dumps({'decision': 'no_results', 'confidence': 'high', 'endpoints': [], 'evidence': 'Prose', 'gap': ''}))
     assert legacy['has_protocol'] is False
+    spelled = review(protocol='true', protocol_evidence='HTRF binding assay procedure')
+    assert spelled['has_protocol'] is True
+    for value in ('false', 'no', 0, None, ''):
+        assert review(protocol=value)['has_protocol'] is False
 
 
 def test_protocol_pages_come_from_page_diagnostics():
