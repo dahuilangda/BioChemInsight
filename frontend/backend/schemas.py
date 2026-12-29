@@ -177,6 +177,16 @@ class StructuresResultResponse(BaseModel):
     records: List[dict]
     filtered_records: List[dict] = Field(default_factory=list)
     markush_relationships: List[dict] = Field(default_factory=list)
+    assay_context: List[dict] = Field(default_factory=list)
+
+
+class AssayContextRequest(BaseModel):
+    refresh: bool = False
+
+
+class AssayContextResponse(BaseModel):
+    assay_context: List[dict] = Field(default_factory=list)
+    pending: bool = False
 
 
 class AssayTaskRequest(BaseModel):

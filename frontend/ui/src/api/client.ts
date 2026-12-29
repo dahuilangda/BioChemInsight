@@ -1,7 +1,10 @@
 import axios from 'axios';
 import type { ReviewLayout } from '../utils/reviewLayout';
+import { seedAssayContext } from '../utils/assayContext';
 import type {
   ArtifactResponse,
+  AssayContext,
+  AssayContextResult,
   AutoDetectTaskRequest,
   AssayResult,
   AssayTaskRequest,
@@ -253,6 +256,7 @@ export async function fetchTaskStructures(taskId: string): Promise<StructuresRes
   assertUsableId(taskId, 'Task ID');
   const response = await api.get<StructuresResult>(`/tasks/${taskId}/structures`);
   structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+  seedAssayContext(taskId, response.data.assay_context);
   return response.data;
 }
 
@@ -260,6 +264,7 @@ export async function updateTaskStructures(taskId: string, records: StructuresRe
   assertUsableId(taskId, 'Task ID');
   const response = await api.put<StructuresResult>(`/tasks/${taskId}/structures`, { records, base_revision: structureRevisions.get(taskId) ?? '0', actor_session: reviewActorSession() });
   structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+  seedAssayContext(taskId, response.data.assay_context);
   return response.data;
 }
 
@@ -462,6 +467,20 @@ export async function prepareJSMEMolblock(
   return response.data.molblock || normalized;
 }
 
+export async function fetchAssayContext(taskId: string): Promise<AssayContext[]> {
+  const response = await api.get<AssayContextResult>(`/tasks/${encodeURIComponent(taskId)}/assay-context`);
+  return response.data.assay_context ?? [];
+}
+
+export async function prepareAssayContext(taskId: string, wait: (ms: number) => Promise<void>): Promise<AssayContext[]> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const response = await api.post<AssayContextResult>(`/tasks/${encodeURIComponent(taskId)}/assay-context`, {});
+    if (!response.data.pending) return response.data.assay_context ?? [];
+    await wait(20000);
+  }
+  return [];
+}
+
 export interface RenderSmilesBatchItem {
   key: string;
   smiles?: string;
@@ -530,6 +549,7 @@ export async function buildMoleculeFromGraph(graph: MoleculeGraph): Promise<Buil
 export async function undoStructureEdit(taskId: string): Promise<StructuresResult> {
   const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/undo`, { base_revision: structureRevisions.get(taskId) ?? '0', actor_session: reviewActorSession() });
   structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+  seedAssayContext(taskId, response.data.assay_context);
   return response.data;
 }
 
@@ -541,6 +561,7 @@ export async function fetchReviewHistory(taskId: string): Promise<{revisions: Re
 export async function restoreReviewRevision(taskId: string, revision: string, baseRevision: string, scope: 'version' | 'record' | 'field', recordId?: string, field?: string, side: 'before' | 'after' = 'before'): Promise<StructuresResult> {
   const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/restore`, {revision, base_revision: baseRevision, scope, record_id: recordId, field, side, actor_session: reviewActorSession()});
   structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+  seedAssayContext(taskId, response.data.assay_context);
   return response.data;
 }
 function reviewActorSession(): string {

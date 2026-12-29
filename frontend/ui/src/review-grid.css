@@ -124,7 +124,22 @@
 .review-inline-value:hover { text-decoration:underline dotted; text-underline-offset:3px; }
 .review-grid-heading .review-column-name, .measurement-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .review-grid-heading .measurement-info, .review-card__assays .measurement-info { flex:none; border:1px solid currentColor; color:#526f91; background:transparent; border-radius:50%; width:15px; height:15px; padding:0; font:600 11px/13px system-ui; cursor:help; }
-.measurement-tooltip { position:fixed; z-index:10000; width:min(360px, calc(100vw - 16px)); box-sizing:border-box; padding:10px 12px; background:#23374e; color:white; font:13px/1.5 system-ui; border-radius:6px; overflow-wrap:anywhere; pointer-events:none; }
+.measurement-tooltip { position:fixed; z-index:10000; width:min(460px, calc(100vw - 16px)); box-sizing:border-box; padding:12px 14px; background:#23374e; color:white; font:13px/1.5 system-ui; border-radius:6px; overflow-wrap:anywhere; overflow:auto; pointer-events:auto; }
+.measurement-tooltip h4 { margin:0 0 6px; font-size:13px; font-weight:600; }
+.measurement-tooltip h5 { margin:10px 0 2px; font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:#a9c1dd; }
+.measurement-tooltip p { margin:0; }
+.measurement-tooltip__note { color:#a9c1dd; font-style:italic; }
+.measurement-tooltip__pages { margin-top:4px; color:#a9c1dd; font-size:12px; }
+.measurement-tooltip__page { border:0; background:none; padding:0; color:#9cc7ff; text-decoration:underline; cursor:pointer; font:inherit; }
+.measurement-tooltip__class { color:#a9c1dd; font-size:12px; }
+.measurement-tooltip__related { margin:0; padding-left:18px; font-size:12px; }
+.measurement-tooltip__related li { margin:2px 0; }
+.measurement-tooltip__legend { margin-top:6px; border-collapse:collapse; font-size:12px; }
+.measurement-tooltip__legend td { padding:2px 12px 2px 0; vertical-align:top; }
+.measurement-tooltip__legend td:first-child { font-weight:600; white-space:nowrap; }
+.measurement-tooltip__evidence { margin-top:10px; font-size:12px; color:#c9d8ea; }
+.measurement-tooltip__evidence summary { cursor:pointer; color:#a9c1dd; }
+.measurement-tooltip__evidence blockquote { margin:6px 0 0; padding-left:10px; border-left:2px solid #416e9d; }
 .review-column-resizer::after { content:''; position:absolute; inset:20% 0 20% auto; width:1px; background:#c3cfdd; }
 .review-column-resizer:hover::after { background:#416e9d; }
 .review-table td[data-column^="assay:"], .review-table td.review-table__cell--sequence { cursor:pointer; overflow-wrap:anywhere; }

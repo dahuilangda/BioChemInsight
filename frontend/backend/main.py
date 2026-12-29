@@ -101,6 +101,8 @@ from .schemas import (
     AnnotationUpsertRequest,
     AnnotationsResponse,
     AutoDetectTaskRequest,
+    AssayContextRequest,
+    AssayContextResponse,
     AssayResultResponse,
     AssayTaskRequest,
     FullPipelineRequest,
@@ -1500,7 +1502,8 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
     return [row for row in record_map.values() if len(row) > 1], metadata_by_column
 
 
-def _write_assay_metadata(metadata: Dict[str, Dict[str, str]], output_path: Path) -> None:
+def _write_assay_metadata(metadata: Dict[str, Dict[str, str]], output_path: Path, context: List[Dict[str, Any]] | None = None) -> None:
+    described = {item.get("column"): item for item in (context or []) if isinstance(item, dict)}
     lines = [
         "Bioactivity metadata",
         "",
@@ -1517,7 +1520,65 @@ def _write_assay_metadata(metadata: Dict[str, Dict[str, str]], output_path: Path
         lines.append(f"  method: {details.get('method') or 'not specified'}")
         if details.get("description"):
             lines.append(f"  description: {details['description']}")
+        item = described.get(column) or {}
+        if item.get("assay_class"):
+            lines.append(f"  assay class: {item['assay_class']} · result type: {item.get('result_type') or 'not mapped'}")
+        if item.get("method") or item.get("data_analysis"):
+            lines.append(f"  protocol: {' '.join(part for part in (item.get('method'), item.get('data_analysis')) if part)}")
+            lines.append(f"  protocol pages: {', '.join(str(page) for page in item.get('protocol_pages') or [])}")
+        if item.get("value_meaning"):
+            lines.append(f"  values: {item['value_meaning']}")
+        for row in item.get("legend") or []:
+            lines.append(f"  {row.get('symbol')}: {row.get('meaning')}")
+        for row in item.get("related_results") or []:
+            lines.append(f"  also reported: {row.get('name')} (p. {row.get('page')})")
+        if item.get("standard_missing"):
+            lines.append(f"  standard fields not reported: {'; '.join(item['standard_missing'])}")
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _values_by_column(records: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    from utils.measurement_evidence import is_result_label
+
+    values: Dict[str, List[str]] = {}
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        for key, value in record.items():
+            if key != "COMPOUND_ID" and is_result_label(key) and value not in (None, ""):
+                values.setdefault(key, []).append(str(value))
+    return values
+
+
+def _task_assay_context(task, output_dir: Path, pdf_doc, lang: str, *, refresh: bool = False,
+                        check_cancel=None) -> List[Dict[str, Any]]:
+    import fcntl
+    from utils.assay_context import describe_task_assays, load_assay_context, protocol_pages
+
+    saved = load_assay_context(output_dir)
+    if saved and not refresh:
+        return saved
+    params = task.params or {}
+    assay_pages = [int(page) for page in (params.get("detected_assay_pages") or []) if str(page).isdigit()]
+    protocol = [int(page) for page in (params.get("detected_assay_protocol_pages") or []) if str(page).isdigit()]
+    if not protocol:
+        _, diagnostics = auto_detect_assay_pages_cached(str(pdf_doc.stored_path), check_cancel=check_cancel)
+        protocol = protocol_pages(diagnostics)
+    records = _load_csv_records(output_dir / "assays.csv", output_dir)
+    if not records:
+        records = _load_csv_records(Path(task.result_path) if task.result_path else output_dir / "structures.csv", output_dir)
+    with (output_dir / ".assay-context.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HTTPException(status_code=409, detail="Assay descriptions are already being prepared")
+        saved = load_assay_context(output_dir)
+        if saved and not refresh:
+            return saved
+        return describe_task_assays(
+            str(pdf_doc.stored_path), str(output_dir), lang, _values_by_column(records), protocol, assay_pages,
+            audit_path=str(output_dir / "model_calls.jsonl"), check_cancel=check_cancel,
+        )
 
 
 _HEAVY_TASK_PARAM_KEYS = {"structure_records", "assay_records"}
@@ -3274,10 +3335,30 @@ async def launch_full_pipeline_task(
             _raise_if_task_canceled(task_id)
 
             assay_records = []
+            assay_context: List[Dict[str, Any]] = []
             if assay_results:
                 assay_records, assay_metadata = _records_from_assay_results(assay_results)
                 _csv_safe_frame(pd.DataFrame(assay_records)).to_csv(output_dir / "assays.csv", index=False, encoding="utf-8-sig")
-                _write_assay_metadata(assay_metadata, output_dir / "assay_metadata.txt")
+            from utils.assay_context import describe_task_assays, protocol_pages
+
+            assay_protocol_pages = protocol_pages(assay_diagnostics)
+            if assay_records and assay_protocol_pages:
+
+                def context_runner():
+                    return describe_task_assays(
+                        str(pdf_doc.stored_path), str(output_dir), lang, _values_by_column(assay_records),
+                        assay_protocol_pages, detected_assay_pages, audit_path=audit_path,
+                        check_cancel=lambda: _raise_if_task_canceled(task_id),
+                    )
+
+                try:
+                    assay_context = await _run_interruptible_step(task_id, "Describing assay methods", context_runner)
+                except PerceptionPromptNeeded:
+                    raise
+                except Exception as exc:
+                    print(f"Warning: assay method descriptions failed for task {task_id}: {exc}")
+            if assay_results:
+                _write_assay_metadata(assay_metadata, output_dir / "assay_metadata.txt", assay_context)
 
             if assay_results and detected_assay_names:
                 from pipeline import synthesize_series_members_stage
@@ -3374,6 +3455,7 @@ async def launch_full_pipeline_task(
                     **(_get_task_or_404(task_id).params or {}),
                     "detected_structure_pages": detected_structure_pages,
                     "detected_assay_pages": detected_assay_pages,
+                    "detected_assay_protocol_pages": assay_protocol_pages,
                     "raw_detected_assay_names": raw_detected_assay_names,
                     "detected_assay_names": detected_assay_names,
                     "structure_task_id": task_id,
@@ -4081,12 +4163,41 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
     _normalize_fragment_paths(records, output_dir)
     _example_regions(task_id, records)
     _complete_measurement_boxes(task, records)
+    from utils.assay_context import load_assay_context
+
     return StructuresResultResponse(
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
         filtered_records=[structure_result_fields(row) for row in filtered_records],
         markush_relationships=markush_relationships,
+        assay_context=load_assay_context(output_dir),
     )
+
+
+@app.get("/api/tasks/{task_id}/assay-context", response_model=AssayContextResponse)
+def get_task_assay_context(task_id: str) -> AssayContextResponse:
+    from utils.assay_context import load_assay_context
+
+    task = _get_task_or_404(task_id)
+    output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
+    return AssayContextResponse(assay_context=load_assay_context(output_dir))
+
+
+@app.post("/api/tasks/{task_id}/assay-context", response_model=AssayContextResponse)
+def prepare_task_assay_context(task_id: str, payload: AssayContextRequest | None = None) -> AssayContextResponse:
+    task = _get_task_or_404(task_id)
+    if task.type not in {"full_pipeline", "bioactivity_extraction", "data_merge"} or task.status != "completed":
+        raise HTTPException(status_code=409, detail="Assay descriptions need a completed extraction with results")
+    output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
+    pdf_doc = _ensure_pdf_or_404(task.pdf_id)
+    try:
+        context = _task_assay_context(
+            task, output_dir, pdf_doc, str((task.params or {}).get("lang") or DEFAULT_OCR_LANG),
+            refresh=bool(payload and payload.refresh),
+        )
+    except PerceptionPromptNeeded:
+        return AssayContextResponse(pending=True)
+    return AssayContextResponse(assay_context=context)
 
 
 @app.get("/api/tasks/{task_id}/assays", response_model=AssayResultResponse)
@@ -4163,6 +4274,7 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
 def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
     import fcntl
+    from utils.assay_context import load_assay_context
     folder = _task_output_dir(_require_editable_task(task_id))
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / '.review-write.lock').open('a') as lock:
@@ -4223,6 +4335,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
             records=previous_records,
             filtered_records=_load_csv_records(filtered_csv_path, csv_path.parent),
             markush_relationships=_load_markush_relationships(_get_markush_relationships_path(task)),
+            assay_context=load_assay_context(csv_path.parent),
         )
     session = str(payload.actor_session or '')[:128]
     actor = ({"kind": "browser_session", "label": "Browser " + hashlib.sha256(session.encode()).hexdigest()[:8]}
@@ -4277,6 +4390,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         records=records,
         filtered_records=filtered_records,
         markush_relationships=_load_markush_relationships(_get_markush_relationships_path(updated)),
+        assay_context=load_assay_context(csv_path.parent),
     )
 
 
@@ -5106,7 +5220,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
     directory = tempfile.TemporaryDirectory()
     try:
         fields = dict(structures=[], filtered=[], assays=[], relationships=[], annotations={}, revisions=[],
-                      current_revision="0")
+                      assay_context=[], current_revision="0")
         if structure:
             folder = _task_output_dir(structure)
             with (folder / ".review-write.lock").open("a") as lock:
@@ -5117,6 +5231,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                 fields["filtered"] = writer.record_refs(result.filtered_records, folder)
                 fields["relationships"] = writer.portable(result.markush_relationships, folder)
                 fields["annotations"] = writer.portable(_load_annotations(structure), folder)
+                fields["assay_context"] = writer.portable(result.assay_context, folder)
                 fields["current_revision"] = str(structure.params.get("records_revision") or "0")
                 for event in _review_events(structure):
                     fields["revisions"].append(writer.revision(event, folder))

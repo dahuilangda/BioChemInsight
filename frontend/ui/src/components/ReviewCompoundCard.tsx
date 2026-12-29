@@ -44,6 +44,7 @@ interface Props {
   canEditValues: boolean;
   previewUnavailable: boolean;
   measurementColumns: readonly string[];
+  assayTaskId?: string;
   artifactErrors: Readonly<Record<string, string>>;
   onLocate: (row: CompoundCardRow, source?: SourceTarget) => void;
   onSelect: (row: CompoundCardRow) => void;
@@ -91,7 +92,7 @@ function reviewNotice(record: StructureRecord): string | null {
 
 const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
   row, pdfId, active, canEdit, canOpenStructure, canEditValues, previewUnavailable,
-  measurementColumns, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement, onSaveSequence, onLocateMeasurement,
+  measurementColumns, assayTaskId, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement, onSaveSequence, onLocateMeasurement,
   onToggleSequence, onEdit, onDelete, onOpenArtifact, onRetryArtifact,
 }: Props) {
   const { index, record, segmentImage, segmentSource, structurePreview, displayedScaffoldImage } = row;
@@ -136,7 +137,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
     <dl className="review-card__assays">
       {names.map(column => (
         <div key={column}>
-          <dt><MeasurementHeading name={column} /></dt>
+          <dt><MeasurementHeading name={column} taskId={assayTaskId} /></dt>
           <dd onClick={event => { event.stopPropagation(); onLocateMeasurement(row, column); }}><ReviewValueInput value={row.assayData[column]} onActivate={() => onLocateMeasurement(row, column)} label={`${column} for compound ${label}`} disabled={!canEditValues}
             onSave={value => onSaveMeasurement(index, column, value)} /></dd>
         </div>

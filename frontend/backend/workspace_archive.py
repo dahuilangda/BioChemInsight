@@ -88,6 +88,7 @@ class Workspace(ArchiveModel):
     annotations: dict[str, Any]
     revisions: list[Revision]
     current_revision: str
+    assay_context: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def file_hash(path: Path) -> str:

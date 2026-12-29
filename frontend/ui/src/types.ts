@@ -104,11 +104,43 @@ export interface AutoDetectTaskRequest {
 
 export type StructureRecord = Record<string, string | number | string[] | null>;
 
+export interface AssayLegendEntry {
+  symbol: string;
+  meaning: string;
+}
+
+export interface AssayCitation {
+  page: number;
+  quote: string;
+}
+
+export interface AssayContext {
+  column: string;
+  assay_class: string;
+  result_type: string;
+  unit: string;
+  method: string;
+  data_analysis: string;
+  value_meaning: string;
+  legend: AssayLegendEntry[];
+  related_results: Array<AssayCitation & { name: string }>;
+  standard_missing: string[];
+  protocol_pages: number[];
+  evidence: AssayCitation[];
+  status: 'described' | 'values' | 'not_described';
+}
+
+export interface AssayContextResult {
+  assay_context: AssayContext[];
+  pending?: boolean;
+}
+
 export interface StructuresResult {
   task: TaskStatus;
   records: StructureRecord[];
   filtered_records: StructureRecord[];
   markush_relationships?: Record<string, unknown>[];
+  assay_context?: AssayContext[];
 }
 
 export interface ArtifactResponse {

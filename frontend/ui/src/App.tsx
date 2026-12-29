@@ -3979,6 +3979,17 @@ const App: React.FC = () => {
     void performAutoSave();
   };
 
+  React.useEffect(() => {
+    const show = (event: Event) => {
+      const page = Number((event as CustomEvent<{ page?: number }>).detail?.page);
+      if (!Number.isSafeInteger(page) || page < 1 || !pdfInfo?.pdf_id || page > pdfInfo.total_pages) return;
+      setDocumentCollapsed(false);
+      setDocumentPage(page);
+      setPdfTarget({ page, requestId: ++pdfLocateSequenceRef.current });
+    };
+    window.addEventListener('bci:show-page', show);
+    return () => window.removeEventListener('bci:show-page', show);
+  }, [pdfInfo]);
   const locateRowInPdf = async (row: { index: number; record: Record<string, unknown>; normalizedPrimaryPage?: string | number }, source?: { page: number; boxPath?: string; measurement?: boolean; rect?: PdfTarget["rect"] }, options: { revealRow?: boolean; expandSource?: boolean } = {}) => {
     revealReviewRowRef.current = options.revealRow ? row.index : null;
     const page = source?.page ?? getRecordPrimaryPageNumber(row.record as StructureRecord);
@@ -5940,7 +5951,7 @@ const App: React.FC = () => {
                         ))}
                         {visibleMeasurementColumns.map((column) => (
                           <th data-column={`assay:${column}`} key={`assay-${column}`}>
-                            <MeasurementHeading name={column} rename={readOnlyReview ? undefined : () => {
+                            <MeasurementHeading name={column} taskId={reviewTask?.task_id} rename={readOnlyReview ? undefined : () => {
                               setRenamingMeasurement(column);
                               setMeasurementNameDraft(column);
                             }} />
@@ -6247,7 +6258,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                 {editedStructures.some((record) => record.MEASUREMENT_NOTES) && <details className="review-source-note"><summary>How to read these results</summary>{Array.from(new Set(editedStructures.map((record) => String(record.MEASUREMENT_NOTES || '')).filter(Boolean))).map((note) => <p key={note}>{note}</p>)}</details>}
                 <div ref={reviewCardsRef} className={`review-cards${reviewView === 'cards' ? ' review-cards--active' : ''}`}>
                   {paginatedStructureRows.map(row => (
-                    <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id}
+                    <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id} assayTaskId={reviewTask?.task_id}
                       active={activeReviewRowIndex === row.index} onToggleSequence={toggleSequence} canEdit={!readOnlyReview && (!row.group || row.group.expanded) && row.index < editedStructures.length}
                       canOpenStructure={row.index < editedStructures.length}
                       canEditValues={Boolean(editableTaskId && (!row.group || row.group.expanded))} measurementColumns={visibleMeasurementColumns}
