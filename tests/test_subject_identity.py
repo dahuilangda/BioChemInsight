@@ -1,5 +1,7 @@
 import csv
 
+import pandas as pd
+
 from utils.subject_identity import SUBJECT, assign_subjects, rename_subject
 
 
@@ -63,7 +65,8 @@ def test_backend_binds_on_load_and_syncs_a_rename(tmp_path):
             writer.writeheader()
             writer.writerows(rows)
 
-    write("structures.csv", [{"RECORD_ID": "r1", "COMPOUND_ID": "1005"}, {"RECORD_ID": "r2", "COMPOUND_ID": "BMT-001"}])
+    write("structures.csv", [{"RECORD_ID": "r1", "COMPOUND_ID": "1005", "MOLNEXTR_RAW_MOLBLOCK": "raw", "SEGMENT_FILE": "segment/a.png"},
+                             {"RECORD_ID": "r2", "COMPOUND_ID": "BMT-001"}])
     write("assays.csv", [{"COMPOUND_ID": "1005", "IC50": "0.0014"}])
     task = SimpleNamespace(type="full_pipeline", result_path=str(tmp_path / "structures.csv"))
     _bind_subjects(task, _load_csv_records(tmp_path / "structures.csv", tmp_path), _load_csv_records(tmp_path / "assays.csv", tmp_path), tmp_path)
@@ -72,6 +75,9 @@ def test_backend_binds_on_load_and_syncs_a_rename(tmp_path):
     assert bound_assays[0][SUBJECT] == bound_structures[0][SUBJECT]
     assert bound_structures[0]["COMPOUND_ID"] == "1005" and bound_assays[0]["IC50"] == "0.0014"
     assert "IC50" not in bound_structures[0]
+    stored = pd.read_csv(tmp_path / "structures.csv", dtype=str, keep_default_na=False).to_dict("records")
+    assert stored[0]["MOLNEXTR_RAW_MOLBLOCK"] == "raw" and stored[0]["SEGMENT_FILE"] == "segment/a.png"
+    assert [row[SUBJECT] for row in stored] == [row[SUBJECT] for row in bound_structures]
 
     _sync_renamed_subjects([(bound_structures[0][SUBJECT], "Compound 1005")], tmp_path)
     renamed_assays = _load_csv_records(tmp_path / "assays.csv", tmp_path)

@@ -1067,8 +1067,19 @@ def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], outpu
     with (output_dir / ".review-write.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if assign_subjects(structures, assays):
-            _write_records_csv(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")
-            _write_records_csv(assays, output_dir / "assays.csv")
+            _write_subject_column(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")
+            _write_subject_column(assays, output_dir / "assays.csv")
+
+
+def _write_subject_column(records: List[dict], csv_path: Path) -> None:
+    from utils.subject_identity import SUBJECT
+
+    if not csv_path.exists():
+        _write_records_csv(records, csv_path)
+        return
+    frame = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
+    frame[SUBJECT] = [str(row.get(SUBJECT) or "") for row in records]
+    _write_csv(frame, csv_path)
 
 
 def _write_records_csv(records: List[dict], csv_path: Path) -> None:
