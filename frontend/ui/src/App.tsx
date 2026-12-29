@@ -996,6 +996,11 @@ const App: React.FC = () => {
   const tableBodyRef = React.useRef<HTMLTableSectionElement | null>(null);
   const [visibleRowIndices, setVisibleRowIndices] = React.useState<Set<number>>(() => new Set());
   const [reviewSearch, setReviewSearch] = React.useState('');
+  const [debouncedReviewSearch, setDebouncedReviewSearch] = React.useState('');
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedReviewSearch(reviewSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [reviewSearch]);
   const reviewLayoutScope = reviewTaskId || selectedJobId || (assayTask?.status === 'completed' ? assayTask.task_id : 'workspace');
   const gridLayout = useReviewLayout(reviewLayoutScope);
   const reviewRowKey = (row: { index: number; record: StructureRecord }) => String(row.record.REVIEW_ASSAY_SOURCE || row.record.RECORD_ID || row.record.BOX_COORDS_FILE || `row:${row.index}`);
@@ -1533,7 +1538,7 @@ const App: React.FC = () => {
     }
     return record[columnKey];
   }, []);
-  const normalizedReviewSearch = reviewSearch.trim().toLowerCase();
+  const normalizedReviewSearch = debouncedReviewSearch.trim().toLowerCase();
   const filteredReviewRows = React.useMemo(() => {
     const matching = processedStructureRows.filter(row=>!normalizedReviewSearch || [row.id,row.pageHeading,row.rawSourcePages,row.record.COMPOUND_ID,row.record.SEQUENCE_REF,row.record.CHAIN_ROLE,row.record.SMILES,peptideSequence(row.record),...(row.group?.readings.map(item => item.text) ?? []),...activeStructureColumns.map(column=>row.record[column]),...assayColumnNames.map(column=>row.assayData[column])].some(value=>formatCellValue(value).toLowerCase().includes(normalizedReviewSearch)));
     return applyReviewQuery(matching,activeQuery,getReviewColumnValue,(a,b)=>{
@@ -1591,7 +1596,7 @@ const App: React.FC = () => {
     setReviewPage(importedPageRef.current ?? 1);
     importedPageRef.current = null;
     setActiveReviewRowIndex(null);
-  }, [reviewPageSize, queryKey, reviewSearch, reviewLayoutScope]);
+  }, [reviewPageSize, queryKey, debouncedReviewSearch, reviewLayoutScope]);
 
   React.useEffect(() => {
     if (currentStep !== 4) return;
