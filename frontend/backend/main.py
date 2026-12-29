@@ -1051,6 +1051,47 @@ def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
     return _normalize_records(df.to_dict(orient="records"), base_dir)
 
 
+def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], output_dir: Path, *, locked: bool = False) -> None:
+    from utils.subject_identity import assign_subjects
+
+    if task.type != "full_pipeline":
+        return
+    if locked:
+        assign_subjects(structures, assays)
+        return
+    import fcntl
+
+    with (output_dir / ".review-write.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if assign_subjects(structures, assays):
+            _write_records_csv(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")
+            _write_records_csv(assays, output_dir / "assays.csv")
+
+
+def _write_records_csv(records: List[dict], csv_path: Path) -> None:
+    frame = pd.DataFrame(records) if records else pd.DataFrame(columns=["COMPOUND_ID"])
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=csv_path.parent, suffix=".csv", delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        _csv_safe_frame(frame).to_csv(temporary_path, index=False, encoding="utf-8-sig")
+        temporary_path.replace(csv_path)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _sync_renamed_subjects(renamed: List[tuple[str, str]], output_dir: Path) -> None:
+    from utils.subject_identity import rename_subject
+
+    path = output_dir / "assays.csv"
+    if not renamed or not path.exists():
+        return
+    assays = _load_csv_records(path, output_dir)
+    if any(rename_subject(assays, subject, compound_id) for subject, compound_id in renamed):
+        _write_records_csv(assays, path)
+
+
 def _get_filtered_structures_csv_path(task: Task) -> Path:
     if task.result_path:
         return Path(task.result_path).with_name("filtered_structures.csv")
@@ -4157,6 +4198,8 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
         filtered_records = _load_csv_records(_get_filtered_structures_csv_path(task), output_dir)
     from utils.measurement_evidence import structure_result_fields
 
+    if task.type == "full_pipeline":
+        _bind_subjects(task, records, _load_csv_records(output_dir / "assays.csv", output_dir), output_dir)
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     restore_sequences(records, output_dir)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
@@ -4212,6 +4255,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
+        _bind_subjects(task, _load_csv_records(Path(task.result_path), output_dir) if task.result_path else [], records, output_dir)
     else:
         records = task.data or []
     from utils.measurement_evidence import result_fields
@@ -4274,7 +4318,6 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
 def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
     import fcntl
-    from utils.assay_context import load_assay_context
     folder = _task_output_dir(_require_editable_task(task_id))
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / '.review-write.lock').open('a') as lock:
@@ -4283,6 +4326,8 @@ def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> St
 
 
 def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
+    from utils.assay_context import load_assay_context
+
     task = _get_task_or_404(task_id)
     if task.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
@@ -4328,6 +4373,8 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         cyclic = str(prior.get("SEQUENCE_CYCLIC")).lower() == "true"
         row["SEQUENCE_SMILES"] = sequence_structure(row.get("SEQUENCE_TEXT"), cyclic)
         row["SEQUENCE_STATUS"] = "reviewed" if row["SEQUENCE_SMILES"] else "unresolved"
+    if task.type == "full_pipeline":
+        _bind_subjects(task, records, _load_csv_records(csv_path.parent / "assays.csv", csv_path.parent), csv_path.parent, locked=True)
     record_changes = changes(previous_records, records)
     if not record_changes:
         return StructuresResultResponse(
@@ -4337,6 +4384,11 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
             markush_relationships=_load_markush_relationships(_get_markush_relationships_path(task)),
             assay_context=load_assay_context(csv_path.parent),
         )
+    prior_ids = {row["RECORD_ID"]: row.get("COMPOUND_ID") for row in previous_records}
+    renamed = [
+        (row["SUBJECT_ID"], row["COMPOUND_ID"]) for row in records
+        if row.get("SUBJECT_ID") and prior_ids.get(row["RECORD_ID"]) not in (None, row["COMPOUND_ID"])
+    ]
     session = str(payload.actor_session or '')[:128]
     actor = ({"kind": "browser_session", "label": "Browser " + hashlib.sha256(session.encode()).hexdigest()[:8]}
              if session else {"kind": "unknown", "label": "API · author not recorded"})
@@ -4379,6 +4431,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
             rollback_path.replace(csv_path)
         raise
     pending_event.replace(revision_path)
+    _sync_renamed_subjects(renamed, csv_path.parent)
     updated = _get_task_or_404(task_id)
     try:
         _write_sar_review_report(updated, records)

@@ -7,7 +7,7 @@ function parseObject(value: unknown): Record<string, string> {
 }
 
 export function measurementSubject(record: Record<string, unknown>): string {
-  return String(record.USER_ORIGINAL_SAMPLE_ID || record.COMPOUND_ID || '');
+  return String(record.SUBJECT_ID || record.USER_ORIGINAL_SAMPLE_ID || record.COMPOUND_ID || '');
 }
 
 export function measurementValues(record: StructureRecord): Record<string, string> {

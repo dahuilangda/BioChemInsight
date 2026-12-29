@@ -1294,21 +1294,22 @@ const App: React.FC = () => {
   }, [assayColumnNames, hiddenMeasurements, gridLayout.columns]);
 
   const { assayDataMap, unverifiedAssayDataMap } = React.useMemo(() => {
-    const linked = new Map<string, Record<string, unknown>>();
-    const unverified = new Map<string, Record<string, unknown>>();
+    const linked = new Map<string, { compoundId: string; values: Record<string, unknown> }>();
+    const unverified = new Map<string, { compoundId: string; values: Record<string, unknown> }>();
     for (const record of assayRecords) {
-      const id = String(record.COMPOUND_ID ?? '');
+      const id = measurementSubject(record);
       for (const column of assayColumnNames) {
         if (record[column] === undefined) continue;
         const target = String(record[`${column}__structure_id_supported`]).toLowerCase() === 'false'
           ? unverified : linked;
-        const values = target.get(id) ?? {};
+        const entry = target.get(id) ?? { compoundId: String(record.COMPOUND_ID ?? ''), values: {} };
+        target.set(id, entry);
+        const values = entry.values;
         if (!formatCellValue(record[column]).trim()) continue;
         values[column] = record[column];
         for (const field of [`${column}__source_page`, `${column}__source_cell`]) {
           values[field] = record[field];
         }
-        target.set(id, values);
       }
     }
     return { assayDataMap: linked, unverifiedAssayDataMap: unverified };
@@ -1337,8 +1338,8 @@ const App: React.FC = () => {
     const ambiguousIds=new Set([...graphsById].filter(([,graphs]) => graphs.size>1).map(([id]) => id));
     const legacyLinkedIds=new Set<string>();
     const assaySources = new Map<string, Record<string, unknown>>();
-    for (const [id, values] of assayDataMap) assaySources.set(JSON.stringify(['ambiguous_identity', id]), values);
-    for (const [id, values] of unverifiedAssayDataMap) assaySources.set(JSON.stringify(['identifier_unverified', id]), values);
+    for (const [id, { values }] of assayDataMap) assaySources.set(JSON.stringify(['ambiguous_identity', id]), values);
+    for (const [id, { values }] of unverifiedAssayDataMap) assaySources.set(JSON.stringify(['identifier_unverified', id]), values);
     const captured = new Set(moleculeRows.map(row => row.record.REVIEW_ASSAY_SOURCE).filter(Boolean));
     const rows = moleculeRows.map((row) => {
       const status=String(row.record.MEASUREMENT_LINK_STATUS || '');
@@ -1347,19 +1348,19 @@ const App: React.FC = () => {
       const linked = assaySources.get(String(row.record.REVIEW_ASSAY_SOURCE || ''));
       const subject = measurementSubject(row.record);
       if (mayLink && !linked && status !== 'manual') legacyLinkedIds.add(subject);
-      const assay = linked ?? (mayLink && status !== 'manual' ? assayDataMap.get(subject) : undefined);
+      const assay = linked ?? (mayLink && status !== 'manual' ? assayDataMap.get(subject)?.values : undefined);
       return { ...row, assayData: { ...assay, ...measurementValues(row.record) } as Record<string, unknown> };
     });
     const usedIds = new Set(rows.filter(row => row.record.MEASUREMENT_LINK_STATUS !== 'manual')
       .map(row => measurementSubject(row.record)));
-    const addAssayOnlyRow = (id: string, assayData: Record<string, unknown>, status: string) => {
+    const addAssayOnlyRow = (id: string, { compoundId, values: assayData }: { compoundId: string; values: Record<string, unknown> }, status: string) => {
       const source = JSON.stringify([status, id]);
       if (captured.has(source)) return;
       const pages = evidencePages([assayData]).sort((a, b) => a - b);
       rows.push({
         id,
         record: {
-          COMPOUND_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status, REVIEW_ASSAY_SOURCE: source,
+          COMPOUND_ID: compoundId, SUBJECT_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status, REVIEW_ASSAY_SOURCE: source,
           PAGE_NUM: pages[0], source_pages: pages.join(', '),
         } as StructureRecord,
         index: editedStructures.length + rows.length,
@@ -1385,13 +1386,13 @@ const App: React.FC = () => {
         assayData,
       });
     };
-    assayDataMap.forEach((assayData, id) => {
+    assayDataMap.forEach((entry, id) => {
       if (id && (!usedIds.has(id) || !legacyLinkedIds.has(id) && !rows.some((row) => measurementSubject(row.record) === id && String(row.record.RESULT_ONLY).toLowerCase() === 'true'))) {
-        addAssayOnlyRow(id, assayData, 'ambiguous_identity');
+        addAssayOnlyRow(id, entry, 'ambiguous_identity');
       }
     });
-    unverifiedAssayDataMap.forEach((assayData, id) => {
-      if (id) addAssayOnlyRow(id, assayData, 'identifier_unverified');
+    unverifiedAssayDataMap.forEach((entry, id) => {
+      if (id) addAssayOnlyRow(id, entry, 'identifier_unverified');
     });
     const pageDetails = groupSequences(rows, expandedSequences).map((row) => {
       const record = row.record;
