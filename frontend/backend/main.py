@@ -618,8 +618,10 @@ def _render_peptide(
             return None
         drawing = render_linear_peptide(mol, width=width, height=height, image_format=image_format)
         return _image_data_url(drawing, image_format)
+    layout = None
     try:
-        layout = depict_source_pose(mol) if has_source_pose else None
+        if has_source_pose:
+            layout = depict_source_pose(mol)
         if (layout is None or not layout.accepted) and not preserve_source_pose:
             layout = depict(
                 Chem.MolToSmiles(mol, isomericSmiles=True),
@@ -627,8 +629,11 @@ def _render_peptide(
                 device=os.getenv("PEPTIDE_LAYOUT_DEVICE", "cpu"),
             )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not has_source_pose:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if layout is None or not layout.accepted:
+        if has_source_pose:
+            return None
         raise HTTPException(status_code=422, detail="peptide_layout_unverified")
     render = render_png if image_format == "png" else render_svg
     return _image_data_url(render(layout, width=width, height=height), image_format)
