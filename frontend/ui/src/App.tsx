@@ -5765,6 +5765,11 @@ const App: React.FC = () => {
                     <span>
                       Structure task status: <strong>{structureTask.status}</strong>
                       {structureTask.message ? ` · ${structureTask.message}` : ''}
+                      {structureTask.status === 'failed' && structureTask.error && structureTask.error !== structureTask.message && (
+                        <details className="status-banner__detail"><summary>Failure reason</summary>
+                          <pre>{structureTask.error}</pre>
+                        </details>
+                      )}
                     </span>
                     <div style={{ minWidth: 160 }}>
                       <div className="progress-bar">

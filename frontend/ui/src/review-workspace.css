@@ -403,3 +403,7 @@
 }
 .capture-value:hover { background: #d1ebe1; }
 .review-table[data-picking="true"] td :is(.review-inline-value, .structure-image-btn, .page-cell__id-input) { cursor: crosshair; }
+.status-banner__detail { display: block; margin-top: 6px; font-size: 12px; }
+.status-banner__detail summary { cursor: pointer; color: #526f91; }
+.status-banner__detail pre { margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: #fff; border: 1px solid #e3e9f1; border-radius: 6px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #3b2f2f; }

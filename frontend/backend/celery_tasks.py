@@ -55,7 +55,21 @@ TASK_CHILD_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_CHILD_TIMEOUT_SECONDS
 
 
 class ChildProcessStoppedError(Exception):
-    pass
+    def __init__(self, return_code: int, detail: str = ""):
+        super().__init__(f"Task child process exited with code {return_code}")
+        self.detail = detail.strip()
+
+
+def _child_failure_detail(stderr_path: str | None) -> str:
+    if not stderr_path:
+        return ""
+    try:
+        lines = Path(stderr_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    tail = [line for line in lines[-40:] if line.strip()]
+    start = next((index for index, line in enumerate(tail) if line.startswith("Traceback")), 0)
+    return "\n".join(tail[start:])[-2000:]
 
 
 class ExecutionLeaseLostError(Exception):
@@ -106,6 +120,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
     payload = dict(job)
     payload["task_id"] = task_id
     job_file = None
+    stderr_path = None
     process = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", prefix=f"biocheminsight_job_{task_id}_", delete=False) as fh:
@@ -119,7 +134,10 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
             "--job-file",
             job_file,
         ]
-        process = subprocess.Popen(command, cwd=str(PROJECT_ROOT), start_new_session=True)
+        stderr_file = tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".log", prefix=f"biocheminsight_job_{task_id}_", delete=False)
+        process = subprocess.Popen(command, cwd=str(PROJECT_ROOT), start_new_session=True, stderr=stderr_file)
+        stderr_path = stderr_file.name
+        stderr_file.close()
         task = main.task_manager.get(task_id)
         if task is not None:
             metadata = dict(task.metadata or {})
@@ -143,7 +161,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
                 task = main.task_manager.get(task_id)
                 if task is not None and task.status in TERMINAL_STATUSES:
                     return
-                raise ChildProcessStoppedError(f"Task child process exited with code {return_code}")
+                raise ChildProcessStoppedError(return_code, _child_failure_detail(stderr_path))
 
             if time.monotonic() >= lease_deadline:
                 raise ExecutionLeaseLostError()
@@ -190,11 +208,12 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
     finally:
         if process is not None and process.poll() is None:
             _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
-        if job_file:
-            try:
-                os.unlink(job_file)
-            except OSError:
-                pass
+        for path in (job_file, stderr_path):
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
 
 @celery_app.task(bind=True, name="frontend.backend.celery_tasks.run_queued_task")
@@ -240,7 +259,7 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
                 status="failed",
                 progress=1.0,
                 message="Task child process stopped",
-                error=str(exc),
+                error="\n".join(part for part in (str(exc), exc.detail) if part),
             )
     except Exception as exc:
         from . import main
