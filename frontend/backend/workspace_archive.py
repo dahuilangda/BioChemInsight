@@ -45,6 +45,7 @@ class Revision(ArchiveModel):
     restore_of: str | None
     before: list[int]
     after: list[int]
+    changes: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ViewLayout(ArchiveModel):
@@ -163,6 +164,18 @@ class ArchiveWriter:
             return reference
 
         return map_paths(value, add, omit_previews=True)
+
+    def revision(self, event: dict[str, Any], root: Path) -> Revision:
+        from utils.review_audit import changes
+
+        before = self.record_refs(event["records"], root)
+        after = self.record_refs(event["after_records"], root)
+        return Revision(
+            revision=event["revision"], base_revision=str(event.get("base_revision") or "0"),
+            saved_at=event["saved_at"], actor=event["actor"], reason=event.get("reason"),
+            restore_of=event.get("restore_of"), before=before, after=after,
+            changes=changes([self.rows[ref] for ref in before], [self.rows[ref] for ref in after]),
+        )
 
     def write(self, path: Path, workspace: Workspace, pdf: Path | None):
         metadata = workspace.model_dump_json().encode("utf-8")

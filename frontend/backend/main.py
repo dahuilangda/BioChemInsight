@@ -5103,12 +5103,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                 fields["annotations"] = writer.portable(_load_annotations(structure), folder)
                 fields["current_revision"] = str(structure.params.get("records_revision") or "0")
                 for event in _review_events(structure):
-                    fields["revisions"].append(archive.Revision(
-                        revision=event["revision"], base_revision=str(event.get("base_revision") or "0"),
-                        saved_at=event["saved_at"], actor=event["actor"], reason=event.get("reason"),
-                        restore_of=event.get("restore_of"), before=writer.record_refs(event["records"], folder),
-                        after=writer.record_refs(event["after_records"], folder),
-                    ))
+                    fields["revisions"].append(writer.revision(event, folder))
         if assays:
             fields["assays"] = writer.record_refs(get_task_assays(assays.id).records,
                                                   _task_output_dir(assays))
