@@ -1156,6 +1156,7 @@ def auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=None, progres
         diagnostics.append({
             'page': int(page_num),
             'include': int(page_num) in detected_set,
+            'protocol': bool(page_decision.get('has_protocol')),
             'auto_detect_source': 'visual_measurement_evidence',
             'llm_page_detection': page_decision,
             'ocr_markdown_chars': len(page_markdowns.get(int(page_num), '') or ''),

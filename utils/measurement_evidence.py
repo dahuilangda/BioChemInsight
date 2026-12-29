@@ -193,6 +193,10 @@ def parse_page_evidence(text):
         raise ValueError('Measurement page review needs `decision` set to results, no_results or unresolved')
     if payload.get('confidence') not in ('high', 'medium', 'low'):
         raise ValueError('Invalid measurement-page confidence')
+    protocol = payload.get('protocol') is True
+    protocol_evidence = payload.get('protocol_evidence')
+    if protocol and (not isinstance(protocol_evidence, str) or not protocol_evidence.strip()):
+        raise ValueError('A protocol page requires evidence naming its assays')
     for field in ('evidence', 'gap'):
         if not isinstance(payload.get(field), str):
             raise ValueError(f'Measurement page review requires {field}')
@@ -213,6 +217,7 @@ def parse_page_evidence(text):
             raise ValueError('Endpoint name and measurement provenance are required')
         item['column'] = _format_measurement_column(item, endpoint)
     payload['has_result_records'] = None if decision == 'unresolved' else decision == 'results'
+    payload['has_protocol'] = protocol
     return payload
 
 
@@ -556,6 +561,8 @@ def discover_pdf_measurements(pdf_file, pages, *, audit_path=None, progress_call
         endpoints = result['endpoints']
         decision = {
             'has_assay_data': result['has_result_records'],
+            'has_protocol': bool(result.get('has_protocol')),
+            'protocol_evidence': str(result.get('protocol_evidence') or ''),
             'confidence': result['confidence'],
             'assay_names': [item['column'] for item in endpoints],
             'reason': result['evidence'],

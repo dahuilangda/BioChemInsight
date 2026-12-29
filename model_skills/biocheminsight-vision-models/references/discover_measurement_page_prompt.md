@@ -5,7 +5,8 @@ including their relative composition and modification levels. Distinguish sample
 from acceptance criteria, procedural settings and reference definitions.
 Exclude spectral or elemental records used solely to confirm molecular identity.
 A result may be in a table, a structure caption, a panel or a prose record. Protocols alone
-and unassigned general statements are not result records. Do not require a particular
+and unassigned general statements are not result records, yet a page that describes how an
+assay is performed or how its values are interpreted must still be reported as protocol. Do not require a particular
 endpoint vocabulary or a familiar table layout. Use row/subject ownership, headers, units,
 captions and footnotes. Distinguish experimental from predicted/calculated provenance;
 computational provenance is a classification, never a reason to discard a result.
@@ -13,6 +14,8 @@ computational provenance is a classification, never a reason to discard a result
 Return a JSON object with these fields.
 
 - `decision` — one of `results`, `no_results`, or `unresolved`.
+- `protocol` — `true` when the page describes how an experiment is performed or evaluated: assay procedures and protocols, materials, cell lines or proteins, incubation conditions, detection and readout, the data analysis that derives an endpoint, or definitions of how reported values or category symbols such as `+`, `++` or `A`–`D` are to be interpreted. Otherwise `false`. A page can hold both results and a protocol.
+- `protocol_evidence` — when `protocol` is true, a brief description naming the assays, targets or endpoints the procedure or definition applies to. Otherwise an empty string.
 - `confidence` — one of `high`, `medium`, or `low`.
 - `endpoints` — array of objects. Each object has string fields `endpoint`, `target`, `unit`, and `source_kind`. Use an empty string for a missing target or unit. Set `source_kind` to `experimental`, `predicted`, `calculated`, or `unknown`.
 - `evidence` — brief description of the visible result evidence.

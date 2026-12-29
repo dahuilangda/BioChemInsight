@@ -7,6 +7,8 @@ Use the scope and endpoint definitions below. Follow the response contract at th
 {{MEASUREMENT_SCOPE}}
 
 Return the endpoint descriptors under `endpoints`, together with `confidence`, `evidence` and `gap`.
+Report `protocol` and `protocol_evidence` for every page: a procedure, assay method description
+or definition of reported value bands is a protocol page even when it tabulates no results.
 Set `decision` to one of the following.
 
 - `results` when the source establishes that the page contains result records. Identify the visible
