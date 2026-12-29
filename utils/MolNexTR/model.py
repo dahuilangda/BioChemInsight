@@ -25,7 +25,7 @@ from .confidence import (
     same_structure,
     to_atom_box,
 )
-from .chemical import convert_graph_to_smiles
+from .chemical import convert_graph_to_smiles, draft_molblock
 from .tokenization import get_tokenizer
 from .image_pose import project_atoms, transform_with_pose
 from .stereo_head import accepts_stereo_extension, chartok_stereo_extension, load_stereo_head, propose_stereo
@@ -41,6 +41,13 @@ def long_graph_issue(prediction, smiles):
     if len(Chem.GetMolFrags(graph)) > 1:
         return "molnextr_disconnected_long_graph"
     return None
+
+
+def long_graph_draft(prediction, issue):
+    if not issue:
+        return ''
+    chartok = prediction['chartok_coords']
+    return draft_molblock(chartok['coords'], chartok['symbols'], prediction['edges'])
 
 
 def _markush_config_enabled(config):
@@ -1047,6 +1054,7 @@ class MolnextrModel:
                 smiles = smiles_by_index[item_index]
                 molfile = molblock_by_index[item_index]
                 issue = long_graph_issue(pred, smiles)
+                draft = long_graph_draft(pred, issue)
                 if issue:
                     pred["decode_quality_issue"] = issue
                     smiles, molfile = "", ""
@@ -1056,8 +1064,8 @@ class MolnextrModel:
                     if recovered is not None:
                         smiles, molfile = recovered
                 pred_dict = {"predicted_smiles": smiles, "predicted_molfile": molfile}
-                if not smiles and molblock_by_index[item_index]:
-                    pred_dict["draft_molblock"] = molblock_by_index[item_index]
+                if not smiles and (molblock_by_index[item_index] or draft):
+                    pred_dict["draft_molblock"] = molblock_by_index[item_index] or draft
                 if recovered is not None:
                     pred_dict["chartok_stereo_recovered"] = True
                 if quality_issues_by_index[item_index]:

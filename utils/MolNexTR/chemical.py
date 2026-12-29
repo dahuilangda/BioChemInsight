@@ -8,6 +8,7 @@ import traceback
 import numpy as np
 import multiprocessing
 import rdkit
+from rdkit import Geometry
 from rdkit.Chem import rdFMCS, rdDepictor
 import rdkit.Chem as Chem
 rdkit.RDLogger.DisableLog('rdApp.*')
@@ -1591,3 +1592,37 @@ def keep_main_molecule(smiles, num_workers=16):
     with multiprocessing.Pool(num_workers) as p:
         results = p.map(_keep_main_molecule, smiles, chunksize=128)
     return results
+
+
+DRAFT_SCALE = 25.0
+
+
+def draft_molblock(coords, symbols, edges):
+    mol = Chem.RWMol()
+    for symbol in symbols:
+        atom = _atom_from_predicted_symbol(symbol)
+        if atom.GetSymbol() == '*':
+            atom.SetProp('molFileAlias', symbol)
+        mol.AddAtom(atom)
+    orders = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE, 3: Chem.BondType.TRIPLE,
+              4: Chem.BondType.AROMATIC, 5: Chem.BondType.SINGLE, 6: Chem.BondType.SINGLE}
+    for i in range(len(symbols) - 1):
+        for j in range(i + 1, len(symbols)):
+            kind = edges[i][j]
+            if not kind:
+                continue
+            start, end = (j, i) if kind == 6 else (i, j)
+            mol.AddBond(start, end, orders[kind])
+            if kind in (5, 6):
+                direction = Chem.BondDir.BEGINWEDGE if edges[start][end] == 5 else Chem.BondDir.BEGINDASH
+                mol.GetBondBetweenAtoms(start, end).SetBondDir(direction)
+    conformer = Chem.Conformer(len(symbols))
+    conformer.Set3D(False)
+    for index, (x, y) in enumerate(coords):
+        conformer.SetAtomPosition(index, Geometry.Point3D(float(x) * DRAFT_SCALE, -float(y) * DRAFT_SCALE, 0.0))
+    mol.AddConformer(conformer)
+    mol.UpdatePropertyCache(strict=False)
+    try:
+        return Chem.MolToMolBlock(mol, kekulize=False, includeStereo=False)
+    except (ValueError, RuntimeError):
+        return ''
