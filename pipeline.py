@@ -4279,14 +4279,21 @@ def _reverify_stripped_structure(record, image_file, audit_path):
 
 
 def _reject_structure(record, reason):
+    from utils.structure_drafts import read_draft
+
     if record.get('SMILES'):
         record['REJECTED_ORIG_SMILES'] = record['SMILES']
     if record.get('MOLBLOCK'):
         record['REJECTED_ORIG_MOLBLOCK'] = record['MOLBLOCK']
+    draft = record.get('MOLBLOCK') or record.get('MOLNEXTR_RAW_MOLBLOCK') or ''
     record['SMILES'] = ''
     record['MOLBLOCK'] = ''
-    record['FILTERED_OUT'] = True
     record['STRUCTURE_CONFIDENCE_REVIEW'] = 'rejected:%s' % reason
+    if read_draft(draft) is not None:
+        record.update(FILTERED_OUT=False, STRUCTURE_TYPE='source_only', IS_COMPLETE_COMPOUND=False,
+                      STRUCTURE_RECOVERY_STATUS='needs_correction', DRAFT_MOLBLOCK=draft)
+    else:
+        record['FILTERED_OUT'] = True
 
 
 def _assembled_visual_review_status(visual_review):
