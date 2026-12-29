@@ -1,8 +1,6 @@
-import importlib.util
 import math
 import numpy as np
 import re
-from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -12,17 +10,7 @@ import timm
 
 from .utils import FORMAT_INFO, to_device
 from .abbrs import ABBREVIATIONS, ELEMENTS
-
-
-def _label_classifier():
-    path = Path(__file__).resolve().parents[1] / 'markush_labels.py'
-    spec = importlib.util.spec_from_file_location('_markush_labels', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.is_markush_label
-
-
-is_markush_label = _label_classifier()
+from ..markush_labels import is_markush_label
 from .atom_history import AtomHistory
 from .domain_adapter import DomainAdapter
 from .atom_pointer import AtomPointer
@@ -188,7 +176,7 @@ class Encoder(nn.Module):
             self.n_features = self.transformer.num_features
             self.transformer.head = nn.Identity()
         else:
-            raise NotImplemented
+            raise NotImplementedError
 
     def forwards(self, transformer, x):
         x = transformer.patch_embed(x)
@@ -234,7 +222,7 @@ class Encoder(nn.Module):
             else:
                 features, hiddens = self.transformer(x)
         else:
-            raise NotImplemented
+            raise NotImplementedError
         return features, hiddens
 
 
@@ -1365,7 +1353,7 @@ class Decoder(nn.Module):
                 elif 'chartok_coords' in results:
                     atom_format = 'chartok_coords'
                 else:
-                    raise NotImplemented
+                    raise NotImplementedError
                 dec_out = results[atom_format][3]
                 pose_images = (
                     self.atom_pose.image_features(hiddens[1], hiddens[0]) if self.pose_conditioned_edges else None

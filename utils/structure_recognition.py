@@ -605,7 +605,7 @@ def _load_molnextr(
         ):
             return _molnextr_model
 
-        from utils.MolNexTR import MolnextrModel
+        from utils.MolNexTR.model import MolnextrModel
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

@@ -1,6 +1,3 @@
-import copy
-import importlib.util
-from pathlib import Path
 import functools
 import itertools
 import string
@@ -9,14 +6,12 @@ import numpy as np
 import multiprocessing
 import rdkit
 from rdkit import Geometry
-from rdkit.Chem import rdFMCS, rdDepictor
 import rdkit.Chem as Chem
 
 from utils.kekule import molblock_kekule
 rdkit.RDLogger.DisableLog('rdApp.*')
 from SmilesPE.pretokenizer import atomwise_tokenizer
-from .abbrs import RGROUP_SYMBOLS, ABBREVIATIONS, VALENCES, FORMULA_REGEX,SUBSTITUTIONS
-import difflib
+from .abbrs import RGROUP_SYMBOLS, ABBREVIATIONS, VALENCES, FORMULA_REGEX
 import re
 
 
@@ -27,16 +22,7 @@ class FunctionalGroupExpansionError(ValueError):
 NUMBERED_DUMMY_ALIAS_RE = re.compile(r"^\[(\d+)\*\]$")
 EMBEDDED_VARIABLE_RE = re.compile(r"(?<![A-Za-z])[RXYQW](?![a-z])|(?<=[A-Z])[RXYQW]")
 
-
-def _load_label_classifier():
-    path = Path(__file__).resolve().parents[1] / 'markush_labels.py'
-    spec = importlib.util.spec_from_file_location('_markush_labels', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.is_markush_label
-
-
-_is_variable_label = _load_label_classifier()
+from ..markush_labels import is_markush_label as _is_variable_label
 
 NOBLE_GAS_ATOMIC_NUMBERS = frozenset({2, 10, 18, 36, 54, 86})
 

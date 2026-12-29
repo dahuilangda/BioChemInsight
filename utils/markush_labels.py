@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import importlib.util
 import re
-from pathlib import Path
+
+from utils.MolNexTR.abbrs import ABBREVIATIONS, RGROUP_SYMBOLS
 
 
 BRACKET_TOKEN_RE = re.compile(r"\[([^]\[]+)\]")
@@ -53,17 +53,6 @@ ELEMENT_SYMBOL_MARKUSH_LABEL_EXCEPTIONS = {
 TERMINAL_ELEMENT_SYMBOL_MARKUSH_LABELS = {"B"}
 
 
-def _load_molnextr_symbols() -> tuple[set[str], set[str]]:
-    path = Path(__file__).resolve().parent / "MolNexTR" / "abbrs.py"
-    spec = importlib.util.spec_from_file_location("_molnextr_abbrs", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load MolNexTR abbreviations from {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return set(getattr(module, "ABBREVIATIONS", [])), set(getattr(module, "RGROUP_SYMBOLS", []))
-
-
-ABBREVIATIONS, RGROUP_SYMBOLS = _load_molnextr_symbols()
 
 
 def markush_label_category(label: str, bonds: int | None = None) -> str:
