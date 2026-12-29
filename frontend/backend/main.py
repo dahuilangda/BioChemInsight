@@ -91,7 +91,7 @@ from utils.measurement_evidence import MeasurementDiscoveryIncompleteError
 from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
-from utils.structure_drafts import kekulize_draft, normalize_draft, read_draft, validate_correction
+from utils.structure_drafts import CorrectionError, kekulize_draft, normalize_draft, read_draft, validate_correction
 from utils.kekule import molblock_kekule
 from utils.pose_refinement import recover_source_coordinates
 
@@ -857,11 +857,17 @@ def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse
     return RenderSmilesResponse(smiles=payload.smiles.strip(), image=image)
 
 
+class CorrectionIssue(BaseModel):
+    message: str
+    atoms: list[int] = Field(default_factory=list)
+    bonds: list[int] = Field(default_factory=list)
+
+
 def _validate_correction(smiles: str, molblock: str) -> None:
     try:
         validate_correction(smiles, molblock)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CorrectionError as exc:
+        raise HTTPException(status_code=422, detail=CorrectionIssue(message=str(exc), atoms=exc.atoms, bonds=exc.bonds).model_dump()) from exc
 
 
 @app.post("/api/chem/validate-correction", status_code=204)

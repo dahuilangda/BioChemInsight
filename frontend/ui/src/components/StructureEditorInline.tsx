@@ -7,6 +7,7 @@ import {
   loadJSME,
   type JsmeApplet,
 } from '../utils/jsme';
+import { useStructureIssues } from '../utils/useStructureIssues';
 import './structure-editor.css';
 
 interface StructureEditorInlineProps {
@@ -39,6 +40,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const { issues, check, schedule, report, clear } = useStructureIssues(draft && !disabled);
   const initialSmilesRef = React.useRef(smiles);
   const initialMolblockRef = React.useRef(molblock);
   const [editorVersion, setEditorVersion] = React.useState(0);
@@ -80,6 +82,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
     editorRef.current = null;
     setIsLoading(true);
     setErrorMessage(null);
+    clear(null);
 
     const boot = async () => {
       try {
@@ -101,6 +104,8 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         );
         const markDirty = () => {
           dirtyRef.current = true;
+          setErrorMessage(null);
+          schedule(editor);
         };
         editor.setCallBack?.('AfterStructureModified', markDirty);
         editor.setAfterStructureModifiedCallback?.(markDirty);
@@ -108,6 +113,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         dirtyRef.current = false;
         setIsLoading(false);
         window.requestAnimationFrame(applyEditorSize);
+        check(editor);
       } catch (err) {
         if (cancelled) return;
         const message =
@@ -126,11 +132,12 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
     return () => {
       cancelled = true;
       editorRef.current = null;
+      clear(null);
       if (mount) {
         mount.innerHTML = '';
       }
     };
-  }, [applyEditorSize, draft, editorVersion]);
+  }, [applyEditorSize, check, clear, draft, editorVersion, schedule]);
 
   React.useEffect(() => {
     const host = hostRef.current;
@@ -196,10 +203,11 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
             ? err
             : 'Unable to save the structure.';
       setErrorMessage(message);
+      report(editor, err);
     } finally {
       setIsSaving(false);
     }
-  }, [disabled, draft, onSave]);
+  }, [disabled, draft, onSave, report]);
 
   React.useImperativeHandle(ref, () => ({
     save: () => {
@@ -221,7 +229,9 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
           </div>
         )}
       </div>
-      {errorMessage && <div className="structure-editor__error" role="alert">{errorMessage}</div>}
+      {(errorMessage || issues?.message) && (
+        <div className="structure-editor__error" role="alert">{errorMessage || issues?.message}</div>
+      )}
     </div>
   );
 });

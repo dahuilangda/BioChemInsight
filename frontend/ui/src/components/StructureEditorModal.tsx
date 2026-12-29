@@ -8,6 +8,7 @@ import {
   type JsmeApplet,
 } from '../utils/jsme';
 import { trimWhitespace } from '../utils/trimWhitespace';
+import { useStructureIssues } from '../utils/useStructureIssues';
 import './structure-editor.css';
 
 const SOURCE_SHARE = { min: 24, max: 66, key: 'bci:structure-editor:source-share', initial: 36 };
@@ -88,6 +89,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const { issues, check, schedule, report, clear } = useStructureIssues(draft && !readOnly);
   const [renderedReference, setRenderedReference] = React.useState<{
     smiles: string; molblock?: string; image: string;
   } | null>(null);
@@ -275,6 +277,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
       setTrimmedReference(undefined);
       setSegmentFailed(false);
       dragRef.current = null;
+      clear(null);
       return;
     }
 
@@ -306,6 +309,8 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         );
         const markDirty = () => {
           dirtyRef.current = true;
+          setErrorMessage(null);
+          schedule(editor);
         };
         editor.setCallBack?.('AfterStructureModified', markDirty);
         editor.setAfterStructureModifiedCallback?.(markDirty);
@@ -313,6 +318,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         dirtyRef.current = false;
         setIsLoading(false);
         window.requestAnimationFrame(applyEditorSize);
+        check(editor);
       } catch (err) {
         if (cancelled) return;
         const message =
@@ -331,11 +337,12 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     return () => {
       cancelled = true;
       editorRef.current = null;
+      clear(null);
       if (mount) {
         mount.innerHTML = '';
       }
     };
-  }, [applyEditorSize, demo, draft, initialMolblock, initialSmiles, open]);
+  }, [applyEditorSize, check, clear, demo, draft, initialMolblock, initialSmiles, open, schedule]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -487,10 +494,11 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
             ? err
             : 'Unable to save the structure.';
       setErrorMessage(message);
+      report(editor, err);
     } finally {
       setIsSaving(false);
     }
-  }, [demo, draft, initialMolblock, initialSmiles, onSave, readOnly]);
+  }, [demo, draft, initialMolblock, initialSmiles, onSave, readOnly, report]);
 
   React.useEffect(() => {
     if (!open) return undefined;
@@ -646,7 +654,9 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
                 </div>
               )}
             </div>
-            {errorMessage && <div className="structure-editor__error">{errorMessage}</div>}
+            {(errorMessage || issues?.message) && (
+              <div className="structure-editor__error" role="alert">{errorMessage || issues?.message}</div>
+            )}
           </div>
           </div>
           <div className="floating-panel__footer">

@@ -17,6 +17,66 @@ export interface JsmeApplet {
   setSize?: (width: number | string, height: number | string) => void;
   setCallBack?: (eventName: string, callback: () => void) => void;
   setAfterStructureModifiedCallback?: (callback: () => void) => void;
+  setBackGroundColorPalette?: (colors: string[]) => void;
+  setAtomBackgroundColors?: (molecule: number, colors: string) => void;
+  setBondBackgroundColors?: (molecule: number, colors: string) => void;
+  resetAtomColors?: (molecule: number) => void;
+  resetBondColors?: (molecule: number) => void;
+  numberOfMolecules?: () => number;
+  getMolecule?: (index: number) => { nAtoms?: number; nBonds?: number } | null;
+}
+
+export interface JsmeIssues {
+  atoms: number[];
+  bonds: number[];
+}
+
+const JSME_ISSUE_PALETTE = ['#00ffff', '#ffc6c6'];
+const JSME_ISSUE_INDEX = 2;
+
+function colorSpec(indices: number[]): string {
+  return indices.flatMap((index) => [index, JSME_ISSUE_INDEX]).join(',');
+}
+
+function moleculeStarts(applet: JsmeApplet, size: (molecule: number) => number | undefined): number[] {
+  const molecules = applet.numberOfMolecules?.() ?? 0;
+  const starts = [0];
+  for (let molecule = 1; molecule <= molecules; molecule += 1) {
+    const extent = size(molecule);
+    if (extent === undefined) break;
+    starts.push(starts[molecule - 1] + extent);
+  }
+  return starts.length > 1 ? starts : [0, Number.POSITIVE_INFINITY];
+}
+
+function localise(indices: number[], starts: number[]): Map<number, number[]> {
+  const located = new Map<number, number[]>();
+  for (const index of indices) {
+    let molecule = 1;
+    while (molecule < starts.length - 1 && index > starts[molecule]) molecule += 1;
+    if (index > starts[molecule - 1] && index <= starts[molecule]) {
+      located.set(molecule, [...(located.get(molecule) ?? []), index - starts[molecule - 1]]);
+    }
+  }
+  return located;
+}
+
+export function setJSMEIssues(applet: JsmeApplet | null | undefined, issues?: JsmeIssues): void {
+  if (!applet) return;
+  try {
+    applet.resetAtomColors?.(0);
+    applet.resetBondColors?.(0);
+    if (!issues || (!issues.atoms.length && !issues.bonds.length)) return;
+    applet.setBackGroundColorPalette?.(JSME_ISSUE_PALETTE);
+    for (const [molecule, atoms] of localise(issues.atoms, moleculeStarts(applet, (index) => applet.getMolecule?.(index)?.nAtoms))) {
+      applet.setAtomBackgroundColors?.(molecule, colorSpec(atoms));
+    }
+    for (const [molecule, bonds] of localise(issues.bonds, moleculeStarts(applet, (index) => applet.getMolecule?.(index)?.nBonds))) {
+      applet.setBondBackgroundColors?.(molecule, colorSpec(bonds));
+    }
+  } catch {
+    return;
+  }
 }
 
 interface JsAppletGlobal {
@@ -1066,6 +1126,8 @@ export function buildJSMEInitOptions(smiles: string, molblock?: string): Record<
     'secondary-menu-background-color': '#f8fafc',
     'border-width': '0',
     'border-color': '#dce4ed',
+    atombgsize: '1.1',
+    bondbgsize: '0.5',
   };
 
   if (normalizedMolblock) {

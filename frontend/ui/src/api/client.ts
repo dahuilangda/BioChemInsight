@@ -95,12 +95,32 @@ api.interceptors.request.use(async (request) => {
   return request;
 });
 
+export interface StructureIssues {
+  message: string;
+  atoms: number[];
+  bonds: number[];
+}
+
+export function correctionFailure(error: unknown): StructureIssues | undefined {
+  if (!axios.isAxiosError(error) || error.response?.status !== 422) return undefined;
+  const detail = error.response.data?.detail;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail) || typeof detail.message !== 'string') return undefined;
+  return {
+    message: detail.message,
+    atoms: Array.isArray(detail.atoms) ? detail.atoms.filter((index: unknown) => Number.isInteger(index)) : [],
+    bonds: Array.isArray(detail.bonds) ? detail.bonds.filter((index: unknown) => Number.isInteger(index)) : [],
+  };
+}
+
 api.interceptors.response.use((response) => response, (error: unknown) => {
   if (axios.isAxiosError(error)) {
     const payload = error.response?.data;
     const detail = payload?.detail ?? payload?.error;
+    const structured = detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' ? detail : undefined;
     if (typeof detail === 'string' && detail.trim()) {
       error.message = detail;
+    } else if (structured && structured.message.trim()) {
+      error.message = structured.message;
     } else if (Array.isArray(detail)) {
       const messages = detail.map((item: { msg?: string }) => item?.msg).filter(Boolean);
       if (messages.length) error.message = messages.join('; ');
