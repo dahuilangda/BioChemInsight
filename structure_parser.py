@@ -46,7 +46,7 @@ from utils.llm_utils import (
     structure_to_id,
 )
 
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import concurrent.futures
 
 predict_lock = threading.Lock()
@@ -1347,9 +1347,9 @@ def _done_segments(rows, filtered, segmented_dir, page_num):
             continue
         path = _FsPath(segmented_dir) / f'highlight_{page_num}_{idx}.json'
         try:
-            done[idx] = json.loads(path.read_text()).get('box')
-        except (OSError, ValueError):
-            done[idx] = None
+            done[idx] = json.loads(path.read_text())['box']
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     return done
 
 
@@ -1779,7 +1779,7 @@ def extract_structures_from_pdf(
             checkpoint_page = next((p for _, p, _ in adjusted_segment_info), None)
             if checkpoint_page is None:
                 checkpoint_page = getattr(merge_page_result, '_last_page_hint', None)
-            if checkpoint_page is None or any(entry['page'] == checkpoint_page for entry in failed_pages.values()):
+            if checkpoint_page is None or any(entry['page'] == checkpoint_page for entry in list(failed_pages.values())):
                 return current_offset + len(page_data)
             try:
                 with open(checkpoint_path, 'a', encoding='utf-8') as ckpt:
