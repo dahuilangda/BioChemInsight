@@ -965,7 +965,6 @@ def process_segment(
     segmented_dir,
     output_name,
     segment_name=None,
-    id_image_name=None,
     candidate_source='detector',
     structure_filter_strictness=DEFAULT_STRUCTURE_FILTER_STRICTNESS,
     audit_path=None,
@@ -979,12 +978,6 @@ def process_segment(
         unit_id = None
         if ledger is not None:
             unit_id = ledger.open_unit(i, idx, segment_bbox, segment_name)
-
-        if id_image_name and os.path.exists(output_name):
-            try:
-                shutil.copyfile(output_name, id_image_name)
-            except Exception as e:
-                print(f"Warning: Failed to save ID highlight image {id_image_name}: {e}")
 
         if not os.path.exists(segment_name):
             return None
@@ -1425,7 +1418,6 @@ def process_page(
                 if segment is None:
                     continue
                 output_name = os.path.join(segmented_dir, f'highlight_{i}_{idx}.png')
-                id_image_name = os.path.join(segmented_dir, f'id_highlight_{i}_{idx}.png')
                 segment_name = os.path.join(segmented_dir, f'segment_{i}_{idx}.png')
                 box_coords_path = os.path.join(segmented_dir, f'highlight_{i}_{idx}.json')
                 already_done = (
@@ -1477,7 +1469,6 @@ def process_page(
                     'idx': idx,
                     'segment_name': segment_name,
                     'output_name': output_name,
-                    'id_image_name': id_image_name,
                     'box_coords_path': box_coords_path,
                     'candidate_source': segment_sources[idx] if idx < len(segment_sources) else 'detector',
                     'page_image': page,
@@ -1506,7 +1497,6 @@ def process_page(
                     segmented_dir,
                     job['output_name'],
                     segment_name=job['segment_name'],
-                    id_image_name=job.get('id_image_name'),
                     candidate_source=job.get('candidate_source') or 'detector',
                     structure_filter_strictness=structure_filter_strictness,
                     audit_path=audit_path,
@@ -1548,15 +1538,13 @@ def process_page(
                             ):
                                 row_data['FILTERED_OUT'] = False
                                 page_data_list.append(row_data)
-                                id_image_file = job.get('id_image_name') or ''
-                                image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
+                                image_files.append(job['output_name'])
                                 segment_info.append((len(page_data_list) - 1, i, job['idx']))
                             else:
                                 filtered_page_data_list.append(row_data)
                         else:
                             page_data_list.append(row_data)
-                            id_image_file = job.get('id_image_name') or ''
-                            image_files.append(id_image_file if os.path.exists(id_image_file) else job['output_name'])
+                            image_files.append(job['output_name'])
                             segment_info.append((len(page_data_list) - 1, i, job['idx']))
                     progress_container[0] = (list(page_data_list), list(filtered_page_data_list), list(image_files), list(segment_info))
                 return page_data_list, filtered_page_data_list, image_files, segment_info
@@ -1733,15 +1721,7 @@ def extract_structures_from_pdf(
             else:
                 jobs_to_process = pending_id_jobs[:flush_job_threshold]
                 pending_id_jobs = pending_id_jobs[flush_job_threshold:]
-            resolved = resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
-            for job in jobs_to_process:
-                id_image = job.get('image_file')
-                if id_image and os.path.basename(id_image).startswith('id_highlight_'):
-                    try:
-                        os.remove(id_image)
-                    except OSError:
-                        pass
-            return resolved
+            return resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
 
         def merge_page_result(page_result, current_offset):
             nonlocal pending_id_jobs
