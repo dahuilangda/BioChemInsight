@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Iterable
 
 from .celery_app import celery_app
+from .settings import float_setting, int_setting
 from .task_manager import TERMINAL_STATUSES, create_task_manager
 from .work_queue import (
     claim_next_job,
@@ -15,38 +15,14 @@ from .work_queue import (
     requeue_front,
 )
 
-try:
-    import constants as project_constants
-except ImportError:
-    project_constants = None
-
-
-def _int_setting(name: str, default: int) -> int:
-    env_value = os.getenv(name)
-    if env_value not in (None, ""):
-        return int(env_value)
-    if project_constants is not None and hasattr(project_constants, name):
-        return int(getattr(project_constants, name))
-    return default
-
-
-def _float_setting(name: str, default: float) -> float:
-    env_value = os.getenv(name)
-    if env_value not in (None, ""):
-        return float(env_value)
-    if project_constants is not None and hasattr(project_constants, name):
-        return float(getattr(project_constants, name))
-    return default
-
-
 MAX_RUNNING = min(
-    _int_setting("DISPATCHER_MAX_CONCURRENT_TASKS", _int_setting("MAX_CONCURRENT_TASKS", 3)),
-    _int_setting("CELERY_WORKER_CONCURRENCY", 3),
+    int_setting("DISPATCHER_MAX_CONCURRENT_TASKS", int_setting("MAX_CONCURRENT_TASKS", 3)),
+    int_setting("CELERY_WORKER_CONCURRENCY", 3),
 )
-STRUCTURE_MAX_RUNNING = max(1, _int_setting("STRUCTURE_TASK_CONCURRENCY", MAX_RUNNING))
-POLL_SECONDS = _float_setting("QUEUE_DISPATCHER_POLL_SECONDS", 1.0)
-RECOVERY_INTERVAL_SECONDS = max(POLL_SECONDS, _float_setting("QUEUE_DISPATCHER_RECOVERY_INTERVAL_SECONDS", 15.0))
-WORKER_LOST_SECONDS = _float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
+STRUCTURE_MAX_RUNNING = max(1, int_setting("STRUCTURE_TASK_CONCURRENCY", MAX_RUNNING))
+POLL_SECONDS = float_setting("QUEUE_DISPATCHER_POLL_SECONDS", 1.0)
+RECOVERY_INTERVAL_SECONDS = max(POLL_SECONDS, float_setting("QUEUE_DISPATCHER_RECOVERY_INTERVAL_SECONDS", 15.0))
+WORKER_LOST_SECONDS = float_setting("QUEUE_DISPATCHER_WORKER_LOST_SECONDS", 30.0)
 STRUCTURE_HEAVY_TASKS = {
     "structure_extraction",
     "full_pipeline",

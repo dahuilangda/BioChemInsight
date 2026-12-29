@@ -26,6 +26,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from .celery_app import celery_app
+from .settings import float_setting
 from .task_manager import TERMINAL_STATUSES
 from .work_queue import (
     acquire_execution_lock,
@@ -37,21 +38,9 @@ from .work_queue import (
 )
 
 
-def _float_setting(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw not in (None, ""):
-        return float(raw)
-    try:
-        import constants
-
-        return float(getattr(constants, name, default))
-    except Exception:
-        return float(default)
-
-
-TASK_CHILD_POLL_SECONDS = max(0.5, _float_setting("TASK_CHILD_POLL_SECONDS", 2.0))
-TASK_CHILD_TERMINATE_GRACE_SECONDS = max(1.0, _float_setting("TASK_CHILD_TERMINATE_GRACE_SECONDS", 20.0))
-TASK_CHILD_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_CHILD_TIMEOUT_SECONDS", 0.0))
+TASK_CHILD_POLL_SECONDS = max(0.5, float_setting("TASK_CHILD_POLL_SECONDS", 2.0))
+TASK_CHILD_TERMINATE_GRACE_SECONDS = max(1.0, float_setting("TASK_CHILD_TERMINATE_GRACE_SECONDS", 20.0))
+TASK_CHILD_TIMEOUT_SECONDS = max(0.0, float_setting("TASK_CHILD_TIMEOUT_SECONDS", 0.0))
 
 
 class ChildProcessStoppedError(Exception):

@@ -39,7 +39,6 @@ for _ek, _ev in [
 ]:
     os.environ.setdefault(_ek, _ev)
 
-import torch
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Literal
 
@@ -89,13 +88,19 @@ from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structur
 from utils.perception_provider import PerceptionPromptNeeded
 from utils.measurement_evidence import MeasurementDiscoveryIncompleteError
 from utils.model_harness import append_jsonl
-from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
 from utils.structure_drafts import CorrectionError, kekulize_draft, normalize_draft, read_draft, validate_correction
 from utils.kekule import molblock_kekule
 from utils.pose_refinement import recover_source_coordinates
 
 from .pdf_manager import PDFManager
+from .settings import (
+    API_ALLOWED_ORIGINS,
+    DEFAULT_OCR_LANG,
+    PADDLEOCR_SERVER_URL,
+    float_setting,
+    int_setting,
+)
 from .schemas import (
     AnnotationItemsResponse,
     AnnotationUpsertRequest,
@@ -135,7 +140,6 @@ from .task_connection import (
 BASE_DIR = Path(__file__).resolve().parent
 DATA_ROOT = BASE_DIR / "data"
 PDF_STORAGE = DATA_ROOT / "pdfs"
-DEFAULT_OCR_LANG = str(getattr(project_constants, "PADDLEOCR_LANG", "auto") or "auto")
 
 for path in (DATA_ROOT, PDF_STORAGE, TASK_OUTPUT_ROOT):
     path.mkdir(parents=True, exist_ok=True)
@@ -143,28 +147,14 @@ for path in (DATA_ROOT, PDF_STORAGE, TASK_OUTPUT_ROOT):
 pdf_manager = PDFManager(PDF_STORAGE)
 task_manager = create_task_manager()
 
-def _int_setting(name: str, default: int) -> int:
-    env_value = os.getenv(name)
-    if env_value not in (None, ""):
-        return int(env_value)
-    return int(getattr(project_constants, name, default)) if project_constants else default
-
-
-def _float_setting(name: str, default: float) -> float:
-    env_value = os.getenv(name)
-    if env_value not in (None, ""):
-        return float(env_value)
-    return float(getattr(project_constants, name, default)) if project_constants else default
-
-
-MAX_CONCURRENT_TASKS = _int_setting("MAX_CONCURRENT_TASKS", 3)
-STRUCTURE_TASK_CONCURRENCY = _int_setting("STRUCTURE_TASK_CONCURRENCY", 3)
-TASK_STEP_HEARTBEAT_SECONDS = max(1.0, _float_setting("TASK_STEP_HEARTBEAT_SECONDS", 10.0))
-TASK_STEP_TIMEOUT_SECONDS = max(0.0, _float_setting("TASK_STEP_TIMEOUT_SECONDS", 0.0))
+MAX_CONCURRENT_TASKS = int_setting("MAX_CONCURRENT_TASKS", 3)
+STRUCTURE_TASK_CONCURRENCY = int_setting("STRUCTURE_TASK_CONCURRENCY", 3)
+TASK_STEP_HEARTBEAT_SECONDS = max(1.0, float_setting("TASK_STEP_HEARTBEAT_SECONDS", 10.0))
+TASK_STEP_TIMEOUT_SECONDS = max(0.0, float_setting("TASK_STEP_TIMEOUT_SECONDS", 0.0))
 task_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
 structure_task_semaphore = asyncio.Semaphore(max(1, STRUCTURE_TASK_CONCURRENCY))
 
-PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, _float_setting("PERCEPTION_RESUME_SWEEP_SECONDS", 5.0))
+PERCEPTION_RESUME_SWEEP_SECONDS = max(1.0, float_setting("PERCEPTION_RESUME_SWEEP_SECONDS", 5.0))
 
 
 def _unreviewed_structure_pages(diagnostics: list[dict]) -> list[int]:
@@ -272,7 +262,7 @@ async def task_store_unavailable(_: Request, exc: Exception) -> JSONResponse:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=str(getattr(project_constants, 'API_ALLOWED_ORIGINS', '') or '').split(',') if str(getattr(project_constants, 'API_ALLOWED_ORIGINS', '') or '').strip() else [],
+    allow_origins=API_ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -2717,7 +2707,7 @@ def get_pdf_search_pages(
     return pages_text(
         document.stored_path,
         pages,
-        str(getattr(project_constants, "PADDLEOCR_SERVER_URL", "") or ""),
+        PADDLEOCR_SERVER_URL,
         DEFAULT_OCR_LANG,
     )
 
@@ -2735,7 +2725,7 @@ def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False, words: bo
             document.stored_path,
             page_num,
             ocr,
-            str(getattr(project_constants, "PADDLEOCR_SERVER_URL", "") or ""),
+            PADDLEOCR_SERVER_URL,
             DEFAULT_OCR_LANG,
             words_only=words,
         )

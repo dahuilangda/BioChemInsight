@@ -5,12 +5,7 @@ from typing import Annotated, Literal, Dict, List, Optional
 
 from pydantic import BaseModel, BeforeValidator, Field, field_validator, validator
 
-try:
-    import constants as project_constants
-except ImportError:
-    project_constants = None
-
-DEFAULT_OCR_LANG = str(getattr(project_constants, "PADDLEOCR_LANG", "auto") or "auto")
+from .settings import DEFAULT_OCR_LANG
 
 PerceptionProvider = Annotated[
     Literal["deployment", "agent"],
