@@ -4005,6 +4005,8 @@ def list_tasks(
             continue
         if summary["type"] == "region_extraction" or summary["task_id"] in PROTECTED_EXAMPLE_TASKS:
             continue
+        if summary["type"] == "patent_import" and str(summary.get("pdf_id") or "").strip() in {"", "undefined", "null"}:
+            continue
         access = _access_fields(summary["task_id"], summary["type"], summary["status"], summary)
         if access["can_manage"] or summary.get("connection") in linked:
             tasks.append({**summary, **access})
