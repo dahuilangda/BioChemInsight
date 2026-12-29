@@ -35,8 +35,8 @@ function viewportBounds() {
 
 function initialPanelLayout() {
   const bounds = viewportBounds();
-  const width = Math.min(960, bounds.width);
-  const height = Math.min(680, bounds.height);
+  const width = Math.min(1200, bounds.width);
+  const height = Math.min(800, bounds.height);
   return {
     size: { width, height },
     position: {
@@ -72,6 +72,9 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   const [renderedReference, setRenderedReference] = React.useState<{
     smiles: string; molblock?: string; image: string;
   } | null>(null);
+  const [zoomed, setZoomed] = React.useState<{ label: string; image: string } | null>(null);
+  const zoomRef = React.useRef<HTMLDivElement | null>(null);
+  const zoomTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const panelRef = React.useRef<HTMLDivElement | null>(null);
   const dragRef = React.useRef<{ offsetX: number; offsetY: number } | null>(null);
   const resizeRef = React.useRef<{
@@ -95,15 +98,20 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   }, [open]);
 
   React.useEffect(() => {
-    if (!open || !showExtractedReference || extractedImage || (!initialSmiles && !initialMolblock)) return;
+    if (!open || !showExtractedReference || (!initialSmiles && !initialMolblock)) return;
     let active = true;
-    void renderSmiles(initialSmiles, { width: 360, height: 260, molblock: initialMolblock, draft })
+    void renderSmiles(initialSmiles, { width: 800, height: 560, molblock: initialMolblock, draft, imageFormat: 'svg' })
       .then(image => {
         if (active) setRenderedReference({ smiles: initialSmiles, molblock: initialMolblock, image });
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [open, showExtractedReference, extractedImage, initialSmiles, initialMolblock, draft]);
+  }, [open, showExtractedReference, initialSmiles, initialMolblock, draft]);
+
+  React.useEffect(() => {
+    if (zoomed) zoomRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    else zoomTriggerRef.current?.focus({ preventScroll: true });
+  }, [zoomed]);
 
   const applyEditorSize = React.useCallback(() => {
     const host = editorHostRef.current;
@@ -136,6 +144,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     if (!open) {
       setIsLoading(true);
       setErrorMessage(null);
+      setZoomed(null);
       dragRef.current = null;
       return;
     }
@@ -357,15 +366,17 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onCancel();
+        if (zoomed) setZoomed(null);
+        else onCancel();
       }
       if (event.key === 'Tab') {
-        const controls = Array.from(panelRef.current?.querySelectorAll<HTMLElement>(
+        const scope = zoomed ? zoomRef.current : panelRef.current;
+        const controls = Array.from(scope?.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
         ) ?? []).filter((element) => element.getClientRects().length > 0);
         const first = controls[0];
         const last = controls[controls.length - 1];
-        if (event.shiftKey && (document.activeElement === first || !panelRef.current?.contains(document.activeElement))) {
+        if (event.shiftKey && (document.activeElement === first || !scope?.contains(document.activeElement))) {
           event.preventDefault(); last?.focus();
         } else if (!event.shiftKey && document.activeElement === last) {
           event.preventDefault(); first?.focus();
@@ -374,7 +385,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onCancel]);
+  }, [open, onCancel, zoomed]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -389,10 +400,15 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   }, [open]);
 
   if (!open) return null;
-  const referenceImage = extractedImage || (
+  const referenceImage = (
     renderedReference?.smiles === initialSmiles && renderedReference.molblock === initialMolblock
       ? renderedReference.image : undefined
-  );
+  ) || extractedImage;
+  const enlarge = (label: string, image: string) => (event: React.MouseEvent<HTMLButtonElement>) => {
+    zoomTriggerRef.current = event.currentTarget;
+    setZoomed({ label, image });
+  };
+  const referenceLabel = draft ? 'Draft structure' : 'Extracted structure';
 
   return (
     <div className="floating-layer floating-layer--structure" role="presentation">
@@ -435,14 +451,20 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
               {(sourceImage || sourceReference || proposalName) && (
                 <figure>
                   <figcaption>{proposalName ? 'Source chemical name' : 'Original structure'}</figcaption>
-                  {sourceImage ? <img src={sourceImage} alt="Original structure reference" /> : sourceReference}
+                  {sourceImage
+                    ? <button type="button" className="structure-editor__visual" aria-label="Enlarge original structure" onClick={enlarge('Original structure', sourceImage)}>
+                        <img src={sourceImage} alt="Original structure reference" />
+                      </button>
+                    : sourceReference}
                   {proposalName && <p>{proposalName}</p>}
                 </figure>
               )}
               {referenceImage && (
                 <figure>
                   <figcaption>{draft ? 'Draft · Needs correction' : 'Extracted 2D structure'}</figcaption>
-                  <img src={referenceImage} alt="Extracted 2D structure reference" />
+                  <button type="button" className="structure-editor__visual" aria-label={`Enlarge ${referenceLabel.toLowerCase()}`} onClick={enlarge(referenceLabel, referenceImage)}>
+                    <img src={referenceImage} alt="Extracted 2D structure reference" />
+                  </button>
                   {initialSmiles.includes('*') && <p>Attachment points may be unresolved.</p>}
                 </figure>
               )}
@@ -484,6 +506,13 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
           role="presentation"
         />
       </div>
+      {zoomed && (
+        <div ref={zoomRef} className="structure-editor__zoom" role="dialog" aria-modal="true" aria-label={zoomed.label}
+          onClick={() => setZoomed(null)}>
+          <img src={zoomed.image} alt={zoomed.label} onClick={event => event.stopPropagation()} />
+          <button type="button" className="structure-editor__zoom-close" aria-label="Close enlarged view" onClick={() => setZoomed(null)}>×</button>
+        </div>
+      )}
     </div>
   );
 };
