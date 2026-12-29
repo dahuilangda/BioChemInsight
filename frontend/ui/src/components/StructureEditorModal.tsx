@@ -87,7 +87,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
-  const { issues, check, schedule, report, clear } = useStructureIssues(draft && !readOnly);
+  const { issues, report, clear } = useStructureIssues(draft && !readOnly);
   const [renderedReference, setRenderedReference] = React.useState<{
     smiles: string; molblock?: string; image: string;
   } | null>(null);
@@ -308,7 +308,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         const markDirty = () => {
           dirtyRef.current = true;
           setErrorMessage(null);
-          schedule(editor);
+          clear(editor);
         };
         editor.setCallBack?.('AfterStructureModified', markDirty);
         editor.setAfterStructureModifiedCallback?.(markDirty);
@@ -316,7 +316,6 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         dirtyRef.current = false;
         setIsLoading(false);
         window.requestAnimationFrame(applyEditorSize);
-        check(editor);
       } catch (err) {
         if (cancelled) return;
         const message =
@@ -340,7 +339,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         mount.innerHTML = '';
       }
     };
-  }, [applyEditorSize, check, clear, demo, draft, initialMolblock, initialSmiles, open, schedule]);
+  }, [applyEditorSize, clear, demo, draft, initialMolblock, initialSmiles, open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -651,10 +650,10 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
                   <span>Loading structure editor…</span>
                 </div>
               )}
+              {(errorMessage || issues?.message) && (
+                <div className="structure-editor__error" role="alert">{errorMessage || issues?.message}</div>
+              )}
             </div>
-            {(errorMessage || issues?.message) && (
-              <div className="structure-editor__error" role="alert">{errorMessage || issues?.message}</div>
-            )}
           </div>
           </div>
           <div className="floating-panel__footer">

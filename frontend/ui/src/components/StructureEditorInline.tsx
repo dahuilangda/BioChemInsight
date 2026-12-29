@@ -40,7 +40,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
-  const { issues, check, schedule, report, clear } = useStructureIssues(draft && !disabled);
+  const { issues, report, clear } = useStructureIssues(draft && !disabled);
   const initialSmilesRef = React.useRef(smiles);
   const initialMolblockRef = React.useRef(molblock);
   const [editorVersion, setEditorVersion] = React.useState(0);
@@ -105,7 +105,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         const markDirty = () => {
           dirtyRef.current = true;
           setErrorMessage(null);
-          schedule(editor);
+          clear(editor);
         };
         editor.setCallBack?.('AfterStructureModified', markDirty);
         editor.setAfterStructureModifiedCallback?.(markDirty);
@@ -113,7 +113,6 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         dirtyRef.current = false;
         setIsLoading(false);
         window.requestAnimationFrame(applyEditorSize);
-        check(editor);
       } catch (err) {
         if (cancelled) return;
         const message =
@@ -137,7 +136,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
         mount.innerHTML = '';
       }
     };
-  }, [applyEditorSize, check, clear, draft, editorVersion, schedule]);
+  }, [applyEditorSize, clear, draft, editorVersion]);
 
   React.useEffect(() => {
     const host = hostRef.current;
@@ -228,10 +227,10 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
             <span>Loading…</span>
           </div>
         )}
+        {(errorMessage || issues?.message) && (
+          <div className="structure-editor__error" role="alert">{errorMessage || issues?.message}</div>
+        )}
       </div>
-      {(errorMessage || issues?.message) && (
-        <div className="structure-editor__error" role="alert">{errorMessage || issues?.message}</div>
-      )}
     </div>
   );
 });
