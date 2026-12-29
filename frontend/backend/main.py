@@ -1033,12 +1033,14 @@ def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_i
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
-def _csv_safe_frame(frame: "pd.DataFrame") -> "pd.DataFrame":
-    def _clean(value):
-        if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
-            return "'" + value
-        return value
-    return frame.map(_clean)
+def _write_csv(frame: "pd.DataFrame", path: Path) -> None:
+    frame.to_csv(path, index=False, encoding="utf-8-sig")
+
+
+def _unescaped(value):
+    if isinstance(value, str) and len(value) > 1 and value[0] == "'" and value[1] in _CSV_FORMULA_PREFIXES:
+        return value[1:]
+    return value
 
 
 def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
@@ -1048,7 +1050,8 @@ def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
         df = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
     except pd.errors.EmptyDataError:
         return []
-    return _normalize_records(df.to_dict(orient="records"), base_dir)
+    records = [{key: _unescaped(value) for key, value in row.items()} for row in df.to_dict(orient="records")]
+    return _normalize_records(records, base_dir)
 
 
 def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], output_dir: Path, *, locked: bool = False) -> None:
@@ -1074,7 +1077,7 @@ def _write_records_csv(records: List[dict], csv_path: Path) -> None:
     with tempfile.NamedTemporaryFile(dir=csv_path.parent, suffix=".csv", delete=False) as temporary:
         temporary_path = Path(temporary.name)
     try:
-        _csv_safe_frame(frame).to_csv(temporary_path, index=False, encoding="utf-8-sig")
+        _write_csv(frame, temporary_path)
         temporary_path.replace(csv_path)
     finally:
         if temporary_path.exists():
@@ -1479,7 +1482,7 @@ def _flatten_assay_value(assay_name: str, value: Any) -> tuple[str, Dict[str, An
     return _stringify(text_value), metadata
 
 
-def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dict[str, object]], Dict[str, Dict[str, str]]]:
+def _records_from_assay_results(assay_results: Dict[str, Any], requested: List[str] | None = None) -> tuple[List[Dict[str, object]], Dict[str, Dict[str, str]]]:
     from utils.measurement_evidence import (
         assigned_assay,
         assay_source_columns,
@@ -1489,9 +1492,23 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
 
     record_map: Dict[str, Dict[str, object]] = {}
     metadata_by_column: Dict[str, Dict[str, str]] = {}
+    known_set = {str(name).strip() for name in (requested or []) if str(name).strip()}
+
+    def _canonical(name: str) -> str:
+        name = name.strip()
+        if not known_set or name in known_set:
+            return name
+        head, _, _ = name.rpartition(" · ")
+        while head:
+            if head in known_set:
+                return head
+            head, _, _ = head.rpartition(" · ")
+        return name
+
     for assay_name, assay_data in (assay_results or {}).items():
         if not is_result_label(assay_name):
             continue
+        assay_name = _canonical(str(assay_name))
         if isinstance(assay_data, dict) and "records" in assay_data:
             for record in assay_data.get("records") or []:
                 if isinstance(record, dict):
@@ -1518,7 +1535,7 @@ def _records_from_assay_results(assay_results: Dict[str, Any]) -> tuple[List[Dic
                 from utils.measurement_evidence import measurement_column
                 column_name = measurement_column(metadata)
             elif assigned:
-                column_name = _assay_column_name(str(assigned), str(metadata.get("unit") or ""))
+                column_name = _assay_column_name(_canonical(str(assigned)), str(metadata.get("unit") or ""))
             else:
                 column_name = _assay_column_name(str(assay_name), str(metadata.get("unit") or ""))
             if not is_result_label(column_name):
@@ -2108,10 +2125,10 @@ async def launch_structure_task(
             df = df.fillna("")
             raw_rows = df.to_dict(orient="records")
             records = _normalize_records(raw_rows, output_dir)
-            _csv_safe_frame(pd.DataFrame(raw_rows)).to_csv(csv_path, index=False, encoding="utf-8-sig")
+            _write_csv(pd.DataFrame(raw_rows), csv_path)
             filtered_records = _load_csv_records(filtered_csv_path, output_dir)
             if filtered_records:
-                _csv_safe_frame(pd.DataFrame(filtered_records)).to_csv(filtered_csv_path, index=False, encoding="utf-8-sig")
+                _write_csv(pd.DataFrame(filtered_records), filtered_csv_path)
             task_manager.update(
                 task_id,
                 status="completed",
@@ -2339,9 +2356,9 @@ async def launch_assay_task(
             task_manager.update(task_id, progress=0.9, message="Compiling assay results")
             csv_path = output_dir / "assays.csv"
 
-            records, assay_metadata = _records_from_assay_results(raw_results)
+            records, assay_metadata = _records_from_assay_results(raw_results, assay_names)
             if records:
-                _csv_safe_frame(pd.DataFrame(records)).to_csv(csv_path, index=False, encoding="utf-8-sig")
+                _write_csv(pd.DataFrame(records), csv_path)
                 _write_assay_metadata(assay_metadata, output_dir / "assay_metadata.txt")
             else:
                 pd.DataFrame().to_csv(csv_path, index=False, encoding="utf-8-sig")
@@ -3320,11 +3337,11 @@ async def launch_full_pipeline_task(
                 raw_rows = structures_df.to_dict(orient="records")
                 structure_records = _normalize_records(raw_rows, output_dir)
                 compound_id_list = assay_subject_ids(structure_records)
-                _csv_safe_frame(pd.DataFrame(raw_rows)).to_csv(csv_path, index=False, encoding="utf-8-sig")
+                _write_csv(pd.DataFrame(raw_rows), csv_path)
                 filtered_csv_path = output_dir / "filtered_structures.csv"
                 filtered_records = _load_csv_records(filtered_csv_path, output_dir)
                 if filtered_records:
-                    _csv_safe_frame(pd.DataFrame(filtered_records)).to_csv(filtered_csv_path, index=False, encoding="utf-8-sig")
+                    _write_csv(pd.DataFrame(filtered_records), filtered_csv_path)
             else:
                 pd.DataFrame(columns=["COMPOUND_ID", "PAGE_NUM", "SMILES"]).to_csv(
                     csv_path, index=False, encoding="utf-8-sig"
@@ -3378,8 +3395,8 @@ async def launch_full_pipeline_task(
             assay_records = []
             assay_context: List[Dict[str, Any]] = []
             if assay_results:
-                assay_records, assay_metadata = _records_from_assay_results(assay_results)
-                _csv_safe_frame(pd.DataFrame(assay_records)).to_csv(output_dir / "assays.csv", index=False, encoding="utf-8-sig")
+                assay_records, assay_metadata = _records_from_assay_results(assay_results, detected_assay_names)
+                _write_csv(pd.DataFrame(assay_records), output_dir / "assays.csv")
             from utils.assay_context import describe_task_assays, protocol_pages
 
             assay_protocol_pages = protocol_pages(assay_diagnostics)
@@ -4409,7 +4426,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     try:
         with tempfile.NamedTemporaryFile(dir=csv_path.parent, suffix=".csv", delete=False) as temporary:
             temporary_path = Path(temporary.name)
-        _csv_safe_frame(df).to_csv(temporary_path, index=False, encoding="utf-8-sig")
+        _write_csv(df, temporary_path)
         temporary_path.replace(csv_path)
     finally:
         if temporary_path and temporary_path.exists():
@@ -4681,9 +4698,9 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                     filtered_structures=filtered, markush_groups=markush_groups))
             _raise_if_task_canceled(task_id)
             path = folder / "structures.csv"
-            _csv_safe_frame(pd.DataFrame(updated)).to_csv(path, index=False, encoding="utf-8-sig")
+            _write_csv(pd.DataFrame(updated), path)
             if filtered:
-                _csv_safe_frame(pd.DataFrame(filtered)).to_csv(folder / "filtered_structures.csv", index=False, encoding="utf-8-sig")
+                _write_csv(pd.DataFrame(filtered), folder / "filtered_structures.csv")
             for path_to_group in sorted(folder.glob("assembly_recovery_*/markush_relationships.json")):
                 markush_groups.append(json.loads(path_to_group.read_text(encoding="utf-8")))
             if markush_groups:
@@ -5015,7 +5032,7 @@ def merge_structure_activity_records(
     merged_df = merged_df.drop(columns=list(removed_measurements(merged_df.to_dict('records'))), errors='ignore')
     merged_csv_path = output_dir / filename
     output_dir.mkdir(parents=True, exist_ok=True)
-    _csv_safe_frame(merged_df).to_csv(merged_csv_path, index=False, encoding="utf-8-sig")
+    _write_csv(merged_df, merged_csv_path)
     print(f"Merged data saved to {merged_csv_path}")
 
     return merged_csv_path
