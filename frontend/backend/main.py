@@ -113,7 +113,7 @@ from .schemas import (
     UpdateStructuresRequest,
     UploadPDFResponse,
 )
-from .render_utils import get_atom_render_label
+from .render_utils import get_atom_render_label, over_valent_labels
 from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
 from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
@@ -666,11 +666,12 @@ def render_smiles_to_image(
         mol = read_draft(molblock)
         if mol is None or normalized_smiles:
             raise HTTPException(status_code=422, detail="Invalid draft structure")
-        labels = {a.GetIdx(): label for a in mol.GetAtoms() if (label := get_atom_render_label(a))}
+        flagged = over_valent_labels(mol)
+        labels = flagged | {a.GetIdx(): label for a in mol.GetAtoms() if (label := get_atom_render_label(a))}
         fmt = image_format or "png"
         try:
             drawing = render_small_molecule(mol, width=normalized_width, height=normalized_height,
-                                            atom_labels=labels, image_format=fmt)
+                                            atom_labels=labels, image_format=fmt, highlight_atoms=flagged)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=422, detail="Cannot render draft structure") from exc
         return _image_data_url(drawing, fmt)

@@ -22,6 +22,21 @@ def get_atom_render_label(atom: Chem.Atom) -> str:
     return ""
 
 
+def over_valent_labels(mol: Chem.Mol) -> dict[int, str]:
+    table = Chem.GetPeriodicTable()
+    labels: dict[int, str] = {}
+    for atom in mol.GetAtoms():
+        if not atom.GetAtomicNum():
+            continue
+        try:
+            allowed = max(table.GetValenceList(atom.GetAtomicNum()))
+        except Exception:
+            continue
+        if atom.GetValence(Chem.ValenceType.EXPLICIT) > allowed:
+            labels[atom.GetIdx()] = f"{atom.GetSymbol()}?"
+    return labels
+
+
 def apply_atom_render_labels(drawer, mol: Chem.Mol) -> None:
     draw_options = drawer.drawOptions()
     for atom in mol.GetAtoms():

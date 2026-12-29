@@ -1,6 +1,6 @@
 import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from copy import deepcopy
 from dataclasses import dataclass, fields
@@ -29,6 +29,7 @@ _Payload = TypeVar("_Payload")
 _MOLECULE_PICKLE_FLAGS = (
     Chem.PropertyPickleOptions.AllProps | Chem.PropertyPickleOptions.CoordsAsDouble
 )
+ATOM_HIGHLIGHT_COLOUR = (1.0, 0.78, 0.78)
 
 
 @dataclass
@@ -637,6 +638,7 @@ def render_small_molecule(
     atom_labels: dict[int, str] | None = None,
     bond_pixels: float = 30.0,
     image_format: Literal["png", "svg"] = "png",
+    highlight_atoms: Sequence[int] = (),
 ) -> bytes | str:
     if not molecule.GetNumConformers() or molecule.GetConformer().Is3D():
         raise ValueError("small molecule drawing requires a planar conformer")
@@ -657,7 +659,12 @@ def render_small_molecule(
     for atom in work.GetAtoms():
         if atom.HasProp("_source_render_label"):
             options.atomLabels[atom.GetIdx()] = atom.GetProp("_source_render_label")
-    drawer.DrawMolecule(work)
+    highlight = sorted({int(index) for index in highlight_atoms if 0 <= int(index) < work.GetNumAtoms()})
+    if highlight:
+        options.setHighlightColour(ATOM_HIGHLIGHT_COLOUR)
+        drawer.DrawMolecule(work, highlightAtoms=highlight)
+    else:
+        drawer.DrawMolecule(work)
     drawer.FinishDrawing()
     return drawer.GetDrawingText()
 
