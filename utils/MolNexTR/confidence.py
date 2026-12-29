@@ -234,6 +234,15 @@ class DecodeConfidence:
                 raise ValueError("Confidence head is malformed")
         else:
             self.view_replacement = None
+        self.long_graph = None
+        if payload.get("long_graph") is not None:
+            try:
+                weight = payload["long_graph"]["weight"]
+                self.long_graph = (float(weight[0]), float(weight[1]), float(payload["long_graph"]["bias"]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                raise ValueError("Confidence head is malformed") from None
+            if not all(math.isfinite(value) for value in self.long_graph):
+                raise ValueError("Confidence head is malformed")
 
     def _networks(self, spec: dict) -> tuple[Network, Network | None]:
         page = Network(spec, "", len(self.features))
@@ -280,6 +289,12 @@ class DecodeConfidence:
     def score(self, stats: dict[str, float], page_type: str | None = None) -> float:
         network = self.networks[page_type or self.page_type(stats)][0]
         return network(np.asarray([stats[name] for name in self.features], dtype=np.float64))
+
+    def long_score(self, score: float, atoms: int) -> float:
+        if self.long_graph is None:
+            return score
+        slope, length, bias = self.long_graph
+        return sigmoid(slope * logit(score) + length * float(atoms) + bias)
 
     def rescore(self, score: float, views: list[tuple[float, bool]], page_type: str) -> float:
         network = self.networks[page_type][1]

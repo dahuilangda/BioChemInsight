@@ -31,9 +31,15 @@ from .image_pose import project_atoms, transform_with_pose
 from .stereo_head import accepts_stereo_extension, chartok_stereo_extension, load_stereo_head, propose_stereo
 
 
+LONG_GRAPH_ATOMS = 128
+
+
+def is_long_graph(prediction):
+    return (prediction.get("decode_atom_count") or 0) > LONG_GRAPH_ATOMS
+
+
 def long_graph_issue(prediction, smiles):
-    count = prediction.get("decode_atom_count") or 0
-    if count <= 128 or prediction.get("decode_quality_issue"):
+    if not is_long_graph(prediction) or prediction.get("decode_quality_issue"):
         return None
     graph = Chem.MolFromSmiles(smiles) if smiles else None
     if graph is None:
@@ -1289,8 +1295,10 @@ class MolnextrModel:
             smiles_, issues_ = smiles[item_index], issues[item_index]
             statistics = decode_statistics(prediction, smiles_, issues_, tokenizer)
             score = head.score(statistics) if head is not None else 0.0
+            if head is not None and is_long_graph(prediction):
+                score = head.long_score(score, len(prediction['chartok_coords']['symbols']))
             replacement = None
-            if head is not None and review and head.reviews(score):
+            if head is not None and review and not is_long_graph(prediction) and head.reviews(score):
                 page_type = head.page_type(statistics)
                 readings = [
                     self.predict_images(
