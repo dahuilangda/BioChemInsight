@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from utils.file_utils import file_sha256
+
 
 class _ControlFlow(BaseException):
     def __str__(self) -> str:
@@ -177,30 +179,20 @@ def _digest(prompt: str, image_path: str, context: dict | None = None,
         key: value for key, value in (context or {}).items()
         if key not in {"attempt", "context_padding", "task_id"}
     }
-    payload = {"task_name": task_name, "context": stable_context}
+    payload = {"task_name": task_name, "context": stable_context,
+               "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
     if connection := current_connection():
         payload["connection"] = connection
     if image_path:
-        payload["image_sha256"] = _file_sha256(image_path)
-    else:
-        payload["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
+        payload["image_sha256"] = file_sha256(image_path)
     if extra_image_paths:
-        payload["extra_image_sha256"] = [
-            _file_sha256(path) for path in extra_image_paths]
+        payload["extra_image_sha256"] = [file_sha256(path) for path in extra_image_paths]
     if response_schema is not None:
         payload["response_schema_sha256"] = hashlib.sha256(
             json.dumps(response_schema, sort_keys=True,
                        default=str).encode()).hexdigest()
     return hashlib.sha256(json.dumps(payload, sort_keys=True)
                           .encode()).hexdigest()[:24]
-
-
-def _file_sha256(path: str) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def visual_call(image_path: str | None, prompt: str, task_name: str,
@@ -234,14 +226,14 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
             record["connection"] = connection
         if image_path:
             sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
-            shutil.copyfile(image_path, sheet_copy)
+            _copy_file(image_path, sheet_copy)
             record["sheet"] = sheet_copy
             extra_copies = []
             for i, path in enumerate(extras):
                 suffix = os.path.splitext(path)[1] or ".png"
                 copy_path = os.path.join(requests_dir,
                                          f"{request_id}_extra{i}{suffix}")
-                shutil.copyfile(path, copy_path)
+                _copy_file(path, copy_path)
                 extra_copies.append(copy_path)
             if extra_copies:
                 record["extra_sheets"] = extra_copies
@@ -261,6 +253,12 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
     else:
         _write_record(request_path, record)
     return wait_for_answer(request_id, base, task_name)
+
+
+def _copy_file(source: str, destination: str) -> None:
+    tmp = f"{destination}.{threading.get_ident()}.tmp"
+    shutil.copyfile(source, tmp)
+    os.replace(tmp, destination)
 
 
 def wait_for_answer(request_id: str, base: str, task_name: str = "") -> str:
