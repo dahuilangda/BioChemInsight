@@ -296,9 +296,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
         editorMountRef.current.innerHTML = '';
         editorMountRef.current.id = editorIdRef.current;
         const smilesForMolblock = !initialMolblock && initialSmiles.includes('*') ? initialSmiles : '';
-        const initialMolblockForEditor = demo || draft
-          ? initialMolblock
-          : await prepareJSMEMolblock(initialMolblock ?? '', smilesForMolblock);
+        const initialMolblockForEditor = demo ? initialMolblock : await prepareJSMEMolblock(initialMolblock ?? '', smilesForMolblock, { preserveSourcePose: draft }).catch(() => initialMolblock ?? '');
         if (cancelled || !editorMountRef.current) return;
         const editor = new JSApplet.JSME(
           editorIdRef.current,

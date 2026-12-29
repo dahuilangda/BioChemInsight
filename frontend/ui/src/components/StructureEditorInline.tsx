@@ -88,7 +88,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
 
         mountRef.current.innerHTML = '';
         mountRef.current.id = editorIdRef.current;
-        const initialMolblockForEditor = draft ? initialMolblockRef.current : await prepareJSMEMolblock(initialMolblockRef.current || '', initialSmilesRef.current || '').catch((err) => {
+        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblockRef.current || '', initialSmilesRef.current || '', { preserveSourcePose: draft }).catch((err) => {
           console.warn('Molblock normalization failed; loading raw block.', err);
           return initialMolblockRef.current || '';
         });

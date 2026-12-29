@@ -311,7 +311,8 @@ def _strip_molblock_dummy(molblock: str, smiles: str) -> tuple[str, str]:
         rw.RemoveAtom(i)
     m2 = rw.GetMol()
     try:
-        out_mb = Chem.MolToMolBlock(m2, kekulize=False)
+        from utils.kekule import molblock_kekule
+        out_mb = molblock_kekule(m2)
     except Exception:
         out_mb = molblock
     try:

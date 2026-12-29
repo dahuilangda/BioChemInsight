@@ -11,6 +11,8 @@ import torch
 from rdkit import Chem
 from rdkit.Chem import rdDepictor
 from rdkit.Geometry import Point3D
+
+from utils.kekule import molblock_kekule
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -459,7 +461,7 @@ def fuse_dummy_attachment(
             dx = 1.5
         conf.SetAtomPosition(int(dummy_index), Point3D(float(anchor_pos.x + dx), float(anchor_pos.y + dy), 0.0))
         try:
-            cand_molblock = Chem.MolToMolBlock(cand, kekulize=False)
+            cand_molblock = molblock_kekule(cand)
         except Exception:
             continue
         chosen_smiles, chosen_molblock = cand_smiles, cand_molblock

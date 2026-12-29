@@ -91,7 +91,8 @@ from utils.measurement_evidence import MeasurementDiscoveryIncompleteError
 from utils.model_harness import append_jsonl
 from utils.structure_recognition import StructureRecognizer
 from utils.molecule_2d_layout import mol_from_smiles_coordgen, smiles_molblock_consistent, optimize_2d_layout
-from utils.structure_drafts import normalize_draft, read_draft, validate_correction
+from utils.structure_drafts import kekulize_draft, normalize_draft, read_draft, validate_correction
+from utils.kekule import molblock_kekule
 from utils.pose_refinement import recover_source_coordinates
 
 from .pdf_manager import PDFManager
@@ -295,6 +296,7 @@ class RenderSmilesResponse(BaseModel):
 class NormalizeMolblockRequest(BaseModel):
     molblock: str
     smiles: str = ""
+    preserve_source_pose: bool = False
 
 
 class NormalizeMolblockResponse(BaseModel):
@@ -567,13 +569,18 @@ def _prepare_mol_for_render(mol: Chem.Mol) -> Chem.Mol:
     return Chem.Mol(mol)
 
 
-def normalize_molblock(molblock: str, smiles: str = "") -> tuple[str, bool]:
+def normalize_molblock(molblock: str, smiles: str = "", preserve_source_pose: bool = False) -> tuple[str, bool]:
     normalized_molblock = (molblock or "").strip()
     if not normalized_molblock and not smiles:
         return "", False
     try:
         if normalized_molblock:
             mol = _mol_from_molblock(normalized_molblock)
+            try:
+                Chem.SanitizeMol(Chem.Mol(mol))
+            except Exception:
+                draft = kekulize_draft(normalized_molblock) or normalized_molblock
+                return draft, draft != normalized_molblock
             if smiles and not smiles_molblock_consistent(smiles, normalized_molblock):
                 from utils.pose_refinement import transfer_source_pose
                 mol = transfer_source_pose(smiles, mol) or mol_from_smiles_coordgen(smiles)
@@ -582,12 +589,9 @@ def normalize_molblock(molblock: str, smiles: str = "") -> tuple[str, bool]:
             if mol is None: return "", False
             rdDepictor.Compute2DCoords(mol)
         prepared = Chem.Mol(mol)
-        optimize_2d_layout(prepared)
-        try:
-            Chem.Kekulize(prepared, clearAromaticFlags=True)
-        except Exception:
-            return normalized_molblock, False
-        prepared_molblock = Chem.MolToMolBlock(prepared, kekulize=True)
+        if not preserve_source_pose:
+            optimize_2d_layout(prepared)
+        prepared_molblock = molblock_kekule(prepared)
         if prepared_molblock.strip():
             return prepared_molblock, prepared_molblock.strip() != normalized_molblock
     except Exception:
@@ -870,7 +874,7 @@ def validate_structure_correction(payload: NormalizeMolblockRequest) -> Response
 @app.post("/api/chem/normalize-molblock", response_model=NormalizeMolblockResponse)
 @limit_request_work(render_capacity)
 def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeMolblockResponse:
-    molblock, changed = normalize_molblock(payload.molblock, payload.smiles)
+    molblock, changed = normalize_molblock(payload.molblock, payload.smiles, payload.preserve_source_pose)
     return NormalizeMolblockResponse(molblock=molblock, changed=changed)
 
 

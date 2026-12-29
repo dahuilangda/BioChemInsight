@@ -11,6 +11,8 @@ import rdkit
 from rdkit import Geometry
 from rdkit.Chem import rdFMCS, rdDepictor
 import rdkit.Chem as Chem
+
+from utils.kekule import molblock_kekule
 rdkit.RDLogger.DisableLog('rdApp.*')
 from SmilesPE.pretokenizer import atomwise_tokenizer
 from .abbrs import RGROUP_SYMBOLS, ABBREVIATIONS, VALENCES, FORMULA_REGEX,SUBSTITUTIONS
@@ -1344,12 +1346,7 @@ def _has_aromatic_nitrogen_hydrogen(molecule: Chem.Mol) -> bool:
 
 
 def _molblock_with_aromatic_hydrogen(molecule: Chem.Mol) -> str:
-    if _has_aromatic_nitrogen_hydrogen(molecule):
-        try:
-            return Chem.MolToMolBlock(molecule, kekulize=True)
-        except Chem.KekulizeException:
-            pass
-    return Chem.MolToMolBlock(molecule, kekulize=False)
+    return molblock_kekule(molecule)
 
 
 def _molblock_with_verified_stereo(block: str, molecule: Chem.Mol, smiles: str) -> str:
@@ -1623,6 +1620,6 @@ def draft_molblock(coords, symbols, edges):
     mol.AddConformer(conformer)
     mol.UpdatePropertyCache(strict=False)
     try:
-        return Chem.MolToMolBlock(mol, kekulize=False, includeStereo=False)
+        return molblock_kekule(mol, includeStereo=False)
     except (ValueError, RuntimeError):
         return ''

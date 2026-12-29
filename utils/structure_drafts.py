@@ -2,6 +2,7 @@ from math import isfinite
 
 from rdkit import Chem, rdBase
 
+from utils.kekule import molblock_kekule
 from utils.molecule_2d_layout import normalize_molblock_header
 
 
@@ -20,6 +21,13 @@ def read_draft(block):
         return mol
     except (ValueError, RuntimeError):
         return None
+
+
+def kekulize_draft(block):
+    mol = read_draft(block)
+    if mol is None:
+        return None
+    return molblock_kekule(mol, includeStereo=False)
 
 
 def normalize_draft(row, raw_block=None):

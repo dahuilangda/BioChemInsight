@@ -22,12 +22,12 @@ def test_draft_keeps_the_decoded_graph_and_the_image_orientation():
     block = draft_molblock(coords, symbols, edges)
     mol = read_draft(block)
     assert [atom.GetSymbol() for atom in mol.GetAtoms()] == ['C', 'C', 'O', 'Cl', 'Na']
-    assert [str(bond.GetBondType()) for bond in mol.GetBonds()] == ['AROMATIC', 'DOUBLE', 'SINGLE']
+    assert [str(bond.GetBondType()) for bond in mol.GetBonds()] == ['SINGLE', 'DOUBLE', 'SINGLE']
     positions = mol.GetConformer().GetPositions()
     assert not mol.GetConformer().Is3D()
     assert positions[1][0] > positions[0][0] and positions[3][1] > positions[0][1]
     lines = block.splitlines()
-    assert ['  1  2  4  0', '  2  3  2  0', '  2  4  1  1'] == lines[lines.index('  1  2  4  0'):][:3]
+    assert ['  1  2  1  0', '  2  3  2  0', '  2  4  1  1'] == lines[lines.index('  1  2  1  0'):][:3]
 
 
 def test_draft_keeps_variable_labels():

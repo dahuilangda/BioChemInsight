@@ -429,11 +429,15 @@ export async function validateCorrection(smiles: string, molblock: string): Prom
   await api.post('/chem/validate-correction', { smiles, molblock });
 }
 
-export async function prepareJSMEMolblock(molblock: string, smiles = ''): Promise<string> {
+export async function prepareJSMEMolblock(
+  molblock: string,
+  smiles = '',
+  options?: { preserveSourcePose?: boolean },
+): Promise<string> {
   const normalized = (molblock || '').trimEnd();
   if (!normalized && !smiles.trim()) return '';
   const response = await api.post<{ molblock: string; changed: boolean }>('/chem/normalize-molblock', {
-    molblock: normalized, smiles,
+    molblock: normalized, smiles, preserve_source_pose: options?.preserveSourcePose || undefined,
   });
   return response.data.molblock || normalized;
 }
