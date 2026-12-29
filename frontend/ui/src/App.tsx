@@ -6034,7 +6034,6 @@ const App: React.FC = () => {
                         const destination = selectedCell && (selectedCell.record === record || (selectedCell.virtual &&
                           selectedCell.record.REVIEW_ASSAY_SOURCE === record.REVIEW_ASSAY_SOURCE)) ? selectedCell.key : undefined;
                         const identityIssue = structureIdentityIssue(record);
-                        const isRowVisible = visibleRowIndices.has(index);
 const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
 const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArtifacts.has(fragmentPagePreviewSource));
@@ -6068,7 +6067,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                         return (
                           <React.Fragment key={reviewRowKey(row)}>{renderGroupHeaders(row,true)}
                             {!insertion?.after && newRow}
-                            {rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${row.id || 'row'}-${index}`} captureColumn={destination} data-row-index={index} data-kind={record.STRUCTURE_TYPE}
+                            {rowExpanded(row)&&<ReviewGridRow order={gridLayout.columns} widths={gridLayout.widths} frozen={gridLayout.frozen} data-row-key={reviewRowKey(row)} key={`${selectedJobId ?? 'workspace'}-${index}`} captureColumn={destination} data-row-index={index} data-kind={record.STRUCTURE_TYPE}
                               onClick={(event) => { if (!(event.target as HTMLElement).closest('button,a,summary') && (!(event.target as HTMLElement).closest('input,textarea,select,[contenteditable="true"]') || activeReviewRowIndex !== index)) selectReviewRow(row); }}
                               onFocusCapture={(event) => { if ((event.target as HTMLElement).matches(".review-value-input")) return; if (activeReviewRowIndex !== index && (event.target as HTMLElement).matches('input,textarea,select,[contenteditable="true"]')) selectReviewRow(row); }}
                               aria-selected={activeReviewRowIndex === index}
