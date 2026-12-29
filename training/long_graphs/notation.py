@@ -5,6 +5,7 @@ from rdkit import Chem
 from SmilesPE.pretokenizer import atomwise_tokenizer
 
 from utils.MolNexTR.abbrs import RGROUP_SYMBOLS
+from utils.MolNexTR.chemical import variable_numbers
 
 
 def indexed_graph(molecule):
@@ -66,9 +67,11 @@ def graph_reference(row):
     if not row.get('atom_labels'):
         return row['SMILES']
     molecule = Chem.MolFromSmiles(row['SMILES'])
-    for index, label in json.loads(row['atom_labels']).items():
-        atom = molecule.GetAtomWithIdx(int(index))
-        if atom.GetAtomicNum() or label not in RGROUP_SYMBOLS or '*' in label:
+    labels = json.loads(row['atom_labels'])
+    for index, label in labels.items():
+        if molecule.GetAtomWithIdx(int(index)).GetAtomicNum() or label not in RGROUP_SYMBOLS or '*' in label:
             raise ValueError('Invalid attachment label')
-        atom.SetIsotope(int(label[1:]) if re.fullmatch('R[0-9]+', label) else 0)
+    dummies = [atom for atom in molecule.GetAtoms() if not atom.GetAtomicNum()]
+    for atom, number in zip(dummies, variable_numbers([labels.get(str(atom.GetIdx()), '*') for atom in dummies]), strict=True):
+        atom.SetIsotope(number)
     return Chem.MolToSmiles(molecule)

@@ -188,6 +188,52 @@ def _variable_letter_atoms(symbols, edges) -> set:
     return chosen
 
 
+LABEL_DIGITS_RE = re.compile(r"\d+")
+
+
+def variable_numbers(labels):
+    numbers_of, taken, order = {}, set(), []
+    for index, label in enumerate(labels):
+        if label and label not in numbers_of:
+            numbers_of[label] = 0
+            order.append((index, label))
+    for index, label in order:
+        match = LABEL_DIGITS_RE.search(label)
+        number = int(match.group()) if match and int(match.group()) else 0
+        if number and number not in taken:
+            numbers_of[label] = number
+            taken.add(number)
+    for index, label in order:
+        if not numbers_of[label]:
+            numbers_of[label] = index + 1
+            while numbers_of[label] in taken:
+                numbers_of[label] += 1
+            taken.add(numbers_of[label])
+    return [numbers_of[label] if label else 0 for label in labels]
+
+
+def _labelled_dummies(symbols, mol):
+    dummies = []
+    for index, atom in enumerate(mol.GetAtoms()):
+        if atom.GetAtomicNum() == 0:
+            label = atom.GetProp('atomLabel') if atom.HasProp('atomLabel') else _bare_label(symbols[index])
+            dummies.append((atom, label if label not in ('', '*') else '*'))
+    return dummies
+
+
+def _markush_graph(dummies):
+    return any(label != '*' and (_is_variable_label(label) or EMBEDDED_VARIABLE_RE.search(label))
+               for _, label in dummies)
+
+
+def _number_variables(dummies):
+    if all(label == '*' for _, label in dummies):
+        return
+    numbers = variable_numbers([label for _, label in dummies])
+    for (atom, _), number in zip(dummies, numbers, strict=True):
+        atom.SetIsotope(number)
+
+
 def _abbreviation_atoms(symbol) -> int:
     mol = Chem.MolFromSmiles(ABBREVIATIONS[symbol].smiles)
     return mol.GetNumAtoms() if mol is not None else 12
@@ -681,7 +727,7 @@ def _num_swaps_to_interconvert(orders):
     return nswaps
 
 
-def _expand_functional_group(mol, mappings, debug=True):
+def _expand_functional_group(mol, mappings, debug=True, keep_labels=False):
     notes = []
 
     def _need_expand(mol, mappings):
@@ -718,6 +764,9 @@ def _expand_functional_group(mol, mappings, debug=True):
 
             if symbol in RGROUP_SYMBOLS or NUMBERED_DUMMY_ALIAS_RE.fullmatch(symbol) or symbol == 'R#':
                 continue
+            if keep_labels and (symbol in ABBREVIATIONS or _formula_tokens(symbol) is not None):
+                atom.SetProp('atomLabel', symbol)
+                continue
             if _is_variable_label(symbol) or _variable_letter_text(symbol):
                 atom.SetProp('atomLabel', symbol)
                 continue
@@ -746,7 +795,8 @@ def _expand_functional_group(mol, mappings, debug=True):
                 if decoded:
                     notes.append(f"superatom_label_kept:{symbol}")
                     atom.SetProp('atomLabel', symbol)
-                    atom.SetIsotope(0)
+                    if isotope in mappings:
+                        atom.SetIsotope(0)
                     if debug:
                         print(f"Keeping unlisted label {symbol!r} as a labeled attachment point")
                     continue
@@ -756,7 +806,8 @@ def _expand_functional_group(mol, mappings, debug=True):
             if decoded and sum(1 for a in mol_r.GetAtoms() if a.GetNumRadicalElectrons()) > len(bonds):
                 notes.append(f"superatom_label_kept:{symbol}")
                 atom.SetProp('atomLabel', symbol)
-                atom.SetIsotope(0)
+                if isotope in mappings:
+                    atom.SetIsotope(0)
                 continue
 
             bond_infos = []
@@ -1343,7 +1394,7 @@ def _overloaded_graph(edges):
 
 
 def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
-                             return_notes=False, *, repair=True):
+                             return_notes=False, *, repair=True, markush=True):
     if repair:
         edges, letters = _repaired_edges(coords, symbols, edges)
     else:
@@ -1367,6 +1418,10 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
         idx = mol.AddAtom(atom)
         assert idx == i
         ids.append(idx)
+    dummies = _labelled_dummies(symbols, mol)
+    markush = markush and _markush_graph(dummies)
+    if markush:
+        _number_variables(dummies)
 
     declared = _declared_centers(symbols)
     for i in range(n):
@@ -1403,7 +1458,7 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
 
         mol = _verify_chirality(mol, coords, symbols, edges, debug)
         smiles1 = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
-        pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug)
+        pred_smiles, mol, expand_notes = _expand_functional_group(mol, {}, debug, keep_labels=markush)
         with rdkit.rdBase.BlockLogs():
             if not pred_smiles or Chem.MolFromSmiles(pred_smiles) is None:
                 raise ValueError("molnextr_invalid_graph_smiles")
@@ -1431,13 +1486,13 @@ def _convert_graph_to_smiles(coords, symbols, edges, image=None, debug=False,
 
 
 def convert_graph_to_smiles(coords, symbols, edges, images=None, num_workers=16,
-                            return_notes=False, *, repair=True):
+                            return_notes=False, *, repair=True, markush=True):
     if images is None:
         args_zip = zip(coords, symbols, edges)
     else:
         args_zip = zip(coords, symbols, edges, images)
 
-    worker = functools.partial(_convert_graph_to_smiles, return_notes=return_notes, repair=repair)
+    worker = functools.partial(_convert_graph_to_smiles, return_notes=return_notes, repair=repair, markush=markush)
 
     if num_workers <= 1:
         results = itertools.starmap(worker, args_zip)

@@ -13,7 +13,7 @@ def test_attachment_text_keeps_source_order_and_chemical_identity():
     assert labels == {0: 'X', 4: 'R10'}
     row = dict(SMILES=smiles, atom_labels=json.dumps(labels))
     assert sequence_text(row) == '[X]C(Cl)N[R10]'
-    assert graph_reference(row) == Chem.MolToSmiles(Chem.MolFromSmiles('*C(Cl)N[10*]'))
+    assert graph_reference(row) == Chem.MolToSmiles(Chem.MolFromSmiles('[1*]C(Cl)N[10*]'))
     assert row['SMILES'] == smiles
 
 
