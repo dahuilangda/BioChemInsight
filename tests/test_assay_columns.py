@@ -220,6 +220,9 @@ def test_resolved_names_feed_the_pipeline_output(monkeypatch, tmp_path):
     monkeypatch.setattr("utils.chart_extraction.load_assay_snapshot_pages", lambda *args, **kwargs: [])
     monkeypatch.setattr("utils.llm_utils.run_text_json_task", lambda **kwargs: assay_columns.parse_response(answer, request))
     monkeypatch.setattr("utils.assay_context.load_page_text", lambda output_dir: {})
+    stale = tmp_path / "PARP10_·_IC50_(µM)"
+    stale.mkdir()
+    (stale / "assay_data.json").write_text("{}", encoding="utf-8")
 
     resolved = pipeline.extract_assays("x.pdf", [17, 18], [EC50, PIC50, "Solubility"], ["22"], str(tmp_path))
 
@@ -227,6 +230,9 @@ def test_resolved_names_feed_the_pipeline_output(monkeypatch, tmp_path):
     assert assay_columns.resolved_names(tmp_path) == list(resolved)
     saved = json.loads((Path(tmp_path) / "assay_results.json").read_text(encoding="utf-8"))
     assert list(saved) == list(resolved) and saved["Solubility"] == {"22": {"value": "12", "unit": "µM"}}
+    assert not stale.exists()
+    per_assay = json.loads((tmp_path / "PARP10cat_·_IC50_(µM)" / "assay_data.json").read_text(encoding="utf-8"))
+    assert set(per_assay) == {"22", "23"} and per_assay["22"]["method"] == "PARP10cat · IC50 (µM)"
 
 
 def test_records_without_table_columns_are_left_unresolved(tmp_path):
@@ -234,3 +240,46 @@ def test_records_without_table_columns_are_left_unresolved(tmp_path):
 
     assert resolved == {"Solubility": {"22": {"value": "12"}}}
     assert assay_columns.resolved_names(tmp_path) == ["Solubility"]
+
+
+@pytest.fixture()
+def agent(monkeypatch, tmp_path):
+    from utils import perception_provider
+
+    base = tmp_path / "perception"
+    monkeypatch.setenv("PERCEPTION_REQUEST_DIR", str(base))
+    perception_provider.set_provider("agent")
+    perception_provider.set_task_id("task-1")
+    perception_provider.abort_waits()
+    yield base
+    perception_provider.set_provider("")
+    perception_provider.set_task_id("")
+
+
+def test_the_agent_decides_columns_through_a_perception_request(tmp_path, agent):
+    from utils import perception_provider
+    from utils.perception_provider import PerceptionPromptNeeded
+
+    assay_dicts = _assay_dicts()
+    output = tmp_path / "out"
+    output.mkdir()
+
+    with pytest.raises(PerceptionPromptNeeded):
+        assay_columns.resolve_assay_columns(assay_dicts, [EC50, PIC50, "Solubility"], output)
+
+    request = json.loads(next((agent / "requests").glob("*.json")).read_text(encoding="utf-8"))
+    assert (request["task_name"], request["task_id"]) == ("resolve_assay_columns", "task-1")
+    assert "Scientific identity decisions belong to you" in request["prompt"]
+    assert request["response_schema"]["required"] == ["status", "columns", "assays", "reason"]
+    assert request["about"]["column_count"] == 3 and request["about"]["requested"] == [EC50, PIC50, "Solubility"]
+    answer = json.loads(_answer(assay_columns.build_request(assay_dicts, [EC50, PIC50, "Solubility"])))
+    assert perception_provider._answer_problem("resolve_assay_columns", answer, schema=request["response_schema"]) == ""
+    assert "is a required property" in perception_provider._answer_problem(
+        "resolve_assay_columns", {**answer, "assays": [{k: v for k, v in answer["assays"][0].items() if k != "reason"}]},
+        schema=request["response_schema"])
+    (agent / "answers" / f"{request['request_id']}.json").write_text(json.dumps(answer), encoding="utf-8")
+
+    resolved = assay_columns.resolve_assay_columns(assay_dicts, [EC50, PIC50, "Solubility"], output)
+
+    assert list(resolved) == ["PARP10cat · IC50 (µM)", "PARP10cat · pIC50", "Solubility"]
+    assert assay_columns.load_resolution(output)["status"] == "completed"
