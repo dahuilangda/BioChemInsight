@@ -424,9 +424,16 @@ def _stored_record(base: str, request_id: str):
 def _drop_sheet(base: str, merged_id: str) -> None:
     if _answered(base, merged_id):
         return
+    requests_dir = os.path.join(base, "requests")
+    parent = _stored_record(base, merged_id)
+    for member in (parent or {}).get("members") or []:
+        record = _stored_record(base, member["request_id"])
+        if record is not None and record.get("merged_into") == merged_id:
+            record.pop("merged_into", None)
+            _write_record(_request_path(base, member["request_id"]), record)
     for stale in (f"{merged_id}.json", f"{merged_id}.png"):
         try:
-            os.unlink(os.path.join(base, "requests", stale))
+            os.unlink(os.path.join(requests_dir, stale))
         except OSError:
             pass
 
