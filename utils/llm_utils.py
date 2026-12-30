@@ -1363,7 +1363,7 @@ def verify_compound_id_assignments(
             'verify_compound_id_assignments',
         )
         missing = [compound_id for compound_id in current_ids if compound_id not in payload]
-        if missing and not payload:
+        if missing:
             raise ModelContractError(
                 "verify_compound_id_assignments payload missing compound IDs: "
                 + ", ".join(missing[:10])
@@ -2673,39 +2673,9 @@ def run_vision_json_task(
         if not os.path.isfile(path):
             raise FileNotFoundError(f"Image file for {task_name} not found: {path}")
 
-    if perception_provider.provider() == 'agent':
-        from utils.perception_provider import reasking_parser
-        ask = lambda: call_visual_model(
-            image_file, prompt, retries=1,
-            image_files=tuple(paths) if image_files is not None else None,
-            response_schema=response_schema, task_name=task_name, about=metadata,
-            context=context)
-        if parser is None:
-            return ask()
-        reject = reasking_parser(
-            parser, prompt=prompt, image_path=str(paths[0]),
-            extra_image_paths=[str(p) for p in paths[1:]]
-            if image_files is not None else None,
-            response_schema=response_schema, task_name=task_name, context=context,
-        )
-        return ask_agent(ask, reject, parser)
-    if image_files is not None:
-        image_files = tuple(paths)
-
     if max_response_tokens is None and task_name in EXTRACTION_TASKS:
         max_response_tokens = EXTRACTION_MAX_TOKENS
     refused = []
-
-    def _ask(asked):
-        if image_files is not None or response_schema is not None or max_response_tokens is not None:
-            return call_visual_model(
-                image_file, asked, retries=1, preserve_response=preserve_response,
-                image_files=image_files, response_schema=response_schema,
-                **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
-            )
-        if preserve_response:
-            return call_visual_model(image_file, asked, retries=1, preserve_response=True)
-        return call_visual_model(image_file, asked, retries=1)
 
     def _parse(response_text):
         try:
@@ -2719,6 +2689,36 @@ def run_vision_json_task(
         except ValueError as exc:
             refused.append(str(exc))
             raise
+
+    if perception_provider.provider() == 'agent':
+        from utils.perception_provider import reasking_parser
+        ask = lambda: call_visual_model(
+            image_file, prompt, retries=1,
+            image_files=tuple(paths) if image_files is not None else None,
+            response_schema=response_schema, task_name=task_name, about=metadata,
+            context=context)
+        if parser is None:
+            return ask()
+        reject = reasking_parser(
+            _parse, prompt=prompt, image_path=str(paths[0]),
+            extra_image_paths=[str(p) for p in paths[1:]]
+            if image_files is not None else None,
+            response_schema=response_schema, task_name=task_name, context=context,
+        )
+        return ask_agent(ask, reject, _parse)
+    if image_files is not None:
+        image_files = tuple(paths)
+
+    def _ask(asked):
+        if image_files is not None or response_schema is not None or max_response_tokens is not None:
+            return call_visual_model(
+                image_file, asked, retries=1, preserve_response=preserve_response,
+                image_files=image_files, response_schema=response_schema,
+                **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
+            )
+        if preserve_response:
+            return call_visual_model(image_file, asked, retries=1, preserve_response=True)
+        return call_visual_model(image_file, asked, retries=1)
 
     def _operation():
         return _ask(contract_correction(prompt, refused[-1]) if refused else prompt)
