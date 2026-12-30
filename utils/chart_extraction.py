@@ -285,35 +285,6 @@ def _records_from_chart(
     return out
 
 
-def append_chart_gaps(output_dir: str, gaps: list[dict[str, str]]) -> str:
-    import fcntl
-
-    path = os.path.join(output_dir, "chart_extraction_gaps.json")
-    lock_path = path + ".lock"
-    with open(lock_path, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        merged: list[dict[str, str]] = []
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as handle:
-                    existing = json.load(handle)
-                if isinstance(existing, list):
-                    merged = existing
-            except (OSError, ValueError):
-                merged = []
-        known = {(g.get("page"), g.get("image"), g.get("reason")) for g in merged}
-        for gap in gaps:
-            key = (gap.get("page"), gap.get("image"), gap.get("reason"))
-            if key not in known:
-                merged.append(gap)
-                known.add(key)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(merged, handle, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
-    return path
-
-
 def load_assay_snapshot_pages(output_dir: str, page_list: list[int]) -> dict[int, str]:
     snapshot = os.path.join(output_dir, "assay_page_contents.json")
     if not os.path.isfile(snapshot):

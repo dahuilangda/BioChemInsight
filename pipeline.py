@@ -5042,7 +5042,6 @@ def extract_assays(
     empty_assays = [name for name in assay_names if not all_assay_data_dicts.get(name)]
     if empty_assays:
         from utils.chart_extraction import (
-            append_chart_gaps,
             detected_structure_boxes,
             extract_charts_for_assays,
             load_assay_snapshot_pages,
@@ -5060,9 +5059,8 @@ def extract_assays(
                 if chart_records:
                     all_assay_data_dicts[assay_name] = chart_records
                     print(f"Assay '{assay_name}': {len(chart_records)} series read from chart images")
-            if chart_gaps:
-                append_chart_gaps(output_dir, chart_gaps)
-                print(f"Chart gaps recorded: {len(chart_gaps)}")
+            for gap in chart_gaps:
+                print(f"Chart image not read on page {gap['page']} ({gap['image']}): {gap['reason']}")
 
     from utils.assay_columns import resolve_assay_columns
 

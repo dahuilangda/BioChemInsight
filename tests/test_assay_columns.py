@@ -310,3 +310,25 @@ def test_each_page_batch_reviews_only_the_values_printed_on_its_pages(monkeypatc
     assert report == {'corrections': []} and len(asked) == 2
     assert [name for name in 'abc' if f'"{name}"' in asked[0]] == ['a', 'c']
     assert [name for name in 'abc' if f'"{name}"' in asked[1]] == ['b']
+
+
+def test_an_unread_chart_image_is_reported_in_the_log_only(monkeypatch, tmp_path, capsys):
+    import pipeline
+
+    assay_dicts = _assay_dicts()
+    assay_dicts["Solubility"] = {}
+    request = assay_columns.build_request(assay_dicts, [EC50, PIC50, "Solubility"])
+    answer = _answer(request)
+    gap = {"page": "17", "image": "imgs/a.jpg", "reason": "series endpoints match no detected assay: Cpd9"}
+    monkeypatch.setattr(activity_parser, "extract_activity_data_multi", lambda **kwargs: {name: dict(rows) for name, rows in assay_dicts.items()})
+    monkeypatch.setattr(activity_parser, "record_assay_warnings", lambda *args, **kwargs: None)
+    monkeypatch.setattr("utils.chart_extraction.load_assay_snapshot_pages", lambda *args, **kwargs: {17: "md"})
+    monkeypatch.setattr("utils.chart_extraction.detected_structure_boxes", lambda output_dir: {})
+    monkeypatch.setattr("utils.chart_extraction.extract_charts_for_assays", lambda *args, **kwargs: ({}, [gap]))
+    monkeypatch.setattr("utils.llm_utils.run_text_json_task", lambda **kwargs: assay_columns.parse_response(answer, request))
+    monkeypatch.setattr("utils.assay_context.load_page_text", lambda output_dir: {})
+
+    pipeline.extract_assays("x.pdf", [17, 18], [EC50, PIC50, "Solubility"], ["22"], str(tmp_path))
+
+    assert f"Chart image not read on page 17 (imgs/a.jpg): {gap['reason']}" in capsys.readouterr().out
+    assert not list(tmp_path.glob("chart_extraction_gaps*"))
