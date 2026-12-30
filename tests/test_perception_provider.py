@@ -56,7 +56,8 @@ def test_a_deferred_image_request_copies_its_sheet_completely(monkeypatch, tmp_p
         pp.set_task_id("")
 
     record = json.loads((base / "requests" / f"{raised.value.request_id}.json").read_text(encoding="utf-8"))
-    assert (base / record["sheet"]).read_bytes() == b"page image"
+    assert record["sheet"] == f"{raised.value.request_id}.png"
+    assert (base / "requests" / record["sheet"]).read_bytes() == b"page image"
     assert [path.name for path in (base / "requests").iterdir()] == [f"{raised.value.request_id}.json", f"{raised.value.request_id}.png"]
 
 

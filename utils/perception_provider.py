@@ -223,16 +223,14 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
         if connection := current_connection():
             record["connection"] = connection
         if image_path:
-            sheet_copy = os.path.join(requests_dir, f"{request_id}.png")
-            _copy_file(image_path, sheet_copy)
-            record["sheet"] = sheet_copy
+            _copy_file(image_path, os.path.join(requests_dir, f"{request_id}.png"))
+            record["sheet"] = f"{request_id}.png"
             extra_copies = []
             for i, path in enumerate(extras):
                 suffix = os.path.splitext(path)[1] or ".png"
-                copy_path = os.path.join(requests_dir,
-                                         f"{request_id}_extra{i}{suffix}")
-                _copy_file(path, copy_path)
-                extra_copies.append(copy_path)
+                name = f"{request_id}_extra{i}{suffix}"
+                _copy_file(path, os.path.join(requests_dir, name))
+                extra_copies.append(name)
             if extra_copies:
                 record["extra_sheets"] = extra_copies
         if response_schema is not None:
@@ -409,6 +407,12 @@ def _request_path(base: str, request_id: str) -> str:
     return os.path.join(base, "requests", f"{request_id}.json")
 
 
+def sheet_paths(record: dict) -> list[str]:
+    directory = os.path.join(request_dir(), "requests")
+    return [os.path.join(directory, os.path.basename(path))
+            for path in (record.get("sheet"), *(record.get("extra_sheets") or [])) if path]
+
+
 def _answered(base: str, request_id: str) -> bool:
     return os.path.isfile(os.path.join(base, "answers", f"{request_id}.json"))
 
@@ -446,7 +450,7 @@ def _sheet_records(base, task_name, member_ids, records):
         record = records[request_id][2]
         if record.get("extra_sheets") or record.get("response_schema") or not record.get("sheet"):
             continue
-        image = Image.open(record["sheet"]).convert("RGB")
+        image = Image.open(sheet_paths(record)[0]).convert("RGB")
         if _MERGE_TYPES[task_name] == 'red_box':
             image = _red_box_crop(image)
             if image is None:
@@ -462,14 +466,13 @@ def _sheet_records(base, task_name, member_ids, records):
         numbered = [(number, members[index], x, y)
                     for number, (index, x, y) in enumerate(places, 1)]
         merged_id = _merged_id(task_name, numbered)
-        sheet = os.path.join(base, "requests", f"{merged_id}.png")
-        _render_sheet(numbered, sheet)
+        _render_sheet(numbered, os.path.join(base, "requests", f"{merged_id}.png"))
         out.append({
             "request_id": merged_id, "task_name": task_name,
             **({"connection": connection} if (connection := current_connection()) else {}),
             "task_id": current_task_id(), "prompt": _merged_prompt(numbered),
             "created_at_ns": time.time_ns(),
-            "sheet": sheet,
+            "sheet": f"{merged_id}.png",
             "members": [{"number": number, "request_id": member["request_id"],
                          **({"rejected_answers": member["rejected"]} if member["rejected"] else {})}
                         for number, member, _, _ in numbered],
@@ -646,7 +649,7 @@ REASK_LIMIT = 3
 
 def _release_request(request_id: str) -> None:
     record = _stored_record(request_dir(), request_id)
-    for path in [record.get("sheet"), *(record.get("extra_sheets") or [])] if record else []:
+    for path in sheet_paths(record) if record else []:
         if path:
             try:
                 os.unlink(path)

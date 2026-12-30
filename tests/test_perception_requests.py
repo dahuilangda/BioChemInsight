@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 import frontend.backend.main as backend
@@ -12,11 +14,13 @@ def _task(task_type="structure_extraction"):
 
 
 def test_a_request_whose_image_is_gone_is_reported_and_the_rest_is_served(tmp_path, monkeypatch):
-    kept = tmp_path / "kept.png"
-    kept.write_bytes(b"\x89PNG\r\n\x1a\n")
+    sheets = tmp_path / "perception" / "requests"
+    sheets.mkdir(parents=True)
+    (sheets / "kept.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.setenv("PERCEPTION_REQUEST_DIR", str(sheets.parent))
     requests = [
-        {"request_id": "gone", "task_name": "a_first", "sheet": str(tmp_path / "gone.png")},
-        {"request_id": "kept", "task_name": "b_second", "sheet": str(kept), "connection": "secret",
+        {"request_id": "gone", "task_name": "a_first", "sheet": "gone.png"},
+        {"request_id": "kept", "task_name": "b_second", "sheet": "kept.png", "connection": "secret",
          "extra_sheets": ["one.png", "two.png"]},
         {"request_id": "text", "task_name": "c_third", "prompt": "Which assays?"},
     ]
@@ -43,3 +47,22 @@ def test_a_missing_image_does_not_consume_a_slot_of_the_batch(monkeypatch):
 
     assert [r["request_id"] for r in selected] == ["text"]
     assert [r["request_id"] for r in missing] == [f"gone{index}" for index in range(10)]
+
+
+def test_a_sheet_is_served_and_released_by_its_name_wherever_the_record_says_it_was(tmp_path, monkeypatch):
+    from utils import perception_provider
+
+    base = tmp_path / "perception"
+    (base / "requests").mkdir(parents=True)
+    (base / "requests" / "r1.png").write_bytes(b"\x89PNG" * 100)
+    (base / "requests" / "r1_extra0.png").write_bytes(b"\x89PNG" * 10)
+    monkeypatch.setenv("PERCEPTION_REQUEST_DIR", str(base))
+    moved = {"request_id": "r1", "task_name": "a", "sheet": "/elsewhere/requests/r1.png",
+             "extra_sheets": ["/elsewhere/requests/r1_extra0.png"]}
+
+    selected, missing = backend._perception_batch([moved])
+
+    assert (len(selected), missing) == (1, [])
+    (base / "requests" / "r1.json").write_text(json.dumps(moved))
+    perception_provider._release_request("r1")
+    assert sorted(path.name for path in (base / "requests").iterdir()) == ["r1.json"]

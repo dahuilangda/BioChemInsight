@@ -9,12 +9,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from utils.perception_provider import _digest, request_dir, set_task_id
 
-_HOST_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _host(path: str) -> str:
-    return path.replace("/app/output", _HOST_ROOT + "/output", 1) if path else path
-
 
 def _read(path: str):
     try:
@@ -25,15 +19,12 @@ def _read(path: str):
     return record if isinstance(record, dict) else None
 
 
-def _current_id(record: dict, extras: list[str]) -> str:
+def _current_id(record: dict, requests_dir: str, extras: list[str]) -> str:
     set_task_id(str(record.get("task_id") or ""), connection=str(record.get("connection") or ""))
-    sheet = _host(record.get("sheet") or "")
-    return _digest(record.get("prompt", ""), sheet or None, record.get("context"), [_host(path) for path in extras],
+    sheet = os.path.join(requests_dir, os.path.basename(record["sheet"])) if record.get("sheet") else None
+    return _digest(record.get("prompt", ""), sheet, record.get("context"),
+                   [os.path.join(requests_dir, os.path.basename(path)) for path in extras],
                    record.get("response_schema"), record.get("task_name", ""))
-
-
-def _copy(source: str, destination: str) -> None:
-    shutil.copyfile(_host(source), _host(destination))
 
 
 def migrate() -> dict:
@@ -53,12 +44,13 @@ def migrate() -> dict:
         if record is None:
             continue
         sheet = os.path.join(requests_dir, f"{old_id}.png")
-        extras = list(record.get("extra_sheets") or [])
+        extras = [os.path.join(requests_dir, os.path.basename(old))
+                  for old in record.get("extra_sheets") or []]
         if record.get("members"):
             ghosts += [path, sheet]
             merged_dropped += 1
             continue
-        new_id = _current_id(record, extras)
+        new_id = _current_id(record, requests_dir, extras)
         if new_id == old_id:
             skipped += 1
             continue
@@ -73,14 +65,13 @@ def migrate() -> dict:
             ghosts.append(path)
             continue
         if record.get("sheet"):
-            record["sheet"] = os.path.join(requests_dir, f"{new_id}.png")
-            _copy(sheet, record["sheet"])
+            shutil.copyfile(sheet, os.path.join(requests_dir, f"{new_id}.png"))
+            record["sheet"] = f"{new_id}.png"
         record["extra_sheets"] = [
-            os.path.join(requests_dir, f"{new_id}_extra{i}{os.path.splitext(old)[1] or '.png'}")
-            for i, old in enumerate(extras)
+            f"{new_id}_extra{i}{os.path.splitext(old)[1] or '.png'}" for i, old in enumerate(extras)
         ]
         for old, new in zip(extras, record["extra_sheets"]):
-            _copy(old, new)
+            shutil.copyfile(old, os.path.join(requests_dir, new))
         record["request_id"] = new_id
         tmp = os.path.join(requests_dir, f".{new_id}.tmp")
         with open(tmp, "w", encoding="utf-8") as handle:

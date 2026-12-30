@@ -169,6 +169,7 @@ def _task_pending_requests(task_id: str) -> list[dict]:
 
 
 def _perception_batch(requests: list[dict]) -> tuple[list[dict], list[dict]]:
+    from utils.perception_provider import sheet_paths
     raw = os.environ.get("PERCEPTION_BATCH_SIZE", "")
     try:
         size = int(raw)
@@ -186,9 +187,9 @@ def _perception_batch(requests: list[dict]) -> tuple[list[dict], list[dict]]:
     for request in ordered:
         if len(selected) >= max(1, size):
             break
-        if sheet := request.get("sheet"):
+        if request.get("sheet"):
             try:
-                sheet_bytes += Path(sheet).stat().st_size
+                sheet_bytes += Path(sheet_paths(request)[0]).stat().st_size
             except FileNotFoundError:
                 missing.append({"request_id": request["request_id"],
                                 "task_name": request.get("task_name", "")})
