@@ -222,8 +222,8 @@ def _perception_resume_sweeper() -> None:
 
 
 STORAGE_BACKUP_KEEP = 7
-STORAGE_MAINTENANCE_SECONDS = 3600.0
 STORAGE_BACKUP_DIRECTORY = task_manager.database.path.parent / "backups"
+STORAGE_MAINTENANCE_SECONDS = 60 * 60
 
 
 def _storage_maintenance() -> None:
