@@ -4,7 +4,7 @@ import json
 import os
 import threading
 import time
-from collections import defaultdict
+from collections import Counter as _Counter, defaultdict
 from typing import Any
 
 from utils.file_utils import read_jsonl
@@ -15,6 +15,8 @@ METER_DIR = os.environ.get("METER_DIR") or os.path.join(
 
 _API_LEDGER = "api_usage.jsonl"
 _MODEL_LEDGER = "model_usage.jsonl"
+_PERCEPTION_LEDGER = "perception_events.jsonl"
+_PERCEPTION_EVENTS = ("issued", "served", "answered", "reasked", "rejected", "unanswered", "merged")
 
 
 def _ledger_path(name: str) -> str:
@@ -67,6 +69,41 @@ def record_model(task_name: str, channel: str, ok: bool, attempts: int,
                 handle.write(line)
 
 
+def record_perception(event: str, request_id: str, task_name: str, *, task_id: str = "",
+                     elapsed_ms: int | None = None, usage: dict | None = None,
+                     model: str = "", detail: str = "", batch_id: str = "") -> None:
+    if event not in _PERCEPTION_EVENTS:
+        raise ValueError(f"unknown perception event: {event}")
+    usage = usage or {}
+    record = {
+        "ts": time.time(),
+        "event": event,
+        "request_id": request_id,
+        "task_name": task_name,
+        "task_id": task_id,
+        "elapsed_ms": elapsed_ms,
+        "model": model,
+        "detail": detail,
+        "batch_id": batch_id,
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "total_tokens": usage.get("total_tokens"),
+    }
+    with _METER_LOCK:
+        os.makedirs(METER_DIR, exist_ok=True)
+        with open(_ledger_path(_PERCEPTION_LEDGER), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+_NON_PRODUCTION_TASKS = {"test", "multi-image-test", "task_x", "roles", "classify", ""}
+_PRODUCTION_PROVIDERS = {"", "agent", "gemma4-31b"}
+
+
+def _is_production(row: dict) -> bool:
+    return (row.get("task_name") not in _NON_PRODUCTION_TASKS
+            and str(row.get("provider") or "") in _PRODUCTION_PROVIDERS)
+
+
 def _read_ledger(name: str) -> list[dict]:
     return read_jsonl(_ledger_path(name))
 
@@ -94,7 +131,7 @@ def task_usage(task_id: str) -> dict:
 
 def summary(since_ts: float | None = None) -> dict[str, Any]:
     api_rows = _read_ledger(_API_LEDGER)
-    model_rows = _read_ledger(_MODEL_LEDGER)
+    model_rows = [r for r in _read_ledger(_MODEL_LEDGER) if _is_production(r)]
     if since_ts is not None:
         api_rows = [r for r in api_rows if r.get("ts", 0) >= since_ts]
         model_rows = [r for r in model_rows if r.get("ts", 0) >= since_ts]
@@ -154,3 +191,90 @@ def summary(since_ts: float | None = None) -> dict[str, Any]:
     return {"totals": totals,
             "api_by_endpoint": dict(api_by_endpoint),
             "model_by_task": result_models}
+
+
+def _distribution(values: list[float]) -> dict | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    pick = lambda q: ordered[min(len(ordered) - 1, int(len(ordered) * q))]
+    return {"count": len(ordered), "median_ms": pick(0.5), "p90_ms": pick(0.9), "max_ms": ordered[-1],
+            "avg_ms": round(sum(ordered) / len(ordered), 1)}
+
+
+def perception_summary(since_ts: float | None = None, task_id: str = "") -> dict[str, Any]:
+    rows = _read_ledger(_PERCEPTION_LEDGER)
+    if since_ts is not None:
+        rows = [r for r in rows if r.get("ts", 0) >= since_ts]
+    if task_id:
+        rows = [r for r in rows if r.get("task_id") == task_id]
+    calls: dict[str, dict] = {}
+    batches: dict[str, dict] = {}
+    for row in rows:
+        request_id = row.get("request_id")
+        if not request_id:
+            continue
+        call = calls.setdefault(request_id, {"task_name": row.get("task_name", ""), "task_id": row.get("task_id", ""),
+                                             "events": []})
+        call["events"].append(row)
+        if row.get("batch_id") and row.get("total_tokens") is not None:
+            batches[row["batch_id"]] = {"total_tokens": row["total_tokens"], "prompt_tokens": row.get("prompt_tokens") or 0,
+                                        "completion_tokens": row.get("completion_tokens") or 0, "model": row.get("model", "")}
+
+    def grouped(key_of):
+        groups = {}
+        for call in calls.values():
+            events = call["events"]
+            names = {e["event"] for e in events}
+            bucket = groups.setdefault(key_of(call), {
+                "issued": 0, "answered": 0, "merged": 0, "reasked": 0, "unanswered": 0, "served": 0,
+                "answer_latency": [], "wait_gave_up": []})
+            bucket["served"] += sum(1 for e in events if e["event"] == "served")
+            if "issued" not in names and "merged" not in names:
+                continue
+            bucket["issued"] += 1
+            if "merged" in names:
+                bucket["merged"] += 1
+            if "answered" in names or "merged" in names:
+                bucket["answered"] += 1
+                bucket["answer_latency"] += [e["elapsed_ms"] for e in events
+                                             if e["event"] in ("answered", "merged") and e.get("elapsed_ms") is not None]
+            if "reasked" in names:
+                bucket["reasked"] += 1
+            if "unanswered" in names and "answered" not in names and "merged" not in names:
+                bucket["unanswered"] += 1
+                bucket["wait_gave_up"] += [e["elapsed_ms"] for e in events if e["event"] == "unanswered" and e.get("elapsed_ms") is not None]
+        result = {}
+        for key, bucket in groups.items():
+            issued = bucket["issued"] or 1
+            result[key] = {
+                "calls": bucket["issued"], "answered": bucket["answered"], "merged": bucket["merged"],
+                "reasked": bucket["reasked"], "unanswered": bucket["unanswered"], "cache_hits": bucket["served"],
+                "answer_rate": round(bucket["answered"] / issued, 4) if bucket["issued"] else None,
+                "reask_rate": round(bucket["reasked"] / issued, 4) if bucket["issued"] else None,
+                "latency": _distribution(bucket["answer_latency"]),
+                "gave_up_after": _distribution(bucket["wait_gave_up"]),
+            }
+        return result
+
+    tokens = list(batches.values())
+    by_day = {}
+    for row in rows:
+        if row.get("event") in ("issued", "answered", "merged", "reasked", "unanswered"):
+            day = time.strftime("%Y-%m-%d", time.localtime(row["ts"]))
+            by_day.setdefault(day, _Counter())[row["event"]] += 1
+    models = _Counter(t["model"] for t in tokens if t["model"])
+    return {
+        "totals": {
+            "events": len(rows), "calls": sum(1 for c in calls.values() if {e["event"] for e in c["events"]} & {"issued", "merged"}),
+            "token_batches": len(tokens),
+            "prompt_tokens": sum(t["prompt_tokens"] for t in tokens) if tokens else None,
+            "completion_tokens": sum(t["completion_tokens"] for t in tokens) if tokens else None,
+            "total_tokens": sum(t["total_tokens"] for t in tokens) if tokens else None,
+            "avg_tokens_per_batch": round(sum(t["total_tokens"] for t in tokens) / len(tokens), 1) if tokens else None,
+            "models": dict(models),
+        },
+        "by_task_name": grouped(lambda c: c["task_name"]),
+        "by_document": grouped(lambda c: c["task_id"]),
+        "by_day": {day: dict(counter) for day, counter in sorted(by_day.items())},
+    }
