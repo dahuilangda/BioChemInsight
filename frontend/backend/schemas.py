@@ -14,6 +14,20 @@ PerceptionProvider = Annotated[
 
 SUPPORTED_STRUCTURE_FILTER_STRICTNESS = {'strict', 'balanced', 'permissive'}
 
+
+def _normalized_filter_strictness(value):
+    normalized = (value or "strict").strip().lower()
+    if normalized not in SUPPORTED_STRUCTURE_FILTER_STRICTNESS:
+        supported = ", ".join(sorted(SUPPORTED_STRUCTURE_FILTER_STRICTNESS))
+        raise ValueError(f"Unsupported structure_filter_strictness '{value}'. Supported values: {supported}")
+    return normalized
+
+
+def _auto_detect_without_pages(auto_detect_pages, values):
+    if auto_detect_pages:
+        return True
+    return not (values.get("page_numbers") or values.get("pages"))
+
 class UploadPDFResponse(BaseModel):
     pdf_id: str = Field(..., description="Identifier assigned to the uploaded PDF")
     filename: str
@@ -125,19 +139,11 @@ class StructureTaskRequest(BaseModel):
 
     @validator("auto_detect_pages", always=True)
     def default_structure_auto_detect(cls, auto_detect_pages, values):
-        if auto_detect_pages:
-            return True
-        if values.get("page_numbers") or values.get("pages"):
-            return False
-        return True
+        return _auto_detect_without_pages(auto_detect_pages, values)
 
     @validator("structure_filter_strictness")
     def ensure_filter_strictness(cls, value):
-        normalized = (value or "strict").strip().lower()
-        if normalized not in SUPPORTED_STRUCTURE_FILTER_STRICTNESS:
-            supported = ", ".join(sorted(SUPPORTED_STRUCTURE_FILTER_STRICTNESS))
-            raise ValueError(f"Unsupported structure_filter_strictness '{value}'. Supported values: {supported}")
-        return normalized
+        return _normalized_filter_strictness(value)
 
 
 class UpdateStructuresRequest(BaseModel):
@@ -204,11 +210,7 @@ class AssayTaskRequest(BaseModel):
 
     @validator("auto_detect_pages", always=True)
     def default_assay_page_auto_detect(cls, auto_detect_pages, values):
-        if auto_detect_pages:
-            return True
-        if values.get("page_numbers") or values.get("pages"):
-            return False
-        return True
+        return _auto_detect_without_pages(auto_detect_pages, values)
 
 
 class AutoDetectTaskRequest(BaseModel):
@@ -255,8 +257,4 @@ class FullPipelineRequest(BaseModel):
 
     @validator("structure_filter_strictness")
     def ensure_filter_strictness(cls, value):
-        normalized = (value or "strict").strip().lower()
-        if normalized not in SUPPORTED_STRUCTURE_FILTER_STRICTNESS:
-            supported = ", ".join(sorted(SUPPORTED_STRUCTURE_FILTER_STRICTNESS))
-            raise ValueError(f"Unsupported structure_filter_strictness '{value}'. Supported values: {supported}")
-        return normalized
+        return _normalized_filter_strictness(value)
