@@ -15,7 +15,7 @@ export function draftBlock(record: StructureRecord): string {
   return record.DRAFT_MOLBLOCK.trimEnd();
 }
 
-export function lockedFields(record: StructureRecord, ...fields: string[]): string {
+function lockedFields(record: StructureRecord, ...fields: string[]): string {
   let previous: unknown;
   try {
     previous = JSON.parse(String(record.USER_LOCKED_FIELDS || '[]'));

@@ -16,7 +16,7 @@ export interface ReviewQuery {
   groups: OrderRule[];
 }
 export const emptyQuery: ReviewQuery = { filters: [], match: 'all', sorts: [], groups: [] };
-export function compareValues(a: unknown, b: unknown, descending = false): number {
+function compareValues(a: unknown, b: unknown, descending = false): number {
   const left = a == null ? '' : String(a),
     right = b == null ? '' : String(b);
   if (!left || !right) return left ? -1 : right ? 1 : 0;
@@ -26,7 +26,7 @@ export function compareValues(a: unknown, b: unknown, descending = false): numbe
   const result = x !== null && y !== null ? x - y : naturalOrder.compare(left, right);
   return descending ? -result : result;
 }
-export function matchesFilter(value: unknown, rule: FilterRule): boolean {
+function matchesFilter(value: unknown, rule: FilterRule): boolean {
   const text = value == null ? '' : String(value).trim().toLowerCase(),
     query = rule.value.trim().toLowerCase();
   const x = comparableMeasurement(text),

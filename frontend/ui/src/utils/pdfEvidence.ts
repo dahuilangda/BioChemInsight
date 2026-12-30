@@ -46,7 +46,7 @@ export function readEvidenceRect(content: string, page: number) {
   return normalizeEvidenceRect(data);
 }
 
-export function normalizeEvidenceRect(coordinates: { box?: unknown; page_width?: unknown; page_height?: unknown }) {
+function normalizeEvidenceRect(coordinates: { box?: unknown; page_width?: unknown; page_height?: unknown }) {
   const { box, page_width: width, page_height: height } = coordinates ?? {};
   if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)
     || typeof width !== 'number' || typeof height !== 'number'

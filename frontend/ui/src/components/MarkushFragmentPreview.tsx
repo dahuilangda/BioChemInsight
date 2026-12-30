@@ -16,7 +16,7 @@ export interface MarkushFragmentSource {
   smiles?: string;
 }
 
-export function markushFragmentSources(value: unknown): MarkushFragmentSource[] {
+function markushFragmentSources(value: unknown): MarkushFragmentSource[] {
   if (typeof value !== 'string' || !value) return [];
   try {
     const sources: MarkushFragmentSource[] = JSON.parse(value);
