@@ -1,18 +1,24 @@
-from contextlib import contextmanager, closing
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from functools import lru_cache
 import os
 from pathlib import Path
 import sqlite3
 
 
-_SCHEMA = """
+SCHEMA_VERSION = 2
+
+_TABLES = """
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
     payload TEXT NOT NULL,
     summary TEXT NOT NULL
 );
-CREATE INDEX tasks_by_creation ON tasks(created_at DESC, id DESC);
+CREATE TABLE task_data (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+);
 CREATE TABLE extraction_identities (
     identity TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id)
@@ -24,7 +30,6 @@ CREATE TABLE task_credentials (
     expires_at REAL,
     PRIMARY KEY (kind, scope, digest)
 );
-CREATE INDEX task_credentials_by_expiry ON task_credentials(expires_at);
 CREATE TABLE queue_partitions (
     id TEXT PRIMARY KEY,
     position INTEGER NOT NULL
@@ -40,18 +45,42 @@ CREATE TABLE queue_jobs (
     lease_token TEXT,
     lease_until REAL
 );
-CREATE INDEX queue_by_partition ON queue_jobs(partition_id, claim_id, position);
 CREATE TABLE storage_migrations (name TEXT PRIMARY KEY);
-PRAGMA user_version = 1;
 """
+
+_INDEXES = (
+    "CREATE INDEX tasks_by_creation ON tasks(created_at DESC, id DESC)",
+    "CREATE INDEX tasks_by_browser_owner ON tasks(json_extract(summary, '$.browser_owner'))",
+    "CREATE INDEX tasks_by_connection ON tasks(json_extract(summary, '$.connection'))",
+    "CREATE INDEX tasks_by_status ON tasks(json_extract(summary, '$.status'))",
+    "CREATE INDEX tasks_by_pdf ON tasks(json_extract(summary, '$.pdf_id'))",
+    "CREATE INDEX task_credentials_by_expiry ON task_credentials(expires_at)",
+    "CREATE INDEX task_credentials_by_kind_digest ON task_credentials(kind, digest, expires_at)",
+    "CREATE INDEX queue_by_partition ON queue_jobs(partition_id, claim_id, position)",
+)
+
+_UPGRADES = {
+    1: (
+        """CREATE TABLE task_data (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+)""",
+        """INSERT INTO task_data (task_id, data)
+SELECT id, json_extract(payload, '$.data') FROM tasks
+WHERE json_type(payload, '$.data') = 'array'""",
+        """UPDATE tasks SET payload = json_remove(payload, '$.data')
+WHERE json_type(payload, '$.data') IS NOT NULL""",
+        *(_INDEXES[index] for index in (1, 2, 3, 6)),
+    ),
+}
 
 
 class TaskDatabase:
     def __init__(self, path: Path):
         self.path = path.resolve()
-        with self.connect() as db:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version != 1:
+        with closing(self._connect()) as db:
+            version = self._upgrade(db)
+            if version != SCHEMA_VERSION:
                 raise RuntimeError(f"Unsupported task database schema: {version}")
             if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                 raise RuntimeError("The task database requires local WAL storage")
@@ -63,8 +92,28 @@ class TaskDatabase:
         with closing(sqlite3.connect(path, timeout=5)) as db:
             if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
                 raise RuntimeError("The task database requires local WAL storage")
-            db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;" + _TABLES + ";".join(_INDEXES) + f";PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
         return cls(path)
+
+    def _connect(self):
+        return sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5)
+
+    def _upgrade(self, db) -> int:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        while version in _UPGRADES:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                current = db.execute("PRAGMA user_version").fetchone()[0]
+                if current == version:
+                    for statement in _UPGRADES[version]:
+                        db.execute(statement)
+                    db.execute(f"PRAGMA user_version = {version + 1}")
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+        return version
 
     @contextmanager
     def connect(self):
@@ -80,6 +129,25 @@ class TaskDatabase:
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
+
+    def maintain(self, directory: Path, keep: int, now: datetime | None = None) -> Path | None:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc) if now is None else now
+        target = directory / f"tasks-{stamp:%Y%m%d}.sqlite3"
+        if target.exists():
+            return None
+        try:
+            with self.connect() as db:
+                db.execute("PRAGMA optimize")
+                db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                db.execute("VACUUM INTO ?", (str(target),))
+            target.chmod(0o600)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        for stale in sorted(directory.glob("tasks-*.sqlite3"))[:-keep]:
+            stale.unlink(missing_ok=True)
+        return target
 
 
 def task_database_path() -> Path:
