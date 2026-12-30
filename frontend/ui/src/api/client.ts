@@ -194,10 +194,13 @@ export async function fetchTask(taskId: string, signal?: AbortSignal, includeExe
   return response.data;
 }
 
+const HIDDEN_POLL_MS = 10000;
+
 async function waitForQueuedTask(queued: TaskStatus): Promise<TaskStatus> {
   let task = queued;
   while (task.status === 'pending' || task.status === 'running') {
-    await new Promise(resolve => setTimeout(resolve, task.status === 'pending' ? 1800 : 1000));
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    await new Promise(resolve => setTimeout(resolve, hidden ? HIDDEN_POLL_MS : task.status === 'pending' ? 1800 : 1000));
     task = await fetchTask(task.task_id);
   }
   if (task.status !== 'completed') throw new Error(task.error || task.message);
@@ -447,11 +450,13 @@ export async function fetchAssayContext(taskId: string): Promise<AssayContext[]>
   return response.data.assay_context ?? [];
 }
 
-export async function prepareAssayContext(taskId: string, wait: (ms: number) => Promise<void>): Promise<AssayContext[]> {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const response = await api.post<AssayContextResult>(`/tasks/${encodeURIComponent(taskId)}/assay-context`, {});
+export const ASSAY_CONTEXT_MAX_ATTEMPTS = 40;
+
+export async function prepareAssayContext(taskId: string, wait: (ms: number, signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<AssayContext[]> {
+  for (let attempt = 0; attempt < ASSAY_CONTEXT_MAX_ATTEMPTS && !signal.aborted; attempt += 1) {
+    const response = await api.post<AssayContextResult>(`/tasks/${encodeURIComponent(taskId)}/assay-context`, {}, { signal });
     if (!response.data.pending) return response.data.assay_context ?? [];
-    await wait(20000);
+    await wait(Math.min(20000, 2000 * 2 ** attempt), signal);
   }
   return [];
 }
