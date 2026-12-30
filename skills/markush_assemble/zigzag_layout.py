@@ -140,7 +140,7 @@ def _straight_run_positions(corners: list[int], V: int, bond: float, rng
         acc += ms[s]
     pos: list[tuple[float, float] | None] = [None] * V
     for s in range(K):
-        c0i, c1i = corners[s], corners[(s + 1) % K]
+        c0i = corners[s]
         c0, c1 = corner_pts[s], corner_pts[(s + 1) % K]
         m = ms[s]
         axis = _norm((c1[0] - c0[0], c1[1] - c0[1]))
@@ -403,7 +403,6 @@ class _Layout:
         elif len(chains) > 1:
             b = self.exterior_bisector(idx, center)
             m = len(chains)
-            offsets = [(-52.5 + 105.0 * k / (m - 1)) for k in range(m)]
             best = None
             for spread in (52.5, 75.0):
                 for flip in (False, True):
@@ -610,7 +609,6 @@ def layout_macrocycle(mol: Chem.Mol, bond: float = BOND, seed: int = 0
     n_pos = [k for k, flag in enumerate(is_n) if flag]
     V = len(cycle)
 
-    rng = random.Random(seed)
     plans = []
     for attempt in range(12):
         plan_rng = random.Random(seed * 101 + attempt)

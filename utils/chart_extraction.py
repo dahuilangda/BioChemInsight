@@ -10,7 +10,6 @@ from utils.model_harness import (ModelHarnessError,
 
     ModelContractError,
     ModelEvidenceError,
-    ModelTimeoutError,
     require_json_object,
 )
 
@@ -181,7 +180,6 @@ def extract_charts_for_assays(
     gaps: list[dict[str, str]] = []
     parser = _make_parser(list(assay_names))
     schema = build_chart_schema(list(assay_names))
-    imgs_root = os.path.join(output_dir, "imgs")
     seen: set[str] = set()
     numeric_pages = sorted(
         (int(value) for value in page_contents if str(value).isdecimal()))
@@ -238,7 +236,6 @@ def _records_from_chart(
     payload: dict[str, Any],
 ) -> dict[str, dict[str, dict[str, str]]]:
     y_axis = payload.get("y_axis") or {}
-    chart_endpoint = str(y_axis.get("label") or "").strip()
     unit = str(y_axis.get("unit") or "").strip()
     confidence = str(payload.get("confidence") or "low").strip()
     chart_type = str(payload.get("chart_type") or "other").strip()

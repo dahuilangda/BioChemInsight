@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
 
 from rdkit import Chem, RDLogger
 
@@ -119,7 +118,6 @@ def extract_verified_smiles(markdown: str, declared_masses: list[float],
                 for route, st in stats.items():
                     st.setdefault("verified", 0)
                     st["verified"] += 1
-    total = {"parsed": parsed}
     return {"verified": verified, "stats": stats, "total_parsed": parsed,
             "candidates_tried": len(pool)}
 

@@ -58,7 +58,6 @@ class ChemicalOCRService:
         return words, boxes
 
     def __call__(self, pil_image):
-        torch = self._torch
         inputs = self.processor(
             text=self.prompt, images=[pil_image], return_tensors="pt",
             size={"longest_edge": self.longest_edge}).to(self.device)
@@ -68,7 +67,6 @@ class ChemicalOCRService:
         text = self.processor.batch_decode(
             gen[:, n_in:], skip_special_tokens=True)[0]
         words, boxes = self._parse_ocr_string(self._clean_ocr_text(text))
-        import PIL.Image
         w, h = pil_image.size
         return [{"bbox": [round(b[0], 4), round(b[1], 4),
                           round(b[2], 4), round(b[3], 4)],

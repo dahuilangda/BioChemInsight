@@ -646,7 +646,6 @@ def _variant_sets(codes: list[str]) -> list[tuple[str, dict]]:
             present.append((cf, families[cf]))
     if not present:
         return [("lexicon", {})]
-    names = [cf for cf, _ in present]
     sets = []
     for combo in itertools.product(*[opts for _, opts in present]):
         vmap = {}

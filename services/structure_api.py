@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import cv2
 import numpy as np
@@ -523,7 +523,6 @@ def perception_requests():
 
 @app.post("/v1/harness/perception/{request_id}/answer")
 def perception_answer(request_id: str, payload: dict = Body(...)):
-    import os as _os
     from utils.perception_provider import answer_request
     result = answer_request(request_id, str(payload.get("answer") or ""))
     if "error" in result:
@@ -588,8 +587,7 @@ def agent_mode_notation_rows(session_id: str, payload: dict = Body(...)):
 
 @app.post("/v1/agent-mode/{session_id}/monomer-dictionary")
 def agent_mode_monomer_dictionary(session_id: str, payload: dict = Body(...)):
-    from services.agent_mode import (get_session,
-                                     record_monomer_dictionary)
+    from services.agent_mode import record_monomer_dictionary
     entries = payload.get("entries") or []
     try:
         result = record_monomer_dictionary(
@@ -1259,7 +1257,6 @@ def _ink_ring_signature(crop_path: str) -> dict:
     hull_area = cv2.contourArea(hull)
     if hull_area <= 0:
         return {"macrocycle_like": None}
-    interior = cv2.pointPolygonTest(hull, (float(xs.mean()), float(ys.mean())), True)
     mask = np.zeros(gray.shape, dtype=np.uint8)
     cv2.fillConvexPoly(mask, hull, 1)
     hull_pixels = int(mask.sum())

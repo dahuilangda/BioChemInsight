@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from collections import deque
 
 from rdkit import Chem, RDLogger
@@ -9,7 +8,6 @@ from utils.sequence_parser import (
     EXOTIC_RESIDUE_FRAGMENTS,
     EXOTIC_RESIDUE_UNITS,
     _EXOTIC_RING_RESIDUES,
-    _unit_fragment,
 )
 
 RDLogger.DisableLog("rdApp.*")
@@ -125,7 +123,6 @@ def smiles_to_sequence(smiles: str) -> tuple[list[str], bool, str]:
     if len(path) < 9:
         return [], False, f"no large macrocycle ring (largest ring {len(path)} atoms)"
     path_set = set(path)
-    ring_order = path + path
     cuts = _amide_n_indices(mol, path_set)
     if not cuts:
         return [], False, "no backbone amide junctions found on the macrocycle"
@@ -160,7 +157,6 @@ def smiles_to_sequence(smiles: str) -> tuple[list[str], bool, str]:
     start = None
     for ci in range(ncuts):
         atoms = units[ci]
-        amine_n = path[cut_pos[ci]]
         sub = _unit_canonical(mol, atoms)
         match = None
         for code, ref in sigs.items():

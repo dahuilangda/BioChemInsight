@@ -14,7 +14,6 @@ try:
 except ImportError:
     project_constants = None
 
-from utils.molecule_2d_layout import copy_conformer_with_added_attachment_dummy
 from utils.molecule_2d_layout import average_bond_length
 from utils.molecule_2d_layout import coord
 from utils.molecule_2d_layout import has_conformer
@@ -533,7 +532,6 @@ def build_markush_assembly_candidates(plan: dict, structure_candidates: list[dic
             blocked_reasons.append("fragment_ref_reused_across_variables")
         if scaffold_ref and any(ref == scaffold_ref for ref in fragment_refs):
             blocked_reasons.append("scaffold_fragment_identical")
-        variable_fragment_pairs = list(zip(variable_positions, fragment_refs))
         if len(set(variable_positions)) != len(variable_positions):
             blocked_reasons.append("duplicate_variable_assignment")
         if relationship.get("assembly_status") != "ready":
