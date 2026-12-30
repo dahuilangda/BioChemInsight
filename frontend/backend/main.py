@@ -1008,6 +1008,21 @@ def _get_markush_relationships_path(task: Task) -> Path:
     return task_directory(task.id, task.created_at) / "markush_relationships.json"
 
 
+def _merge_markush_groups(groups) -> List[Dict[str, Any]]:
+    merged: Dict[tuple, Dict[str, Any]] = {}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        key = tuple(group.get("source_pages") or ())
+        earlier = merged.get(key) or {}
+        candidates: Dict[Any, Any] = {}
+        for candidate in [*(earlier.get("structure_candidates") or []), *(group.get("structure_candidates") or [])]:
+            if isinstance(candidate, dict):
+                candidates[candidate.get("ref") or ("unreferenced", len(candidates))] = candidate
+        merged[key] = {**earlier, **group, "structure_candidates": list(candidates.values())}
+    return list(merged.values())
+
+
 def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
     if not path.exists() or not path.is_file():
         return []
@@ -1016,7 +1031,7 @@ def _load_markush_relationships(path: Path) -> List[Dict[str, Any]]:
             payload = json.load(handle)
     except (OSError, ValueError, TypeError):
         return []
-    return payload if isinstance(payload, list) else []
+    return _merge_markush_groups(payload) if isinstance(payload, list) else []
 
 
 def _normalize_fragment_paths(records, output_dir):
@@ -4589,6 +4604,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 _write_csv(pd.DataFrame(filtered), folder / "filtered_structures.csv")
             for path_to_group in sorted(folder.glob("assembly_recovery_*/markush_relationships.json")):
                 markush_groups.append(json.loads(path_to_group.read_text(encoding="utf-8")))
+            markush_groups = _merge_markush_groups(markush_groups)
             if markush_groups:
                 (folder / "markush_relationships.json").write_text(json.dumps(markush_groups, ensure_ascii=False), encoding="utf-8")
             if coverage:
