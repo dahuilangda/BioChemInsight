@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -187,3 +188,85 @@ def restore_records(
         except (ValueError, TypeError):
             pass
     return rows
+
+_STRUCTURE_FIELDS = {"SMILES", "MOLBLOCK", "DRAFT_MOLBLOCK", "STRUCTURE_TYPE", "IS_COMPLETE_COMPOUND",
+                     "STRUCTURE_RECOVERY_STATUS", "STRUCTURE_REVIEW_SOURCE", "SOURCE", "ID_SOURCE"}
+_CORRECTION_MARKERS = {"USER_LOCKED_FIELDS", "USER_MEASUREMENT_EDITS", "USER_REMOVED_MEASUREMENTS",
+                       "MEASUREMENT_REVIEW_SOURCE", "MEASUREMENT_REVIEWED_AT", "MEASUREMENT_LINK_STATUS",
+                       "RESULT_ONLY"}
+_IDENTIFIER = re.compile(r"[A-Z][A-Z0-9_]*")
+
+
+_NON_MEASUREMENT_LABELS = {"source_pages", "group_id", "page_num", "Segment", "Structure", "RECORD_ID"}
+
+
+def is_measurement_field(field: object) -> bool:
+    name = str(field or "").split("__", 1)[0]
+    return bool(name) and name not in _NON_MEASUREMENT_LABELS and not _IDENTIFIER.fullmatch(name)
+
+
+def correction_kinds(change: dict) -> set[str]:
+    fields = [item.get("field") for item in change.get("fields") or []]
+    kinds = set()
+    if change.get("operation") in {"add", "delete"}:
+        kinds.add("record")
+    if any(field in _STRUCTURE_FIELDS for field in fields):
+        kinds.add("structure")
+    if "COMPOUND_ID" in fields:
+        kinds.add("identifier")
+    if any(is_measurement_field(field) for field in fields):
+        kinds.add("measurement")
+    return kinds
+
+
+def document_accuracy(events: list[dict], current: list[dict]) -> dict:
+    first = events[0]["records"] if events else current
+    corrected = {"structure": set(), "identifier": set(), "measurement": set()}
+    added, removed = set(), set()
+    for event in events:
+        if event.get("reason") not in {"user_edit", None}:
+            continue
+        for change in event.get("changes") or []:
+            record_id = str(change.get("record_id"))
+            kinds = correction_kinds(change)
+            for kind in kinds & set(corrected):
+                corrected[kind].add(record_id)
+            if change.get("operation") == "add":
+                added.add(record_id)
+            elif change.get("operation") == "delete":
+                removed.add(record_id)
+
+    def key(index, row):
+        return str(row.get("RECORD_ID") or index)
+
+    records = [(key(index, row), row) for index, row in enumerate(first) if isinstance(row, dict)]
+    structures = {k for k, row in records
+                  if str(row.get("SMILES") or "").strip() or str(row.get("MOLBLOCK") or "").strip()
+                  or str(row.get("DRAFT_MOLBLOCK") or "").strip()} - removed
+    drafts = {k for k, row in records
+              if not str(row.get("SMILES") or "").strip() and str(row.get("DRAFT_MOLBLOCK") or "").strip()} - removed
+    identifiers = {k for k, row in records if str(row.get("COMPOUND_ID") or "").strip()} - removed
+    measurements = {(k, str(column).split("__", 1)[0]) for k, row in records for column, value in row.items()
+                    if is_measurement_field(column) and "__" not in str(column) and str(value or "").strip()}
+    touched = set()
+    for event in events:
+        for change in event.get("changes") or []:
+            for item in change.get("fields") or []:
+                if is_measurement_field(item.get("field")):
+                    touched.add((str(change.get("record_id")), str(item["field"]).split("__", 1)[0]))
+
+    def rate(wrong, population):
+        population = population | added
+        wrong = wrong & population | added | removed
+        return {"total": len(population), "corrected": len(wrong),
+                "accuracy": round(1 - len(wrong) / len(population), 4) if population else None}
+
+    return {
+        "records": len(records) - len(removed) + len(added - removed),
+        "structure": {**rate(corrected["structure"], structures), "drafts": len(drafts),
+                      "resolved": len(structures - drafts)},
+        "identifier": rate(corrected["identifier"], identifiers),
+        "measurement": rate(touched, measurements),
+        "false_positives": len(removed),
+        "false_negatives": len(added - removed),
+    }
