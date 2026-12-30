@@ -144,3 +144,26 @@ def test_the_summary_filters_by_task_and_time(agent):
     assert set(_summary()["by_document"]) == {"task-1", "task-2"}
     assert set(metering.perception_summary(task_id="task-2")["by_document"]) == {"task-2"}
     assert metering.perception_summary(since_ts=time.time() + 60)["totals"]["calls"] == 0
+
+
+def test_members_kept_pointing_nowhere_when_their_sheet_is_dropped(agent):
+    from PIL import Image
+
+    base, _ = agent
+    sheet = base.parent / "wide.png"
+    Image.new("RGB", (600, 1500), "white").save(sheet)
+    pp._WAIT_ABORTED.clear()
+    with pp.CollectRequests() as collector:
+        for prompt in ("classify one", "classify two", "classify three"):
+            with pytest.raises(pp._Deferred):
+                pp.visual_call(str(sheet), prompt, "classify_structure_candidate")
+        members = [request_id for request_id, *_ in collector._requests]
+    with pytest.raises(PerceptionPromptNeeded):
+        collector.flush()
+    parent = next(r for r in (json.loads(p.read_text(encoding="utf-8")) for p in (base / "requests").glob("*.json")) if r.get("members"))
+    pp._drop_sheet(str(base), parent["request_id"])
+
+    for request_id in members:
+        record = json.loads((base / "requests" / f"{request_id}.json").read_text(encoding="utf-8"))
+        assert "merged_into" not in record
+    assert not (base / "requests" / f"{parent['request_id']}.json").exists()
