@@ -3924,7 +3924,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
         if bool(getattr(_constants, 'STRUCTURE_CONFIDENCE_REVIEW_CASCADE', False)):
             try:
                 conf = float(record.get('MOLNEXTR_CONFIDENCE') or 0.0)
-                routing = float(record.get('MOLNEXTR_ROUTING_CONFIDENCE') or 0.0)
                 issues = str(record.get('MOLNEXTR_QUALITY_ISSUES') or '').strip()
                 detector_score = float(record.get('DETECTOR_SCORE') or 0.0)
                 if detector_score <= 0.0:
@@ -3932,14 +3931,11 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
                     if detector_score > 0.0:
                         record['DETECTOR_SCORE'] = detector_score
             except (TypeError, ValueError):
-                conf = routing = detector_score = 0.0
+                conf = detector_score = 0.0
                 issues = 'parse_error'
             min_conf = float(getattr(
                 _constants, 'STRUCTURE_CONFIDENCE_CASCADE_MIN_CONFIDENCE', 0.92))
-            min_route = float(getattr(
-                _constants, 'STRUCTURE_CONFIDENCE_CASCADE_MIN_ROUTING', 0.95))
-            if (conf >= min_conf and routing >= min_route
-                    and not issues and detector_score >= 0.10
+            if (conf >= min_conf and not issues and detector_score >= 0.10
                     and (risk is None or risk['bucket'] != 'high')):
                 record['STRUCTURE_CONFIDENCE_REVIEW'] = 'short_circuited_confidence'
                 try:
@@ -3949,7 +3945,6 @@ def route_structures_by_confidence(structures, audit_path=None, max_reviews=None
                         'channel': 'vision', 'ok': True, 'attempts': 0,
                         'elapsed_ms': 0, 'short_circuited': True,
                         'molnextr_confidence': conf,
-                        'routing_confidence': routing,
                         'detector_score': detector_score,
                         'compound_id': record.get('COMPOUND_ID'),
                         'ts': __import__('time').strftime('%Y-%m-%dT%H:%M:%S'),
