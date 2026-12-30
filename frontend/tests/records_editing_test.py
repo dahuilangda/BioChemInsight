@@ -59,6 +59,12 @@ class RecordsEditingTest(unittest.TestCase):
             self.main.UpdateStructuresRequest(records=rows, base_revision=revision),
         )
 
+    def undo(self, revision):
+        event = self.main.structure_revision_history(self.task.id)["revisions"][0]
+        return self.main.restore_structure_revision(
+            self.task.id, {"revision": event["revision"], "base_revision": revision, "scope": "event"}
+        )
+
     def test_row_identity_survives_reload_identifier_edits_and_reordering(self):
         raw = [
             {"COMPOUND_ID": "same", "SMILES": "CCO"},
@@ -79,9 +85,7 @@ class RecordsEditingTest(unittest.TestCase):
     def test_delete_last_row_and_restore(self):
         saved = self.save([])
         self.assertEqual(self.main.get_task_structures(self.task.id).records, [])
-        restored = self.main.undo_last_structure_edit(
-            self.task.id, {"base_revision": saved.task.params["records_revision"]}
-        )
+        restored = self.undo(saved.task.params["records_revision"])
         self.assertEqual([row["COMPOUND_ID"] for row in restored.records], ["subject"])
 
     def test_save_revision_conflict_and_restore(self):
@@ -97,9 +101,7 @@ class RecordsEditingTest(unittest.TestCase):
         with self.assertRaises(HTTPException) as failure:
             self.save([])
         self.assertEqual(failure.exception.status_code, 409)
-        restored = self.main.undo_last_structure_edit(
-            self.task.id, {"base_revision": result.task.params["records_revision"]}
-        )
+        restored = self.undo(result.task.params["records_revision"])
         self.assertEqual(restored.records[0]["COMPOUND_ID"], "subject")
         self.assertNotIn("Endpoint (nM)", restored.records[0])
 
@@ -149,6 +151,53 @@ class RecordsEditingTest(unittest.TestCase):
         self.assertEqual(
             len(self.main.structure_revision_history(self.task.id)["revisions"]), 3
         )
+
+    def test_history_reports_a_removed_column_and_restores_it_for_every_record(self):
+        column = "ALK Mut CRBN · Mean EC50"
+        first = self.save([{"COMPOUND_ID": name, "SMILES": "CCO"} for name in ("a", "b", "c")])
+        revision = first.task.params["records_revision"]
+        second = self.save(
+            [dict(row, USER_REMOVED_MEASUREMENTS=json.dumps([column])) for row in first.records],
+            revision,
+        )
+        revision = second.task.params["records_revision"]
+        event = self.main.structure_revision_history(self.task.id)["revisions"][0]
+        self.assertEqual(event["columns"], {"removed": [column], "added": []})
+        self.assertEqual({change["operation"] for change in event["changes"]}, {"update"})
+        renamed = [dict(second.records[1], COMPOUND_ID="B")]
+        third = self.save([second.records[0], *renamed, second.records[2]], revision)
+
+        restored = self.main.restore_structure_revision(
+            self.task.id,
+            {"revision": event["revision"], "base_revision": third.task.params["records_revision"],
+             "scope": "column", "column": column, "actor_session": "test-browser-session"},
+        )
+
+        self.assertEqual([row["COMPOUND_ID"] for row in restored.records], ["a", "B", "c"])
+        self.assertTrue(all("USER_REMOVED_MEASUREMENTS" not in row for row in restored.records))
+        latest = self.main.structure_revision_history(self.task.id)["revisions"][0]
+        self.assertEqual((latest["reason"], latest["columns"]), ("restore_column", {"removed": [], "added": [column]}))
+
+    def test_record_restore_cannot_bring_back_a_removed_column(self):
+        column = "ALK Mut CRBN · Mean EC50"
+        first = self.save([{"COMPOUND_ID": name, "SMILES": "CCO"} for name in ("a", "b")])
+        revision = first.task.params["records_revision"]
+        second = self.save(
+            [dict(row, USER_REMOVED_MEASUREMENTS=json.dumps([column])) for row in first.records],
+            revision,
+        )
+        event = self.main.structure_revision_history(self.task.id)["revisions"][0]
+
+        restored = self.main.restore_structure_revision(
+            self.task.id,
+            {"revision": event["revision"], "base_revision": second.task.params["records_revision"],
+             "scope": "record", "record_id": first.records[0]["RECORD_ID"]},
+        )
+
+        self.assertNotIn("USER_REMOVED_MEASUREMENTS", restored.records[0])
+        self.assertIn("USER_REMOVED_MEASUREMENTS", restored.records[1])
+        latest = self.main.structure_revision_history(self.task.id)["revisions"][0]
+        self.assertEqual(latest["columns"], {"removed": [], "added": []})
 
     def test_failed_persistence_rolls_back_export_and_does_not_publish_event(self):
         original = self.path.read_bytes()
@@ -232,9 +281,7 @@ class RecordsEditingTest(unittest.TestCase):
         history = self.main.structure_revision_history(self.task.id)["revisions"]
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["revision"], first.task.params["records_revision"])
-        restored = self.main.undo_last_structure_edit(
-            self.task.id, {"base_revision": "padding-only"}
-        )
+        restored = self.undo("padding-only")
         self.assertNotIn("Endpoint (nM)", restored.records[0])
         self.assertTrue(legacy.exists())
 

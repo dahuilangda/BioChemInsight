@@ -102,6 +102,7 @@ interface Props {
   onAddMeasurement: () => void;
   onReset: () => void;
   onUndo: () => void;
+  onRedo: () => void;
   onReview: () => void;
   onRecover: () => void;
   exportOptions?: React.ReactNode;
@@ -496,7 +497,10 @@ const ReviewToolbar = React.forwardRef<ReviewToolbarHandle, Props>(
             {menu === 'more' && (
               <div className="review-action-list">
                 <button disabled={!props.canEdit} onClick={run(props.onUndo)}>
-                  Undo last save
+                  Undo last change
+                </button>
+                <button disabled={!props.canEdit} onClick={run(props.onRedo)}>
+                  Redo
                 </button>
                 <button onClick={run(props.onReview)}>Needs review</button>
                 <button disabled={!props.canEdit} onClick={run(props.onRecover)}>

@@ -31,14 +31,47 @@ const operationLabels: Record<string, string> = {
   delete: 'Deleted',
   update: 'Modified',
 };
-function changeSummary(changes: ReviewRevision['changes']) {
-  return ['add', 'delete', 'update']
-    .map((operation) => {
-      const count = changes.filter((change) => change.operation === operation).length;
-      return count ? `${count} ${operationLabels[operation].toLowerCase()}` : '';
-    })
-    .filter(Boolean)
-    .join(' · ');
+const columnMetadata = new Set(['USER_MEASUREMENT_EDITS', 'USER_REMOVED_MEASUREMENTS', 'BIOACTIVITY_OBSERVATIONS']);
+type ColumnOperation = { column: string; kind: 'removed' | 'added' };
+function columnOperations(event: ReviewRevision): ColumnOperation[] {
+  return [
+    ...(event.columns?.removed ?? []).map((column) => ({ column, kind: 'removed' as const })),
+    ...(event.columns?.added ?? []).map((column) => ({ column, kind: 'added' as const })),
+  ];
+}
+function shownFields(change: ReviewChange) {
+  return change.fields.filter((field) => !isDetailField(field.field));
+}
+function recordChanges(event: ReviewRevision) {
+  const touched = new Set(columnOperations(event).map((operation) => operation.column));
+  return event.changes.filter(
+    (change) =>
+      change.operation !== 'update' ||
+      !change.fields.every((field) => columnMetadata.has(field.field) || touched.has(field.field.split('__')[0])),
+  );
+}
+function compoundLabel(change: ReviewChange) {
+  return change.compound_id || 'Unnamed compound';
+}
+function eventSummary(event: ReviewRevision) {
+  const changes = recordChanges(event);
+  const updates = changes.filter((change) => change.operation === 'update');
+  const additions = changes.filter((change) => change.operation === 'add');
+  const deletions = changes.filter((change) => change.operation === 'delete');
+  const parts = [];
+  if (updates.length === 1) {
+    const fields = shownFields(updates[0]);
+    parts.push(
+      fields.length === 1
+        ? `Edited ${fieldName(fields[0].field)} in ${compoundLabel(updates[0])}`
+        : `Edited ${compoundLabel(updates[0])}`,
+    );
+  } else if (updates.length) parts.push(`Edited ${updates.length} compounds`);
+  if (additions.length === 1) parts.push(`Added compound ${compoundLabel(additions[0])}`);
+  else if (additions.length) parts.push(`Added ${additions.length} compounds`);
+  if (deletions.length === 1) parts.push(`Deleted compound ${compoundLabel(deletions[0])}`);
+  else if (deletions.length) parts.push(`Deleted ${deletions.length} compounds`);
+  return parts.join(' · ');
 }
 function isDetailField(field: string) {
   return (
@@ -112,9 +145,10 @@ export default function ReviewHistory({
   const [operation, setOperation] = React.useState('');
   const [pending, setPending] = React.useState<{
     event: ReviewRevision;
-    scope: 'version' | 'record' | 'field';
+    scope: 'version' | 'record' | 'field' | 'column';
     recordId?: string;
     field?: string;
+    column?: ColumnOperation;
     side: 'before' | 'after';
   } | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -153,21 +187,29 @@ export default function ReviewHistory({
     setEventLimit(30);
     setChangeLimits({});
   }, [record, query, operation]);
+  const search = query.trim().toLowerCase();
+  const columnFilter = operation === 'column_removed' || operation === 'column_added';
   const filtered = history
-    .map((e) => ({
-      ...e,
-      changes: e.changes.filter(
-        (c) =>
-          (!record || c.record_id === record) &&
-          (!operation || c.operation === operation) &&
-          (!query || JSON.stringify(c).toLowerCase().includes(query.toLowerCase())),
-      ),
-    }))
-    .filter((e) => e.changes.length);
+    .map((e) => {
+      const columns = columnFilter
+        ? { removed: operation === 'column_removed' ? e.columns.removed : [], added: operation === 'column_added' ? e.columns.added : [] }
+        : operation ? { removed: [], added: [] } : e.columns;
+      const candidate = { ...e, columns };
+      const matches = (c: ReviewChange) =>
+        (!record || c.record_id === record) &&
+        (!operation || columnFilter || c.operation === operation) &&
+        (!search || JSON.stringify(c).toLowerCase().includes(search));
+      return { ...candidate, changes: columnFilter ? [] : recordChanges(candidate).filter(matches) };
+    })
+    .filter(
+      (e) =>
+        e.changes.length ||
+        columnOperations(e).some((item) => !search || item.column.toLowerCase().includes(search)),
+    );
   React.useEffect(() => {
     if (!record) return;
     const latest = history.find((event) =>
-      event.changes.some((change) => change.record_id === record),
+      recordChanges(event).some((change) => change.record_id === record),
     );
     if (latest) setExpanded((previous) => new Set([...previous, latest.revision]));
   }, [record, history]);
@@ -187,6 +229,7 @@ export default function ReviewHistory({
         pending.scope,
         pending.recordId,
         pending.field,
+        pending.column?.column,
         pending.side,
       );
       onRestored(result);
@@ -317,9 +360,11 @@ export default function ReviewHistory({
             onChange={(event) => setOperation(event.target.value)}
           >
             <option value="">All changes</option>
-            <option value="add">Added</option>
-            <option value="delete">Deleted</option>
-            <option value="update">Modified</option>
+            <option value="add">Added compounds</option>
+            <option value="delete">Deleted compounds</option>
+            <option value="update">Edited compounds</option>
+            <option value="column_removed">Removed columns</option>
+            <option value="column_added">Added columns</option>
           </select>
         </div>
         {error && (
@@ -330,19 +375,25 @@ export default function ReviewHistory({
         {pending && (
           <div className="audit-confirm" role="status">
             <strong>
-              {pending.scope === 'record' && pendingOperation === 'add'
+              {pending.scope === 'column'
+                ? `${pending.column?.kind === 'removed' ? 'Restore' : 'Remove'} column ${pending.column?.column}?`
+                : pending.scope === 'record' && pendingOperation === 'add'
                 ? 'Remove this added record?'
                 : pending.scope === 'record' && pendingOperation === 'delete'
                   ? 'Recover this deleted record?'
                   : `Restore ${pending.scope === 'version' ? 'the entire result set' : pending.scope === 'field' ? fieldName(pending.field!) : 'this compound'}?`}
             </strong>
             <p>
-              {pending.side === 'before'
-                ? 'Use the values before this change.'
-                : 'Use the values after this change.'}{' '}
+              {pending.scope === 'column'
+                ? pending.column?.kind === 'removed'
+                  ? 'The column and its values return for every compound.'
+                  : 'The column and its values are removed for every compound.'
+                : pending.side === 'before'
+                  ? 'Use the values before this change.'
+                  : 'Use the values after this change.'}{' '}
               {pending.scope === 'version'
                 ? 'All current records will be replaced.'
-                : 'Other compounds will stay as they are.'}{' '}
+                : 'Other edits stay as they are.'}{' '}
               A new history entry will be saved.
             </p>
             <button disabled={busy} onClick={() => void restore()}>
@@ -372,7 +423,10 @@ export default function ReviewHistory({
               )}
             </div>
           ) : (
-            filtered.slice(0, eventLimit).map((event) => (
+            filtered.slice(0, eventLimit).map((event) => {
+              const operations = columnOperations(event);
+              const changes = event.changes;
+              return (
               <article key={event.revision}>
                 <div className="audit-event-title">
                   <time dateTime={event.saved_at}>
@@ -392,11 +446,25 @@ export default function ReviewHistory({
                 </div>
                 <div className="audit-event-meta">
                   <span className="audit-event-summary">
-                    {changeSummary(event.changes)}
+                    {eventSummary(event)}
                     {event.restore_of && ` · Restored from ${event.restore_of.slice(0, 8)}`}
                   </span>
                   <code title={event.revision}>{event.revision.slice(0, 8)}</code>
                 </div>
+                {operations.map((operation) => (
+                  <div className="audit-column" key={`${operation.kind}:${operation.column}`}>
+                    <span>
+                      {operation.kind === 'removed' ? 'Removed' : 'Added'} column <strong>{operation.column}</strong>
+                    </span>
+                    <button
+                      disabled={busy}
+                      onClick={() => setPending({ event, scope: 'column', column: operation, side: 'before' })}
+                    >
+                      {operation.kind === 'removed' ? 'Restore column' : 'Remove column'}
+                    </button>
+                  </div>
+                ))}
+                {changes.length > 0 && (
                 <details
                   open={expanded.has(event.revision)}
                   onToggle={(e) => {
@@ -412,10 +480,10 @@ export default function ReviewHistory({
                   <summary>Review changes</summary>
                   {expanded.has(event.revision) && (
                     <>
-                      {event.changes.slice(0, changeLimits[event.revision] || 100).map((change) => (
+                      {changes.slice(0, changeLimits[event.revision] || 100).map((change) => (
                         <div className="audit-record" key={change.record_id}>
                           <div className="audit-record-title">
-                            <strong>{change.compound_id || 'Unnamed compound'}</strong>
+                            <strong>{compoundLabel(change)}</strong>
                             <span>
                               {change.operation === 'update' &&
                               change.fields.every((field) => isDetailField(field.field))
@@ -453,7 +521,7 @@ export default function ReviewHistory({
                           )}
                         </div>
                       ))}
-                      {event.changes.length > (changeLimits[event.revision] || 100) && (
+                      {changes.length > (changeLimits[event.revision] || 100) && (
                         <button
                           className="audit-show-more"
                           onClick={() =>
@@ -469,6 +537,7 @@ export default function ReviewHistory({
                     </>
                   )}
                 </details>
+                )}
                 <details className="audit-version-options">
                   <summary>Version options</summary>
                   <footer>
@@ -487,7 +556,8 @@ export default function ReviewHistory({
                   </footer>
                 </details>
               </article>
-            ))
+              );
+            })
           )}
           {filtered.length > eventLimit && (
             <button

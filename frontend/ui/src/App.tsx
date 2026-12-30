@@ -34,7 +34,8 @@ import { registerLocalPdf } from './utils/pdfSession';
 import { evidencePages, measurementSources, observationSources, readEvidenceRect, sourceRect } from './utils/pdfEvidence';
 import {
   api,
-  undoStructureEdit,
+  fetchReviewHistory,
+  restoreReviewRevision,
   cancelTask,
   fetchArtifact,
   fetchBoxArtifact,
@@ -825,10 +826,12 @@ const App: React.FC = () => {
   const [columnSearch, setColumnSearch] = React.useState('');
   const [reviewFocusMode, setReviewFocusMode] = React.useState(false);
   const [reviewRestoring,setReviewRestoring]=React.useState(false);
+  const undoneEdits = React.useRef<Set<string>>(new Set());
+  const redoEdits = React.useRef<string[]>([]);
   const reviewRestoreEpoch=React.useRef(0);
   const setReviewRestoreBusy=(busy:boolean)=>{if(busy)reviewRestoreEpoch.current+=1;setReviewRestoring(busy);};
   const [reviewHistoryOpen, setReviewHistoryOpen] = React.useState(false);
-  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);},[editableTaskId]);
+  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);undoneEdits.current=new Set();redoEdits.current=[];},[editableTaskId]);
   const [reviewAddKind, setReviewAddKind] = React.useState<'compound' | 'measurement' | null>(null);
   const [sarOpen, setSarOpen] = React.useState(false);
   const [sarReport, setSarReport] = React.useState<EvidenceGapReport | null>(null);
@@ -929,6 +932,8 @@ const App: React.FC = () => {
 
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
+  const [toastAction, setToastAction] = React.useState<{ label: string; run: () => void } | null>(null);
+  const showToast = (message: string | null, action?: { label: string; run: () => void }) => { setToast(message); setToastAction(message ? action ?? null : null); };
   const [documentCollapsed, setDocumentCollapsed] = React.useState(false);
   const [jobsOpen, setJobsOpen] = React.useState(false);
   const [jobsInfo, setJobsInfo] = React.useState<TaskListResponse | null>(null);
@@ -1469,7 +1474,7 @@ const App: React.FC = () => {
     return [...gridLayout.rows.filter(key => available.has(key)), ...keys.filter(key => !gridLayout.rows.includes(key))];
   };
   const moveGridRow = (from: string, to: string, after = false) => {
-    if (activeQuery.sorts.length || activeQuery.groups.length) { setToast('Clear sorting and grouping before moving rows.'); return; }
+    if (activeQuery.sorts.length || activeQuery.groups.length) { showToast('Clear sorting and grouping before moving rows.'); return; }
     gridLayout.update({ rows: moveBefore(orderedRowKeys(), from, to, after) });
   };
 
@@ -1662,7 +1667,7 @@ const App: React.FC = () => {
 
   React.useEffect(() => {
     if (!toast) return undefined;
-    const timer = window.setTimeout(() => setToast(null), 9000);
+    const timer = window.setTimeout(() => showToast(null), 9000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -1995,7 +2000,7 @@ const App: React.FC = () => {
 
   const resetNotifications = () => {
     setError(null);
-    setToast(null);
+    showToast(null);
   };
 
   const jobsQueryParams = React.useMemo(
@@ -2100,7 +2105,7 @@ const App: React.FC = () => {
       try {
         const updated = await cancelTask(job.task_id);
         updateTrackedTaskAfterCancel(updated);
-        setToast('Job canceled.');
+        showToast('Job canceled.');
         void loadJobs({ force: true });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not cancel job');
@@ -2333,7 +2338,7 @@ const App: React.FC = () => {
       setUploadProgress(null);
       const response = await fetchPatentPdf(number);
       openSourcePdf(response);
-      setToast(`Patent ${number} downloaded: ${response.total_pages} pages.`);
+      showToast(`Patent ${number} downloaded: ${response.total_pages} pages.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Patent download failed');
     } finally {
@@ -2363,7 +2368,7 @@ const App: React.FC = () => {
       const response = await uploadPdf(file, (percent) => setUploadProgress(percent));
       registerLocalPdf(response.pdf_id, file);
       openSourcePdf(response);
-      setToast(`Upload complete: ${response.total_pages} page${response.total_pages === 1 ? '' : 's'}.`);
+      showToast(`Upload complete: ${response.total_pages} page${response.total_pages === 1 ? '' : 's'}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
@@ -2943,7 +2948,7 @@ const App: React.FC = () => {
       setLoadedStructureTaskId(taskId);
       setFilteredStructures(nextFilteredRecords);
       setSaveStatus(results.records.length ? 'saved' : 'idle');
-      setToast(
+      showToast(
         `Structure extraction complete: ${results.records.length} record${
           results.records.length === 1 ? '' : 's'
         }${nextFilteredRecords.length ? `, ${nextFilteredRecords.length} filtered` : ''}. Continue in Step 3 for bioactivity.`,
@@ -2953,7 +2958,7 @@ const App: React.FC = () => {
       setError(updated.error || 'Structure extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Structure extraction canceled.');
+      showToast(updated.message || 'Structure extraction canceled.');
     }
   }, [applyDetectedStructurePages]);
 
@@ -2991,7 +2996,7 @@ const App: React.FC = () => {
       } else {
         setSaveStatus('idle');
       }
-      setToast(
+      showToast(
         `Structure add-on complete: added ${addRecords.length} record${addRecords.length === 1 ? '' : 's'}.`,
       );
     }
@@ -2999,7 +3004,7 @@ const App: React.FC = () => {
       setError(updated.error || 'Additional structure extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Additional structure extraction canceled.');
+      showToast(updated.message || 'Additional structure extraction canceled.');
     }
   }, [filteredStructures, structureTask]);
 
@@ -3014,7 +3019,7 @@ const App: React.FC = () => {
       const results = await fetchTaskAssays(taskId);
       if (trackedTasksRef.current.assay !== taskId) return;
       setAssayRecords(results.records);
-      setToast(
+      showToast(
         `Bioactivity extraction complete: ${results.records.length} record${
           results.records.length === 1 ? '' : 's'
         }. Review in Step 4.`,
@@ -3024,7 +3029,7 @@ const App: React.FC = () => {
       setError(updated.error || 'Bioactivity extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Bioactivity extraction canceled.');
+      showToast(updated.message || 'Bioactivity extraction canceled.');
     }
   }, [applyDetectedAssayNames, applyDetectedAssayPages]);
 
@@ -3044,7 +3049,7 @@ const App: React.FC = () => {
       setPendingAssayAddonPages((prev) => prev.filter((page) => !completedSet.has(page)));
       assayAddonSubmittedPagesRef.current = [];
       setAssaySelectionFeedback(null);
-      setToast(
+      showToast(
         `Bioactivity add-on complete: merged ${results.records.length} record${results.records.length === 1 ? '' : 's'}.`,
       );
     }
@@ -3052,7 +3057,7 @@ const App: React.FC = () => {
       setError(updated.error || 'Additional bioactivity extraction failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Additional bioactivity extraction canceled.');
+      showToast(updated.message || 'Additional bioactivity extraction canceled.');
     }
   }, []);
 
@@ -3079,13 +3084,13 @@ const App: React.FC = () => {
     }
     applyDetectedAssayNames(updated.params?.detected_assay_names);
     if (updated.status === 'completed') {
-      setToast('Detection ready. Review Steps 2-3, then start extraction.');
+      showToast('Detection ready. Review Steps 2-3, then start extraction.');
     }
     if (updated.status === 'failed') {
       setError(updated.error || 'Automatic detection failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Automatic detection canceled.');
+      showToast(updated.message || 'Automatic detection canceled.');
     }
   }, [applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages]);
 
@@ -3134,7 +3139,7 @@ const App: React.FC = () => {
       const structureCount = structureResults.records.length;
       const filteredCount = (structureResults.filtered_records ?? []).length;
       const assayCount = assayResults.records.length;
-      setToast(
+      showToast(
         `Pipeline complete: ${structureCount} structure${structureCount === 1 ? '' : 's'}` +
         `${filteredCount ? `, ${filteredCount} filtered` : ''}` +
         `, ${assayCount} assay record${assayCount === 1 ? '' : 's'}. Review results in Step 4.`,
@@ -3145,7 +3150,7 @@ const App: React.FC = () => {
       setError(updated.error || 'Full pipeline failed');
     }
     if (updated.status === 'canceled') {
-      setToast(updated.message || 'Full pipeline canceled.');
+      showToast(updated.message || 'Full pipeline canceled.');
     }
   }, [applyDetectedAssayPages, applyDetectedStructurePages, applyDetectedAssayNames]);
 
@@ -3259,7 +3264,7 @@ const App: React.FC = () => {
       committed = true; setJobsOpen(false);
       if (pdfError) { setPreparingPdfId(null); setError('The job is open, but its source PDF could not be loaded.'); }
       else if (updated.status === 'failed') setError(updated.error || updated.message);
-      else setToast(imported ? 'Workspace imported.' : completed ? 'Job opened.' : 'Job added to this workspace.');
+      else showToast(imported ? 'Workspace imported.' : completed ? 'Job opened.' : 'Job added to this workspace.');
     } catch (error) {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not open this job.');
     } finally { if (isCurrent()) { setOpeningJobId(null); if (!committed) setPreparingPdfId(null); } }
@@ -3275,7 +3280,7 @@ const App: React.FC = () => {
         setAssayTask(taskStatus);
         setAssaySelectionFeedback(null);
         setAssayRecords([]);
-        setToast('Bioactivity extraction submitted.');
+        showToast('Bioactivity extraction submitted.');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to submit bioactivity extraction task');
       } finally {
@@ -3408,7 +3413,7 @@ const App: React.FC = () => {
       editedStructuresRef.current = [];
       setLoadedStructureTaskId(undefined);
       setSaveStatus('idle');
-      setToast('Structure extraction submitted.');
+      showToast('Structure extraction submitted.');
       autoAdvanceRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit structure extraction task');
@@ -3480,7 +3485,7 @@ const App: React.FC = () => {
         created_at: now,
         updated_at: now,
       });
-      setToast('Bioactivity extraction queued; waiting for structure extraction.');
+      showToast('Bioactivity extraction queued; waiting for structure extraction.');
       return;
     }
 
@@ -3512,7 +3517,7 @@ const App: React.FC = () => {
     try {
       if (!(await flushPendingEdits())) return;
       if (submission.cancelRequested) {
-        setToast('Submission canceled.');
+        showToast('Submission canceled.');
         return;
       }
       structurePagesAutoAdvancedRef.current = false;
@@ -3534,17 +3539,17 @@ const App: React.FC = () => {
           try {
             const updated = await cancelTask(taskStatus.task_id);
             setFullPipelineTask(updated);
-            if (updated.status === 'canceled') setToast('Cancellation accepted.');
+            if (updated.status === 'canceled') showToast('Cancellation accepted.');
             else if (isCancelableTask(updated)) setError('Cancellation was not accepted. The job is still being tracked.');
-            else setToast('The job finished before cancellation.');
+            else showToast('The job finished before cancellation.');
           } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not cancel the job. Still tracking its progress.');
           }
         } else {
-          setToast('The job finished before cancellation.');
+          showToast('The job finished before cancellation.');
         }
       } else {
-        setToast(retryOf ? 'Measurement review retry queued.' : 'Extraction started.');
+        showToast(retryOf ? 'Measurement review retry queued.' : 'Extraction started.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit full pipeline task');
@@ -3581,7 +3586,7 @@ const App: React.FC = () => {
           for (const update of [setFullPipelineTask, setStructureTask, setAssayTask, setAutoDetectTask,
             setStructureAddonTask, setAssayAddonTask]) update(grant);
           void loadJobs({ force: true });
-          setToast('Access granted. Task added to My jobs.');
+          showToast('Access granted. Task added to My jobs.');
         }} />
     );
   };
@@ -3606,7 +3611,7 @@ const App: React.FC = () => {
     if (isCanceling) return;
     setIsCanceling(true);
     setError(null);
-    setToast(null);
+    showToast(null);
     if (fullPipelineSubmissionRef.current) {
       fullPipelineSubmissionRef.current.cancelRequested = true;
       return;
@@ -3648,7 +3653,7 @@ const App: React.FC = () => {
     if (failures.length) {
       setError(`Could not cancel ${failures.length} job${failures.length === 1 ? '' : 's'}. Still tracking their progress.\n${failures.map((outcome) => outcome.error).join('\n')}`);
     } else {
-      setToast(canceled.size ? 'Cancellation accepted.' : 'Jobs finished before cancellation. Checking their results.');
+      showToast(canceled.size ? 'Cancellation accepted.' : 'Jobs finished before cancellation. Checking their results.');
     }
     setIsCanceling(false);
     void loadJobs({ force: true });
@@ -3656,6 +3661,7 @@ const App: React.FC = () => {
 
   const scheduleAutoSave = React.useCallback(() => {
     if (!editableTaskId) return;
+    redoEdits.current = [];
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
     }
@@ -3717,26 +3723,45 @@ const App: React.FC = () => {
       return { ...next, USER_MEASUREMENT_EDITS: JSON.stringify(edits), USER_REMOVED_MEASUREMENTS: JSON.stringify([...new Set([...removed, column])]) };
     });
     editedStructuresRef.current = updated; setEditedStructures(updated); scheduleAutoSave();
+    showToast(`Removed column ${column}.`, { label: 'Undo', run: () => void undoLastEdit(column) });
   };
 
-  const restorePreviousReview = async () => {
-    if (!editableTaskId || reviewRestoring || !(await flushPendingEdits())) return;
+  const restoreEdit = async (revision: string, side: 'before' | 'after') => {
+    if (!editableTaskId) return false;
     setReviewRestoreBusy(true);
     try {
-      const result = await undoStructureEdit(editableTaskId);
-      if(result.task.task_id!==activeSaveTaskRef.current)return;
+      const result = await restoreReviewRevision(editableTaskId, revision, undefined, 'event', undefined, undefined, undefined, side);
+      if (result.task.task_id !== activeSaveTaskRef.current) return false;
       const records = result.records.map((row) => ({ ...row }));
       editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved');
-      setToast('Previous saved version restored.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Restore failed'); }
-    finally {setReviewRestoreBusy(false);}
+      return true;
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Restore failed'); return false; }
+    finally { setReviewRestoreBusy(false); }
+  };
+  const undoLastEdit = async (column?: string) => {
+    if (!editableTaskId || reviewRestoring || !(await flushPendingEdits())) return;
+    try {
+      const target = (await fetchReviewHistory(editableTaskId)).revisions.find((event) =>
+        event.reason === 'user_edit' && !undoneEdits.current.has(event.revision) && (!column || event.columns?.removed?.includes(column)));
+      if (!target) { showToast('Nothing to undo.'); return; }
+      if (!(await restoreEdit(target.revision, 'before'))) return;
+      undoneEdits.current.add(target.revision); redoEdits.current.push(target.revision);
+      showToast('Change undone. Redo with Ctrl+Shift+Z.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Undo failed'); }
+  };
+  const redoLastEdit = async () => {
+    const revision = redoEdits.current.at(-1);
+    if (!editableTaskId || reviewRestoring || !revision || !(await flushPendingEdits())) return;
+    if (!(await restoreEdit(revision, 'after'))) return;
+    redoEdits.current.pop(); undoneEdits.current.delete(revision);
+    showToast('Change restored.');
   };
 
   const startSarRecovery = async () => {
     if (!editableTaskId || !(await flushPendingEdits())) return;
     try {
       const result = await api.post<TaskStatus>(`/tasks/${editableTaskId}/sar/recover`, { max_actions: 8 });
-      setStructureTask(result.data); setToast('Recovery started as a new task. Your current records and edits are preserved.');
+      setStructureTask(result.data); showToast('Recovery started as a new task. Your current records and edits are preserved.');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Recovery failed to start'); }
   };
 
@@ -3869,7 +3894,7 @@ const App: React.FC = () => {
         } else updated.push(incoming);
       }
       editedStructuresRef.current = updated; setEditedStructures(updated); setStructures(updated); scheduleAutoSave();
-      setToast(`Added ${response.data.records.length} result records. Check the editable measurement cells.`);
+      showToast(`Added ${response.data.records.length} result records. Check the editable measurement cells.`);
       return;
     }
     const response = await extractPdfRegion<StructureRecord>(pdfInfo.pdf_id, 'recognize', { page, ...rect });
@@ -4559,7 +4584,7 @@ const App: React.FC = () => {
     if (capture) {
       event.stopPropagation();
       event.preventDefault();
-      if (!target) return setToast('Choose an editable value or structure cell.');
+      if (!target) return showToast('Choose an editable value or structure cell.');
       beginCapture({ target });
       return;
     }
@@ -4662,8 +4687,8 @@ const App: React.FC = () => {
     const copy = async (text: string) => {
       try {
         await navigator.clipboard.writeText(text);
-        setToast('Copied');
-      } catch { setToast('Clipboard access denied.'); }
+        showToast('Copied');
+      } catch { showToast('Clipboard access denied.'); }
     };
     const value = row ? formatCellValue(getReviewColumnValue(row, column)) : '';
     if (row) {
@@ -4733,7 +4758,7 @@ const App: React.FC = () => {
     if (!sources.length) {
       pdfLocateSequenceRef.current += 1;
       setPdfTarget(null);
-      if (formatCellValue(row.assayData[column])) setToast('No source page recorded for this measurement.');
+      if (formatCellValue(row.assayData[column])) showToast('No source page recorded for this measurement.');
       return;
     }
     const key = JSON.stringify([loadedStructureTaskId, row.index, column]);
@@ -4742,9 +4767,9 @@ const App: React.FC = () => {
     measurementCursor.current = { key, index };
     void locateRowInPdf(row, { ...sources[index], measurement: true });
     const source = sources[index];
-    if (source.warning) setToast(source.warning);
-    else if (!source.rect) setToast('Only the source page is available for this measurement.');
-    else if (sources.length > 1) setToast(`Source ${index + 1} of ${sources.length} · Click again for next`);
+    if (source.warning) showToast(source.warning);
+    else if (!source.rect) showToast('Only the source page is available for this measurement.');
+    else if (sources.length > 1) showToast(`Source ${index + 1} of ${sources.length} · Click again for next`);
   });
   const cardSaveSequence = useEventCallback(saveSequenceField);
   const cardSaveMeasurement = useEventCallback(handleMeasurementSave);
@@ -4814,7 +4839,7 @@ const App: React.FC = () => {
             const prompt = `Continue BioChemInsight task ${perceptionTask.task_id} on ${window.location.origin} using Harness. Check task_status, follow next_action, and keep the same task ID.`;
             try {
               await navigator.clipboard.writeText(prompt);
-              setToast('Resume prompt copied.');
+              showToast('Resume prompt copied.');
             } catch {
               setError('Could not copy. Select the task ID to copy it manually.');
             }
@@ -5626,7 +5651,7 @@ const App: React.FC = () => {
                   onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
                   onAddCompound={()=>setReviewAddKind('compound')} onAddMeasurement={()=>setReviewAddKind('measurement')}
                   onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
-                  onUndo={()=>void restorePreviousReview()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
+                  onUndo={()=>void undoLastEdit()} onRedo={()=>void redoLastEdit()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
                   exportOptions={workspaceExportTaskId && pendingResultRestores.size === 0 ? <>
                     <button type="button" disabled={isDownloading} onClick={() => void downloadFile(
                       workspaceExportTaskId, 'extraction.json',
@@ -5733,8 +5758,8 @@ const App: React.FC = () => {
 </>}
                   shortcuts={<WorkbenchShortcuts onDraw={()=>{setDocumentCollapsed(false);window.dispatchEvent(new CustomEvent('bci:draw-region'));}}
                     onSearch={()=>reviewToolbarRef.current?.open('search')} onFilter={()=>reviewToolbarRef.current?.open('filter')} onSort={()=>reviewToolbarRef.current?.open('sort')}
-                    onHistory={()=>reviewToolbarRef.current?.anchor('history')?.click()}
-                    onSave={async()=>{if(await flushPendingEdits())setToast('All changes saved.');}}
+                    onUndo={()=>void undoLastEdit()} onRedo={()=>void redoLastEdit()} onHistory={()=>reviewToolbarRef.current?.anchor('history')?.click()}
+                    onSave={async()=>{if(await flushPendingEdits())showToast('All changes saved.');}}
                     onEdit={()=>{if(activeReviewRowIndex!==null)document.querySelector<HTMLInputElement>(`[data-row-index="${activeReviewRowIndex}"] input:not(:disabled)`)?.focus();}}/>}/>
 
                 {renamingMeasurement && <form ref={columnRenameRef} className="review-column-rename" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setRenamingMeasurement(null);}}} onSubmit={(event) => { event.preventDefault(); const name = measurementNameDraft.trim(); if (!name || name === renamingMeasurement) { setRenamingMeasurement(null); return; } if (assayColumnNames.includes(name)) { setError('A column with this name already exists.'); return; } if(isReservedMeasurementName(name)){setError('This name is reserved for structure or review data.');return;} const old = renamingMeasurement; const columnOrder = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))]; const widths = { ...gridLayout.widths }; if (widths[`assay:${old}`]) { widths[`assay:${name}`] = widths[`assay:${old}`]; delete widths[`assay:${old}`]; } gridLayout.update({ frozen: gridLayout.frozen.map(key => key === `assay:${old}` ? `assay:${name}` : key), columns: columnOrder.map((key) => key === `assay:${old}` ? `assay:${name}` : key), widths }); gridLayout.update({hidden:[...hiddenMeasurements].map(key=>key===old?name:key),query:{...reviewQuery,filters:reviewQuery.filters.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),sorts:reviewQuery.sorts.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),groups:reviewQuery.groups.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule)}}); const updated = editedStructuresRef.current.map((record) => { const value = measurementValues(record)[old] ?? record[old] ?? processedStructureRows.find((row) => row.record === record)?.assayData[old] ?? ''; let removed: string[] = []; try { removed = JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')); } catch {} const edits = measurementEdits(record); delete edits[old]; return { ...record, USER_MEASUREMENT_EDITS: JSON.stringify({ ...edits, [name]: String(value) }), USER_REMOVED_MEASUREMENTS: JSON.stringify([...new Set([...removed, old])].filter((column) => column !== name)) }; }); editedStructuresRef.current = updated; setEditedStructures(updated); setRenamingMeasurement(null); scheduleAutoSave(); }}><label>Column name<input autoFocus aria-label="Column name" value={measurementNameDraft} onChange={(event) => setMeasurementNameDraft(event.target.value)} /></label><button type="submit" className="primary">Save name</button><button type="button" className="secondary" onClick={() => setRenamingMeasurement(null)}>Cancel</button></form>}
@@ -6126,7 +6151,12 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
       {toast && !error && (
         <div role="status" className="status-banner" style={{ background: '#ecfdf5', borderColor: '#bbf7d0', color: '#065f46' }}>
           <span>{toast}</span>
-          <button className="secondary" onClick={() => setToast(null)} type="button">
+          {toastAction && (
+            <button className="secondary" onClick={() => { const { run } = toastAction; setToastAction(null); run(); }} type="button">
+              {toastAction.label}
+            </button>
+          )}
+          <button className="secondary" onClick={() => showToast(null)} type="button">
             Got it
           </button>
         </div>
@@ -6146,7 +6176,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
           }} />
         </ReviewPopover>
       )}
-      {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); setToast('Restored. Your previous changes remain in history.'); }} />}
+      {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); showToast('Restored. Your previous changes remain in history.'); }} />}
       {reviewAddKind && <ReviewAddDialog kind={reviewAddKind} returnFocus={reviewToolbarRef.current?.anchor('add') ?? null} onClose={() => setReviewAddKind(null)} onAdd={handleAddReviewData} />}
       </React.Suspense>
       {modalArtifact && (

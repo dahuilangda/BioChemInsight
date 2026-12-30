@@ -270,3 +270,23 @@
   display: block;
   margin: 12px auto;
 }
+.audit-column {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px 8px;
+  padding: 8px 10px;
+  background: #fff7e8;
+  border: 1px solid #f0dcb4;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.audit-column span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-column button {
+  margin-left: auto;
+  white-space: nowrap;
+}

@@ -4193,7 +4193,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     revision_dir.mkdir(parents=True, exist_ok=True)
     previous_records = _load_csv_records(csv_path, csv_path.parent) if csv_path.exists() else task_manager.records(task)
     revision_path = revision_dir / f"{datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')}_{revision}.json"
-    from utils.review_audit import changes, digest
+    from utils.review_audit import changes, column_changes, digest
     previous_records = _normalize_records(previous_records, csv_path.parent, with_record_ids=True)
     records = _normalize_records(records, csv_path.parent, with_record_ids=True)
     ids = [row['RECORD_ID'] for row in records]
@@ -4217,7 +4217,8 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     if task.type == "full_pipeline":
         _bind_subjects(task, records, _load_csv_records(csv_path.parent / "assays.csv", csv_path.parent), csv_path.parent, locked=True)
     record_changes = changes(previous_records, records)
-    if not record_changes:
+    columns = column_changes(previous_records, records)
+    if not record_changes and not any(columns.values()):
         return StructuresResultResponse(
             task=_task_reference(task),
             records=previous_records,
@@ -4235,6 +4236,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     event = {"revision": revision, "base_revision": current_revision,
         "saved_at": datetime.utcnow().isoformat() + "Z", "records": previous_records,
         "after_records": records, "changes": record_changes, "actor": actor,
+        "columns": columns,
         "reason": payload.reason[:200], "restore_of": payload.restore_of,
         "before_sha256": digest(previous_records), "after_sha256": digest(records)}
     pending_event = revision_path.with_suffix('.tmp')
@@ -4344,12 +4346,13 @@ def _review_events(task, records=None):
         except (OSError, ValueError): pass
     events = read_events(path.parent / "record_revisions",
                          records if records is not None else _structure_records_for_task(task))
-    from utils.review_audit import changes
+    from utils.review_audit import changes, column_changes
     for event in events:
         event['records'] = _normalize_records(event['records'], path.parent, with_record_ids=True)
         event['after_records'] = _normalize_records(event['after_records'], path.parent, with_record_ids=True)
         event['changes'] = changes(event['records'], event['after_records'])
-    return [event for event in events if event['changes']]
+        event['columns'] = column_changes(event['records'], event['after_records'])
+    return [event for event in events if event['changes'] or any(event['columns'].values())]
 
 
 @app.get("/api/tasks/{task_id}/structures/history")
@@ -4357,8 +4360,8 @@ def structure_revision_history(task_id: str, record_id: Optional[str] = None):
     task = _get_task_or_404(task_id)
     entries = []
     for item in reversed(_review_events(task)):
-        if record_id and not any(c['record_id'] == record_id for c in item['changes']): continue
-        entries.append({key: item.get(key) for key in ("revision", "base_revision", "saved_at", "reason", "actor", "restore_of", "changes")})
+        if record_id and not any(c['record_id'] == record_id for c in item['changes']) and not any(item['columns'].values()): continue
+        entries.append({key: item.get(key) for key in ("revision", "base_revision", "saved_at", "reason", "actor", "restore_of", "changes", "columns")})
     return {"revisions": entries, "current_revision": str((task.params or {}).get("records_revision") or "0")}
 
 
@@ -4453,18 +4456,11 @@ def restore_structure_revision(task_id: str, payload: dict = Body(...)):
     try:
         records = restore_records(_structure_records_for_task(task), event,
             scope=payload.get('scope', 'version'), record_id=payload.get('record_id'),
-            field=payload.get('field'), side=payload.get('side', 'before'))
+            field=payload.get('field'), column=payload.get('column'), side=payload.get('side', 'before'))
     except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
     return update_task_structures(task_id, UpdateStructuresRequest(records=records,
         base_revision=payload['base_revision'], actor_session=payload.get('actor_session'),
         reason='restore_' + payload.get('scope', 'version'), restore_of=event['revision']))
-
-
-@app.post("/api/tasks/{task_id}/structures/undo", response_model=StructuresResultResponse)
-def undo_last_structure_edit(task_id: str, payload: dict = Body(default={})):
-    events = _review_events(_require_editable_task(task_id))
-    if not events: raise HTTPException(status_code=404, detail="No saved edit to restore")
-    return restore_structure_revision(task_id, {**payload, 'revision': events[-1]['revision'], 'side': 'before'})
 
 
 class SARRecoveryRequest(BaseModel):

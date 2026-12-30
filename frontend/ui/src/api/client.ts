@@ -507,20 +507,13 @@ export interface MoleculeGraph {
   bonds: EditorBond[];
 }
 
-export async function undoStructureEdit(taskId: string): Promise<StructuresResult> {
-  const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/undo`, { base_revision: structureRevisions.get(taskId) ?? '0', actor_session: reviewActorSession() });
-  structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
-  seedAssayContext(taskId, response.data.assay_context);
-  return response.data;
-}
-
 export interface ReviewChange { record_id: string; compound_id: string; operation: string; fields: {field: string; before: unknown; after: unknown}[] }
-export interface ReviewRevision { revision: string; saved_at: string; reason: string; restore_of?: string; actor: {kind: string; label: string}; changes: ReviewChange[] }
+export interface ReviewRevision { revision: string; saved_at: string; reason: string; restore_of?: string; actor: {kind: string; label: string}; changes: ReviewChange[]; columns: {removed: string[]; added: string[]} }
 export async function fetchReviewHistory(taskId: string): Promise<{revisions: ReviewRevision[]; current_revision: string}> {
   return (await api.get(`/tasks/${taskId}/structures/history`)).data;
 }
-export async function restoreReviewRevision(taskId: string, revision: string, baseRevision: string, scope: 'version' | 'record' | 'field', recordId?: string, field?: string, side: 'before' | 'after' = 'before'): Promise<StructuresResult> {
-  const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/restore`, {revision, base_revision: baseRevision, scope, record_id: recordId, field, side, actor_session: reviewActorSession()});
+export async function restoreReviewRevision(taskId: string, revision: string, baseRevision: string | undefined, scope: 'version' | 'record' | 'field' | 'column' | 'event', recordId?: string, field?: string, column?: string, side: 'before' | 'after' = 'before'): Promise<StructuresResult> {
+  const response = await api.post<StructuresResult>(`/tasks/${taskId}/structures/restore`, {revision, base_revision: baseRevision ?? structureRevisions.get(taskId) ?? '0', scope, record_id: recordId, field, column, side, actor_session: reviewActorSession()});
   structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
   seedAssayContext(taskId, response.data.assay_context);
   return response.data;

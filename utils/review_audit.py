@@ -10,6 +10,16 @@ _IGNORED_FIELDS = {"MEASUREMENT_REVIEWED_AT"}
 _SET_FIELDS = {"USER_LOCKED_FIELDS", "USER_REMOVED_MEASUREMENTS"}
 
 
+def _json(value, default):
+    if not isinstance(value, str):
+        return value if isinstance(value, type(default)) else copy.deepcopy(default)
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return copy.deepcopy(default)
+    return parsed if isinstance(parsed, type(default)) else copy.deepcopy(default)
+
+
 def comparable_value(field, value):
     if value is None or value == "" or isinstance(value, float) and math.isnan(value):
         return None
@@ -85,6 +95,34 @@ def digest(rows):
     ).hexdigest()
 
 
+def column_changes(before, after):
+    from utils.measurement_evidence import observation_values, user_measurement_edits
+
+    def survey(rows):
+        values, removed = set(), set()
+        for row in rows or []:
+            record = record_values(row)
+            values.update(
+                key for key in record
+                if "__" not in key and is_measurement_field(key) and comparable_value(key, record[key]) is not None
+            )
+            values.update(user_measurement_edits(row))
+            values.update(observation_values(row))
+            removed.update(
+                name for name in _json(record.get("USER_REMOVED_MEASUREMENTS"), [])
+                if isinstance(name, str)
+            )
+        return values, removed
+
+    old_values, old_removed = survey(before)
+    new_values, new_removed = survey(after)
+    old_visible, new_visible = old_values - old_removed, new_values - new_removed
+    return {
+        "removed": sorted((new_removed - old_removed) | (old_visible - new_visible)),
+        "added": sorted((old_removed - new_removed) | (new_visible - old_visible)),
+    }
+
+
 def read_events(directory, current):
     events = []
     for path in sorted(Path(directory).glob("*.json")):
@@ -107,8 +145,95 @@ def read_events(directory, current):
     return events
 
 
+def _column_state(row, column):
+    observations = _json(row.get("BIOACTIVITY_OBSERVATIONS"), [])
+    edits = _json(row.get("USER_MEASUREMENT_EDITS"), {})
+    return {
+        "keys": {key: value for key, value in row.items() if key == column or key.startswith(f"{column}__")},
+        "edited": column in edits,
+        "edit": edits.get(column, ""),
+        "removed": column in _json(row.get("USER_REMOVED_MEASUREMENTS"), []),
+        "observations": [item for item in observations if isinstance(item, dict) and item.get("column") == column],
+    }
+
+
+def _apply_column_state(row, column, state):
+    for key in [key for key in row if key == column or key.startswith(f"{column}__")]:
+        del row[key]
+    row.update(state["keys"])
+    edits = _json(row.get("USER_MEASUREMENT_EDITS"), {})
+    if state["edited"]:
+        edits[column] = state["edit"]
+    else:
+        edits.pop(column, None)
+    if edits:
+        row["USER_MEASUREMENT_EDITS"] = json.dumps(edits, ensure_ascii=False)
+    else:
+        row.pop("USER_MEASUREMENT_EDITS", None)
+    removed = _json(row.get("USER_REMOVED_MEASUREMENTS"), [])
+    removed = sorted(set(removed) | {column}) if state["removed"] else [name for name in removed if name != column]
+    if removed:
+        row["USER_REMOVED_MEASUREMENTS"] = json.dumps(removed, ensure_ascii=False)
+    else:
+        row.pop("USER_REMOVED_MEASUREMENTS", None)
+    observations = _json(row.get("BIOACTIVITY_OBSERVATIONS"), [])
+    kept = [item for item in observations if not (isinstance(item, dict) and item.get("column") == column)]
+    if state["observations"] or len(kept) != len(observations):
+        row["BIOACTIVITY_OBSERVATIONS"] = json.dumps(kept + state["observations"], ensure_ascii=False)
+
+
+def _restore_column(current, target, column):
+    def key(row, index):
+        return str(row.get("RECORD_ID") or f"legacy:{index}")
+
+    saved = {key(row, index): row for index, row in enumerate(target)}
+    states = [_column_state(row, column) for row in target]
+    exists = any(state["keys"] or state["edited"] for state in states)
+    default = {"keys": {column: ""} if exists else {}, "edited": exists, "edit": "",
+               "removed": bool(states) and all(state["removed"] for state in states), "observations": []}
+    rows = copy.deepcopy(current)
+    for index, row in enumerate(rows):
+        prior = saved.get(key(row, index))
+        _apply_column_state(row, column, _column_state(prior, column) if prior is not None else default)
+    return rows
+
+
+def _restore_event(current, event, side):
+    def key(row, index):
+        return str(row.get("RECORD_ID") or f"legacy:{index}")
+
+    def find(rows, record_id):
+        return next((i for i, row in enumerate(rows) if key(row, i) == record_id), None)
+
+    snapshot = event["records"] if side == "before" else event["after_records"]
+    rows = copy.deepcopy(current)
+    for change in event["changes"]:
+        record_id = str(change["record_id"])
+        index, saved = find(rows, record_id), find(snapshot, record_id)
+        returning = change["operation"] == ("delete" if side == "before" else "add")
+        leaving = change["operation"] == ("add" if side == "before" else "delete")
+        if returning:
+            if saved is not None and index is None:
+                rows.insert(min(saved, len(rows)), copy.deepcopy(snapshot[saved]))
+        elif leaving:
+            if index is not None:
+                rows.pop(index)
+        elif index is not None and saved is not None:
+            for item in change["fields"]:
+                field = item["field"]
+                if field == "RECORD_ID":
+                    continue
+                if field in snapshot[saved]:
+                    rows[index][field] = copy.deepcopy(snapshot[saved][field])
+                else:
+                    rows[index].pop(field, None)
+    for column in event.get("columns", {}).get("removed", []) + event.get("columns", {}).get("added", []):
+        rows = _restore_column(rows, snapshot, column)
+    return rows
+
+
 def restore_records(
-    current, event, *, scope="version", record_id=None, field=None, side="before"
+    current, event, *, scope="version", record_id=None, field=None, column=None, side="before"
 ):
     if side not in {"before", "after"}:
         raise ValueError("Choose before or after")
@@ -117,6 +242,12 @@ def restore_records(
     )
     if scope == "version":
         return target
+    if scope == "column":
+        if not column:
+            raise ValueError("Choose a column")
+        return _restore_column(current, target, column)
+    if scope == "event":
+        return _restore_event(current, event, side)
     if scope not in {"record", "field"} or not record_id:
         raise ValueError("Choose a record")
 

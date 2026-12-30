@@ -79,7 +79,7 @@ export default function Docs() {
               <li>Use <strong>Export → Results ZIP</strong> for the result files. To keep your review settings, <a href="#workspace-archives">save a workspace archive</a>.</li>
             </ol>
             <ExampleStructureEditor />
-            <p><strong>History</strong> shows saved edits. You can restore a version, a record or an editable field. Workbench saves the restore as a new revision.</p>
+            <p><strong>History</strong> shows saved edits. You can restore a version, a removed or added column, a record or an editable field. Workbench saves the restore as a new revision. Ctrl+Z undoes your last change and Ctrl+Shift+Z redoes it.</p>
           </section>
 
           <section id="review-table">

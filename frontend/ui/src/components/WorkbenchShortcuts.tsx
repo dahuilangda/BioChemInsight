@@ -10,6 +10,8 @@ export default function WorkbenchShortcuts({
   onSave,
   onEdit,
   onDraw,
+  onUndo,
+  onRedo,
 }: {
   onSearch: () => void;
   onFilter: () => void;
@@ -18,12 +20,14 @@ export default function WorkbenchShortcuts({
   onSave: () => void;
   onEdit: () => void;
   onDraw: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const button = React.useRef<HTMLButtonElement>(null);
   const close = React.useRef<HTMLButtonElement>(null);
-  const actions = React.useRef({ onSearch, onFilter, onSort, onHistory, onSave, onEdit, onDraw });
-  actions.current = { onSearch, onFilter, onSort, onHistory, onSave, onEdit, onDraw };
+  const actions = React.useRef({ onSearch, onFilter, onSort, onHistory, onSave, onEdit, onDraw, onUndo, onRedo });
+  actions.current = { onSearch, onFilter, onSort, onHistory, onSave, onEdit, onDraw, onUndo, onRedo };
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
   React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -48,7 +52,9 @@ export default function WorkbenchShortcuts({
       }
       if (editing || event.altKey) return;
       let action: (() => void) | undefined;
-      if (command && key === '/') action = () => setOpen(true);
+      if (command && event.shiftKey && key === 'z') action = actions.current.onRedo;
+      else if (command && key === 'z') action = actions.current.onUndo;
+      else if (command && key === '/') action = () => setOpen(true);
       else if (command && event.shiftKey && key === 'h') action = actions.current.onHistory;
       else if (command && event.shiftKey && key === 'f') action = actions.current.onFilter;
       else if (command && event.shiftKey && key === 's') action = actions.current.onSort;
@@ -89,6 +95,8 @@ export default function WorkbenchShortcuts({
     [`${modifier} Shift S`, 'Open sort options'],
     [`${modifier} Shift H`, 'Open edit history'],
     [`${modifier} S`, 'Save current edits'],
+    [`${modifier} Z`, 'Undo the last change'],
+    [`${modifier} Shift Z`, 'Redo an undone change'],
     ['↑ / ↓', 'Select previous / next result and show its source'],
     ['Enter / F2', 'Edit the selected result'],
     ['Tab / Shift Tab', 'Move between editable fields and controls'],
