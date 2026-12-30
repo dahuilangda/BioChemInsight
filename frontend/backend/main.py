@@ -4342,6 +4342,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         else:
             rollback_path.write_bytes(original_csv)
             rollback_path.replace(csv_path)
+        pending_event.unlink(missing_ok=True)
         raise
     pending_event.replace(revision_path)
     _sync_renamed_subjects(renamed, csv_path.parent)
