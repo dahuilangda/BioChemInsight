@@ -4936,21 +4936,7 @@ def extract_structures(
             structure_csv = os.path.join(output_dir, 'structures.csv')
             structures_df.to_csv(structure_csv, index=False, encoding='utf-8-sig')
             print(f"Chemical structures saved to {structure_csv} ({len(structures_df)} unique structures)")
-            if all_filtered_structures:
-                filtered_df = pd.DataFrame([
-                    _strip_internal_structure_output_columns(record)
-                    for record in all_filtered_structures
-                ])
-                filtered_csv = os.path.join(output_dir, 'filtered_structures.csv')
-                filtered_df.to_csv(filtered_csv, index=False, encoding='utf-8-sig')
-                print(f"Filtered structures saved to {filtered_csv} ({len(filtered_df)} filtered structures)")
-            if all_markush_relationships:
-                relationships_path = os.path.join(output_dir, 'markush_relationships.json')
-                with open(relationships_path, 'w', encoding='utf-8') as handle:
-                    json.dump(all_markush_relationships, handle, ensure_ascii=False, indent=2)
-                print(f"Markush relationships saved to {relationships_path}")
-            return structures_df
-    elif all_filtered_structures:
+    if all_filtered_structures:
         filtered_df = pd.DataFrame([
             _strip_internal_structure_output_columns(record)
             for record in all_filtered_structures
@@ -4958,11 +4944,13 @@ def extract_structures(
         filtered_csv = os.path.join(output_dir, 'filtered_structures.csv')
         filtered_df.to_csv(filtered_csv, index=False, encoding='utf-8-sig')
         print(f"Filtered structures saved to {filtered_csv} ({len(filtered_df)} filtered structures)")
-        if all_markush_relationships:
-            relationships_path = os.path.join(output_dir, 'markush_relationships.json')
-            with open(relationships_path, 'w', encoding='utf-8') as handle:
-                json.dump(all_markush_relationships, handle, ensure_ascii=False, indent=2)
-            print(f"Markush relationships saved to {relationships_path}")
+    if all_markush_relationships:
+        relationships_path = os.path.join(output_dir, 'markush_relationships.json')
+        with open(relationships_path, 'w', encoding='utf-8') as handle:
+            json.dump(all_markush_relationships, handle, ensure_ascii=False, indent=2)
+        print(f"Markush relationships saved to {relationships_path}")
+    if unique_structures or sequence_pages:
+        return structures_df
 
     if failed_structure_pages:
         from utils.document_harness import DocumentHarness
