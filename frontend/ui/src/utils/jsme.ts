@@ -168,10 +168,6 @@ const V2000_BOND_LINE_PATTERN = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
 const V2000_ALIAS_LINE_PATTERN = /^A\s+(\d+)\s*$/;
 const SQRT3_OVER_2 = Math.sqrt(3) / 2;
 
-function normalizeAliasLabel(label: string): string {
-  return label.replace(/[\s_\-\[\]\(\)]/g, '').toUpperCase();
-}
-
 function resolveAliasDefinition(label: string): AliasExpansionDefinition | undefined {
   const compactLabel = label.replace(/[\s_\-\[\]\(\)]/g, '');
   if (compactLabel === 'MeS') {

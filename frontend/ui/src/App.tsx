@@ -49,12 +49,10 @@ import {
   type WorkspaceView,
   fetchTaskStructures,
   fetchTasks,
-  queueAutoDetectTask,
   queueAssayTask,
   queueFullPipelineTask,
   retryMeasurementReview,
   queueStructureTask,
-  renderSmiles,
   renderSmilesBatch,
   updateTaskStructures,
   uploadPdf,
@@ -63,7 +61,6 @@ import {
 import type {
   AssayRecord,
   AssayTaskRequest,
-  AutoDetectTaskRequest,
   FullPipelineRequest,
   StructureRecord,
   TaskListResponse,
@@ -602,7 +599,7 @@ function getRecordMergeKey(record: Record<string, unknown>): string {
 function mergeStructureRecordLists(base: StructureRecord[], extras: StructureRecord[]): StructureRecord[] {
   const merged = [...base.map((record) => ({ ...record }))];
   const seen = new Set(merged.map((record) => getRecordMergeKey(record as Record<string, unknown>)));
-  extras.forEach((record, index) => {
+  extras.forEach((record) => {
     const cloned = { ...record };
     const key = getRecordMergeKey(cloned as Record<string, unknown>);
     if (seen.has(key)) return;
@@ -653,18 +650,6 @@ function mergeAssayNameLists(base: string[], extras: string[]): string[] {
     combined.push(name);
   });
   return combined;
-}
-
-function buildColumns(records: Array<Record<string, unknown>>): string[] {
-  if (!records.length) return [];
-  const keys = new Set<string>();
-  records.forEach((record) => {
-    Object.keys(record).forEach((key) => keys.add(key));
-  });
-  const preferred = preferredColumnOrder.filter((col) => keys.has(col));
-  const rest = Array.from(keys).filter((key) => !preferred.includes(key));
-  rest.sort();
-  return [...preferred, ...rest];
 }
 
 const readOnlyColumnPrefixes = ['image', 'segment'];
@@ -1570,7 +1555,6 @@ const App: React.FC = () => {
   },[filteredReviewRows,queryKey,getReviewColumnValue]);
   const rowGroups=(row:(typeof processedStructureRows)[number])=>groupPath(row,activeQuery.groups,getReviewColumnValue);
   const rowExpanded=(row:(typeof processedStructureRows)[number])=>rowGroups(row).every(key=>!collapsedGroups.has(key));
-  const reviewTotalSourceRows = processedStructureRows.length;
   const reviewTotalRows = filteredReviewRows.length;
   const reviewTotalPages = Math.max(1, Math.ceil(reviewTotalRows / reviewPageSize));
   const boundedReviewPage = Math.min(Math.max(1, reviewPage), reviewTotalPages);
@@ -3538,161 +3522,6 @@ const App: React.FC = () => {
     await submitAssayTask(finalRequest);
   };
 
-  const handleStartAutomaticExtraction = async () => {
-    resetNotifications();
-    const runId = automaticExtractionRunRef.current + 1;
-    automaticExtractionRunRef.current = runId;
-    if (!pdfInfo) {
-      setError('Upload a PDF first.');
-      return;
-    }
-    if (!pdfReadyForDetection) {
-      setError('Wait for the PDF to finish loading.');
-      return;
-    }
-
-    if (!autoDetectStructurePages && !autoDetectAssayPages && !autoDetectAssayNames) {
-      setError('Enable at least one detection target.');
-      return;
-    }
-
-    let namesList = assayNames;
-    if (assayNameDraft.trim()) {
-      const pending = parseAssayNames(assayNameDraft);
-      const merged = pending.length ? mergeAssayNameLists(assayNames, pending) : assayNames;
-      setAssayNames(merged);
-      namesList = merged;
-      setAssayNameDraft('');
-    }
-
-    try {
-      setIsStructureSubmitting(true);
-      setIsAssaySubmitting(true);
-      if (autoDetectStructurePages) {
-        appliedStructureDetectedPagesRef.current = '';
-      }
-      if (autoDetectAssayPages) {
-        appliedAssayDetectedPagesRef.current = '';
-      }
-      if (autoDetectAssayNames) {
-        appliedAssayNamesRef.current = '';
-      }
-
-      const request: AutoDetectTaskRequest = {
-        pdf_id: pdfInfo.pdf_id,
-        assay_names: namesList,
-        detect_structure_pages: autoDetectStructurePages,
-        detect_assay_pages: autoDetectAssayPages,
-        detect_assay_names: autoDetectAssayNames,
-      };
-      const taskStatus = await queueAutoDetectTask(request);
-      if (automaticExtractionRunRef.current !== runId) {
-        return;
-      }
-
-      suppressAutoStepUntilNextJobRef.current = false;
-      setAutoDetectTask(taskStatus);
-      setStructureSelectionFeedback(null);
-      setAssaySelectionFeedback(null);
-      setStructureAddonTask(null);
-      setAssayAddonTask(null);
-      setPendingStructureAddonPages([]);
-      setPendingAssayAddonPages([]);
-      structureAddonSubmittedPagesRef.current = [];
-      assayAddonSubmittedPagesRef.current = [];
-      autoAdvanceRef.current = false;
-      structurePagesAutoAdvancedRef.current = false;
-      assayPagesAutoAdvancedRef.current = false;
-      setToast('Automatic detection started. Extraction starts after your review.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit automatic detection task');
-    } finally {
-      if (automaticExtractionRunRef.current === runId) {
-        setIsStructureSubmitting(false);
-        setIsAssaySubmitting(false);
-      }
-    }
-  };
-
-  const handleStartStructureDetection = async () => {
-    resetNotifications();
-    if (!pdfInfo) { setError('Upload a PDF first.'); return; }
-    if (!pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
-    try {
-      setIsStructureSubmitting(true);
-      appliedStructureDetectedPagesRef.current = '';
-      structurePagesAutoAdvancedRef.current = false;
-      const request: AutoDetectTaskRequest = {
-        pdf_id: pdfInfo.pdf_id,
-        detect_structure_pages: true,
-        detect_assay_pages: false,
-        detect_assay_names: false,
-      };
-      const taskStatus = await queueAutoDetectTask(request);
-      suppressAutoStepUntilNextJobRef.current = false;
-      setAutoDetectTask(taskStatus);
-      setStructureSelectionFeedback(null);
-      setStructureAddonTask(null);
-      setPendingStructureAddonPages([]);
-      structureAddonSubmittedPagesRef.current = [];
-      setToast('Structure page detection started.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit structure detection');
-    } finally {
-      setIsStructureSubmitting(false);
-    }
-  };
-
-  const handleStartAssayDetection = async () => {
-    resetNotifications();
-    if (!pdfInfo) { setError('Upload a PDF first.'); return; }
-    if (!pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
-    let namesList = assayNames;
-    if (assayNameDraft.trim()) {
-      const pending = parseAssayNames(assayNameDraft);
-      const merged = pending.length ? mergeAssayNameLists(assayNames, pending) : assayNames;
-      setAssayNames(merged);
-      namesList = merged;
-      setAssayNameDraft('');
-    }
-    try {
-      setIsAssaySubmitting(true);
-      appliedAssayDetectedPagesRef.current = '';
-      appliedAssayNamesRef.current = '';
-      assayPagesAutoAdvancedRef.current = false;
-      const request: AutoDetectTaskRequest = {
-        pdf_id: pdfInfo.pdf_id,
-        assay_names: namesList,
-        detect_structure_pages: false,
-        detect_assay_pages: true,
-        detect_assay_names: true,
-      };
-      const taskStatus = await queueAutoDetectTask(request);
-      suppressAutoStepUntilNextJobRef.current = false;
-      setAutoDetectTask(taskStatus);
-      setAssaySelectionFeedback(null);
-      setAssayAddonTask(null);
-      setPendingAssayAddonPages([]);
-      assayAddonSubmittedPagesRef.current = [];
-      setToast('Bioactivity page detection started.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit bioactivity detection');
-    } finally {
-      setIsAssaySubmitting(false);
-    }
-  };
-
-  const structureDetectionActive = Boolean(
-    isStructureSubmitting ||
-      (autoDetectTask && (autoDetectTask.status === 'running' || autoDetectTask.status === 'pending')),
-  );
-
-  const assayDetectionActive = Boolean(
-    isAssaySubmitting ||
-      isAssayWaitingForStructures ||
-      (assayTask && (assayTask.status === 'running' || assayTask.status === 'pending')),
-  );
-
   const canSubmitEmail = mailAvailable && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   const handleStartFullPipeline = async (retryOf?: string) => {
@@ -3749,11 +3578,6 @@ const App: React.FC = () => {
     }
   };
 
-  const fullPipelineActive = Boolean(
-    isFullPipelineSubmitting ||
-      (fullPipelineTask && (fullPipelineTask.status === 'running' || fullPipelineTask.status === 'pending')),
-  );
-
   const automaticExtractionActive = Boolean(
     isStructureSubmitting ||
       isAssaySubmitting ||
@@ -3761,7 +3585,6 @@ const App: React.FC = () => {
       isFullPipelineSubmitting ||
       [autoDetectTask, structureTask, assayTask, structureAddonTask, assayAddonTask, fullPipelineTask].some(isTaskInFlight),
   );
-  const automaticActionDisabled = !automaticExtractionActive && !pdfReadyForDetection;
 
   const runningTask = [fullPipelineTask, structureTask, assayTask, autoDetectTask, structureAddonTask, assayAddonTask]
     .find(isTaskInFlight);
@@ -6018,9 +5841,6 @@ const App: React.FC = () => {
                           primaryPageNumber,
                           assayData,
                           index,
-                          pageHeading,
-                          secondaryPageInfo,
-                          artifactLabel,
                           normalizedPrimaryPage,
                           rowSpan,
                           showPageCell,
@@ -6056,14 +5876,11 @@ const App: React.FC = () => {
                         const destination = selectedCell && (selectedCell.record === record || (selectedCell.virtual &&
                           selectedCell.record.REVIEW_ASSAY_SOURCE === record.REVIEW_ASSAY_SOURCE)) ? selectedCell.key : undefined;
                         const identityIssue = structureIdentityIssue(record);
-const previewPageNumber = isMarkushAssembled ? scaffoldPageNumber : primaryPageNumber;
 const isPreviewLoading = Boolean(pagePreviewSource && loadingArtifacts.has(pagePreviewSource));
 const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArtifacts.has(fragmentPagePreviewSource));
-                        const isSourceCropLoading = Boolean(segmentSource && loadingArtifacts.has(segmentSource));
                         const previewFailed = (structureReviewIssue(record))
                           || Boolean(structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, structurePreviewKey) && !structurePreview);
                         const isStructurePreviewLoading = Boolean(structurePreviewKey && loadingStructurePreviews.has(structurePreviewKey));
-                        const sourceCropUnavailable = Boolean(segmentSource && artifactErrors[segmentSource]);
                         const rowHandle = (
                           <ReviewRowHandle rowKey={reviewRowKey(row)} label={compoundIdValue || String(index + 1)}
                             disabled={Boolean(activeQuery.sorts.length || activeQuery.groups.length)} onMove={moveGridRow}

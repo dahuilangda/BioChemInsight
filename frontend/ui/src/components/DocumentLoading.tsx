@@ -1,4 +1,3 @@
-import React from 'react';
 import { usePdfLoadState } from '../utils/pdfSession';
 
 function formatBytes(value: number) {

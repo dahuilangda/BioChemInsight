@@ -38,7 +38,6 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
   const editorIdRef = React.useRef(`jsme-editor-inline-${Math.random().toString(36).slice(2)}`);
   const dirtyRef = React.useRef(false);
   const [isLoading, setIsLoading] = React.useState(true);
-  const [isSaving, setIsSaving] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const { issues, report, clear } = useStructureIssues(draft && !disabled);
   const initialSmilesRef = React.useRef(smiles);
@@ -173,26 +172,24 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
     if (disabled) return;
     const editor = editorRef.current;
     if (!editor) return;
-    setIsSaving(true);
     setErrorMessage(null);
     try {
       const editorSmiles = getJSMESmiles(editor);
       const editorMolblock = getJSMEMolfile(editor);
-      const nextSmiles = editorSmiles;
       const nextMolblock = (editorMolblock || '').trimEnd();
-      if (!nextSmiles || !nextMolblock) {
+      if (!editorSmiles || !nextMolblock) {
         setErrorMessage('Draw or import a structure before saving.');
         return;
       }
-      if (draft) await validateCorrection(nextSmiles, nextMolblock);
+      if (draft) await validateCorrection(editorSmiles, nextMolblock);
       let image: string | undefined;
       try {
-        image = await renderSmiles(nextSmiles, { width: 240, height: 180, molblock: nextMolblock });
+        image = await renderSmiles(editorSmiles, { width: 240, height: 180, molblock: nextMolblock });
       } catch (renderError) {
         console.warn('Failed to render structure preview; SMILES will still be saved.', renderError);
       }
-      await Promise.resolve(onSave({ smiles: nextSmiles, molblock: nextMolblock, image }));
-      initialSmilesRef.current = nextSmiles;
+      await Promise.resolve(onSave({ smiles: editorSmiles, molblock: nextMolblock, image }));
+      initialSmilesRef.current = editorSmiles;
       initialMolblockRef.current = nextMolblock;
       dirtyRef.current = false;
     } catch (err) {
@@ -204,8 +201,6 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
             : 'Unable to save the structure.';
       setErrorMessage(message);
       report(editor, err);
-    } finally {
-      setIsSaving(false);
     }
   }, [disabled, draft, onSave, report]);
 

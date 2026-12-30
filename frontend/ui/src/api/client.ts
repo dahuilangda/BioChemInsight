@@ -5,7 +5,6 @@ import type {
   ArtifactResponse,
   AssayContext,
   AssayContextResult,
-  AutoDetectTaskRequest,
   AssayResult,
   AssayTaskRequest,
   FullPipelineRequest,
@@ -175,11 +174,6 @@ export function getPdfFileUrl(pdfId: string): string {
 
 export async function queueStructureTask(payload: StructureTaskRequest): Promise<TaskStatus> {
   const response = await api.post<TaskStatus>('/tasks/structures', payload);
-  return response.data;
-}
-
-export async function queueAutoDetectTask(payload: AutoDetectTaskRequest): Promise<TaskStatus> {
-  const response = await api.post<TaskStatus>('/tasks/auto-detect', payload);
   return response.data;
 }
 
@@ -506,15 +500,6 @@ export interface EditorBond {
 export interface MoleculeGraph {
   atoms: EditorAtom[];
   bonds: EditorBond[];
-}
-
-interface ParseSmilesResponse extends MoleculeGraph {
-  smiles: string;
-}
-
-interface BuildMoleculeResponse {
-  smiles: string;
-  image: string;
 }
 
 export async function undoStructureEdit(taskId: string): Promise<StructuresResult> {
