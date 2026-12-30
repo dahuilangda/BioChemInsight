@@ -7,9 +7,11 @@ assay methods; each passage is identified by an id in brackets and carries its P
 Assay class: choose the standard class whose definition fits the column, or "Other".
 Pharmacology covers concentration-response experiments in cells, membranes or biochemical
 systems whose endpoint is a fitted half-maximal effect or a normalised activity; Binding covers
-ADME protein, microsome, hepatocyte or tissue binding; SPR covers surface plasmon resonance
-interaction analysis; In vitro DDI covers CYP inhibition, time-dependent inhibition and
-induction; PK covers in vivo exposure parameters.
+ADME studies of a compound bound to plasma proteins, microsomes, hepatocytes or tissue,
+reported as a fraction bound or a recovery; SPR covers surface plasmon resonance interaction
+analysis; In vitro DDI covers CYP inhibition, time-dependent inhibition and induction; PK
+covers in vivo exposure parameters. An equilibrium or inhibition constant such as KD or Ki
+belongs to SPR when it is measured by surface plasmon resonance and to Other otherwise.
 
 Result type and unit: map the column endpoint to the standard field of that class when it
 measures the same quantity, for example an HTRF IC50 column is result type "IC50 (µM)".
@@ -29,8 +31,9 @@ results are reported with their operator, such as "<" or ">", exactly as printed
 
 Related results: list the other standard fields of the same assay class that the passages
 report for this assay, for example the maximum concentration tested, an activity class, Emax or
-the number of replicates, each with a verbatim quote. Do not list fields the passages do not
-mention.
+the number of replicates, each with a verbatim quote that states the value or the definition of
+that field. A sentence that only mentions activity, testing or a concentration does not report a
+field. Do not list fields the passages do not report.
 
 Return one JSON object {"assays": [...]} with exactly one item per column, using the given
 column_id values.

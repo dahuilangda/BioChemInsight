@@ -1605,7 +1605,7 @@ def _values_by_column(records: List[Dict[str, Any]]) -> Dict[str, List[str]]:
 
 
 def _task_assay_context(task, output_dir: Path, pdf_doc, lang: str, *, refresh: bool = False,
-                        check_cancel=None) -> List[Dict[str, Any]]:
+                        check_cancel=None) -> Optional[List[Dict[str, Any]]]:
     import fcntl
     from utils.assay_context import describe_task_assays, load_assay_context, protocol_pages
 
@@ -1625,7 +1625,7 @@ def _task_assay_context(task, output_dir: Path, pdf_doc, lang: str, *, refresh: 
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise HTTPException(status_code=409, detail="Assay descriptions are already being prepared")
+            return None
         saved = load_assay_context(output_dir)
         if saved and not refresh:
             return saved
@@ -4274,6 +4274,24 @@ def get_task_assay_context(task_id: str) -> AssayContextResponse:
     return AssayContextResponse(assay_context=load_assay_context(output_dir))
 
 
+_AGENT_DESCRIPTION_LOCK = threading.Lock()
+
+
+def _describe_in_task_scope(task, describe):
+    from utils.perception_provider import current_connection, current_task_id, direct_model_scope, set_task_id
+
+    if (task.params or {}).get("perception_provider") != "agent":
+        with direct_model_scope():
+            return describe()
+    with _AGENT_DESCRIPTION_LOCK:
+        task_id, connection = current_task_id(), current_connection()
+        set_task_id(task.id, connection=task.metadata.get("connection") or "")
+        try:
+            return describe()
+        finally:
+            set_task_id(task_id, connection=connection)
+
+
 @app.post("/api/tasks/{task_id}/assay-context", response_model=AssayContextResponse)
 def prepare_task_assay_context(task_id: str, payload: AssayContextRequest | None = None) -> AssayContextResponse:
     task = _get_task_or_404(task_id)
@@ -4282,11 +4300,13 @@ def prepare_task_assay_context(task_id: str, payload: AssayContextRequest | None
     output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
     pdf_doc = _ensure_pdf_or_404(task.pdf_id)
     try:
-        context = _task_assay_context(
+        context = _describe_in_task_scope(task, lambda: _task_assay_context(
             task, output_dir, pdf_doc, str((task.params or {}).get("lang") or DEFAULT_OCR_LANG),
             refresh=bool(payload and payload.refresh),
-        )
+        ))
     except PerceptionPromptNeeded:
+        return AssayContextResponse(pending=True)
+    if context is None:
         return AssayContextResponse(pending=True)
     return AssayContextResponse(assay_context=context)
 

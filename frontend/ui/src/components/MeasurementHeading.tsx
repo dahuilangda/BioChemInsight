@@ -62,7 +62,7 @@ export default function MeasurementHeading({ name, rename, taskId }: { name: str
       {status === 'failed' && <p className="measurement-tooltip__note">The assay method could not be read for this document.</p>}
       {description && <>
         {description.assay_class !== 'Other' && <p className="measurement-tooltip__class">
-          {description.assay_class} · {description.result_type}{description.unit && !description.result_type.includes(description.unit) ? ` (${description.unit})` : ''}
+          {description.assay_class} · {description.result_type}{description.unit && !description.result_type.endsWith(`(${description.unit})`) ? ` (${description.unit})` : ''}
         </p>}
         <h5>How it is measured</h5>
         {description.method || description.data_analysis

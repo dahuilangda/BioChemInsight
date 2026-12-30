@@ -14,6 +14,8 @@ PASSAGE_CHARS = 4500
 LEGEND_CHARS = 1800
 MAX_METHOD_PASSAGES = 4
 MAX_LEGEND_PASSAGES = 3
+STEP_COLUMNS = 6
+STEP_CHARS = 40000
 TERMS = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)*')
 GENERIC_TERMS = frozenset({
     'ic50', 'ec50', 'ed50', 'gi50', 'cc50', 'ki', 'kd', 'mic', 'value', 'values', 'assay', 'binding',
@@ -32,6 +34,9 @@ LEGEND_CUES = re.compile(
     re.IGNORECASE,
 )
 NUMERIC_VALUE = re.compile(r'^\s*[<>≤≥~]?\s*\d+(?:\.\d+)?(?:\s*[±]\s*\d+(?:\.\d+)?)?\s*$')
+UNIT_PART = re.compile(r'\s*\([^()]*\)')
+PARENTHESIS = re.compile(r'\(([^()]*)\)')
+IDENTITY_COLUMNS = frozenset({'COMPOUND_ID', 'RECORD_ID', 'SUBJECT_ID'})
 OTHER_CLASS = 'Other'
 STANDARD = {
     'SPR': ('KD (µM)!', 'Binding class (y/w/n)!', 'kd (s-1)', 'ka (M-1s-1)', 'Rmax (RU)!', 'Stoichiometry', 'Max concentration tested (µM)!'),
@@ -62,13 +67,22 @@ def standard_summary():
     return '\n'.join(lines)
 
 
-def missing_fields(assay_class, result_type, related):
-    found = {squash(result_type)} | {squash(name) for name in related}
-    return [name.rstrip('!') for name in STANDARD.get(assay_class, ()) if name.endswith('!') and squash(name.rstrip('!')) not in found]
+def missing_fields(assay_class, result_field, related):
+    found = {result_field, *related}
+    return [field.rstrip('!') for field in STANDARD.get(assay_class, ()) if field.endswith('!') and field.rstrip('!') not in found]
 
 
 def squash(text):
     return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(text)).lower())
+
+
+def field_base(name):
+    return squash(UNIT_PART.sub('', str(name)))
+
+
+def field_unit(name):
+    match = PARENTHESIS.search(str(name))
+    return match.group(1) if match else ''
 
 
 def column_terms(column):
@@ -324,17 +338,24 @@ def _verified(rows, texts, pages):
             continue
         quote = _normal(row['quote'])
         if quote and quote in texts[row['passage']]:
-            verified.append({'page': pages[row['passage']], 'quote': row['quote'].strip()[:240]})
+            item = {'page': pages[row['passage']], 'quote': row['quote'].strip()[:240]}
+            if item not in verified:
+                verified.append(item)
     return verified
 
 
-def standard_name(assay_class, name):
-    key = squash(name)
-    fields = standard_fields(assay_class)
-    if key in [squash(field) for field in fields]:
-        return next(field for field in fields if squash(field) == key)
-    base = squash(re.sub(r'\([^()]*\)', '', name))
-    return next((field for field in fields if squash(re.sub(r'\([^()]*\)', '', field)) == base), None)
+def standard_field(assay_class, name, unit=''):
+    fields = [field for field in standard_fields(assay_class) if field_base(field) == field_base(name)]
+    if not fields:
+        return None
+    return next((field for field in fields if unit and squash(field_unit(field)) == squash(unit)), fields[0])
+
+
+def result_label(field, unit):
+    own = field_unit(field)
+    if own and unit and squash(own) != squash(unit):
+        return f"{UNIT_PART.sub('', field).strip()} ({str(unit).strip()})"
+    return field
 
 
 def parse_response(text, columns, sources):
@@ -361,7 +382,9 @@ def parse_response(text, columns, sources):
         if not all(isinstance(item.get(key), list) for key in ('legend', 'related_results', 'evidence')):
             raise ValueError('Assay description requires legend, related result and evidence lists')
         assay_class = item['assay_class'] if item['assay_class'] in STANDARD else OTHER_CLASS
-        result_type = standard_name(assay_class, item['result_type']) or item['result_type'].strip()
+        unit = item['unit'].strip()
+        field = standard_field(assay_class, item['result_type'], unit)
+        result_type = result_label(field, unit) if field else item['result_type'].strip()
         symbols = {symbol_key(symbol) for symbol in column_symbols(column['values'])}
         legend = [
             {'symbol': row['symbol'].strip(), 'meaning': row['meaning'].strip()}
@@ -371,9 +394,9 @@ def parse_response(text, columns, sources):
         ]
         related = []
         for row in item['related_results']:
-            name = standard_name(assay_class, str(row.get('name') or '')) if isinstance(row, dict) else None
-            verified = _verified([row], texts, pages) if name else []
-            if verified and squash(name) != squash(result_type) and _mentions(name, verified[0]['quote']):
+            name = standard_field(assay_class, str(row.get('name') or ''), field_unit(row.get('name') or '')) if isinstance(row, dict) else None
+            verified = _verified([row], texts, pages) if name and name != field else []
+            if verified and _mentions(name, verified[0]['quote']):
                 related.append({'name': name, **verified[0]})
         evidence = _verified(item['evidence'], texts, pages)
         method, analysis = item['method'].strip(), item['data_analysis'].strip()
@@ -384,13 +407,13 @@ def parse_response(text, columns, sources):
             'column': column['column'],
             'assay_class': assay_class,
             'result_type': result_type,
-            'unit': item['unit'].strip(),
+            'unit': unit,
             'method': method,
             'data_analysis': analysis,
             'value_meaning': meaning,
             'legend': legend,
             'related_results': related[:8],
-            'standard_missing': missing_fields(assay_class, result_type, [row['name'] for row in related]),
+            'standard_missing': missing_fields(assay_class, field, [row['name'] for row in related]),
             'protocol_pages': sorted({entry['page'] for entry in evidence}),
             'evidence': evidence[:6],
             'status': 'described' if method or analysis else 'values' if legend or meaning else 'not_described',
@@ -409,13 +432,15 @@ def describe_task_assays(
     audit_path=None,
     check_cancel=None,
 ):
-    from utils.llm_utils import run_text_json_task
+    from utils.llm_utils import LLM_TEXT_MODEL_CONCURRENCY, run_text_json_task
     from utils.measurement_evidence import is_result_label
+    from utils.model_steps import run_item_steps
 
     columns = [
         {'column': column, 'values': list(values)}
         for column, values in (values_by_column or {}).items()
-        if column != 'COMPOUND_ID' and is_result_label(column) and any(str(value or '').strip() for value in values)
+        if column not in IDENTITY_COLUMNS and '__' not in column and is_result_label(column)
+        and any(str(value or '').strip() for value in values)
     ]
     protocol = sorted({int(page) for page in (protocol or []) if int(page)})
     result_pages = sorted({int(page) for page in (result_pages or []) if int(page)})
@@ -431,23 +456,35 @@ def describe_task_assays(
         page_text.update({str(page): text for page, text in load_assay_name_sources(pdf_file, missing, str(output_dir), lang, check_cancel=check_cancel).items()})
         save_page_text(output_dir, page_text)
     passages = {page: blocks for page in sorted(set(protocol) | set(result_pages)) if (blocks := page_passages(page_text.get(str(page))))}
-    request_columns, sources = build_request(columns, passages)
-    if not any(column['passages'] for column in request_columns):
-        return []
-    described = run_text_json_task(
-        task_name=TASK,
-        prompt=describe_prompt(request_columns, sources),
-        parser=lambda text: parse_response(text, request_columns, sources),
-        response_schema=response_schema([column['column_id'] for column in request_columns]),
-        audit_path=audit_path,
-        timeout_seconds=150,
-        metadata={
-            'column_count': len(request_columns),
-            'passage_count': len(sources),
-            'protocol_pages': protocol,
-            'result_pages': result_pages,
-            'source_sha256': hashlib.sha256(json.dumps(sources, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
-        },
+
+    def request_of(group):
+        request_columns, sources = build_request(group, passages)
+        return describe_prompt(request_columns, sources), request_columns, sources
+
+    def send(group, depth):
+        if check_cancel:
+            check_cancel()
+        prompt, request_columns, sources = request_of(group)
+        return run_text_json_task(
+            task_name=TASK,
+            prompt=prompt,
+            parser=lambda text: parse_response(text, request_columns, sources),
+            response_schema=response_schema([column['column_id'] for column in request_columns]),
+            audit_path=audit_path,
+            timeout_seconds=150,
+            metadata={
+                'column_count': len(request_columns),
+                'passage_count': len(sources),
+                'split': depth,
+                'protocol_pages': protocol,
+                'result_pages': result_pages,
+                'source_sha256': hashlib.sha256(json.dumps(sources, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
+            },
+        )
+
+    described = run_item_steps(
+        columns, lambda group: len(request_of(group)[0]), send,
+        size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=LLM_TEXT_MODEL_CONCURRENCY,
     )
     save_assay_context(output_dir, described)
     return described

@@ -160,6 +160,7 @@ def can_access_task(manager, owner: str | None, browser_owner: str | None, task_
         if request.method in {"GET", "HEAD"}:
             return True
         route = getattr(request.scope.get("route"), "path", None)
-        if request.method == "POST" and route in {"/api/tasks/{task_id}/exports", "/api/tasks/{task_id}/workspace"}:
+        if request.method == "POST" and route in {"/api/tasks/{task_id}/exports", "/api/tasks/{task_id}/workspace",
+                                                  "/api/tasks/{task_id}/assay-context"}:
             return True
     return can_manage_task(manager, owner, browser_owner, task_id)

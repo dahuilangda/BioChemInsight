@@ -178,3 +178,124 @@ def test_describe_skips_tasks_without_protocol_pages_or_values(tmp_path):
     assert assay_context.describe_task_assays('source.pdf', tmp_path, 'en', {COLUMN: ['0.0042']}, [], [34]) == []
     assert assay_context.describe_task_assays('source.pdf', tmp_path, 'en', {'COMPOUND_ID': ['x']}, [33], [34]) == []
     assert assay_context.load_assay_context(tmp_path) == []
+
+
+def test_describe_leaves_out_helper_columns_and_splits_large_requests(tmp_path, monkeypatch):
+    from utils import llm_utils
+
+    targets = [f'Target{number}' for number in range(1, 14)]
+    page = '\n\n'.join(f'{target} kinase assay with cells read by luminescence.' for target in targets) + '\n\n' + PROTOCOL_PAGE
+    (tmp_path / 'assay_page_contents.json').write_text(json.dumps({'33': page}), encoding='utf-8')
+    values = {f'{target} · IC50 (µM)': ['0.1'] for target in targets}
+    values[COLUMN] = ['0.0042']
+    values.update({f'{COLUMN}__{suffix}': ['x'] for suffix in ('source_page', 'source_cell', 'method', 'confidence')})
+    calls = []
+
+    def run_text_json_task(**kwargs):
+        calls.append(kwargs)
+        sources = _sources(kwargs['prompt'])
+        return kwargs['parser'](describe([{
+            'column_id': column_id, 'assay_class': 'Pharmacology', 'result_type': 'IC50 (µM)', 'unit': 'µM',
+            'method': 'Cells were read by luminescence.', 'data_analysis': '', 'value_meaning': '', 'legend': [],
+            'related_results': [], 'evidence': [{'passage': sources[0]['id'], 'quote': sources[0]['text'][:30]}],
+        } for column_id in kwargs['response_schema']['properties']['assays']['items']['properties']['column_id']['enum']]))
+
+    monkeypatch.setattr(llm_utils, 'run_text_json_task', run_text_json_task)
+    described = assay_context.describe_task_assays('source.pdf', tmp_path, 'en', values, [33], [])
+    assert [item['column'] for item in described] == [*values][:14]
+    assert sorted(call['metadata']['column_count'] for call in calls) == [2, 6, 6]
+    assert all(call['metadata']['split'] == 0 for call in calls)
+    assert all('__' not in line for call in calls for line in call['prompt'].splitlines() if line.startswith('{'))
+    assert assay_context.load_assay_context(tmp_path) == described
+
+
+def test_describe_splits_a_step_that_hits_the_output_limit(tmp_path, monkeypatch):
+    from utils import llm_utils
+    from utils.model_harness import ModelOutputLimitError
+
+    targets = [f'Target{number}' for number in range(1, 5)]
+    page = '\n\n'.join(f'{target} kinase assay with cells read by luminescence.' for target in targets)
+    (tmp_path / 'assay_page_contents.json').write_text(json.dumps({'33': page}), encoding='utf-8')
+    values = {f'{target} · IC50 (µM)': ['0.1'] for target in targets}
+    values.update({'SUBJECT_ID': ['s1'], 'RECORD_ID': ['r1']})
+    sizes = []
+
+    def run_text_json_task(**kwargs):
+        ids = kwargs['response_schema']['properties']['assays']['items']['properties']['column_id']['enum']
+        sources = _sources(kwargs['prompt'])
+        sizes.append(len(ids))
+        if len(ids) > 2:
+            raise ModelOutputLimitError('describe_assays reached its output token limit')
+        return kwargs['parser'](describe([{
+            'column_id': column_id, 'assay_class': 'Pharmacology', 'result_type': 'IC50 (µM)', 'unit': 'µM',
+            'method': 'Cells were read by luminescence.', 'data_analysis': '', 'value_meaning': '', 'legend': [],
+            'related_results': [], 'evidence': [{'passage': sources[0]['id'], 'quote': sources[0]['text'][:30]}],
+        } for column_id in ids]))
+
+    monkeypatch.setattr(llm_utils, 'run_text_json_task', run_text_json_task)
+    described = assay_context.describe_task_assays('source.pdf', tmp_path, 'en', values, [33], [])
+    assert sorted(sizes) == [2, 2, 4]
+    assert [item['column'] for item in described] == [f'{target} · IC50 (µM)' for target in targets]
+    assert [item['status'] for item in described] == ['described'] * 4
+
+
+def test_standard_fields_carry_the_reported_unit():
+    sources = [{'id': 'p1', 'page': 28, 'text': 'presumably by inhibiting the HDAC activity (IC50 = 35.8 nM)'}]
+    columns = [{'column_id': 'c1', 'column': 'HDAC · IC50 (nM)', 'values': ['35.8'], 'passages': ['p1']}]
+    base = {'column_id': 'c1', 'assay_class': 'Pharmacology', 'unit': 'nM', 'method': 'Inhibits HDAC.', 'data_analysis': '',
+            'value_meaning': '', 'legend': [], 'related_results': [], 'evidence': [{'passage': 'p1', 'quote': 'IC50 = 35.8 nM'}]}
+
+    def described(**changes):
+        return assay_context.parse_response(describe([{**base, **changes}]), columns, sources)[0]
+
+    assert described(result_type='IC50 (µM)')['result_type'] == 'IC50 (nM)'
+    assert described(result_type='IC50 (µM)', unit='µM')['result_type'] == 'IC50 (µM)'
+    assert described(result_type='KD (nM)')['result_type'] == 'KD (nM)'
+    serum = assay_context.parse_response(describe([{**base, 'assay_class': 'Metabolic and plasma stability', 'result_type': 'T-half (min)',
+                                                    'unit': 'h', 'evidence': []}]), columns, sources)[0]
+    assert serum['result_type'] == 'T-half (h)' and serum['standard_missing'] == [
+        'CLint (µl/min/million cells)', 'CLint (µl/min/mg)', 'Percent remaining (%)']
+    assert assay_context.missing_fields('Metabolic and plasma stability', 'CLint (µl/min/mg)', ['T-half (min)']) == [
+        'CLint (µl/min/million cells)', 'Percent remaining (%)']
+
+
+def test_readers_can_request_assay_descriptions_without_owning_the_task():
+    from types import SimpleNamespace
+    from frontend.backend.task_connection import can_access_task, http_request
+
+    def request(method, route):
+        path = '/api/tasks/first' + route
+        return SimpleNamespace(method=method, url=SimpleNamespace(path=path), headers={}, cookies={}, state=SimpleNamespace(),
+                               scope={'route': SimpleNamespace(path='/api/tasks/{task_id}' + route), 'path': path})
+
+    token = http_request.set(request('GET', '/assay-context'))
+    try:
+        assert can_access_task(None, None, 'owner', 'first')
+        http_request.set(request('POST', '/assay-context'))
+        assert can_access_task(None, None, 'owner', 'first')
+        http_request.set(request('POST', '/retry'))
+        assert not can_access_task(None, None, 'owner', 'first')
+    finally:
+        http_request.reset(token)
+
+
+def test_on_demand_descriptions_follow_the_task_provider():
+    from types import SimpleNamespace
+    from frontend.backend import main
+    from utils import perception_provider
+
+    seen = []
+
+    def describe():
+        seen.append((perception_provider.provider(), perception_provider.current_task_id(), perception_provider.current_connection()))
+        return []
+
+    task = SimpleNamespace(id='first', params={'perception_provider': 'deployment'}, metadata={'connection': 'conn'})
+    perception_provider.set_provider('agent')
+    try:
+        assert main._describe_in_task_scope(task, describe) == [] and seen.pop() == ('deployment', '', '')
+        task.params['perception_provider'] = 'agent'
+        assert main._describe_in_task_scope(task, describe) == [] and seen.pop() == ('agent', 'first', 'conn')
+        assert perception_provider.current_task_id() == '' and perception_provider.current_connection() == ''
+    finally:
+        perception_provider.set_provider('')
