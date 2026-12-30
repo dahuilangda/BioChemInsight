@@ -13,9 +13,6 @@ from torchvision.models.detection import MaskRCNN
 from torchvision.models.detection.backbone_utils import resnet_fpn_backbone
 from torchvision.models.detection.rpn import AnchorGenerator
 
-_DEFAULT_CHECKPOINT = "experiments/wavy_seg/wavy_maskrcnn_best.pth"
-
-
 def build_wavy_maskrcnn(num_classes: int = 2, pretrained_backbone: bool = True) -> MaskRCNN:
     backbone = resnet_fpn_backbone(
         backbone_name="resnet50",
@@ -85,7 +82,7 @@ def _edge_band_slice(image_shape, bbox, side, band_fraction=0.30):
 class AttachmentDetector:
     _lock = threading.Lock()
 
-    def __init__(self, checkpoint_path: str | Path = _DEFAULT_CHECKPOINT, device: torch.device | None = None, num_classes: int = 2):
+    def __init__(self, checkpoint_path: str | Path, device: torch.device | None = None, num_classes: int = 2):
         self.checkpoint_path = Path(checkpoint_path)
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.num_classes = int(num_classes)
