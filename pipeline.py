@@ -4727,20 +4727,6 @@ def extract_structures(
     all_markush_relationships = []
     failed_structure_pages = set()
 
-    def group_consecutive_pages(pages):
-        pages = sorted(list(set(pages)))
-        if not pages: return []
-        groups = []
-        current_group = [pages[0]]
-        for i in range(1, len(pages)):
-            if pages[i] == pages[i-1] + 1:
-                current_group.append(pages[i])
-            else:
-                groups.append(current_group)
-                current_group = [pages[i]]
-        groups.append(current_group)
-        return groups
-
     page_groups = group_consecutive_pages(page_list)
     print(f"Page groups for processing: {page_groups}")
     from structure_parser import extract_structures_from_pdf, read_structure_page_warnings
