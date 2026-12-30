@@ -1068,10 +1068,7 @@ def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], outpu
     if locked:
         assign_subjects(structures, assays)
         return
-    import fcntl
-
-    with (output_dir / ".review-write.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _write_lock(output_dir):
         if assign_subjects(structures, assays):
             _write_subject_column(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")
             _write_subject_column(assays, output_dir / "assays.csv")
@@ -1730,13 +1727,14 @@ def record_verification_decision(item_id: str, decision: dict = Body(...)) -> di
     verdict = str(decision.get("verdict") or "").strip().lower()
     if verdict not in {"match", "mismatch", "uncertain"}:
         raise HTTPException(status_code=400, detail="verdict must be match|mismatch|uncertain")
-    items = _load_verification_items()
-    for item in items:
-        if str(item.get("id")) == item_id:
-            item["human_verdict"] = verdict
-            item["human_note"] = str(decision.get("note") or "").strip()
-            _save_verification_items(items)
-            return item
+    with _write_lock(VERIFICATION_ROOT):
+        items = _load_verification_items()
+        for item in items:
+            if str(item.get("id")) == item_id:
+                item["human_verdict"] = verdict
+                item["human_note"] = str(decision.get("note") or "").strip()
+                _save_verification_items(items)
+                return item
     raise HTTPException(status_code=404, detail=f"Verification item {item_id!r} not found")
 
 
@@ -3372,7 +3370,8 @@ async def launch_full_pipeline_task(
             task_manager.update(task_id, progress=0.56, message="Extracting measurements", work_progress=None)
 
             if not detected_assay_pages and detected_assay_names:
-                total_pages = len(fitz.open(str(pdf_doc.stored_path)))
+                with fitz.open(str(pdf_doc.stored_path)) as document:
+                    total_pages = len(document)
                 detected_assay_pages = list(range(1, total_pages + 1))
 
             def assay_progress_callback(current_group, total_groups, message):
@@ -4230,6 +4229,8 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
             task_id, transaction=db, status="canceled", progress=1.0,
             message="Cancel requested" if task.status == "running" else "Canceled", error=None,
         )
+    from utils.perception_provider import forget_task
+    forget_task(task_id)
     return _task_reference(updated)
 
 
@@ -4279,6 +4280,16 @@ def get_task_assay_context(task_id: str) -> AssayContextResponse:
 
 
 _AGENT_DESCRIPTION_LOCK = threading.Lock()
+
+
+@contextmanager
+def _write_lock(folder: Path):
+    import fcntl
+
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".review-write.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 @contextmanager
@@ -4389,11 +4400,7 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
 
 @app.put("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
 def update_task_structures(task_id: str, payload: UpdateStructuresRequest) -> StructuresResultResponse:
-    import fcntl
-    folder = _task_output_dir(_require_editable_task(task_id))
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / '.review-write.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _write_lock(_task_output_dir(_require_editable_task(task_id))):
         return _commit_structure_edit(task_id, payload)
 
 
@@ -4952,8 +4959,7 @@ def _load_annotations(task) -> Dict[str, dict]:
         except OSError:
             pass
         raise HTTPException(status_code=500,
-                            detail="annotations.json unreadable; moved to %s (recover "
-                                   "from data/annotations/all.jsonl)" % corrupt.name) from exc
+                            detail="annotations.json unreadable; moved to %s" % corrupt.name) from exc
 
 
 def _save_annotations(task, annotations: Dict[str, dict]) -> None:
@@ -5010,6 +5016,11 @@ def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> An
     task = _require_editable_task(task_id)
     if payload.status not in {"confirmed", "wrong", "corrected"}:
         raise HTTPException(status_code=400, detail="status must be confirmed|wrong|corrected")
+    with _write_lock(_task_output_dir(task)):
+        return _upsert_annotation(task, payload)
+
+
+def _upsert_annotation(task, payload: AnnotationUpsertRequest) -> AnnotationsResponse:
     annotations = _load_annotations(task)
     record = dict(annotations.get(payload.row_key) or {})
     if payload.status != "corrected":
@@ -5035,10 +5046,6 @@ def upsert_task_annotation(task_id: str, payload: AnnotationUpsertRequest) -> An
         record["corrected_smiles"] = smiles
     annotations[payload.row_key] = record
     _save_annotations(task, annotations)
-    store = DATA_ROOT / "annotations"
-    store.mkdir(parents=True, exist_ok=True)
-    with open(store / "all.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"task_id": task.id, **record}, ensure_ascii=False) + "\n")
     return AnnotationsResponse(annotations=annotations)
 
 
@@ -5049,12 +5056,16 @@ def delete_task(task_id: str) -> TaskStatusResponse:
                                   message="Task artifacts deleted")
     if updated is None or updated.status != "deleted":
         raise HTTPException(status_code=409, detail="An active task cannot be deleted")
+    with task_manager.database.transaction() as db:
+        db.execute("DELETE FROM extraction_identities WHERE task_id = ?", (task.id,))
     try:
         shutil.rmtree(task_directory(task.id, task.created_at))
     except FileNotFoundError:
         pass
     from utils.metering import forget_task
+    from utils.perception_provider import forget_task as forget_requests
     forget_task(task.id)
+    forget_requests(task.id)
     return _task_reference(updated)
 
 
@@ -5430,8 +5441,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                       assay_context=[], current_revision="0")
         if structure:
             folder = _task_output_dir(structure)
-            with (folder / ".review-write.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+            with _write_lock(folder):
                 structure = _get_task_or_404(structure.id)
                 result = _task_structures(structure.id, locked=True)
                 fields["structures"] = writer.record_refs(result.records, folder)

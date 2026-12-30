@@ -101,3 +101,35 @@ def test_the_agent_can_resubmit_the_same_pdf_after_canceling(tmp_path, monkeypat
     assert replacement["task_id"] != first["task_id"]
     assert replacement["status"] in {"pending", "running"}
     assert manager.get(first["task_id"]).status == "canceled"
+
+
+def _pending_request(base, task_id):
+    import json
+
+    (base / "requests").mkdir(parents=True)
+    (base / "requests" / "a1.png").write_bytes(b"page image")
+    (base / "requests" / "a1.json").write_text(json.dumps(
+        {"request_id": "a1", "task_name": "read_page", "task_id": task_id, "prompt": "read", "sheet": "a1.png"}))
+
+
+def test_canceling_a_task_drops_its_pending_perception_requests(manager, tmp_path, monkeypatch):
+    base = tmp_path / "perception"
+    monkeypatch.setenv("PERCEPTION_REQUEST_DIR", str(base))
+    task = add(manager)
+    _pending_request(base, task.id)
+
+    visit(browser=issue_workbench_session(manager))
+    assert backend.cancel_task(task.id).status == "canceled"
+    assert list((base / "requests").iterdir()) == []
+
+
+def test_deleting_a_task_releases_its_extraction_identity(manager):
+    task = add(manager)
+    manager.update(task.id, status="canceled")
+    with manager.database.transaction() as db:
+        db.execute("INSERT INTO extraction_identities VALUES (?, ?)", ("agent:sha", task.id))
+
+    visit(browser=issue_workbench_session(manager))
+    assert backend.delete_task(task.id).status == "deleted"
+    with manager.database.transaction() as db:
+        assert db.execute("SELECT count(*) FROM extraction_identities WHERE task_id = ?", (task.id,)).fetchone()[0] == 0

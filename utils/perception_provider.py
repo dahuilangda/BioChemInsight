@@ -210,11 +210,11 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
     request_id = _digest(prompt, image_path, context, extras,
                          response_schema, task_name)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
+    request_path = os.path.join(requests_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
         _meter_perception("served", request_id, task_name)
         with open(answer_path, "r", encoding="utf-8") as handle:
             return handle.read()
-    request_path = os.path.join(requests_dir, f"{request_id}.json")
     record = None
     if not os.path.isfile(request_path):
         record = {"request_id": request_id, "task_name": task_name,
@@ -261,9 +261,12 @@ def _copy_file(source: str, destination: str) -> None:
 
 def wait_for_answer(request_id: str, base: str, task_name: str = "") -> str:
     wait_for_answers([(request_id, base, task_name)])
-    with open(os.path.join(base, "answers", f"{request_id}.json"), "r",
-              encoding="utf-8") as handle:
-        return handle.read()
+    try:
+        with open(os.path.join(base, "answers", f"{request_id}.json"), "r",
+                  encoding="utf-8") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        raise PerceptionPromptNeeded(request_id, base) from None
 
 
 def _issued_ago(base: str, request_id: str) -> int | None:
@@ -293,7 +296,7 @@ def wait_for_answers(requests) -> None:
                 if _answered(base, request_id):
                     _meter_perception("answered", request_id, task_name, elapsed_ms=_issued_ago(base, request_id))
                     del waiting[request_id]
-            if not waiting or time.monotonic() >= deadline:
+            if not waiting or time.monotonic() >= deadline or _WAIT_ABORTED.is_set():
                 break
             time.sleep(0.5)
     finally:
@@ -654,14 +657,47 @@ def _meter_perception(event: str, request_id: str, task_name: str, **fields) -> 
 REASK_LIMIT = 3
 
 
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 def _release_request(request_id: str) -> None:
-    record = _stored_record(request_dir(), request_id)
+    base = request_dir()
+    record = _stored_record(base, request_id)
     for path in sheet_paths(record) if record else []:
         if path:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            _unlink(path)
+
+
+def forget_task(task_id: str) -> int:
+    if not task_id.isalnum():
+        return 0
+    base = request_dir()
+    requests_dir = os.path.join(base, "requests")
+    answers_dir = Path(base) / "answers"
+    removed = 0
+    for name in os.listdir(requests_dir) if os.path.isdir(requests_dir) else []:
+        if not name.endswith(".json"):
+            continue
+        record = _stored_record(base, name[:-5])
+        if record is None or not waits_for(record, task_id):
+            continue
+        waiters = [other for other in (record.get("waiting_task_ids") or []) if other != task_id]
+        if record.get("task_id") == task_id and not waiters:
+            with _answer_lock(answers_dir, record):
+                _unlink(_request_path(base, record["request_id"]))
+                _unlink(str(answers_dir / name))
+            for path in sheet_paths(record):
+                _unlink(path)
+            removed += 1
+        elif waiters != (record.get("waiting_task_ids") or []):
+            record["waiting_task_ids"] = waiters
+            _write_record(_request_path(base, record["request_id"]), record)
+    _records_changed()
+    return removed
 
 
 def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
