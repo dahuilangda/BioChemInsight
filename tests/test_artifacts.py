@@ -1,5 +1,7 @@
+import json
 import base64
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
@@ -101,3 +103,21 @@ def test_identifiers_that_could_build_a_path_are_refused(client, identifier):
     for route in (f"/api/pdfs/{identifier}/file", f"/api/tasks/{identifier}/structures"):
         refused = response.get(route)
         assert refused.status_code in {400, 403, 404}, (route, refused.status_code)
+
+
+def test_the_structures_response_leaves_out_the_relationship_plans(client, tmp_path):
+    response, task_root, _ = client
+    folder = task_root / ("b" * 32)
+    (folder / "markush_relationships.json").write_text(json.dumps([{"structure_candidates": [{"molblock": "x" * 1000}] * 50}]), encoding="utf-8")
+    backend.task_manager.update("b" * 32, data=[{"COMPOUND_ID": "1", "SMILES": "CCO", "PAGE_NUM": 1}])
+
+    boxes = patch.object(backend, "_complete_measurement_boxes", lambda task, records: None)
+    boxes.start()
+    try:
+        served = response.get(f"/api/tasks/{'b' * 32}/structures")
+    finally:
+        boxes.stop()
+
+    assert served.status_code == 200
+    assert "markush_relationships" not in served.json()
+    assert [row["COMPOUND_ID"] for row in served.json()["records"]] == ["1"]
