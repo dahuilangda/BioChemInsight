@@ -5549,21 +5549,34 @@ def _prepare_results_export(task_id: str) -> Path:
     return zip_path
 
 
-@app.get("/api/artifacts")
-def get_artifact(path: str) -> dict:
-    artifact_path = Path(path).expanduser().resolve()
-    ensure_within_root(artifact_path, DATA_ROOT.resolve())
+_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _served_artifact(path: str) -> Path:
+    artifact_path = Path(path).resolve()
     task_root = TASK_OUTPUT_ROOT.resolve()
     if artifact_path.is_relative_to(task_root):
         owner_path = artifact_path.relative_to(task_root)
-        if owner_path.parts:
+        try:
             _get_task_or_404(artifact_task_id(owner_path))
+        except HTTPException as exc:
+            raise HTTPException(status_code=404, detail="Artifact not found") from exc
+        return artifact_path
+    evidence_roots = [folder / "manual_regions" for folder in PDF_STORAGE.glob("*/")]
+    if any(artifact_path.is_relative_to(root) for root in evidence_roots):
+        return artifact_path
+    raise HTTPException(status_code=403, detail="Access to path is not permitted")
 
-    if not artifact_path.exists():
+
+@app.get("/api/artifacts")
+def get_artifact(path: str) -> dict:
+    artifact_path = _served_artifact(path)
+    if not artifact_path.is_file():
         raise HTTPException(status_code=404, detail="Artifact not found")
+    if artifact_path.stat().st_size > _ARTIFACT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Artifact is too large to serve")
     try:
-        with artifact_path.open("rb") as fh:
-            content = fh.read()
+        content = artifact_path.read_bytes()
     except OSError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     encoded = base64.b64encode(content).decode("utf-8")
