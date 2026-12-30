@@ -101,6 +101,7 @@ def _json_safe(value: Any) -> Any:
 
 def _task_to_storage(task: Task) -> str:
     payload = asdict(task)
+    payload.pop("data", None)
     payload["created_at"] = task.created_at.isoformat()
     payload["updated_at"] = task.updated_at.isoformat()
     return json.dumps(_json_safe(payload), ensure_ascii=False)
@@ -144,6 +145,23 @@ def _task_summary_payload(task: Task) -> Dict[str, Any]:
     }
 
 
+def _user_summary_query(browser, token, linked):
+    connections = ", ".join([":token", *(f":linked{index}" for index in range(len(linked)))])
+    return f"""
+        SELECT summary FROM tasks WHERE id IN (
+            SELECT id FROM tasks WHERE json_extract(summary, '$.browser_owner') = :browser
+            UNION
+            SELECT id FROM tasks WHERE json_extract(summary, '$.connection') IN ({connections})
+            UNION
+            SELECT scope FROM task_credentials
+            WHERE (kind IN ('mail_edit','browser_edit') AND digest = :browser AND expires_at > :now)
+               OR (kind = 'mail_token' AND digest = :token)
+        )
+        ORDER BY created_at DESC, id DESC
+    """, {"browser": browser, "token": token, "now": time(),
+           **{f"linked{index}": value for index, value in enumerate(linked)}}
+
+
 class TaskManager:
     def __init__(self, database: TaskDatabase):
         self.database = database
@@ -155,15 +173,21 @@ class TaskManager:
         row = transaction.execute("SELECT payload FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _task_from_storage(row["payload"]) if row else None
 
-    def save(self, task: Task, transaction, *, create=False):
+    def save(self, task: Task, transaction, *, create=False, data=False):
         payload = _task_to_storage(task)
         summary = json.dumps(_task_summary_payload(task), ensure_ascii=False)
         if create:
             transaction.execute("INSERT INTO tasks VALUES (?, ?, ?, ?)",
                                 (task.id, task.created_at.isoformat(), payload, summary))
+            data = True
         else:
             transaction.execute("UPDATE tasks SET payload = ?, summary = ? WHERE id = ?",
                                 (payload, summary, task.id))
+        if data:
+            transaction.execute("DELETE FROM task_data WHERE task_id = ?", (task.id,))
+            if task.data is not None:
+                transaction.execute("INSERT INTO task_data VALUES (?, ?)",
+                                    (task.id, json.dumps(_json_safe(task.data), ensure_ascii=False)))
 
     def create(self, task_type, pdf_id=None, params=None, metadata=None) -> Task:
         return Task(uuid.uuid4().hex, task_type, pdf_id=pdf_id, params=params or {}, metadata=metadata or {})
@@ -206,33 +230,42 @@ class TaskManager:
                 return self.update(task_id, transaction=db, **fields)
         task = self.get(task_id, transaction=transaction)
         if task is not None and self._apply_update(task, fields):
-            self.save(task, transaction)
+            self.save(task, transaction, data="data" in fields)
         return task
+
+    def data(self, task_id: str) -> Optional[List[Dict[str, Any]]]:
+        with self.database.connect() as db:
+            row = db.execute("SELECT data FROM task_data WHERE task_id = ?", (task_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def records(self, task: Task) -> List[Dict[str, Any]]:
+        return task.data if task.data is not None else (self.data(task.id) or [])
 
     def user_summaries(self, browser: str | None, token: str | None, *,
                        linked: set[str] | None = None) -> List[Dict[str, Any]]:
         if not browser and not token:
             return []
+        sql, params = _user_summary_query(browser, token, sorted(linked or ()))
         with self.database.connect() as db:
-            rows = db.execute("""
-                SELECT summary FROM tasks
-                WHERE json_extract(summary, '$.browser_owner') = :browser
-                   OR json_extract(summary, '$.connection') = :token
-                   OR json_extract(summary, '$.connection') IN (SELECT value FROM json_each(:linked))
-                   OR id IN (
-                       SELECT scope FROM task_credentials
-                       WHERE (kind IN ('mail_edit','browser_edit') AND digest = :browser AND expires_at > :now)
-                          OR (kind = 'mail_token' AND digest = :token)
-                   )
-                ORDER BY created_at DESC, id DESC
-            """, {"browser": browser, "token": token, "linked": json.dumps(sorted(linked or ())), "now": time()})
-            return [json.loads(row[0]) for row in rows]
+            return [json.loads(row[0]) for row in db.execute(sql, params)]
 
-    def list_summaries(self) -> List[Dict[str, Any]]:
+    def summaries_where(self, **equals: Any) -> List[Dict[str, Any]]:
+        clauses = []
+        params = {}
+        for key, value in equals.items():
+            if isinstance(value, (set, frozenset, list, tuple)):
+                names = [f"{key}{index}" for index in range(len(value))]
+                clauses.append(f"json_extract(summary, '$.{key}') IN ({', '.join(':' + name for name in names)})")
+                params.update(zip(names, sorted(value)))
+            else:
+                params[key] = value
+                clauses.append(f"json_extract(summary, '$.{key}') = :{key}")
         with self.database.connect() as db:
-            return [json.loads(row[0]) for row in db.execute(
-                "SELECT summary FROM tasks ORDER BY created_at DESC, id DESC"
-            )]
+            rows = db.execute(f"""
+                SELECT summary FROM tasks WHERE {' AND '.join(clauses) or '1'}
+                ORDER BY created_at DESC, id DESC
+            """, params)
+            return [json.loads(row[0]) for row in rows]
 
 
 def create_task_manager() -> TaskManager:
