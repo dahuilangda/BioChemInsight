@@ -1129,6 +1129,19 @@ const App: React.FC = () => {
     return pending;
   }, [editableTaskId]);
 
+  const unsavedEdits = Boolean(editableTaskId) && (saveStatus === 'pending' || saveStatus === 'error');
+  const unsavedEditsRef = React.useRef(unsavedEdits);
+  unsavedEditsRef.current = unsavedEdits;
+  React.useEffect(() => {
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+      if (!unsavedEditsRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, []);
+
   const flushPendingEdits = React.useCallback(async () => {
     const scheduled = Boolean(autoSaveTimerRef.current);
     if (autoSaveTimerRef.current) {
