@@ -210,7 +210,7 @@ class DocumentHarness:
             ):
                 continue
             reader = ref.casefold() or label
-            agreed = not reader or len(readings.get(reader, ())) == 1
+            agreed = not reader or len(readings.get(reader, ())) <= 1
             structure = (
                 sequence_structure(entry["sequence_one_letter"], bool(entry.get("cyclic")))
                 if agreed and not entry.get("notation_unverified") and entry.get("status") != "incomplete" else ""
@@ -299,6 +299,10 @@ class DocumentHarness:
                 for entry in matches
             }
             if len(variants) != 1:
+                refs = {seq_id for seq_id, _ in variants}
+                if len(refs) == 1 and not row.get("SEQUENCE_REF"):
+                    row["SEQUENCE_REF"] = matches[0]["seq_id"].strip()
+                    row["SEQUENCE_STATUS"] = "source_conflict"
                 continue
             entry = matches[0]
             if not row.get("SEQUENCE_REF") and entry["seq_id"].strip():
