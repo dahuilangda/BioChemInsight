@@ -374,3 +374,28 @@ def test_an_assigned_assay_must_share_the_printed_unit():
     assert parse_measurement_table(table('fold', ''), schema=schema)['tables'][0]['columns'][0]['column'] == 'Uptake (fold)'
     with pytest.raises(ValueError, match=r"prints 'fold' but assay 'Uptake \(%\)' is reported in '%'"):
         parse_measurement_table(table('fold', 'Uptake (%)'), schema=schema)
+
+
+def test_a_single_window_keeps_its_repeated_header_rule(tmp_path, monkeypatch):
+    from utils import llm_utils, table_regions
+    from utils.measurement_evidence import read_measurement_page
+
+    pdf = tmp_path / 'window.pdf'
+    with pymupdf.open() as document:
+        document.new_page(width=400, height=200).insert_text((20, 40), 'Table 1')
+        document.save(pdf)
+    crop = tmp_path / 'window.png'
+    crop.write_bytes(b'\x89PNG\r\n\x1a\n')
+    monkeypatch.setattr(table_regions, 'table_windows', lambda *args, **kwargs: [
+        dict(image=str(crop), table_index=1, source_region='r1', context='Table 1', row_start=2)])
+    prompts = []
+
+    def read(*, parser, prompt, image_files, **kwargs):
+        prompts.append((prompt, image_files))
+        return parser(json.dumps(dict(tables=[], gaps=[], no_result_evidence='')))
+
+    monkeypatch.setattr(llm_utils, 'run_vision_json_task', read)
+    read_measurement_page(str(pdf), 1)
+    instruction, images = prompts[0]
+    assert 'R0 is repeated context only. Exclude R0 from the result rows.' in instruction
+    assert 'Read the entire first page' in instruction and images[1] == str(crop)

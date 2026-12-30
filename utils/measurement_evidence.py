@@ -872,7 +872,8 @@ def continuation_context(text: str) -> str:
     )
 
 
-def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback=''):
+def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback='',
+                          page_image=None):
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -885,10 +886,11 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     no_result_evidence = ''
     last_error = None
     with tempfile.TemporaryDirectory(prefix='bci-result-table-') as temporary:
-        image=Path(temporary)/'page.png'
+        image=Path(page_image) if page_image else Path(temporary)/'page.png'
         with fitz.open(pdf_file) as document:
             page=document[page_number-1]
-            page.get_pixmap(dpi=180,alpha=False).save(image)
+            if not page_image:
+                page.get_pixmap(dpi=180,alpha=False).save(image)
             layout = {}
             if audit_path:
                 path = Path(audit_path).parent / 'assay_layout' / f'{page_number}.json'
@@ -915,7 +917,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             images = [selection['image']]
             if len(windows) == 1:
                 images.insert(0, str(image))
-                instruction = prompt + '\nRead the entire first page, including prose. Panel 2 is its indexed table. Copy the blue coordinates for that table only.'
+                instruction += '\nRead the entire first page, including prose. Panel 2 is its indexed table. Copy the blue coordinates for that table only.'
             elif windows:
                 images.append(str(image))
                 instruction += '\nPanel 2 shows the complete current page for grouped headers. Read result rows only from panel 1.'
@@ -1289,7 +1291,7 @@ def parse_measurement_review(text, candidates, page_text):
     return issues, omissions
 
 
-def review_measurement_records(pdf_file, page_number, records, *, audit_path=None, revision=0):
+def review_measurement_records(pdf_file, page_number, records, *, audit_path=None, revision=0, page_image=None):
     import fitz
     import tempfile
     from utils.llm_utils import run_vision_json_task
@@ -1301,8 +1303,9 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
         return [], []
     with tempfile.TemporaryDirectory(prefix='bci-measurement-review-') as temporary, fitz.open(pdf_file) as document:
         page = document[page_number - 1]
-        image = Path(temporary) / 'page.png'
-        page.get_pixmap(dpi=180, alpha=False).save(image)
+        image = Path(page_image) if page_image else Path(temporary) / 'page.png'
+        if not page_image:
+            page.get_pixmap(dpi=180, alpha=False).save(image)
         anchors, transcript = page_anchors(page)
         labels = anchor_words(transcript)
         boxes = {tuple(anchors[key]): labels.get(key, '') for key in anchors}
@@ -1332,18 +1335,32 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
 
 
 def read_reviewed_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None):
-    result = read_measurement_page(pdf_file, page_number, audit_path=audit_path, assay_names=assay_names)
-    issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path)
+    import fitz
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix='bci-reviewed-page-') as temporary:
+        image = Path(temporary) / 'page.png'
+        with fitz.open(pdf_file) as document:
+            document[page_number - 1].get_pixmap(dpi=180, alpha=False).save(image)
+        return _review_page(pdf_file, page_number, str(image), audit_path=audit_path, assay_names=assay_names)
+
+
+def _review_page(pdf_file, page_number, page_image, *, audit_path=None, assay_names=None):
+    result = read_measurement_page(pdf_file, page_number, audit_path=audit_path, assay_names=assay_names,
+                                   page_image=page_image)
+    issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
+                                                   page_image=page_image)
     for revision in range(1, REVIEW_ROUNDS):
         if not issues and not omissions:
             return result
         result = read_measurement_page(
-            pdf_file, page_number, audit_path=audit_path, assay_names=assay_names,
+            pdf_file, page_number, audit_path=audit_path, assay_names=assay_names, page_image=page_image,
             feedback='\n'.join([f"{cell['subject_id']} · {cell['column']} = {cell['value']}: {item['issue']} (the page prints: {item['printed']})"
                                 for cell, item in issues]
                                + [f"Omitted result: {item['subject']} · {item['endpoint']} = {item['value']}" for item in omissions]),
         )
-        issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path, revision=revision)
+        issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
+                                                       revision=revision, page_image=page_image)
     if issues:
         rejected = {id(cell) for cell, _ in issues}
         result['gaps'].extend(f"Review rejected: {cell['subject_id']} · {cell['column']} · {cell['value']}: {item['issue']}"
