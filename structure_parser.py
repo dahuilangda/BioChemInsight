@@ -167,39 +167,15 @@ def _molnextr_metadata_fields(prediction):
     quality_reason = _molnextr_issue_reason(prediction)
     if quality_reason:
         fields['MOLNEXTR_QUALITY_ISSUES'] = quality_reason
-    routed_expert = str(getattr(prediction, 'routed_expert', '') or '').strip()
-    if routed_expert:
-        fields['MOLNEXTR_ROUTED_EXPERT'] = routed_expert
     expected_structure_type = str(getattr(prediction, 'expected_structure_type', '') or '').strip()
     if expected_structure_type:
         fields['MOLNEXTR_EXPECTED_STRUCTURE_TYPE'] = expected_structure_type
-    expert_weights = tuple(getattr(prediction, 'expert_weights', ()) or ())
-    if expert_weights:
-        fields['MOLNEXTR_EXPERT_WEIGHTS'] = json.dumps(
-            [float(value) for value in expert_weights],
-            ensure_ascii=False,
-        )
-    routing_strategy = str(getattr(prediction, 'routing_strategy', '') or '').strip()
-    if routing_strategy:
-        fields['MOLNEXTR_ROUTING_STRATEGY'] = routing_strategy
-    for attr, key in (
-        ('routing_forced_default', 'MOLNEXTR_ROUTING_FORCED_DEFAULT'),
-        ('routing_forced_complete', 'MOLNEXTR_ROUTING_FORCED_COMPLETE'),
-    ):
-        value = getattr(prediction, attr, None)
-        if value is not None:
-            fields[key] = bool(value)
-    for attr, key in (
-        ('routing_confidence', 'MOLNEXTR_ROUTING_CONFIDENCE'),
-        ('routing_required_threshold', 'MOLNEXTR_ROUTING_REQUIRED_THRESHOLD'),
-        ('confidence', 'MOLNEXTR_CONFIDENCE'),
-    ):
-        try:
-            value = float(getattr(prediction, attr, -1.0))
-        except (TypeError, ValueError):
-            continue
-        if value >= 0.0:
-            fields[key] = value
+    try:
+        confidence = float(getattr(prediction, 'confidence', -1.0))
+    except (TypeError, ValueError):
+        confidence = -1.0
+    if confidence >= 0.0:
+        fields['MOLNEXTR_CONFIDENCE'] = confidence
     return fields
 
 _SECONDARY_LOCAL_ID_PATTERN = re.compile(
@@ -1700,7 +1676,7 @@ def extract_structures_from_pdf(
     split_pdf_to_images(pdf_file, images_dir, page_start=extraction_start_page, page_end=page_end)
 
     recognizer = StructureRecognizer(
-        detection_confidence=detection_confidence, disable_moe_config=True,
+        detection_confidence=detection_confidence,
     )
 
     data_list = []

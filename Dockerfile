@@ -107,15 +107,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         httpx2==2.18.0 && \
     python -c "import httpcore2, httpx2, numpy, torch, torchvision, cv2; assert torch.__version__ == '2.11.0+cu128', torch.__version__; assert torchvision.__version__ == '0.26.0+cu128', torchvision.__version__; assert numpy.__version__ == '1.26.4', numpy.__version__; assert cv2.__version__ == '4.13.0', cv2.__version__; assert httpcore2.__version__ == '2.18.0', httpcore2.__version__; assert httpx2.__version__ == '2.18.0', httpx2.__version__"
 
-RUN mkdir -p /app/models /app/experiments/moe/production && \
+RUN mkdir -p /app/models && \
     curl --fail --location --retry 3 --retry-delay 5 --show-error \
         -o /app/models/molnextr_best.pth \
-        "${HF_ENDPOINT}/datasets/${HF_REPO}/resolve/main/molnextr_best.pth" && \
-    for f in moe_encoder.pth moe_expert1.pth moe_expert2.pth moe_router.pt moe_confidence.pt moe_config.json; do \
-        curl --fail --location --retry 3 --retry-delay 5 --show-error \
-            -o /app/experiments/moe/production/$f \
-            "${HF_ENDPOINT}/datasets/${HF_REPO}/resolve/main/moe/$f"; \
-    done
+        "${HF_ENDPOINT}/datasets/${HF_REPO}/resolve/main/molnextr_best.pth"
 
 COPY pipeline.py /app/pipeline.py
 COPY structure_parser.py /app/structure_parser.py

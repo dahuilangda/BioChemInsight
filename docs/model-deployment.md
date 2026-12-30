@@ -56,8 +56,7 @@ fitted for the released checkpoint as `decode-confidence.json`.
 
 The head is a small JSON model bound to the checkpoint by SHA-256, so a head
 fitted for another checkpoint fails the load instead of scoring against it. It
-needs the base graph decoder and is not available with a Markush or MoE
-decoder.
+needs the base graph decoder and is not available with a Markush decoder.
 
 With a head loaded, each prediction carries `confidence`, the estimated
 probability that the decoded structure is exactly right. The estimate is read

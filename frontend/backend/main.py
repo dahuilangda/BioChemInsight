@@ -2805,7 +2805,7 @@ def recognize_structure_image(
         shutil.copyfileobj(file.file, crop)
         crop.flush()
         with predict_lock_guard():
-            prediction, = StructureRecognizer(disable_moe_config=True).predict_segment_files(
+            prediction, = StructureRecognizer().predict_segment_files(
                 [crop.name], batch_size=1, return_confidence=True,
                 return_image_pose=include_image_pose,
                 unique_pose_cells=unique_pose_cells,

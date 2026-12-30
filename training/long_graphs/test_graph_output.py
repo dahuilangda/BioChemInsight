@@ -38,7 +38,7 @@ def test_incomplete_decode_keeps_the_requested_graph_without_a_smiles():
                    chartok_coords=dict(symbols=['C'], coords=[[.2, .2]]), edges=[[0]])
     model = MolnextrModel.__new__(MolnextrModel)
     model.device = torch.device('cpu')
-    model.moe_decoder = model.markush_train_model = model.confidence = model.stereo_head = None
+    model.confidence = model.stereo_head = None
     model.encoder = lambda images: (images, [])
     model.decoder = SimpleNamespace(decode=lambda *args, **kwargs: [failure], decoder={})
     model.transform = lambda **kwargs: dict(image=torch.ones(3, 16, 16))

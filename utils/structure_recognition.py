@@ -36,10 +36,6 @@ MOLNEXTR_MODEL_PATH = (
 )
 MOLNEXTR_STEREO_HEAD_PATH = os.environ.get("STRUCTURE_RECOGNITION_STEREO_HEAD", "").strip()
 MOLNEXTR_CONFIDENCE_HEAD_PATH = os.environ.get("STRUCTURE_RECOGNITION_CONFIDENCE_HEAD", "").strip()
-MOLNEXTR_MOE_CONFIG_PATH = (
-    os.environ.get("MOLNEXTR_MOE_CONFIG_PATH")
-    or str(getattr(project_constants, "MOLNEXTR_MOE_CONFIG_PATH", "") or "").strip()
-)
 MOLNEXTR_ATTACHMENT_CONFIDENCE_MIN = float(
     getattr(project_constants, "MOLNEXTR_ATTACHMENT_CONFIDENCE_MIN", 0.65) or 0.65
 )
@@ -177,8 +173,6 @@ MOLNEXTR_MAX_INFERENCE_BATCH_SIZE = max(
 _molnextr_lock = threading.Lock()
 _molnextr_model = None
 _molnextr_model_path: str | None = None
-_molnextr_config_path: str | None = None
-_molnextr_moe_config_path: str | None = None
 _molnextr_stereo_head_path: str | None = None
 _molnextr_confidence_head_path: str | None = None
 _molnextr_device: torch.device | None = None
@@ -221,13 +215,6 @@ class StructurePrediction:
     raw: Any = None
     elapsed_seconds: float = 0.0
     quality_issues: tuple[str, ...] = ()
-    expert_weights: tuple[float, ...] = ()
-    routed_expert: str = ""
-    routing_forced_complete: bool = False
-    routing_forced_default: bool = False
-    routing_strategy: str = ""
-    routing_confidence: float = -1.0
-    routing_required_threshold: float = -1.0
     confidence: float = -1.0
     attachment_repair: Any = None
     expected_structure_type: str = ""
@@ -298,30 +285,6 @@ def _molblock_has_dummy_atom_local(molblock: str) -> bool:
     return any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())
 
 
-def _strip_molblock_dummy(molblock: str, smiles: str) -> tuple[str, str]:
-    from rdkit import Chem
-    m = Chem.MolFromMolBlock(molblock or "", sanitize=False, removeHs=False)
-    if m is None:
-        return molblock, smiles
-    idxs = [a.GetIdx() for a in m.GetAtoms() if a.GetAtomicNum() == 0]
-    if not idxs:
-        return molblock, smiles
-    rw = Chem.RWMol(m)
-    for i in sorted(idxs, reverse=True):
-        rw.RemoveAtom(i)
-    m2 = rw.GetMol()
-    try:
-        from utils.kekule import molblock_kekule
-        out_mb = molblock_kekule(m2)
-    except Exception:
-        out_mb = molblock
-    try:
-        out_smi = Chem.MolToSmiles(m2, canonical=True)
-    except Exception:
-        out_smi = smiles
-    return out_mb, out_smi
-
-
 def _recover_fused_smiles(molblock: str) -> str:
     from rdkit import Chem
     try:
@@ -377,7 +340,6 @@ def _apply_fragment_attachment_fusion(
     max_anchor_distance: float,
     temperature: float,
     expected_type: str,
-    strip_existing_dummy: bool = False,
 ) -> dict:
     if str(expected_type or "").strip().lower() not in {"fragment", "markush"}:
         return result
@@ -386,14 +348,7 @@ def _apply_fragment_attachment_fusion(
     backbone_smiles = result.get("predicted_smiles") or ""
     backbone_molblock = extract_molblock(result)
     if _molblock_has_dummy_atom_local(backbone_molblock):
-        if strip_existing_dummy:
-            backbone_molblock, backbone_smiles = _strip_molblock_dummy(backbone_molblock, backbone_smiles)
-            result["predicted_molfile"] = backbone_molblock
-            result["predicted_smiles"] = backbone_smiles
-            if not backbone_molblock or _molblock_has_dummy_atom_local(backbone_molblock):
-                return result
-        else:
-            return result
+        return result
     from utils.MolNexTR.fragment_attachment import fuse_dummy_attachment
     fused = fuse_dummy_attachment(
         backbone_smiles=backbone_smiles,
@@ -475,25 +430,6 @@ def molnextr_quality_issues(prediction: Any) -> tuple[str, ...]:
         for issue in prediction.get("quality_issues") or []
         if str(issue)
     ]
-    cardinality = prediction.get("attachment_set_cardinality")
-    if cardinality is not None:
-        try:
-            cardinality_value = int(cardinality)
-        except (TypeError, ValueError):
-            cardinality_value = None
-        if cardinality_value is not None:
-            cc = prediction.get("chartok_coords") or {}
-            symbols = cc.get("symbols") if isinstance(cc, dict) else None
-            if isinstance(symbols, list):
-                decoded_dummies = sum(
-                    1 for symbol in symbols
-                    if "*" in str(symbol) or is_markush_atom_symbol(symbol)
-                )
-                if decoded_dummies != cardinality_value:
-                    issues.append(
-                        f"cardinality_head_mismatch:decoded={decoded_dummies}"
-                        f"_head={cardinality_value}"
-                    )
     kept_superatom_labels = {
         str(issue).split(":", 1)[1].strip()
         for issue in issues
@@ -566,39 +502,23 @@ def resolve_molnextr_model_path() -> str:
 def _load_molnextr(
     model_path: str | None = None,
     device: torch.device | None = None,
-    markush_config_path: str | None = None,
-    moe_config_path: str | None = None,
-    disable_moe_config: bool = False,
     stereo_head_path: str | None = None,
     confidence_head_path: str | None = None,
 ):
-    global _molnextr_model, _molnextr_model_path, _molnextr_config_path, _molnextr_moe_config_path, _molnextr_device
+    global _molnextr_model, _molnextr_model_path, _molnextr_device
     global _molnextr_stereo_head_path, _molnextr_confidence_head_path
 
     resolved_path = model_path or resolve_molnextr_model_path()
     resolved_device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    resolved_config = str(markush_config_path or "")
     resolved_stereo = str(stereo_head_path or (MOLNEXTR_STEREO_HEAD_PATH if model_path is None else ""))
     resolved_confidence = str(
         confidence_head_path or (MOLNEXTR_CONFIDENCE_HEAD_PATH if model_path is None else "")
-    )
-    resolved_moe = str(
-        ""
-        if disable_moe_config
-        else (
-            moe_config_path
-            or (MOLNEXTR_MOE_CONFIG_PATH if not model_path and not markush_config_path else "")
-            or ""
-        )
-        or ""
     )
 
     with _molnextr_lock:
         if (
             _molnextr_model is not None
             and _molnextr_model_path == resolved_path
-            and _molnextr_config_path == resolved_config
-            and _molnextr_moe_config_path == resolved_moe
             and _molnextr_stereo_head_path == resolved_stereo
             and _molnextr_confidence_head_path == resolved_confidence
             and _molnextr_device == resolved_device
@@ -610,8 +530,6 @@ def _load_molnextr(
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         print(f"Loading MolNexTR model from: {resolved_path}")
-        if resolved_moe:
-            print(f"Loading MolNexTR MoE config from: {resolved_moe}")
         def load(target_device):
             return MolnextrModel(
                 resolved_path,
@@ -619,8 +537,6 @@ def _load_molnextr(
                 postprocess_workers=MOLNEXTR_POSTPROCESS_WORKERS,
                 preprocess_long_edge=MOLNEXTR_PREPROCESS_LONG_EDGE,
                 max_inference_batch_size=MOLNEXTR_MAX_INFERENCE_BATCH_SIZE,
-                markush_config_path=resolved_config or None,
-                moe_config_path=resolved_moe or None,
                 stereo_head_path=resolved_stereo or None,
                 confidence_path=resolved_confidence or None,
             )
@@ -639,8 +555,6 @@ def _load_molnextr(
             model = load(resolved_device)
         _molnextr_model = model
         _molnextr_model_path = resolved_path
-        _molnextr_config_path = resolved_config
-        _molnextr_moe_config_path = resolved_moe
         _molnextr_stereo_head_path = resolved_stereo
         _molnextr_confidence_head_path = resolved_confidence
         _molnextr_device = resolved_device
@@ -667,9 +581,6 @@ class StructureRecognizer:
         self,
         model_path: str | None = None,
         device: torch.device | None = None,
-        markush_config_path: str | None = None,
-        moe_config_path: str | None = None,
-        disable_moe_config: bool = False,
         fragment_attachment_checkpoint_path: str | None = None,
         fragment_attachment_base_checkpoint_path: str | None = None,
         disable_fragment_attachment: bool = False,
@@ -686,9 +597,6 @@ class StructureRecognizer:
         self.detection_confidence = detection_confidence
         self.model_path = model_path
         self.device = device
-        self.markush_config_path = str(markush_config_path) if markush_config_path else None
-        self.moe_config_path = str(moe_config_path) if moe_config_path else None
-        self.disable_moe_config = bool(disable_moe_config)
         self.stereo_head_path = stereo_head_path
         self.confidence_head_path = confidence_head_path
         self._model = None
@@ -745,13 +653,6 @@ class StructureRecognizer:
             getattr(project_constants, "MOLNEXTR_ATTACHMENT_DETECT_NUM_CLASSES", 5)
         )
         self._attachment_detector = None
-        self.attachment_prior_fusion_enabled = bool(
-            getattr(project_constants, "MOLNEXTR_ATTACHMENT_PRIOR_FUSION_ENABLED", True)
-        )
-        self.attachment_prior_min_confidence = float(
-            getattr(project_constants, "MOLNEXTR_ATTACHMENT_PRIOR_MIN_CONFIDENCE", 0.3)
-            or 0.3
-        )
 
     @property
     def model(self):
@@ -760,26 +661,12 @@ class StructureRecognizer:
                 self._model = _load_molnextr(
                     self.model_path,
                     self.device,
-                    markush_config_path=self.markush_config_path,
-                    moe_config_path=self.moe_config_path,
-                    disable_moe_config=self.disable_moe_config,
                     stereo_head_path=self.stereo_head_path,
                     confidence_head_path=self.confidence_head_path,
                 )
             return self._model
 
     def _fragment_attachment_enabled(self) -> bool:
-        moe_config = (
-            getattr(self._model, "moe_config", None)
-            if self._model is not None else None
-        )
-        if (
-            isinstance(moe_config, dict)
-            and str(
-                moe_config.get("attachment_set_decode_mode") or ""
-            ).strip().lower() == "direct_sidecar"
-        ):
-            return False
         return bool(
             not self.disable_fragment_attachment
             and self.fragment_attachment_checkpoint_path
@@ -911,14 +798,6 @@ class StructureRecognizer:
         ]
         detector = self.attachment_detector if frag_idx else None
         attachment_masks_by_index: dict[int, list[dict]] = {}
-        attachment_priors: list[list[dict] | None] = [None] * len(segment_files)
-        resolved_moe_config = getattr(self.model, "moe_config", None)
-        prior_fusion_active = bool(
-            detector is not None
-            and frag_idx
-            and self.attachment_prior_fusion_enabled
-            and isinstance(resolved_moe_config, dict)
-        )
         if detector is not None and frag_idx:
             import cv2 as _cv2_det
             for i in frag_idx:
@@ -939,13 +818,6 @@ class StructureRecognizer:
                      "bh": (d.bbox[3] - d.bbox[1]) / max(1, h_i)}
                     for d in dets_i
                 ]
-                if prior_fusion_active:
-                    attachment_priors[i] = [
-                        {"cx": d.cx, "cy": d.cy,
-                         "confidence": float(d.confidence),
-                         "class": d.class_name}
-                        for d in dets_i
-                    ]
         pose_options = {"return_image_pose": True} if return_image_pose else {}
         if return_image_pose and unique_pose_cells:
             pose_options["unique_pose_cells"] = True
@@ -956,10 +828,6 @@ class StructureRecognizer:
             batch_size=max(1, int(batch_size or 1)),
             beam_size=max(1, int(beam_size or 1)),
             n_best=max(1, int(n_best or 1)),
-            expected_structure_types=expected_structure_types,
-            attachment_priors=(
-                attachment_priors if prior_fusion_active else None
-            ),
             **pose_options,
         )
         elapsed = time.monotonic() - start
@@ -1003,10 +871,6 @@ class StructureRecognizer:
                             return_atoms_bonds=True,
                             return_confidence=True,
                             batch_size=1,
-                            expected_structure_types=[expected_structure_types[i]],
-                            attachment_priors=(
-                                [attachment_priors[i]] if prior_fusion_active else None
-                            ),
                             **pose_options,
                         )[0]
                     finally:
@@ -1042,7 +906,6 @@ class StructureRecognizer:
         if frag_idx and self._fragment_attachment_enabled():
             runtime = self.fragment_attachment_runtime
             if runtime is not None:
-                strip_existing = bool(not self.disable_moe_config and self.moe_config_path)
                 try:
                     endpoints = runtime.predict_endpoints(
                         [segment_files[i] for i in frag_idx]
@@ -1056,46 +919,11 @@ class StructureRecognizer:
                                 max_anchor_distance=self.fragment_attachment_max_anchor_distance,
                                 temperature=self.fragment_attachment_confidence_temperature,
                                 expected_type="fragment",
-                                strip_existing_dummy=strip_existing,
                             )
                 except Exception as exc:
                     logger.warning("fragment fusion failed; base results kept: %s", exc)
                 finally:
                     trim_process_memory()
-        if prior_fusion_active and frag_idx:
-            for i in frag_idx:
-                if not isinstance(results[i], dict):
-                    continue
-                prior_dets = attachment_priors[i] if i < len(attachment_priors) else None
-                if not prior_dets:
-                    continue
-                molblock_i = extract_molblock(results[i])
-                smiles_i = str(results[i].get("predicted_smiles") or "")
-                if not molblock_i or _molblock_has_dummy_atom_local(molblock_i) or "*" in smiles_i:
-                    continue
-                best_det = max(prior_dets, key=lambda d: float(d.get("confidence", 0.0)))
-                if float(best_det.get("confidence", 0.0)) < self.attachment_prior_min_confidence:
-                    continue
-                endpoint = {
-                    "endpoint_presence": 1,
-                    "endpoint_x": float(best_det.get("cx", 0.5)),
-                    "endpoint_y": float(best_det.get("cy", 0.5)),
-                    "sidecar_confidence": float(best_det.get("confidence", 0.0)),
-                    "side": "",
-                    "source": "detector",
-                }
-                try:
-                    _apply_fragment_attachment_fusion(
-                        results[i],
-                        endpoint,
-                        min_confidence=self.attachment_prior_min_confidence,
-                        max_anchor_distance=self.fragment_attachment_max_anchor_distance,
-                        temperature=self.fragment_attachment_confidence_temperature,
-                        expected_type=str(expected_structure_types[i] or "fragment"),
-                        strip_existing_dummy=False,
-                    )
-                except Exception as exc:
-                    logger.warning("attachment graft failed; base result kept: %s", exc)
         predictions = []
         for result_index, (result, expected_type) in enumerate(zip(results, expected_structure_types)):
             if isinstance(result, dict):
@@ -1134,13 +962,6 @@ class StructureRecognizer:
                         + molnextr_expected_structure_issues(result, expected_type)
                     )
                 )
-                expert_weights = tuple(float(x) for x in (result.get("expert_weights") or []))
-                routed_expert = str(result.get("routed_expert") or "")
-                routing_forced_complete = bool(result.get("routing_forced_complete"))
-                routing_forced_default = bool(result.get("routing_forced_default", routing_forced_complete))
-                routing_strategy = str(result.get("routing_strategy") or "")
-                routing_confidence = float(result.get("routing_confidence", -1.0))
-                routing_required_threshold = float(result.get("routing_required_threshold", -1.0))
                 confidence = float(result.get("confidence", -1.0))
                 if confidence < 0:
                     atom_conf = [float(a["confidence"]) for a in (result.get("atom_sets") or [])
@@ -1155,13 +976,6 @@ class StructureRecognizer:
                 smiles = result or ""
                 molblock = ""
                 quality_issues = ()
-                expert_weights = ()
-                routed_expert = ""
-                routing_forced_complete = False
-                routing_forced_default = False
-                routing_strategy = ""
-                routing_confidence = -1.0
-                routing_required_threshold = -1.0
                 confidence = -1.0
                 attachment_repair = None
             predictions.append(
@@ -1171,13 +985,6 @@ class StructureRecognizer:
                     raw=result,
                     elapsed_seconds=per_image_elapsed,
                     quality_issues=quality_issues,
-                    expert_weights=expert_weights,
-                    routed_expert=routed_expert,
-                    routing_forced_complete=routing_forced_complete,
-                    routing_forced_default=routing_forced_default,
-                    routing_strategy=routing_strategy,
-                    routing_confidence=routing_confidence,
-                    routing_required_threshold=routing_required_threshold,
                     confidence=confidence,
                     attachment_repair=attachment_repair,
                     expected_structure_type=str(expected_type or ""),

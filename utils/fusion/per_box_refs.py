@@ -11,7 +11,7 @@ PADDED_KEYS = {
     "attachment_bonded", "attachment_bond_type", "attachment_dummy_indices",
     "attachment_anchor_points", "attachment_anchor_mask",
     "attachment_anchor_indices", "attachment_atom_coords",
-    "attachment_set_complete", "attachment_count", "edges",
+    "attachment_count", "edges",
 }
 
 
