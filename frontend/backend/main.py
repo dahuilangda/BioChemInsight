@@ -3749,9 +3749,17 @@ def task_perception_answer(task_id: str, request_id: str,
             "resumed": resumed}
 
 
+class PerceptionUsage(BaseModel):
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    completion_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+
+
 class PerceptionAnswer(BaseModel):
     request_id: str
     answer: str
+    usage: PerceptionUsage | None = None
+    model: str = Field(default="", max_length=120)
 
 
 class PerceptionAnswerBatch(BaseModel):
@@ -3764,8 +3772,11 @@ def submit_perception_answers(task_id: str, payload: PerceptionAnswerBatch):
     from utils.perception_provider import store_answer
 
     results = []
+    batch_id = uuid.uuid4().hex if any(item.usage for item in payload.answers) else ""
     for item in payload.answers:
-        outcome = store_answer(item.request_id, item.answer, contract=True, task_id=task_id)
+        outcome = store_answer(item.request_id, item.answer, contract=True, task_id=task_id,
+                               usage=item.usage.model_dump() if item.usage else None, model=item.model,
+                               batch_id=batch_id if item.usage else "")
         result = {"request_id": item.request_id, "ok": "error" not in outcome}
         if result["ok"]:
             result["answered"] = outcome["answered"]
