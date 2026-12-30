@@ -1196,6 +1196,38 @@ def require_multi_assay_top_level_keys(payload, assay_names, task_name='content_
         raise ModelContractError(f"{task_name} payload missing requested assay keys: {', '.join(missing)}")
 
 
+def _requested_assays(assay_name, assay_context_names):
+    requested = [str(item).strip() for item in (assay_context_names or []) if str(item).strip()]
+    if str(assay_name or '').strip() and str(assay_name).strip() not in requested:
+        requested = [str(assay_name).strip(), *requested]
+    return list(dict.fromkeys(requested))
+
+
+def _verifier_payload(response_text, task_name, compound_ids, loader=None):
+    payload = (loader or (lambda text: parse_validated_json_object(
+        text, TEXT_MODEL_OUTPUT_SCHEMAS.get(task_name, {}), task_name)))(response_text)
+    missing = [compound_id for compound_id in compound_ids if compound_id not in payload]
+    if missing:
+        raise ModelContractError(f"{task_name} payload missing compound IDs: " + ", ".join(missing[:10]))
+    return payload
+
+
+def _verified_in_batches(label, compound_ids, assay_payload, max_items, decide, metadata):
+    if len(compound_ids) <= max_items:
+        return decide(compound_ids, assay_payload, metadata)
+    verified = {}
+    count = (len(compound_ids) + max_items - 1) // max_items
+    for index, start in enumerate(range(0, len(compound_ids), max_items), 1):
+        batch_ids = compound_ids[start:start + max_items]
+        verified.update(decide(batch_ids, {compound_id: assay_payload[compound_id] for compound_id in batch_ids}, {
+            **(metadata or {}),
+            f'{label}_batch_index': index,
+            f'{label}_batch_count': count,
+            f'{label}_batch_size': len(batch_ids),
+        }))
+    return verified
+
+
 def verify_assay_match_assignments(
     content,
     assay_name,
@@ -1208,99 +1240,67 @@ def verify_assay_match_assignments(
 ):
     if not perception_provider.resampling_enabled():
         return assay_payload
-    requested_assays = [str(item).strip() for item in (assay_context_names or []) if str(item).strip()]
-    if str(assay_name or '').strip() and str(assay_name).strip() not in requested_assays:
-        requested_assays = [str(assay_name).strip(), *requested_assays]
-    requested_assays = list(dict.fromkeys(requested_assays))
+    requested_assays = _requested_assays(assay_name, assay_context_names)
     if not isinstance(assay_payload, dict) or not assay_payload:
         return {}
     if len(requested_assays) <= 1:
         return assay_payload
 
     compound_ids = [str(key) for key in assay_payload.keys()]
-    if len(compound_ids) > ASSAY_MATCH_VERIFIER_MAX_ITEMS:
-        verified = {}
-        batch_count = (len(compound_ids) + ASSAY_MATCH_VERIFIER_MAX_ITEMS - 1) // ASSAY_MATCH_VERIFIER_MAX_ITEMS
-        for batch_index, start in enumerate(range(0, len(compound_ids), ASSAY_MATCH_VERIFIER_MAX_ITEMS), 1):
-            batch_ids = compound_ids[start:start + ASSAY_MATCH_VERIFIER_MAX_ITEMS]
-            batch_payload = {compound_id: assay_payload[compound_id] for compound_id in batch_ids}
-            verified.update(verify_assay_match_assignments(
-                content,
-                assay_name,
-                requested_assays,
-                batch_payload,
-                retry=retry,
-                audit_path=audit_path,
-                timeout_seconds=timeout_seconds,
-                metadata={
-                    **(metadata or {}),
-                    'match_verifier_batch_index': batch_index,
-                    'match_verifier_batch_count': batch_count,
-                    'match_verifier_batch_size': len(batch_ids),
-                },
-            ))
-        return verified
-
     requested_set = set(requested_assays)
 
-    def _parser(response_text):
-        payload = parse_validated_json_object(
-            response_text,
-            TEXT_MODEL_OUTPUT_SCHEMAS.get('verify_assay_match_assignments', {}),
-            'verify_assay_match_assignments',
-        )
-        missing = [compound_id for compound_id in compound_ids if compound_id not in payload]
-        if missing:
-            raise ModelContractError(
-                "verify_assay_match_assignments payload missing compound IDs: "
-                + ", ".join(missing[:10])
-            )
-        verified = {}
-        for compound_id in compound_ids:
-            decision = payload.get(compound_id)
-            if not isinstance(decision, dict):
-                raise ModelContractError(f"verify_assay_match_assignments item {compound_id!r} is not an object")
-            if not isinstance(decision.get('compatible_current'), bool):
-                raise ModelContractError(f"verify_assay_match_assignments item {compound_id!r} has non-boolean compatible_current")
-            best_assay = str(decision.get('best_requested_assay') or '').strip()
-            if best_assay not in requested_set:
-                raise ModelContractError(
-                    f"verify_assay_match_assignments item {compound_id!r} has invalid best_requested_assay: {best_assay!r}"
+    def _decide(batch_ids, batch_payload, batch_metadata):
+        def _parser(response_text):
+            payload = _verifier_payload(response_text, 'verify_assay_match_assignments', batch_ids)
+            verified = {}
+            for compound_id in batch_ids:
+                decision = payload.get(compound_id)
+                if not isinstance(decision, dict):
+                    raise ModelContractError(f"verify_assay_match_assignments item {compound_id!r} is not an object")
+                if not isinstance(decision.get('compatible_current'), bool):
+                    raise ModelContractError(f"verify_assay_match_assignments item {compound_id!r} has non-boolean compatible_current")
+                best_assay = str(decision.get('best_requested_assay') or '').strip()
+                if best_assay not in requested_set:
+                    raise ModelContractError(
+                        f"verify_assay_match_assignments item {compound_id!r} has invalid best_requested_assay: {best_assay!r}"
+                    )
+                confidence = require_confidence_value(
+                    decision.get('confidence'),
+                    'verify_assay_match_assignments',
+                    key=f'{compound_id}.confidence',
                 )
-            confidence = require_confidence_value(
-                decision.get('confidence'),
-                'verify_assay_match_assignments',
-                key=f'{compound_id}.confidence',
-            )
-            reason = str(decision.get('reason') or '').strip()
-            if not reason:
-                raise ModelContractError(f"verify_assay_match_assignments item {compound_id!r} has empty reason")
-            if decision.get('compatible_current') is True and best_assay == str(assay_name or '').strip():
-                next_value = dict(assay_payload[compound_id])
-                next_match = dict(next_value.get('assay_match') or {})
-                next_match['best_requested_assay'] = best_assay
-                next_match['verified_by'] = 'verify_assay_match_assignments'
-                next_match['verification_confidence'] = confidence
-                next_match['verification_reason'] = reason
-                next_value['assay_match'] = next_match
-                verified[compound_id] = next_value
-        return verified
+                reason = str(decision.get('reason') or '').strip()
+                if not reason:
+                    raise ModelContractError(f"verify_assay_match_assignments item {compound_id!r} has empty reason")
+                if decision.get('compatible_current') is True and best_assay == str(assay_name or '').strip():
+                    next_value = dict(batch_payload[compound_id])
+                    next_match = dict(next_value.get('assay_match') or {})
+                    next_match['best_requested_assay'] = best_assay
+                    next_match['verified_by'] = 'verify_assay_match_assignments'
+                    next_match['verification_confidence'] = confidence
+                    next_match['verification_reason'] = reason
+                    next_value['assay_match'] = next_match
+                    verified[compound_id] = next_value
+            return verified
 
-    return run_text_json_task(
-        task_name='verify_assay_match_assignments',
-        prompt=build_verify_assay_match_assignments_prompt(content, assay_name, requested_assays, assay_payload),
-        parser=_parser,
-        retry=retry,
-        audit_path=audit_path,
-        timeout_seconds=timeout_seconds,
-        metadata={
-            'assay_name': assay_name,
-            'assay_context_count': len(requested_assays),
-            'compound_id_count': len(compound_ids),
-            'content_chars': len(str(content or '')),
-            **(metadata or {}),
-        },
-    )
+        return run_text_json_task(
+            task_name='verify_assay_match_assignments',
+            prompt=build_verify_assay_match_assignments_prompt(content, assay_name, requested_assays, batch_payload),
+            parser=_parser,
+            retry=retry,
+            audit_path=audit_path,
+            timeout_seconds=timeout_seconds,
+            metadata={
+                'assay_name': assay_name,
+                'assay_context_count': len(requested_assays),
+                'compound_id_count': len(batch_ids),
+                'content_chars': len(str(content or '')),
+                **(batch_metadata or {}),
+            },
+        )
+
+    return _verified_in_batches('match_verifier', compound_ids, assay_payload, ASSAY_MATCH_VERIFIER_MAX_ITEMS,
+                                _decide, metadata)
 
 
 def verify_compound_id_assignments(
@@ -1321,28 +1321,7 @@ def verify_compound_id_assignments(
     if not allowed:
         return assay_payload
 
-    current_ids = [str(key) for key in assay_payload.keys()]
-    if len(current_ids) > ASSAY_COMPOUND_ID_VERIFIER_MAX_ITEMS:
-        verified = {}
-        batch_count = (len(current_ids) + ASSAY_COMPOUND_ID_VERIFIER_MAX_ITEMS - 1) // ASSAY_COMPOUND_ID_VERIFIER_MAX_ITEMS
-        for batch_index, start in enumerate(range(0, len(current_ids), ASSAY_COMPOUND_ID_VERIFIER_MAX_ITEMS), 1):
-            batch_ids = current_ids[start:start + ASSAY_COMPOUND_ID_VERIFIER_MAX_ITEMS]
-            batch_payload = {compound_id: assay_payload[compound_id] for compound_id in batch_ids}
-            verified.update(verify_compound_id_assignments(
-                content,
-                allowlist,
-                batch_payload,
-                retry=retry,
-                audit_path=audit_path,
-                timeout_seconds=timeout_seconds,
-                metadata={
-                    **(metadata or {}),
-                    'compound_id_verifier_batch_index': batch_index,
-                    'compound_id_verifier_batch_count': batch_count,
-                    'compound_id_verifier_batch_size': len(batch_ids),
-                },
-            ))
-        return verified
+    compound_ids = [str(key) for key in assay_payload.keys()]
 
     def _is_alias_compatible(current_id, canonical_id):
         current_token = canonicalize_alias_token(current_id)
@@ -1357,72 +1336,64 @@ def verify_compound_id_assignments(
             return bool(current_core and current_core == canonical_core)
         return False
 
-    def _parser(response_text):
-        payload = parse_validated_json_object(
-            response_text,
-            TEXT_MODEL_OUTPUT_SCHEMAS.get('verify_compound_id_assignments', {}),
-            'verify_compound_id_assignments',
-        )
-        missing = [compound_id for compound_id in current_ids if compound_id not in payload]
-        if missing:
-            raise ModelContractError(
-                "verify_compound_id_assignments payload missing compound IDs: "
-                + ", ".join(missing[:10])
-            )
-        verified = {}
-        for current_id in current_ids:
-            if current_id not in payload:
-                continue
-            decision = payload[current_id]
-            if not isinstance(decision, dict):
-                raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} is not an object")
-            if not isinstance(decision.get('valid_current_id'), bool):
-                raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} has non-boolean valid_current_id")
-            canonical_id = str(decision.get('canonical_compound_id') or '').strip()
-            if canonical_id.lower() == 'none':
-                canonical_id = 'None'
-            if canonical_id != 'None' and canonical_id not in allowed:
-                raise ModelContractError(
-                    f"verify_compound_id_assignments item {current_id!r} has canonical_compound_id outside allowlist: {canonical_id!r}"
+    def _decide(batch_ids, batch_payload, batch_metadata):
+        def _parser(response_text):
+            payload = _verifier_payload(response_text, 'verify_compound_id_assignments', batch_ids)
+            verified = {}
+            for current_id in batch_ids:
+                decision = payload[current_id]
+                if not isinstance(decision, dict):
+                    raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} is not an object")
+                if not isinstance(decision.get('valid_current_id'), bool):
+                    raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} has non-boolean valid_current_id")
+                canonical_id = str(decision.get('canonical_compound_id') or '').strip()
+                if canonical_id.lower() == 'none':
+                    canonical_id = 'None'
+                if canonical_id != 'None' and canonical_id not in allowed:
+                    raise ModelContractError(
+                        f"verify_compound_id_assignments item {current_id!r} has canonical_compound_id outside allowlist: {canonical_id!r}"
+                    )
+                confidence = require_confidence_value(
+                    decision.get('confidence'),
+                    'verify_compound_id_assignments',
+                    key=f'{current_id}.confidence',
                 )
-            confidence = require_confidence_value(
-                decision.get('confidence'),
-                'verify_compound_id_assignments',
-                key=f'{current_id}.confidence',
-            )
-            reason = str(decision.get('reason') or '').strip()
-            if not reason:
-                raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} has empty reason")
-            if decision['valid_current_id'] is not True:
-                continue
-            linked = canonical_id != 'None' and _is_alias_compatible(current_id, canonical_id)
-            if not linked:
-                canonical_id = current_id
-            next_value = dict(assay_payload[current_id])
-            next_match = dict(next_value.get('assay_match') or {})
-            next_match['compound_id_verified_by'] = 'verify_compound_id_assignments'
-            next_match['structure_id_supported'] = linked
-            next_match['compound_id_verification_confidence'] = confidence
-            next_match['compound_id_verification_reason'] = reason
-            next_value['assay_match'] = next_match
-            if canonical_id not in verified:
-                verified[canonical_id] = next_value
-        return verified
+                reason = str(decision.get('reason') or '').strip()
+                if not reason:
+                    raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} has empty reason")
+                if decision['valid_current_id'] is not True:
+                    continue
+                linked = canonical_id != 'None' and _is_alias_compatible(current_id, canonical_id)
+                if not linked:
+                    canonical_id = current_id
+                next_value = dict(batch_payload[current_id])
+                next_match = dict(next_value.get('assay_match') or {})
+                next_match['compound_id_verified_by'] = 'verify_compound_id_assignments'
+                next_match['structure_id_supported'] = linked
+                next_match['compound_id_verification_confidence'] = confidence
+                next_match['compound_id_verification_reason'] = reason
+                next_value['assay_match'] = next_match
+                if canonical_id not in verified:
+                    verified[canonical_id] = next_value
+            return verified
 
-    return run_text_json_task(
-        task_name='verify_compound_id_assignments',
-        prompt=build_verify_compound_id_assignments_prompt(content, allowlist, assay_payload),
-        parser=_parser,
-        retry=retry,
-        audit_path=audit_path,
-        timeout_seconds=timeout_seconds,
-        metadata={
-            'compound_id_count': len(current_ids),
-            'allowlist_count': len(allowlist),
-            'content_chars': len(str(content or '')),
-            **(metadata or {}),
-        },
-    )
+        return run_text_json_task(
+            task_name='verify_compound_id_assignments',
+            prompt=build_verify_compound_id_assignments_prompt(content, allowlist, batch_payload),
+            parser=_parser,
+            retry=retry,
+            audit_path=audit_path,
+            timeout_seconds=timeout_seconds,
+            metadata={
+                'compound_id_count': len(batch_ids),
+                'allowlist_count': len(allowlist),
+                'content_chars': len(str(content or '')),
+                **(batch_metadata or {}),
+            },
+        )
+
+    return _verified_in_batches('compound_id_verifier', compound_ids, assay_payload,
+                                ASSAY_COMPOUND_ID_VERIFIER_MAX_ITEMS, _decide, metadata)
 
 def plan_markush_structure_context(
     page_contexts,
@@ -1614,139 +1585,110 @@ def verify_assay_value_assignments(
 ):
     if not perception_provider.resampling_enabled():
         return assay_payload
-    requested_assays = [str(item).strip() for item in (assay_context_names or []) if str(item).strip()]
-    if str(assay_name or '').strip() and str(assay_name).strip() not in requested_assays:
-        requested_assays = [str(assay_name).strip(), *requested_assays]
-    requested_assays = list(dict.fromkeys(requested_assays))
+    requested_assays = _requested_assays(assay_name, assay_context_names)
     if not isinstance(assay_payload, dict) or not assay_payload:
         return {}
 
     compound_ids = [str(key) for key in assay_payload.keys()]
-    if len(compound_ids) > ASSAY_VALUE_VERIFIER_MAX_ITEMS:
-        verified = {}
-        for batch_index, start in enumerate(range(0, len(compound_ids), ASSAY_VALUE_VERIFIER_MAX_ITEMS), 1):
-            batch_ids = compound_ids[start:start + ASSAY_VALUE_VERIFIER_MAX_ITEMS]
-            batch_payload = {compound_id: assay_payload[compound_id] for compound_id in batch_ids}
-            verified.update(verify_assay_value_assignments(
-                content,
-                assay_name,
-                requested_assays,
-                batch_payload,
+
+    def _decide(batch_ids, batch_payload, batch_metadata):
+        fields = {
+            'valid_assay_value': {'type': 'boolean'},
+            'corrected_value': {'type': 'string'},
+            'corrected_unit': {'type': 'string'},
+            'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
+            'reason': {'type': 'string'},
+        }
+        decision_schema = {
+            'type': 'object',
+            'properties': fields,
+            'required': list(fields),
+            'additionalProperties': False,
+        }
+        response_schema = {
+            'type': 'object',
+            'properties': {subject: decision_schema for subject in batch_ids},
+            'required': batch_ids,
+            'additionalProperties': False,
+        }
+
+        def _parser(response_text):
+            payload = _verifier_payload(
+                response_text, 'verify_assay_value_assignments', batch_ids,
+                loader=lambda text: require_json_object(text, 'verify_assay_value_assignments', allow_wrapped=False))
+            verified = {}
+            for compound_id in batch_ids:
+                decision = payload.get(compound_id)
+                if not isinstance(decision, dict):
+                    raise ModelContractError(f"verify_assay_value_assignments item {compound_id!r} is not an object")
+                if not isinstance(decision.get('valid_assay_value'), bool):
+                    raise ModelContractError(f"verify_assay_value_assignments item {compound_id!r} has non-boolean valid_assay_value")
+                corrected_value = str(decision.get('corrected_value') or '').strip()
+                if corrected_value.lower() == 'none':
+                    corrected_value = 'None'
+                corrected_unit = str(decision.get('corrected_unit') or '').strip()
+                confidence = require_confidence_value(
+                    decision.get('confidence'),
+                    'verify_assay_value_assignments',
+                    key=f'{compound_id}.confidence',
+                )
+                reason = str(decision.get('reason') or '').strip()
+                if not reason:
+                    raise ModelContractError(f"verify_assay_value_assignments item {compound_id!r} has empty reason")
+                if decision.get('valid_assay_value') is not True or corrected_value == 'None':
+                    continue
+                next_value = dict(batch_payload[compound_id])
+                original_value = str(next_value.get('value') or '').strip()
+                original_unit = str(next_value.get('unit') or '').strip()
+                if corrected_value:
+                    next_value['value'] = corrected_value
+                if corrected_unit:
+                    next_value['unit'] = corrected_unit
+                next_match = dict(next_value.get('assay_match') or {})
+                next_match['value_verified_by'] = 'verify_assay_value_assignments'
+                next_match['value_verification_confidence'] = confidence
+                next_match['value_verification_reason'] = reason
+                if original_value and original_value != str(next_value.get('value') or '').strip():
+                    next_match['original_value'] = original_value
+                if original_unit and original_unit != str(next_value.get('unit') or '').strip():
+                    next_match['original_unit'] = original_unit
+                next_value['assay_match'] = next_match
+                verified[compound_id] = next_value
+            return verified
+
+        try:
+            return run_text_json_task(
+                task_name='verify_assay_value_assignments',
+                prompt=build_verify_assay_value_assignments_prompt(content, assay_name, requested_assays, batch_payload),
+                parser=_parser,
+                response_schema=response_schema,
                 retry=retry,
                 audit_path=audit_path,
                 timeout_seconds=timeout_seconds,
                 metadata={
-                    **(metadata or {}),
-                    'value_verifier_batch_index': batch_index,
-                    'value_verifier_batch_count': (len(compound_ids) + ASSAY_VALUE_VERIFIER_MAX_ITEMS - 1) // ASSAY_VALUE_VERIFIER_MAX_ITEMS,
-                    'value_verifier_batch_size': len(batch_ids),
+                    'assay_name': assay_name,
+                    'assay_context_count': len(requested_assays),
+                    'compound_id_count': len(batch_ids),
+                    'content_chars': len(str(content or '')),
+                    **(batch_metadata or {}),
                 },
-            ))
-        return verified
-
-    fields = {
-        'valid_assay_value': {'type': 'boolean'},
-        'corrected_value': {'type': 'string'},
-        'corrected_unit': {'type': 'string'},
-        'confidence': {'type': 'string', 'enum': ['high', 'medium', 'low']},
-        'reason': {'type': 'string'},
-    }
-    decision_schema = {
-        'type': 'object',
-        'properties': fields,
-        'required': list(fields),
-        'additionalProperties': False,
-    }
-    response_schema = {
-        'type': 'object',
-        'properties': {subject: decision_schema for subject in compound_ids},
-        'required': compound_ids,
-        'additionalProperties': False,
-    }
-
-    def _parser(response_text):
-        payload = require_json_object(response_text, 'verify_assay_value_assignments', allow_wrapped=False)
-        missing = [compound_id for compound_id in compound_ids if compound_id not in payload]
-        if missing:
-            raise ModelContractError(
-                "verify_assay_value_assignments payload missing compound IDs: "
-                + ", ".join(missing[:10])
             )
+        except (ModelContractError, ModelOutputLimitError):
+            if len(batch_ids) <= 4:
+                raise
+            midpoint = len(batch_ids) // 2
+            verified = {}
+            for half in (batch_ids[:midpoint], batch_ids[midpoint:]):
+                verified.update(verify_assay_value_assignments(
+                    content, assay_name, requested_assays,
+                    {subject: batch_payload[subject] for subject in half},
+                    retry=retry, audit_path=audit_path, timeout_seconds=timeout_seconds,
+                    metadata={**(batch_metadata or {}), 'value_verifier_split_from': len(batch_ids)},
+                ))
+            return verified
 
-        verified = {}
-        for compound_id in compound_ids:
-            decision = payload.get(compound_id)
-            if not isinstance(decision, dict):
-                raise ModelContractError(f"verify_assay_value_assignments item {compound_id!r} is not an object")
-            if not isinstance(decision.get('valid_assay_value'), bool):
-                raise ModelContractError(f"verify_assay_value_assignments item {compound_id!r} has non-boolean valid_assay_value")
-            corrected_value = str(decision.get('corrected_value') or '').strip()
-            if corrected_value.lower() == 'none':
-                corrected_value = 'None'
-            corrected_unit = str(decision.get('corrected_unit') or '').strip()
-            confidence = require_confidence_value(
-                decision.get('confidence'),
-                'verify_assay_value_assignments',
-                key=f'{compound_id}.confidence',
-            )
-            reason = str(decision.get('reason') or '').strip()
-            if not reason:
-                raise ModelContractError(f"verify_assay_value_assignments item {compound_id!r} has empty reason")
-            if decision.get('valid_assay_value') is not True or corrected_value == 'None':
-                continue
-            next_value = dict(assay_payload[compound_id])
-            original_value = str(next_value.get('value') or '').strip()
-            original_unit = str(next_value.get('unit') or '').strip()
-            if corrected_value:
-                next_value['value'] = corrected_value
-            if corrected_unit:
-                next_value['unit'] = corrected_unit
-            next_match = dict(next_value.get('assay_match') or {})
-            next_match['value_verified_by'] = 'verify_assay_value_assignments'
-            next_match['value_verification_confidence'] = confidence
-            next_match['value_verification_reason'] = reason
-            if original_value and original_value != str(next_value.get('value') or '').strip():
-                next_match['original_value'] = original_value
-            if original_unit and original_unit != str(next_value.get('unit') or '').strip():
-                next_match['original_unit'] = original_unit
-            next_value['assay_match'] = next_match
-            verified[compound_id] = next_value
-        return verified
-
-    try:
-        return run_text_json_task(
-            task_name='verify_assay_value_assignments',
-            prompt=build_verify_assay_value_assignments_prompt(content, assay_name, requested_assays, assay_payload),
-            parser=_parser,
-            response_schema=response_schema,
-            retry=retry,
-            audit_path=audit_path,
-            timeout_seconds=timeout_seconds,
-            metadata={
-                'assay_name': assay_name,
-                'assay_context_count': len(requested_assays),
-                'compound_id_count': len(compound_ids),
-                'content_chars': len(str(content or '')),
-                **(metadata or {}),
-            },
-        )
-    except (ModelContractError, ModelOutputLimitError):
-        if len(compound_ids) <= 4:
-            raise
-        midpoint = len(compound_ids) // 2
-        verified = {}
-        for batch_ids in (compound_ids[:midpoint], compound_ids[midpoint:]):
-            verified.update(verify_assay_value_assignments(
-                content,
-                assay_name,
-                requested_assays,
-                {subject: assay_payload[subject] for subject in batch_ids},
-                retry=retry,
-                audit_path=audit_path,
-                metadata={**(metadata or {}), 'value_verifier_split_from': len(compound_ids)},
-                timeout_seconds=timeout_seconds,
-            ))
-        return verified
+    return _verified_in_batches('value_verifier', compound_ids, assay_payload,
+                                ASSAY_VALUE_VERIFIER_MAX_ITEMS, _decide, metadata)
 
 
 def _normalize_confidence_text(value, default='medium'):
