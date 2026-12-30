@@ -26,8 +26,6 @@ from .chemical import get_num_atoms, normalize_nodes
 from .abbrs import RGROUP_SYMBOLS, SUBSTITUTIONS, ELEMENTS, COLORS
 from .ocr_conditioning import OCR_CELL_SLOTS, encode_ocr_cells
 
-cv2.setNumThreads(1)
-
 INDIGO_HYGROGEN_PROB = 0.2
 INDIGO_FUNCTIONAL_GROUP_PROB = 0.8
 INDIGO_CONDENSED_PROB = 0.5
@@ -373,6 +371,7 @@ def generate_indigo_image(smiles, mol_augment=True, default_option=False, shuffl
 class TrainDataset(Dataset):
     def __init__(self, args, df, tokenizer, split='train', dynamic_indigo=False):
         super().__init__()
+        cv2.setNumThreads(1)
         self.df = df
         self.args = args
         self.tokenizer = tokenizer
