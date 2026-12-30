@@ -48,7 +48,7 @@ Model references contain inclusive line ranges. The host attaches excerpts from 
 
 Each stage allows two contract attempts with validation feedback. The default permits one semantic revision; two are available explicitly. All stages share one monotonic deadline, including retry delays, queueing, SDK timeouts, and response validation. No earlier candidate is returned after a later stage fails. Error details preserve issues, source references, and revision history.
 
-Text generation defaults to 131072 output tokens; this measurement workflow uses 4096. Reaching a provider output limit is terminal even if the returned text looks like valid JSON. Raw output and available usage remain in the audit. Local queue expiry is a capacity error and does not count against provider health. Expired callers cannot open the provider circuit.
+Text generation defaults to 1048576 output tokens; this measurement workflow uses 4096. Reaching a provider output limit is terminal even if the returned text looks like valid JSON. Raw output and available usage remain in the audit. Local queue expiry is a capacity error and does not count against provider health. Expired callers cannot open the provider circuit.
 
 Model clients bind the configured proxy per URL scheme. Empty proxy configuration means direct transport; ambient proxy variables are not inherited. Requests do not mutate process proxy variables or change routes after failures.
 
