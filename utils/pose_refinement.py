@@ -198,6 +198,11 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
         mapping = list(enumerate(direct))
     else:
         if max(target.GetNumAtoms(), reference.GetNumAtoms()) > 500: return None
+        distances = np.linalg.norm(xy[:, None] - xy[None, :], axis=-1)
+        target_edges = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in target.GetBonds()]
+        def consistent(tm, rm):
+            placed = dict(zip(tm, rm))
+            return all(.75 <= distances[placed[a], placed[b]] <= 2.7 for a, b in target_edges if a in placed and b in placed)
         mapping = []
         modes = [(rdFMCS.BondCompare.CompareOrderExact, True), (rdFMCS.BondCompare.CompareAny, True)]
         from collections import Counter
@@ -215,10 +220,12 @@ def transfer_source_pose(smiles, reference_mol, *, minimum_coverage=.65):
             match = rdFMCS.FindMCS([target, reference], parameters)
             if match.canceled or not match.smartsString: continue
             pattern = Chem.MolFromSmarts(match.smartsString)
-            tm, rm = target.GetSubstructMatch(pattern), reference.GetSubstructMatch(pattern)
+            pairs = [(tm, rm) for tm in target.GetSubstructMatches(pattern, uniquify=False, maxMatches=100)
+                     for rm in reference.GetSubstructMatches(pattern, uniquify=False, maxMatches=100)]
             coverage = minimum_coverage if ring_matching else max(.9, minimum_coverage)
-            if tm and len(tm) == len(rm) and len(tm) >= max(3, target.GetNumAtoms() * coverage):
-                mapping = list(zip(tm, rm)); break
+            mapping = next((list(zip(tm, rm)) for tm, rm in pairs
+                            if len(tm) >= max(3, target.GetNumAtoms() * coverage) and consistent(tm, rm)), [])
+            if mapping: break
         if not mapping: return None
     if len(mapping) == target.GetNumAtoms():
         conf = Chem.Conformer(target.GetNumAtoms()); conf.Set3D(False)
