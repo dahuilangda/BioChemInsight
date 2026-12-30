@@ -4412,6 +4412,20 @@ def _trace_table_scaffold_sites(page_contexts, candidates, audit_path):
                          candidate_source='source_scaffold_trace', scaffold_trace=reading)
 
 
+_DOCUMENT_TEXT_CACHE = {}
+
+
+def document_text_contexts(pdf_file):
+    fingerprint = file_sha256(pdf_file)
+    cached = _DOCUMENT_TEXT_CACHE.get(fingerprint)
+    if cached is None:
+        with fitz.open(pdf_file) as document:
+            cached = [{'page': index + 1, 'markdown': page.get_text()} for index, page in enumerate(document)]
+        _DOCUMENT_TEXT_CACHE.clear()
+        _DOCUMENT_TEXT_CACHE[fingerprint] = cached
+    return cached
+
+
 def plan_markush_relationships_for_group(
     pdf_file,
     group_pages,
@@ -4652,10 +4666,7 @@ def plan_markush_relationships_for_group(
 
     try:
         from utils.text_fragment_assembly import crosscheck_assembly_names
-        import fitz
-        with fitz.open(pdf_file) as source_document:
-            name_contexts = [{'page': index + 1, 'markdown': page.get_text()} for index, page in enumerate(source_document)]
-        crosscheck_assembly_names(plan.get('assembly_candidates') or [], name_contexts, audit_path=audit_path)
+        crosscheck_assembly_names(plan.get('assembly_candidates') or [], document_text_contexts(pdf_file), audit_path=audit_path)
         from utils.scaffold_consensus import repair_scaffolds_from_names
         plan['scaffold_consensus_repaired_members'] = repair_scaffolds_from_names(plan.get('assembly_candidates') or [], markush_candidates)
     except Exception as exc:
