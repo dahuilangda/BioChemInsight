@@ -2131,29 +2131,7 @@ const App: React.FC = () => {
     lastStructurePageRef.current = detectedPages[detectedPages.length - 1] ?? null;
   }, []);
 
-  const applyPlannedStructurePages = React.useCallback((value: unknown) => {
-    const detectedPages = parsePageListParam(value);
-    if (!detectedPages.length) return;
-    const signature = pagesToString(detectedPages);
-    if (appliedStructureDetectedPagesRef.current === signature) return;
-    appliedStructureDetectedPagesRef.current = signature;
-    setStructureSelection(new Set<number>(detectedPages));
-    setStructurePagesInput(signature);
-    lastStructurePageRef.current = detectedPages[detectedPages.length - 1] ?? null;
-  }, []);
-
   const applyDetectedAssayPages = React.useCallback((value: unknown) => {
-    const detectedPages = parsePageListParam(value);
-    if (!detectedPages.length) return;
-    const signature = pagesToString(detectedPages);
-    if (appliedAssayDetectedPagesRef.current === signature) return;
-    appliedAssayDetectedPagesRef.current = signature;
-    setAssaySelection(new Set<number>(detectedPages));
-    setAssayPagesInput(signature);
-    lastAssayPageRef.current = detectedPages[detectedPages.length - 1] ?? null;
-  }, []);
-
-  const applyPlannedAssayPages = React.useCallback((value: unknown) => {
     const detectedPages = parsePageListParam(value);
     if (!detectedPages.length) return;
     const signature = pagesToString(detectedPages);
@@ -2920,10 +2898,10 @@ const App: React.FC = () => {
         setFullPipelineTask(sourceTask);
         const sourceParams = sourceTask.params as Record<string, unknown>;
         if (Object.prototype.hasOwnProperty.call(sourceParams ?? {}, 'detected_structure_pages')) {
-          applyPlannedStructurePages(sourceParams?.detected_structure_pages);
+          applyDetectedStructurePages(sourceParams?.detected_structure_pages);
         }
         if (Object.prototype.hasOwnProperty.call(sourceParams ?? {}, 'detected_assay_pages')) {
-          applyPlannedAssayPages(sourceParams?.detected_assay_pages);
+          applyDetectedAssayPages(sourceParams?.detected_assay_pages);
         }
         applyDetectedAssayNames(sourceParams?.detected_assay_names);
       }
@@ -2942,8 +2920,7 @@ const App: React.FC = () => {
     [
       applyDetectedAssayNames,
       applyDetectedStructurePages,
-      applyPlannedAssayPages,
-      applyPlannedStructurePages,
+      applyDetectedAssayPages,
       coerceAutoDetectionFlag,
       coerceStructureFilterStrictness,
     ],
@@ -3085,7 +3062,7 @@ const App: React.FC = () => {
     if (trackedTasksRef.current.autoDetect !== taskId) return;
     setAutoDetectTask(updated);
     if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) {
-      applyPlannedStructurePages(updated.params?.detected_structure_pages);
+      applyDetectedStructurePages(updated.params?.detected_structure_pages);
       const pages = parsePageListParam(updated.params?.detected_structure_pages);
       if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && !structurePagesAutoAdvancedRef.current) {
         structurePagesAutoAdvancedRef.current = true;
@@ -3093,7 +3070,7 @@ const App: React.FC = () => {
       }
     }
     if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages')) {
-      applyPlannedAssayPages(updated.params?.detected_assay_pages);
+      applyDetectedAssayPages(updated.params?.detected_assay_pages);
       const pages = parsePageListParam(updated.params?.detected_assay_pages);
       if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && !assayPagesAutoAdvancedRef.current) {
         assayPagesAutoAdvancedRef.current = true;
@@ -3110,7 +3087,7 @@ const App: React.FC = () => {
     if (updated.status === 'canceled') {
       setToast(updated.message || 'Automatic detection canceled.');
     }
-  }, [applyDetectedAssayNames, applyPlannedAssayPages, applyPlannedStructurePages]);
+  }, [applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages]);
 
   const refreshFullPipelineTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
     const updated = await fetchTask(taskId, signal, false);
@@ -3120,7 +3097,7 @@ const App: React.FC = () => {
     const params = updated.params as Record<string, unknown>;
 
     if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_structure_pages')) {
-      applyPlannedStructurePages(params?.detected_structure_pages);
+      applyDetectedStructurePages(params?.detected_structure_pages);
       const pages = parsePageListParam(params?.detected_structure_pages);
       if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && !structurePagesAutoAdvancedRef.current) {
         structurePagesAutoAdvancedRef.current = true;
@@ -3128,7 +3105,7 @@ const App: React.FC = () => {
       }
     }
     if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_assay_pages')) {
-      applyPlannedAssayPages(params?.detected_assay_pages);
+      applyDetectedAssayPages(params?.detected_assay_pages);
       const pages = parsePageListParam(params?.detected_assay_pages);
       if (!suppressAutoStepUntilNextJobRef.current && pages.length > 0 && updated.progress >= 0.55 && !assayPagesAutoAdvancedRef.current) {
         assayPagesAutoAdvancedRef.current = true;
@@ -3170,7 +3147,7 @@ const App: React.FC = () => {
     if (updated.status === 'canceled') {
       setToast(updated.message || 'Full pipeline canceled.');
     }
-  }, [applyPlannedStructurePages, applyPlannedAssayPages, applyDetectedAssayNames]);
+  }, [applyDetectedAssayPages, applyDetectedStructurePages, applyDetectedAssayNames]);
 
   const restoreWorkspaceView = React.useCallback((task: TaskStatus, scope: string) => {
     const importedView = task.params.workspace_view as Partial<WorkspaceView> | undefined;
@@ -3252,8 +3229,8 @@ const App: React.FC = () => {
       if (structureOwner?.type === 'full_pipeline' || updated.type === 'full_pipeline') {
         const owner = structureOwner?.type === 'full_pipeline' ? structureOwner : updated;
         setFullPipelineTask({ ...owner, params: { ...owner.params, ...structuresResult?.task?.params } });
-        if (Object.prototype.hasOwnProperty.call(owner.params ?? {}, 'detected_structure_pages')) applyPlannedStructurePages(owner.params.detected_structure_pages);
-        if (Object.prototype.hasOwnProperty.call(owner.params ?? {}, 'detected_assay_pages')) applyPlannedAssayPages(owner.params.detected_assay_pages);
+        if (Object.prototype.hasOwnProperty.call(owner.params ?? {}, 'detected_structure_pages')) applyDetectedStructurePages(owner.params.detected_structure_pages);
+        if (Object.prototype.hasOwnProperty.call(owner.params ?? {}, 'detected_assay_pages')) applyDetectedAssayPages(owner.params.detected_assay_pages);
         applyDetectedAssayNames(owner.params?.detected_assay_names);
       }
       if (updated.type === 'bioactivity_extraction') {
@@ -3265,8 +3242,8 @@ const App: React.FC = () => {
       }
       if (updated.type === 'auto_detect_plan') {
         setAutoDetectTask(updated);
-        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) applyPlannedStructurePages(updated.params.detected_structure_pages);
-        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages')) applyPlannedAssayPages(updated.params.detected_assay_pages);
+        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_structure_pages')) applyDetectedStructurePages(updated.params.detected_structure_pages);
+        if (Object.prototype.hasOwnProperty.call(updated.params ?? {}, 'detected_assay_pages')) applyDetectedAssayPages(updated.params.detected_assay_pages);
         applyDetectedAssayNames(updated.params?.detected_assay_names);
       }
       if (structuresResult && structureId) {
@@ -3287,8 +3264,8 @@ const App: React.FC = () => {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not open this job.');
     } finally { if (isCurrent()) { setOpeningJobId(null); if (!committed) setPreparingPdfId(null); } }
   }, [openingJobId, selectedJobId, canViewResults, openSourcePdf, flushPendingEdits, clearJobResultState, restoreWorkspaceView,
-    applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages, applyPlannedAssayPages,
-    applyPlannedStructurePages, coerceAutoDetectionFlag, coerceStructureFilterStrictness]);
+    applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages,
+    applyDetectedStructurePages, coerceAutoDetectionFlag, coerceStructureFilterStrictness]);
 
   const submitAssayTask = React.useCallback(
     async (request: AssayTaskRequest) => {
@@ -4323,10 +4300,10 @@ const App: React.FC = () => {
           setAutoDetectAssayPages(coerceAutoDetectionFlag(task.params?.detect_assay_pages));
           setAutoDetectAssayNames(coerceAutoDetectionFlag(task.params?.detect_assay_names));
           if (Object.prototype.hasOwnProperty.call(task.params ?? {}, 'detected_structure_pages')) {
-            applyPlannedStructurePages(task.params?.detected_structure_pages);
+            applyDetectedStructurePages(task.params?.detected_structure_pages);
           }
           if (Object.prototype.hasOwnProperty.call(task.params ?? {}, 'detected_assay_pages')) {
-            applyPlannedAssayPages(task.params?.detected_assay_pages);
+            applyDetectedAssayPages(task.params?.detected_assay_pages);
           }
           applyDetectedAssayNames(task.params?.detected_assay_names);
         })
@@ -4342,10 +4319,10 @@ const App: React.FC = () => {
           if (task.status === 'failed') setError(task.error || 'Full pipeline failed.');
           const taskParams = task.params as Record<string, unknown>;
           if (Object.prototype.hasOwnProperty.call(taskParams ?? {}, 'detected_structure_pages')) {
-            applyPlannedStructurePages(taskParams?.detected_structure_pages);
+            applyDetectedStructurePages(taskParams?.detected_structure_pages);
           }
           if (Object.prototype.hasOwnProperty.call(taskParams ?? {}, 'detected_assay_pages')) {
-            applyPlannedAssayPages(taskParams?.detected_assay_pages);
+            applyDetectedAssayPages(taskParams?.detected_assay_pages);
           }
           applyDetectedAssayNames(taskParams?.detected_assay_names);
           if (task.status === 'completed') {
@@ -4373,8 +4350,7 @@ const App: React.FC = () => {
     applyDetectedAssayNames,
     applyDetectedAssayPages,
     applyDetectedStructurePages,
-    applyPlannedAssayPages,
-    applyPlannedStructurePages,
+    applyDetectedAssayPages,
     coerceAutoDetectionFlag,
     coerceStructureFilterStrictness,
     restoreWorkspaceView,
