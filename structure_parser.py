@@ -704,6 +704,8 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
                 try:
                     cpd_id = future.result(timeout=MODEL_TIMEOUT)
                     results[index] = cpd_id
+                except ModelCapacityError:
+                    raise
                 except (TimeoutError, perception_provider._Deferred):
                     results[index] = None
                 except Exception as e:
@@ -1117,6 +1119,7 @@ def process_segment(
                                 )[0]
                                 if str(retry_prediction.smiles or '').strip():
                                     prediction = retry_prediction
+                                    fragment_molnextr_meta = _molnextr_metadata_fields(prediction)
                                     structure_filter_reason = (
                                         f"{structure_filter_reason}; padded_crop_retry_recovered"
                                         if structure_filter_reason else 'padded_crop_retry_recovered'
