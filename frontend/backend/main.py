@@ -3350,6 +3350,8 @@ async def launch_full_pipeline_task(
             params["structure_task_id"] = task_id
             params["structure_records_count"] = sum(record.get("STRUCTURE_TYPE") != "sequence_only" for record in structure_records)
             params["sequence_records_count"] = len(structure_records) - params["structure_records_count"]
+            params["unresolved_structure_count"] = sum(
+                record.get("STRUCTURE_TYPE") == "source_only" for record in structure_records)
             task_manager.update(
                 task_id,
                 progress=0.55,
