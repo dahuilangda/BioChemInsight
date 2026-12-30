@@ -32,3 +32,19 @@ def test_preview_preserves_identity_and_input_coordinates(smiles):
     assert render_small_molecule(preview, width=220, height=170).startswith(b'\x89PNG')
     assert Chem.MolToSmiles(preview) == graph
     np.testing.assert_array_equal(mol.GetConformer().GetPositions(), source)
+
+
+def test_a_molblock_without_a_version_tag_is_header_normalised():
+    from rdkit import Chem
+    from rdkit.Chem import rdDepictor
+    from frontend.backend.main import _mol_from_molblock
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    rdDepictor.Compute2DCoords(mol)
+    lines = Chem.MolToMolBlock(mol).split("\n")
+    untagged = "\n".join([*lines[:3], lines[3].replace(" V2000", ""), *lines[4:]])
+
+    parsed = _mol_from_molblock(untagged)
+
+    assert parsed.GetNumAtoms() == mol.GetNumAtoms()
+    assert Chem.MolToSmiles(Chem.RemoveHs(parsed)) == "CCO"

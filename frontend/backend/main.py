@@ -544,7 +544,7 @@ def _mol_from_molblock(molblock: str) -> Chem.Mol:
                 version_idx = idx
                 break
         if version_idx is None:
-            counts_pattern = re.compile(r"^\\s*\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s+\\d+")
+            counts_pattern = re.compile(r"^\s*\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+")
             for idx, line in enumerate(lines):
                 if counts_pattern.match(line) and "." not in line:
                     if any("M  V30" in entry for entry in lines):
