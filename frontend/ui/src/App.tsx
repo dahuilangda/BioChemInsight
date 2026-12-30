@@ -1013,7 +1013,7 @@ const App: React.FC = () => {
     if (!importedGroupsRef.current) setCollapsedGroups(new Set());
     importedGroupsRef.current = false;
   }, [editableTaskId, groupKey, reviewLayoutScope]);
-  const hiddenMeasurements = new Set(gridLayout.hidden);
+  const hiddenMeasurements = React.useMemo(() => new Set(gridLayout.hidden), [gridLayout.hidden]);
   const setHiddenMeasurements = (next: Set<string> | ((previous: Set<string>) => Set<string>)) => gridLayout.update({ hidden: [...(typeof next === 'function' ? next(hiddenMeasurements) : next)] });
   const [renamingMeasurement, setRenamingMeasurement] = React.useState<string | null>(null);
   const [measurementNameDraft, setMeasurementNameDraft] = React.useState('');
