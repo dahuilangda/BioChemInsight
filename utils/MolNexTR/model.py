@@ -36,7 +36,10 @@ BLANK_IMAGE_ISSUE = "molnextr_blank_image"
 
 def has_ink(image):
     limit = INK_CONTRAST * (np.iinfo(image.dtype).max / 255 if image.dtype.kind in "ui" else 1 / 255)
-    low, mean, high = image.min(axis=(0, 1)), image.mean(axis=(0, 1)), image.max(axis=(0, 1))
+    image = np.ascontiguousarray(image)
+    low = cv2.reduce(cv2.reduce(image, 0, cv2.REDUCE_MIN), 1, cv2.REDUCE_MIN).ravel()
+    high = cv2.reduce(cv2.reduce(image, 0, cv2.REDUCE_MAX), 1, cv2.REDUCE_MAX).ravel()
+    mean = np.asarray(cv2.mean(image))[:low.size]
     return bool(((mean - low) > limit).any() or ((high - mean) > limit).any())
 
 
