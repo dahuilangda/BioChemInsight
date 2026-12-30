@@ -46,6 +46,8 @@ Scientific identity includes identifier namespace, compound, endpoint, target, c
 
 Model references contain inclusive line ranges. The host attaches excerpts from the original text, preserving line endings and Unicode spacing. Models select evidence rather than retype it. Reference validity alone does not prove that a scientific claim follows; the review checks support separately.
 
+The measurement reader cites the printed word of each value by its number in the page transcript. A cited word that does not print the value is a contract error returned to the reader; on the last attempt the value is recorded as a misplaced position in the gaps.
+
 Each stage allows two contract attempts with validation feedback. The default permits one semantic revision; two are available explicitly. All stages share one monotonic deadline, including retry delays, queueing, SDK timeouts, and response validation. No earlier candidate is returned after a later stage fails. Error details preserve issues, source references, and revision history.
 
 Text generation defaults to 1048576 output tokens; this measurement workflow uses 4096. Reaching a provider output limit is terminal even if the returned text looks like valid JSON. Raw output and available usage remain in the audit. Local queue expiry is a capacity error and does not count against provider health. Expired callers cannot open the provider circuit.

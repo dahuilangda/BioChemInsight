@@ -90,6 +90,49 @@ def test_native_reader_preserves_repeated_values(tmp_path, monkeypatch):
     assert [cell['box'][0] for cell in cells] == pytest.approx(expected)
 
 
+def test_native_reader_corrects_a_citation_that_does_not_print_the_value(tmp_path, monkeypatch):
+    from utils import llm_utils, perception_provider
+    from utils.measurement_evidence import read_measurement_page
+
+    pdf = tmp_path / 'prose.pdf'
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=200)
+        page.insert_text((20, 40), '2.0% for')
+        document.save(pdf)
+        left, top, right, bottom = page.get_text('words')[0][:4]
+    column = dict(grid='', endpoint='Uptake', unit='%', target='', conditions='',
+                  source_kind='experimental', header_evidence='Uptake')
+
+    def table(address):
+        row = dict(grid='', compound_id='Tat', sequence_ref='', sequence_reference_evidence='',
+                   row_evidence='Tat', parameter='', values=[dict(value='2.0', source_id=address)])
+        return json.dumps(dict(tables=[dict(caption='', notes=[], columns=[column], rows=[row])], gaps=[], no_result_evidence=''))
+
+    prompts = []
+
+    def answer(image_file, prompt, **kwargs):
+        prompts.append(prompt)
+        return table(2 if len(prompts) == 1 else 1)
+
+    monkeypatch.setattr(llm_utils, 'call_visual_model', answer)
+    monkeypatch.setattr(llm_utils, 'get_retry_delays', lambda *args, **kwargs: [0, 0])
+    monkeypatch.setattr(perception_provider, 'provider', lambda: 'deployment')
+    result = read_measurement_page(str(pdf), 1)
+    assert len(prompts) == 2 and 'Misplaced source addresses: [2] prints' in prompts[1]
+    assert result['records'][0]['observations'][0]['source_cell']['box'] == pytest.approx([left / 400, top / 200, right / 400, bottom / 200])
+
+    prompts.clear()
+
+    def stubborn(image_file, prompt, **kwargs):
+        prompts.append(prompt)
+        return table(2)
+
+    monkeypatch.setattr(llm_utils, 'call_visual_model', stubborn)
+    with pytest.raises(ValueError, match='No located results'):
+        read_measurement_page(str(pdf), 1)
+    assert len(prompts) == 2
+
+
 @pytest.mark.parametrize('scale', [1, 2, 3])
 def test_scanned_decimal_keeps_both_sides_and_excludes_adjacent_column(tmp_path, scale):
     image = Image.new('L', (1190, 1684), 'white')
@@ -164,3 +207,29 @@ def test_renamed_sample_keeps_its_original_measurements():
         ]),
     }
     assert observation_values(record) == {column: "0.0042"}
+
+
+def test_cited_word_must_print_the_value():
+    from utils.measurement_evidence import prints_value
+    from utils.source_geometry import anchor_words
+
+    schema = measurement_schema({}, include_page=True, assays=[], anchor_count=3)
+    column = dict(grid='', endpoint='Uptake', unit='%', target='', conditions='', source_kind='experimental', header_evidence='Uptake')
+    words = {1: '20%,', 2: '2.0%', 3: 'for'}
+    anchors = {key: [.1 * key, 0, .1 * key + .05, .02] for key in words}
+
+    def table(address):
+        rows = [dict(grid='', compound_id='Tat', values=[dict(value='2.0', source_id=address)],
+                     sequence_ref='', sequence_reference_evidence='', row_evidence='Tat', parameter='')]
+        return json.dumps(dict(tables=[dict(caption='', notes=[], columns=[column], rows=rows)], gaps=[], no_result_evidence=''))
+
+    assert parse_measurement_table(table(2), schema=schema, anchors=anchors, words=words)['tables'][0]['rows'][0]['values'] == ['2.0']
+    with pytest.raises(ValueError, match=r"Misplaced source addresses: \[3\] prints 'for', not '2.0' for Tat · Uptake \(%\)\. Cite the \[N\] of each printed result"):
+        parse_measurement_table(table(3), schema=schema, anchors=anchors, words=words)
+    final = parse_measurement_table(table(3), schema=schema, anchors=anchors, words=words, final=True)
+    assert final['tables'][0]['rows'][0]['values'] == [None] and final['gaps'] == ['Misplaced position: Tat · Uptake (%) · 2.0']
+    assert anchor_words('[388]2.0% [389]for\n[390]Tat).113–115') == {388: '2.0%', 389: 'for', 390: 'Tat).113–115'}
+    assert [prints_value(word, value) for word, value in [
+        ('2.0%', '2.0'), ('1,234', '1234'), ('>5', '5'), ('−0.5', '-0.5'), ('0.7', '0.70'), ('+++', '+++'), ('NT)', 'nt'),
+        ('And', 'a'), ('for', '2.0'), ('12', 'NT'), ('0.5', '5'),
+    ]] == [True] * 7 + [False] * 4

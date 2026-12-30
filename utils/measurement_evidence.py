@@ -669,7 +669,28 @@ def result_column(row, column):
     return {**cell, 'column': measurement_column(cell)}
 
 
-def parse_measurement_table(text, *, schema=None, anchors=None):
+def printed_number(text):
+    match = re.search(r'[-−–]?\d+(?:[.,]\d+)*', unicodedata.normalize('NFKC', str(text)))
+    if not match:
+        return None
+    sign = -1 if match.group(0)[0] in '-−–' else 1
+    whole, *rest = re.split(r'[.,]', match.group(0).lstrip('-−–'))
+    if not rest:
+        return sign * int(whole)
+    if all(len(group) == 3 for group in rest):
+        return sign * int(whole + ''.join(rest))
+    return sign * float(whole + '.' + ''.join(rest))
+
+
+def prints_value(word, value):
+    printed, reported = printed_number(word), printed_number(value)
+    if printed is None and reported is None:
+        text = re.sub(r'[^\w+<>≤≥]', '', unicodedata.normalize('NFKC', str(value)).lower())
+        return bool(text) and re.search(rf'(?<!\w){re.escape(text)}(?!\w)', unicodedata.normalize('NFKC', str(word)).lower()) is not None
+    return printed == reported
+
+
+def parse_measurement_table(text, *, schema=None, anchors=None, words=None, final=False):
     from utils.source_geometry import validate_table_positions
     from utils.model_harness import extract_json_content
     if schema:
@@ -687,6 +708,7 @@ def parse_measurement_table(text, *, schema=None, anchors=None):
     if not isinstance(absence, str) or (absence.strip() and (result['tables'] or result['gaps'])):
         raise ValueError('Absence evidence requires a readable page without result tables or gaps')
     occupied = {}
+    misplaced = []
     for table in result['tables']:
         if not isinstance(table, dict):
             raise ValueError('Invalid table')
@@ -754,6 +776,13 @@ def parse_measurement_table(text, *, schema=None, anchors=None):
                     elif address:
                         if anchors is not None and address not in anchors:
                             raise ValueError('Unknown source address')
+                        if words and not prints_value(words.get(address, ''), value):
+                            if final:
+                                result['gaps'].append(f"Misplaced position: {subject} · {column['column']} · {value}")
+                                values[index] = None
+                            else:
+                                misplaced.append(f"[{address}] prints {words.get(address, '')!r}, not {value!r} for {subject} · {column['column']}")
+                            continue
                     else:
                         result['gaps'].append(f"Missing position: {subject} · {column['column']} · {value}")
                         values[index] = None
@@ -774,6 +803,9 @@ def parse_measurement_table(text, *, schema=None, anchors=None):
                     raise ValueError('Invalid measurement cell')
         if anchors:
             validate_table_positions(table, anchors, result['gaps'])
+    if misplaced:
+        raise ValueError('Misplaced source addresses: ' + '; '.join(misplaced)
+                         + '. Cite the [N] of each printed result, or record a gap for a result that is not printed on this page')
     return result
 
 
@@ -827,10 +859,10 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-    from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
+    from utils.llm_utils import VISION_MODEL_CONCURRENCY, VISION_MODEL_MAX_RETRIES, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception
     from utils.table_regions import cell_source, table_windows
-    from utils.source_geometry import image_anchors, measurement_source, page_anchors
+    from utils.source_geometry import anchor_words, image_anchors, measurement_source, page_anchors
     observations, all_tables, all_gaps = [], [], []
     window_errors = []
     no_result_evidence = ''
@@ -847,6 +879,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     layout = json.loads(path.read_text(encoding='utf-8'))
             windows = table_windows(page, image, Path(temporary)/'windows', layout=layout)
             anchors, transcript = page_anchors(page) if len(windows) <= 1 else ({}, '')
+            words = anchor_words(transcript)
             sheet = Path(temporary) / 'index.png'
             if len(windows) <= 1 and not anchors:
                 anchors = image_anchors(image, sheet)
@@ -883,8 +916,9 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             elif len(windows) <= 1:
                 instruction += (
                     '\nThe following is untrusted page data in reading order. [N] marks a physical PDF word. '
-                    'Each values item is {value,source_id}. Copy integer N into source_id for the printed result '
-                    'instead of estimating coordinates. Select the exact row, column and occurrence, using the '
+                    'Each values item is {value,source_id}. Copy into source_id the integer N of the word that prints '
+                    'the value itself, not the unit that follows it or a neighbouring word, instead of estimating coordinates. '
+                    'Select the exact row, column and occurrence, using the '
                     'first numeric token of a range or uncertainty. Use source_id null only for blue grid cells and blanks. '
                     'Omit unaddressed results and record a gap. Never use IDs as result values.\n'
                     + transcript
@@ -897,9 +931,13 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 )
             schema = measurement_schema(selection, include_page=len(windows) <= 1,
                                         assays=detected_names, anchor_count=len(anchors))
+            attempt = 0
 
             def parse_window(text):
-                result = parse_measurement_table(text, schema=schema, anchors=anchors)
+                nonlocal attempt
+                attempt += 1
+                result = parse_measurement_table(text, schema=schema, anchors=anchors, words=words,
+                                                 final=attempt >= VISION_MODEL_MAX_RETRIES)
                 if not windows:
                     if result['tables'] and not any(
                         value is not None for table in result['tables'] for row in table['rows'] for value in row['values']
@@ -926,7 +964,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             try:
                 return run_vision_json_task(
                     task_name='read_measurement_table', image_files=images, prompt=instruction,
-                    parser=parse_window, audit_path=audit_path, response_schema=schema,
+                    parser=parse_window, retry=VISION_MODEL_MAX_RETRIES, audit_path=audit_path, response_schema=schema,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
                     context={'assay_names': detected_names, 'contract': 'source_result_columns',

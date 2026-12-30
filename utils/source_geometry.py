@@ -1,3 +1,4 @@
+import re
 from math import isfinite
 
 
@@ -67,6 +68,10 @@ def page_anchors(page, clip=None):
             labels.append(token)
         transcript.append(' '.join(labels))
     return anchors, '\n'.join(transcript)
+
+
+def anchor_words(transcript):
+    return {int(match.group(1)): match.group(2) for match in re.finditer(r'\[(\d+)\](\S+)', transcript)}
 
 
 def measurement_source(position, anchors):

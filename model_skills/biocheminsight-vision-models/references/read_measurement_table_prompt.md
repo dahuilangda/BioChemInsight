@@ -28,8 +28,8 @@ two columns (grid R2,R3) and two rows (grid C1,C2), each with two values.
 Never duplicate endpoints per subject. Count blank cells. Blue labels are addresses only.
 Read only the indexed table in a selected window. Do not copy context tables.
 For full-page readings include row_evidence (short subject anchor) and parameter (row qualifier or empty string). Each element of values
-is an object {"value":"printed result","source_id":N}. Copy N from the address at that
-occurrence on this page. Use {"value":null,"source_id":null} for blanks. For blue grid rows
+is an object {"value":"printed result","source_id":N}. Copy N from the address of the word that prints the value itself, its
+number or category symbol; the unit that follows it and any neighbouring word are not the address. Use {"value":null,"source_id":null} for blanks. For blue grid rows
 use source_id null and supply both physical axes. For all other results use empty grid strings.
 Never estimate coordinates. Report missing or ambiguous positions in gaps. Use a separate table for prose.
 If the source prints subjects across columns and endpoints down rows, transpose the
