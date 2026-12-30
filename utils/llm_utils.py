@@ -2452,7 +2452,7 @@ def run_text_json_task(
     request_timeout = LLM_MODEL_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     if type(request_timeout) not in (int, float) or not math.isfinite(request_timeout) or request_timeout <= 0:
         raise ValueError('timeout_seconds must be a positive finite number')
-    token_limit = getattr(constants, 'TEXT_MAX_TOKENS', 8192) if max_tokens is None else max_tokens
+    token_limit = getattr(constants, 'TEXT_MAX_TOKENS', 131072) if max_tokens is None else max_tokens
     if type(token_limit) is not int or token_limit <= 0:
         raise ValueError('max_tokens must be a positive integer')
     _hard_ceiling = getattr(constants, "LLM_MODEL_HARD_TIMEOUT_CEILING_SECONDS", 240)

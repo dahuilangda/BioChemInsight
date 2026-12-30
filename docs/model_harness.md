@@ -32,6 +32,12 @@ Queueing and execution share the outer timeout. Timed-out workers retain their c
 
 Audit records include a call ID, actual attempt count, provider identity, usage, and a response hash. Response files use owner-only permissions and a 1 MiB limit. Truncation is recorded. Audit I/O errors are logged without replaying model calls. Response files are stored beside the audit; the current results ZIP does not include them.
 
+## Staged tasks
+
+`utils/model_steps.py` runs a model task over a list of items in steps. Steps are planned from the item count and from a prompt budget measured on the rendered step, so a request carries only the context of its own items. Steps run concurrently, in rounds while the coding agent holds the answers, and merge in item order. Every item is covered exactly once or the task fails; no partial result is saved.
+
+A step that reaches a provider output limit is split in half and both halves run again, up to three times. A single item that still reaches the limit fails. A provider error that reports an incomplete structured output is classified as an output limit and is not retried unchanged.
+
 ## Measurement review
 
 The `activity_tables` skill extracts compound measurements, reviews them against the source, revises source-supported errors, and requires a fresh review. It covers omissions, conflicting assignments, unsupported claims, and transcription errors. This atomic skill has not replaced the main pipeline's separate assay reconciliation or visual table reader.
@@ -42,7 +48,7 @@ Model references contain inclusive line ranges. The host attaches excerpts from 
 
 Each stage allows two contract attempts with validation feedback. The default permits one semantic revision; two are available explicitly. All stages share one monotonic deadline, including retry delays, queueing, SDK timeouts, and response validation. No earlier candidate is returned after a later stage fails. Error details preserve issues, source references, and revision history.
 
-Text generation defaults to 8192 output tokens; this measurement workflow uses 4096. Reaching a provider output limit is terminal even if the returned text looks like valid JSON. Raw output and available usage remain in the audit. Local queue expiry is a capacity error and does not count against provider health. Expired callers cannot open the provider circuit.
+Text generation defaults to 131072 output tokens; this measurement workflow uses 4096. Reaching a provider output limit is terminal even if the returned text looks like valid JSON. Raw output and available usage remain in the audit. Local queue expiry is a capacity error and does not count against provider health. Expired callers cannot open the provider circuit.
 
 Model clients bind the configured proxy per URL scheme. Empty proxy configuration means direct transport; ambient proxy variables are not inherited. Requests do not mutate process proxy variables or change routes after failures.
 

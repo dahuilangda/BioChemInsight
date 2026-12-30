@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 
@@ -110,6 +111,18 @@ def is_timeout_exception(exc: BaseException | None) -> bool:
         return True
     text = str(exc or "").lower()
     return "timed out" in text or "timeout" in text
+
+
+_OUTPUT_LIMIT_PATTERN = re.compile(
+    r"finish_reason\s*=\s*['\"]?length|structured output was incomplete|increase the output budget",
+    re.IGNORECASE,
+)
+
+
+def as_output_limit_error(exc: BaseException) -> ModelOutputLimitError | None:
+    if isinstance(exc, ModelOutputLimitError) or not _OUTPUT_LIMIT_PATTERN.search(str(exc)):
+        return None
+    return ModelOutputLimitError(str(exc))
 
 
 def classify_exception(exc: BaseException | None) -> str:
@@ -757,6 +770,9 @@ def run_json_task(
             except Exception as exc:
                 if isinstance(exc, PerceptionPromptNeeded):
                     raise
+                limit = as_output_limit_error(exc)
+                if limit is not None:
+                    exc = limit
                 if isinstance(exc, ModelOutputLimitError):
                     response_text = exc.response_text
                     operation_usage = dict(_captured_usage(channel))
