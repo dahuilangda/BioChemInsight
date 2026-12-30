@@ -4346,19 +4346,12 @@ def _build_markush_assembled_structure_records(markush_plan_payload):
     return records
 
 
-_INTERNAL_STRUCTURE_OUTPUT_COLUMNS = {
-    'CANDIDATE_SOURCE',
-}
-
-
 def _strip_internal_structure_output_columns(record):
+    from utils.subject_identity import without_internal_columns
+
     if not isinstance(record, dict):
         return record
-    return {
-        key: value
-        for key, value in record.items()
-        if key not in _INTERNAL_STRUCTURE_OUTPUT_COLUMNS
-    }
+    return without_internal_columns(record)
 
 
 def _trace_table_scaffold_sites(page_contexts, candidates, audit_path):
@@ -4863,6 +4856,7 @@ def extract_structures(
                 if str(structure.get('STRUCTURE_TYPE') or '') in {'markush', 'fragment'}:
                     structure.setdefault('ASSEMBLY_STATUS', 'pending')
 
+    unique_structures = []
     if all_structures or sequence_pages:
         canonicalize_record_compound_ids(
             all_structures,
