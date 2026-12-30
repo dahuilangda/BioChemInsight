@@ -27,7 +27,7 @@ from utils.markush_text_substituent import normalize_variable_position
 from utils.source_geometry import page_words, source_box
 from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, temporary_file, write_json_file
-from utils.paddleocr_client import extract_page_markdowns, request_pdf_to_markdown, wait_for_ocr_retry
+from utils.paddleocr_client import fetch_page_markdowns, wait_for_ocr_retry
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
     ModelContractError, ModelOutputLimitError, ModelTimeoutError, PerceptionAnswerLimitError, array_shaped,
@@ -827,25 +827,10 @@ def load_auto_detect_page_markdowns(pdf_file, page_numbers, lang=DEFAULT_OCR_LAN
                     request_page_start = 1
                     request_page_end = len(batch_pages)
 
-                payload = request_pdf_to_markdown(
-                    upload_pdf,
-                    request_page_start,
-                    request_page_end,
-                    lang,
-                    False,
-                    server_url,
-                    document_key=document_key,
-                    page_number_offset=page_number_offset,
-                    timeout_seconds=ocr_timeout,
-                    check_cancel=check_cancel,
-                )
-
-                content_list = extract_page_markdowns(payload, batch_pages)
-                if len(content_list) != len(batch_pages):
-                    raise ValueError(
-                        f"PaddleOCR page split mismatch for pages {batch_page_start}-{batch_page_end}: "
-                        f"expected {len(batch_pages)}, got {len(content_list)}."
-                    )
+                _, content_list = fetch_page_markdowns(
+                    pdf_file, batch_pages, lang, server_url, document_key=document_key, return_raw=False,
+                    upload_pdf=upload_pdf, request_pages=(request_page_start, request_page_end),
+                    page_number_offset=page_number_offset, timeout_seconds=ocr_timeout, check_cancel=check_cancel)
                 return dict(zip(batch_pages, content_list))
 
             except (requests.RequestException, RuntimeError, ValueError, OSError) as exc:

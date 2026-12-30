@@ -13,9 +13,8 @@ import requests
 from utils.paddleocr_client import (
     OcrJobError,
     extract_page_images,
+    fetch_page_markdowns,
     save_page_layouts,
-    extract_page_markdowns,
-    request_pdf_to_markdown,
     wait_for_ocr_retry,
 )
 from utils.llm_utils import (
@@ -1007,27 +1006,12 @@ def load_assay_page_contents(
         page_end = page_numbers[-1]
         report_progress(0, total_pages, f"Running OCR for pages {page_start}-{page_end}")
         try:
-            payload = request_pdf_to_markdown(
-                pdf_file,
-                page_start,
-                page_end,
-                lang,
-                True,
-                PADDLEOCR_SERVER_URL,
-                document_key=document_key,
-                page_number_offset=0,
-                timeout_seconds=600,
-                check_cancel=check_cancel,
-            )
-            content_list = extract_page_markdowns(payload, page_numbers)
+            payload, content_list = fetch_page_markdowns(
+                pdf_file, page_numbers, lang, PADDLEOCR_SERVER_URL, document_key=document_key,
+                return_raw=True, timeout_seconds=600, check_cancel=check_cancel)
             if not content_list:
                 raise _PaddleOCRBatchError(
                     f"PaddleOCR returned empty markdown for pages {page_start}-{page_end}."
-                )
-            if len(content_list) != len(page_numbers):
-                raise _PaddleOCRBatchError(
-                    f"PaddleOCR page split mismatch for pages {page_start}-{page_end}: "
-                    f"expected {len(page_numbers)}, got {len(content_list)}."
                 )
             save_page_layouts(payload, page_numbers, output_dir)
             saved_images, undecodable = extract_page_images(

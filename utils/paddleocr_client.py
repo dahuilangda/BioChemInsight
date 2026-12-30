@@ -13,6 +13,24 @@ class OcrJobError(RuntimeError):
     pass
 
 
+class OcrPageSplitError(ValueError):
+    pass
+
+
+def fetch_page_markdowns(pdf_file, pages, lang, server_url, *, document_key, return_raw, upload_pdf=None,
+                         request_pages=None, page_number_offset=0, timeout_seconds=600, check_cancel=None):
+    start, end = request_pages or (pages[0], pages[-1])
+    payload = request_pdf_to_markdown(
+        upload_pdf or pdf_file, start, end, lang, return_raw, server_url, document_key=document_key,
+        page_number_offset=page_number_offset, timeout_seconds=timeout_seconds, check_cancel=check_cancel)
+    content_list = extract_page_markdowns(payload, pages)
+    if len(content_list) != len(pages):
+        raise OcrPageSplitError(
+            f"PaddleOCR page split mismatch for pages {pages[0]}-{pages[-1]}: "
+            f"expected {len(pages)}, got {len(content_list)}.")
+    return payload, content_list
+
+
 def extract_page_markdowns(payload, expected_pages):
     if not isinstance(payload, dict):
         return []
