@@ -171,7 +171,6 @@ class StructuresResultResponse(BaseModel):
     task: TaskStatusResponse
     records: List[dict]
     filtered_records: List[dict] = Field(default_factory=list)
-    markush_relationships: List[dict] = Field(default_factory=list)
     assay_context: List[dict] = Field(default_factory=list)
 
 

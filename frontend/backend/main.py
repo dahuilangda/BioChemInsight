@@ -4230,7 +4230,6 @@ def _task_structures(task_id: str, *, locked: bool = False) -> StructuresResultR
         _bind_subjects(task, records, _load_csv_records(output_dir / "assays.csv", output_dir), output_dir, locked=locked)
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     restore_sequences(records, output_dir)
-    markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
     _normalize_fragment_paths(records, output_dir)
     _example_regions(task_id, records)
     _complete_measurement_boxes(task, records)
@@ -4240,7 +4239,6 @@ def _task_structures(task_id: str, *, locked: bool = False) -> StructuresResultR
         task=_task_status_response(task, compact_params=task.type == "full_pipeline"),
         records=records,
         filtered_records=[structure_result_fields(row) for row in filtered_records],
-        markush_relationships=markush_relationships,
         assay_context=load_assay_context(output_dir),
     )
 
@@ -4408,7 +4406,6 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
             task=_task_reference(task),
             records=previous_records,
             filtered_records=_load_csv_records(filtered_csv_path, csv_path.parent),
-            markush_relationships=_load_markush_relationships(_get_markush_relationships_path(task)),
             assay_context=load_assay_context(csv_path.parent),
         )
     prior_ids = {row["RECORD_ID"]: row.get("COMPOUND_ID") for row in previous_records}
@@ -4469,7 +4466,6 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         task=_task_reference(updated),
         records=records,
         filtered_records=filtered_records,
-        markush_relationships=_load_markush_relationships(_get_markush_relationships_path(updated)),
         assay_context=load_assay_context(csv_path.parent),
     )
 
@@ -5310,7 +5306,8 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                 result = _task_structures(structure.id, locked=True)
                 fields["structures"] = writer.record_refs(result.records, folder)
                 fields["filtered"] = writer.record_refs(result.filtered_records, folder)
-                fields["relationships"] = writer.portable(result.markush_relationships, folder)
+                fields["relationships"] = writer.portable(
+                    _load_markush_relationships(_get_markush_relationships_path(structure)), folder)
                 fields["annotations"] = writer.portable(_load_annotations(structure), folder)
                 fields["assay_context"] = writer.portable(result.assay_context, folder)
                 fields["current_revision"] = str(structure.params.get("records_revision") or "0")
