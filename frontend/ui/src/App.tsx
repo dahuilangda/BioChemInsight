@@ -3012,7 +3012,6 @@ const App: React.FC = () => {
       setStructures(mergedRecords);
       setEditedStructures(mergedRecords);
       setFilteredStructures(mergedFilteredRecords);
-      setSaveStatus(mergedRecords.length ? 'saved' : 'idle');
       const completedPages = getTaskSelectedPages(updated);
       const completedSet = new Set(
         completedPages.length ? completedPages : structureAddonSubmittedPagesRef.current,
@@ -3020,10 +3019,16 @@ const App: React.FC = () => {
       setPendingStructureAddonPages((prev) => prev.filter((page) => !completedSet.has(page)));
       structureAddonSubmittedPagesRef.current = [];
       setStructureSelectionFeedback(null);
-      if (structureTask?.status === 'completed') {
-        void updateTaskStructures(structureTask.task_id, mergedRecords).catch(() => {
+      if (structureTask?.status === 'completed' && mergedRecords.length) {
+        setSaveStatus('pending');
+        void updateTaskStructures(structureTask.task_id, mergedRecords).then(() => {
+          setSaveStatus('saved');
+        }, (err) => {
           setSaveStatus('error');
+          setError(err instanceof Error ? err.message : 'Failed to save structures');
         });
+      } else {
+        setSaveStatus('idle');
       }
       setToast(
         `Structure add-on complete: added ${addRecords.length} record${addRecords.length === 1 ? '' : 's'}.`,
