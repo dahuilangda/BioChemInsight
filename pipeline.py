@@ -190,6 +190,15 @@ def _vision_cache_settings():
     return settings
 
 
+def _detection_layout(batch_size, columns):
+    return {
+        'batch_size': batch_size,
+        'columns': columns,
+        'render_scale': STRUCTURE_AUTO_DETECT_VISION_RENDER_SCALE,
+        'thumb_width': STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH,
+    }
+
+
 def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="plan"):
     assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
     cache_payload = {
@@ -214,22 +223,25 @@ def _get_document_auto_detect_cache_path(pdf_file, assay_names=None, *, stage="p
         detect_batch, detect_columns = sheet_layout(
             STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
         cache_payload['structure_detection'] = {
-            'batch_size': detect_batch,
-            'columns': detect_columns,
-            'render_scale': STRUCTURE_AUTO_DETECT_VISION_RENDER_SCALE,
-            'thumb_width': STRUCTURE_AUTO_DETECT_VISION_THUMB_WIDTH,
+            **_detection_layout(detect_batch, detect_columns),
             'schema': VISION_MODEL_OUTPUT_SCHEMAS.get('structure_page_detection'),
         }
         review_batch, review_columns = _structure_review_layout()
         cache_payload['structure_review'] = {
             'enabled': STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED,
-            'batch_size': review_batch,
-            'columns': review_columns,
+            **_detection_layout(review_batch, review_columns),
             'render_scale': STRUCTURE_AUTO_DETECT_VISION_REVIEW_RENDER_SCALE,
             'thumb_width': STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH,
         }
         if bounded_page_review():
             cache_payload['structure_review']['layout'] = 2
+    if stage == 'sequence':
+        from utils.perception_provider import provider, sheet_layout
+
+        references.append('detect_sequence_pages_prompt.md')
+        detect_batch, detect_columns = (1, 1) if provider() != 'agent' else sheet_layout(
+            STRUCTURE_AUTO_DETECT_VISION_BATCH_SIZE, STRUCTURE_AUTO_DETECT_VISION_COLUMNS)
+        cache_payload['sequence_detection'] = _detection_layout(detect_batch, detect_columns)
     cache_payload['prompts'] = [
         load_skill_reference('biocheminsight-vision-models', f'references/{name}')
         for name in references
@@ -402,12 +414,23 @@ def _build_sequence_page_detection_prompt(pdf_file, page_numbers):
     )
 
 
-def detect_sequence_pages(pdf_file, audit_path=None, *, check_cancel=None):
-    pages, _ = detect_structure_pages_with_vision_contact_sheets(
+def _sequence_pages(pdf_file, audit_path, check_cancel):
+    return detect_structure_pages_with_vision_contact_sheets(
         pdf_file, list(range(1, get_total_pages(pdf_file) + 1)),
         audit_path=audit_path, check_cancel=check_cancel, sequence_scope=True,
+        checkpoint_dir=_page_checkpoint_dir(pdf_file, 'sequence', '.pages'),
     )
-    return pages
+
+
+def detect_sequence_pages(pdf_file, audit_path=None, *, check_cancel=None):
+    return _sequence_pages(pdf_file, audit_path, check_cancel)[0]
+
+
+def detect_sequence_pages_cached(pdf_file, audit_path=None, *, check_cancel=None):
+    def discover():
+        pages, decisions = _sequence_pages(pdf_file, audit_path, check_cancel)
+        return pages, [{'page': page, 'decision': decision} for page, decision in decisions.items()]
+    return _discover_pages_cached(pdf_file, 'sequence', None, discover, check_cancel=check_cancel)[0]
 
 
 def _build_structure_page_review_prompt(page_numbers):
@@ -551,7 +574,7 @@ def _ask_page_decisions(task_name, contact_sheet, prompt, batch_pages, *, attemp
 
 
 def detect_structure_pages_with_vision_contact_sheets(
-    pdf_file, page_numbers, audit_path=None, *, check_cancel=None, sequence_scope=False,
+    pdf_file, page_numbers, audit_path=None, *, check_cancel=None, sequence_scope=False, checkpoint_dir=None,
 ):
     from utils import perception_provider
 
@@ -559,6 +582,9 @@ def detect_structure_pages_with_vision_contact_sheets(
     task_name = "sequence_page_detection" if sequence_scope else "structure_page_detection"
     detected_pages = set()
     decisions_by_page = {}
+    kept, decided = _read_page_checkpoints(checkpoint_dir)
+    detected_pages.update(kept)
+    decisions_by_page.update(decided)
     one_page_each = sequence_scope and perception_provider.provider() != "agent"
     batch_size, columns = (
         (1, 1) if one_page_each else perception_provider.sheet_layout(
@@ -612,8 +638,10 @@ def detect_structure_pages_with_vision_contact_sheets(
             found, decided = detect_batch(batch, {})
             detected_pages.update(found)
             decisions_by_page.update(decided)
+            for page, decision in decided.items():
+                _write_page_checkpoint(checkpoint_dir, page, decision, page in found)
 
-        batches = list(enumerate(_chunked(page_numbers, batch_size), start=1))
+        batches = list(enumerate(_chunked([page for page in page_numbers if page not in decisions_by_page], batch_size), start=1))
         if one_page_each:
             _run_concurrently(detect, batches)
         else:
@@ -625,6 +653,49 @@ def detect_structure_pages_with_vision_contact_sheets(
     return sorted(detected_pages), decisions_by_page
 
 
+def _read_page_checkpoints(checkpoint_dir):
+    kept, decided = set(), {}
+    if not checkpoint_dir or not Path(checkpoint_dir).is_dir():
+        return kept, decided
+    for path in sorted(Path(checkpoint_dir).glob('*.json')):
+        try:
+            entry = json.loads(path.read_text(encoding='utf-8'))
+            page = int(path.stem)
+        except (OSError, ValueError):
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get('decision'), dict):
+            decided[page] = entry['decision']
+            if entry.get('keep'):
+                kept.add(page)
+    return kept, decided
+
+
+def _write_page_checkpoint(checkpoint_dir, page, decision, keep):
+    if not checkpoint_dir:
+        return
+    path = Path(checkpoint_dir) / f'{page}.json'
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=str(path.parent), delete=False) as handle:
+            temporary = handle.name
+            json.dump({'decision': decision, 'keep': bool(keep)}, handle, ensure_ascii=False)
+        os.replace(temporary, path)
+    except (OSError, TypeError, ValueError):
+        if temporary is None:
+            return
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def _page_checkpoint_dir(pdf_file, stage, suffix, assay_names=None):
+    if not DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
+        return None
+    return Path(_get_document_auto_detect_cache_path(pdf_file, assay_names, stage=stage)).with_suffix(suffix)
+
+
 def _structure_review_layout():
     from utils.perception_provider import bounded_page_review, sheet_layout
 
@@ -634,7 +705,7 @@ def _structure_review_layout():
     return batch, min(columns, batch)
 
 
-def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None):
+def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages, audit_path=None, *, check_cancel=None, checkpoint_dir=None):
     from utils.perception_provider import PerceptionPromptNeeded, bounded_page_review
 
     candidate_pages = sorted({int(page) for page in candidate_pages})
@@ -643,6 +714,9 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
 
     reviewed_pages = set()
     decisions_by_page = {}
+    kept, decided = _read_page_checkpoints(checkpoint_dir)
+    reviewed_pages.update(kept)
+    decisions_by_page.update(decided)
     batch_size, columns = _structure_review_layout()
     bounded = bounded_page_review()
     thumb_width = 800 if bounded else STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH
@@ -675,6 +749,8 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                 batch_reviewed, batch_decisions = request()
                 reviewed_pages.update(batch_reviewed)
                 decisions_by_page.update(batch_decisions)
+                for page, decision in batch_decisions.items():
+                    _write_page_checkpoint(checkpoint_dir, page, decision, page in batch_reviewed)
             except PerceptionPromptNeeded:
                 raise
             except PerceptionAnswerLimitError as exc:
@@ -699,7 +775,7 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
             except OSError:
                 pass
 
-        _run_in_rounds(review_batch, enumerate(_chunked(candidate_pages, batch_size), start=1))
+        _run_in_rounds(review_batch, enumerate(_chunked([page for page in candidate_pages if page not in decisions_by_page], batch_size), start=1))
 
     missing = set(candidate_pages) - decisions_by_page.keys()
     if missing:
@@ -720,9 +796,13 @@ def auto_detect_structure_pages_from_texts(pdf_file, page_texts, audit_path=None
         page_numbers = list(range(1, get_total_pages(pdf_file) + 1))
     diagnostics = [{'page': page_num} for page_num in page_numbers]
 
-    initial_pages, initial_decisions = detect_structure_pages_with_vision_contact_sheets(pdf_file, page_numbers, audit_path=audit_path, check_cancel=check_cancel)
+    initial_pages, initial_decisions = detect_structure_pages_with_vision_contact_sheets(
+        pdf_file, page_numbers, audit_path=audit_path, check_cancel=check_cancel,
+        checkpoint_dir=_page_checkpoint_dir(pdf_file, 'structure', '.detect.pages'))
     if STRUCTURE_AUTO_DETECT_VISION_REVIEW_ENABLED:
-        detected_pages, review_decisions = review_structure_pages_with_vision_contact_sheets(pdf_file, initial_pages, audit_path=audit_path, check_cancel=check_cancel)
+        detected_pages, review_decisions = review_structure_pages_with_vision_contact_sheets(
+            pdf_file, initial_pages, audit_path=audit_path, check_cancel=check_cancel,
+            checkpoint_dir=_page_checkpoint_dir(pdf_file, 'structure', '.review.pages'))
         auto_detect_source = 'vision_contact_sheet_strict_review'
     else:
         detected_pages, review_decisions = initial_pages, {}
@@ -1027,9 +1107,7 @@ def _parse_assay_page_detection_response(response_text, page_numbers):
 
 
 def assay_discovery_checkpoint_dir(pdf_file, assay_names=None):
-    if not DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
-        return None
-    return Path(_get_document_auto_detect_cache_path(pdf_file, assay_names, stage='assay')).with_suffix('.pages')
+    return _page_checkpoint_dir(pdf_file, 'assay', '.pages', assay_names)
 
 
 def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, progress_callback=None, audit_path=None, *, check_cancel=None, checkpoint_dir=None):

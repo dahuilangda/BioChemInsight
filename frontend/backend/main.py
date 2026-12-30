@@ -76,7 +76,7 @@ from pipeline import (
     auto_detect_assay_pages_cached,
     extract_assays,
     extract_structures,
-    detect_sequence_pages,
+    detect_sequence_pages_cached,
     get_total_pages,
     load_assay_name_sources,
     verify_assay_names_for_pages,
@@ -3004,7 +3004,7 @@ async def launch_full_pipeline_task(
                 _run_interruptible_step(
                     task_id,
                     "Detecting sequence pages",
-                    lambda: detect_sequence_pages(
+                    lambda: detect_sequence_pages_cached(
                         str(pdf_doc.stored_path), audit_path=audit_path,
                         check_cancel=lambda: _raise_if_task_canceled(task_id),
                     ),
@@ -4537,7 +4537,7 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                     def check_cancel():
                         _raise_if_task_canceled(task_id)
 
-                    sequence_pages = detect_sequence_pages(str(pdf.stored_path), audit_path, check_cancel=check_cancel)
+                    sequence_pages = detect_sequence_pages_cached(str(pdf.stored_path), audit_path, check_cancel=check_cancel)
                     harness = DocumentHarness(
                         str(pdf.stored_path), str(folder),
                         structure_pages=[int(item["page_num"]) for item in inventory],
