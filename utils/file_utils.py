@@ -31,23 +31,38 @@ def read_jsonl(path):
     try:
         stat = os.stat(path)
     except FileNotFoundError:
+        forget_jsonl(path)
         return []
-    key = (stat.st_size, stat.st_mtime_ns)
+    file_id = (stat.st_dev, stat.st_ino)
     with _JSONL_CACHE_LOCK:
         cached = _JSONL_CACHE.get(path)
-        if cached and cached[0] == key:
-            return list(cached[1])
-    rows = []
-    with open(path, "r", encoding="utf-8") as handle:
-        for line in handle:
+        appended = bool(cached) and cached[0] == file_id and cached[1] <= stat.st_size
+        if appended and (cached[1], cached[2]) == (stat.st_size, stat.st_mtime_ns):
+            return list(cached[3])
+        offset, rows, last = (cached[1], list(cached[3]), cached[4]) if appended else (0, [], b"")
+    with open(path, "rb") as handle:
+        if last:
+            handle.seek(offset - len(last))
+            if handle.read(len(last)) != last:
+                offset, rows = 0, []
+        handle.seek(offset)
+        for raw in handle:
+            if not raw.endswith(b"\n"):
+                try:
+                    rows.append(json.loads(raw))
+                except ValueError:
+                    pass
+                break
+            offset += len(raw)
+            last = raw
             try:
-                rows.append(json.loads(line))
+                rows.append(json.loads(raw))
             except ValueError:
                 continue
     with _JSONL_CACHE_LOCK:
         if len(_JSONL_CACHE) >= 512:
             _JSONL_CACHE.clear()
-        _JSONL_CACHE[path] = (key, tuple(rows))
+        _JSONL_CACHE[path] = (file_id, offset, stat.st_mtime_ns, tuple(rows), last)
     return rows
 
 
