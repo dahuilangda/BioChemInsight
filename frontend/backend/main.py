@@ -168,7 +168,7 @@ def _task_pending_requests(task_id: str) -> list[dict]:
     return [r for r in pending_requests() if waits_for(r, task_id)]
 
 
-def _perception_batch(requests: list[dict]) -> list[dict]:
+def _perception_batch(requests: list[dict]) -> tuple[list[dict], list[dict]]:
     raw = os.environ.get("PERCEPTION_BATCH_SIZE", "")
     try:
         size = int(raw)
@@ -181,18 +181,22 @@ def _perception_batch(requests: list[dict]) -> list[dict]:
                 request.get("created_at_ns", 0), str(request.get("request_id", "")))
 
     ordered = sorted(requests, key=order)
-    selected = []
+    selected, missing = [], []
     sheet_bytes = 0
-    for request in ordered[:max(1, size)]:
+    for request in ordered:
+        if len(selected) >= max(1, size):
+            break
         if sheet := request.get("sheet"):
             try:
                 sheet_bytes += Path(sheet).stat().st_size
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=503, detail="A requested review image is unavailable") from exc
+            except FileNotFoundError:
+                missing.append({"request_id": request["request_id"],
+                                "task_name": request.get("task_name", "")})
+                continue
             if selected and sheet_bytes > 2 * 1024 * 1024:
                 break
         selected.append(request)
-    return selected
+    return selected, missing
 
 
 def _resume_after_perception(task_id: str) -> bool:
@@ -3724,7 +3728,8 @@ def task_perception_sheet(task_id: str, request_id: str, panel: int = 0) -> File
 def task_perception_requests(task_id: str):
     _get_task_or_404(task_id)
     pending = _task_pending_requests(task_id)
-    batch = [dict(request) for request in _perception_batch(pending)]
+    batch, missing = _perception_batch(pending)
+    batch = [dict(request) for request in batch]
     for r in batch:
         r.pop("connection", None)
         panels = r.pop("extra_sheets", [])
@@ -3734,7 +3739,7 @@ def task_perception_requests(task_id: str):
             r["sheet_url"] = (f"/api/tasks/{task_id}/perception/requests/"
                               f"{r['request_id']}/sheet")
     return {"task_id": task_id, "requests": batch,
-            "pending": len(pending)}
+            "pending": len(pending), "unavailable": missing}
 
 
 @app.post("/api/tasks/{task_id}/perception/{request_id}/answer")
