@@ -206,9 +206,7 @@ def _resume_after_perception(task_id: str) -> bool:
 
 def _resume_unblocked_awaiting_tasks() -> int:
     resumed = 0
-    for summary in task_manager.list_summaries():
-        if summary.get("status") != "awaiting_perception":
-            continue
+    for summary in task_manager.summaries_where(status="awaiting_perception"):
         if _resume_after_perception(str(summary.get("task_id") or "")):
             resumed += 1
     return resumed
@@ -221,6 +219,20 @@ def _perception_resume_sweeper() -> None:
             _resume_unblocked_awaiting_tasks()
         except Exception:
             continue
+
+
+STORAGE_BACKUP_KEEP = 7
+STORAGE_MAINTENANCE_SECONDS = 3600.0
+STORAGE_BACKUP_DIRECTORY = task_manager.database.path.parent / "backups"
+
+
+def _storage_maintenance() -> None:
+    while True:
+        time.sleep(STORAGE_MAINTENANCE_SECONDS)
+        try:
+            task_manager.database.maintain(STORAGE_BACKUP_DIRECTORY, STORAGE_BACKUP_KEEP)
+        except Exception:
+            logging.getLogger(__name__).exception("Task storage maintenance failed")
 
 
 def limit_request_work(capacity: CapacityLimiter):
@@ -245,6 +257,7 @@ metering_capacity = CapacityLimiter(1)
 async def _lifespan(_: FastAPI):
     threading.Thread(target=_perception_resume_sweeper,
                      name="perception-resume-sweeper", daemon=True).start()
+    threading.Thread(target=_storage_maintenance, name="storage-maintenance", daemon=True).start()
     stop_mail = task_mail.start()
     try:
         yield
@@ -4213,7 +4226,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
             records = _normalize_records(list(raw_records or []), output_dir)
         filtered_records = _load_csv_records(output_dir / "filtered_structures.csv", output_dir)
     else:
-        records = _normalize_records(list(task.data or []), output_dir)
+        records = _normalize_records(task_manager.records(task), output_dir)
         filtered_records = _load_csv_records(_get_filtered_structures_csv_path(task), output_dir)
     from utils.measurement_evidence import structure_result_fields
 
@@ -4276,7 +4289,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
         _bind_subjects(task, _load_csv_records(Path(task.result_path), output_dir) if task.result_path else [], records, output_dir)
     else:
-        records = task.data or []
+        records = task_manager.records(task)
     from utils.measurement_evidence import result_fields
 
     results = [result_fields(row) for row in records or []]
@@ -4325,7 +4338,7 @@ def get_task_merged(task_id: str) -> MergeResultResponse:
         raise HTTPException(status_code=400, detail="Task does not contain merged data")
     if task.status != "completed":
         raise HTTPException(status_code=409, detail="Task has not completed")
-    records = task.data or []
+    records = task_manager.records(task)
     from utils.measurement_evidence import structure_result_fields
 
     return MergeResultResponse(
@@ -4369,7 +4382,7 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
     revision = uuid.uuid4().hex
     revision_dir = csv_path.parent / "record_revisions"
     revision_dir.mkdir(parents=True, exist_ok=True)
-    previous_records = _load_csv_records(csv_path, csv_path.parent) if csv_path.exists() else list(task.data or [])
+    previous_records = _load_csv_records(csv_path, csv_path.parent) if csv_path.exists() else task_manager.records(task)
     revision_path = revision_dir / f"{datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')}_{revision}.json"
     from utils.review_audit import changes, digest
     previous_records = _normalize_records(previous_records, csv_path.parent, with_record_ids=True)
@@ -4508,7 +4521,7 @@ def get_sar_review_report(task_id: str):
 
 def _structure_records_for_task(task):
     path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
-    return _load_csv_records(path, path.parent) if path.exists() else list(task.data or [])
+    return _load_csv_records(path, path.parent) if path.exists() else task_manager.records(task)
 
 
 def _review_events(task):
@@ -4759,7 +4772,7 @@ def _load_annotation_items(task) -> List[dict]:
             with open(csv_path, newline="", encoding="utf-8-sig") as fh:
                 records = [dict(r) for r in _csv.DictReader(fh)]
     else:
-        records = list(task.data or [])
+        records = task_manager.records(task)
     items: List[dict] = []
     seen_keys = set()
     for idx, rec in enumerate(records):
@@ -5114,7 +5127,7 @@ def _full_pipeline_zip_key(task: Task, directory: Path) -> bytes:
         except OSError:
             return b''
         artifacts.append((str(path.relative_to(directory)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    payload = json.dumps((8, task.params, task.data, artifacts), sort_keys=True, ensure_ascii=False)
+    payload = json.dumps((8, task.params, task_manager.records(task), artifacts), sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest().encode('ascii')
 
 
@@ -5200,8 +5213,9 @@ def _build_results_zip(
             for path, arcname in candidates:
                 write_file(path, arcname)
 
-            if task.data:
-                records = [_export_record(row) for row in task.data]
+            rows = task_manager.records(task)
+            if rows:
+                records = [_export_record(row) for row in rows]
                 archive.writestr("raw_task_records.json", json.dumps(records, ensure_ascii=False, indent=2))
 
             for json_path in sorted([*task_output_dir.rglob("*assay_data.json"), *task_output_dir.rglob("assay_results.json")]):
@@ -5285,8 +5299,8 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                 or assays.status != "completed" or assays.pdf_id != task.pdf_id):
             raise HTTPException(status_code=409, detail="The activity results must belong to the same PDF")
     artifacts = [
-        task_directory(summary["task_id"], summary["created_at"]) for summary in task_manager.list_summaries()
-        if summary["pdf_id"] == pdf.id and summary["status"] == "completed" and summary["type"] in types
+        task_directory(summary["task_id"], summary["created_at"])
+        for summary in task_manager.summaries_where(pdf_id=pdf.id, status="completed", type=types)
     ]
     writer = archive.ArchiveWriter(artifacts)
     directory = tempfile.TemporaryDirectory()
@@ -5513,7 +5527,7 @@ def _prepare_results_export(task_id: str) -> Path:
         structure_task_id = _linked_structure_task_id(task)
         if structure_task_id:
             task_output_dir = Path(task.result_path).parent
-            merged_csv_path = merge_structure_activity_data(structure_task_id, task.data or [], task_output_dir)
+            merged_csv_path = merge_structure_activity_data(structure_task_id, task_manager.records(task), task_output_dir)
 
             if merged_csv_path and merged_csv_path.exists():
                 zip_path = _build_results_zip(task, task_output_dir, merged_csv_path)
