@@ -30,6 +30,14 @@ from .stereo_head import accepts_stereo_extension, chartok_stereo_extension, loa
 
 
 LONG_GRAPH_ATOMS = 128
+INK_CONTRAST = 64
+BLANK_IMAGE_ISSUE = "molnextr_blank_image"
+
+
+def has_ink(image):
+    limit = INK_CONTRAST * (np.iinfo(image.dtype).max / 255 if image.dtype.kind in "ui" else 1 / 255)
+    low, mean, high = image.min(axis=(0, 1)), image.mean(axis=(0, 1)), image.max(axis=(0, 1))
+    return bool(((mean - low) > limit).any() or ((high - mean) > limit).any())
 
 
 def is_long_graph(prediction):
@@ -371,6 +379,7 @@ class MolnextrModel:
             for image in input_images
         ] if return_image_pose else []
         original_images = list(input_images)
+        inkless = [not has_ink(image) for image in original_images]
         input_images = [
             resize_small_image_to_long_edge(image, self.preprocess_long_edge)
             for image in input_images
@@ -396,6 +405,9 @@ class MolnextrModel:
                     features, hiddens, return_atom_hidden=return_hidden,
                     unique_pose_cells=unique_pose_cells, compute_confidence=compute,
                 )
+                for item_index, prediction in enumerate(batch_predictions):
+                    if inkless[idx + item_index]:
+                        prediction.update(decode_quality_issue=BLANK_IMAGE_ISSUE, decode_atom_count=0)
                 if return_hidden:
                     pose_images = (
                         pose_head.image_features(hiddens[1], hiddens[0])
