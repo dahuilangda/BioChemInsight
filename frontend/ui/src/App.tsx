@@ -3393,6 +3393,7 @@ const App: React.FC = () => {
       setError('Upload a PDF first.');
       return;
     }
+    if (!(await flushPendingEdits())) return;
     const pagesSelected = Array.from(structureSelection).sort((a, b) => a - b);
     const useSelectedPages = pagesSelected.length > 0;
     const useAutomaticPages = !useSelectedPages && autoDetectStructurePages;
