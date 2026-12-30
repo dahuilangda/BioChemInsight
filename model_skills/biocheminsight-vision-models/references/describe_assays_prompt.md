@@ -11,7 +11,9 @@ ADME studies of a compound bound to plasma proteins, microsomes, hepatocytes or 
 reported as a fraction bound or a recovery; SPR covers surface plasmon resonance interaction
 analysis; In vitro DDI covers CYP inhibition, time-dependent inhibition and induction; PK
 covers in vivo exposure parameters. An equilibrium or inhibition constant such as KD or Ki
-belongs to SPR when it is measured by surface plasmon resonance and to Other otherwise.
+belongs to SPR when it is measured by surface plasmon resonance and to Other otherwise, and so
+does any readout that is not a concentration-response or normalised-activity field of its class,
+such as cellular uptake, delivery or a fold change against a comparator.
 
 Result type and unit: map the column endpoint to the standard field of that class when it
 measures the same quantity, for example an HTRF IC50 column is result type "IC50 (µM)".

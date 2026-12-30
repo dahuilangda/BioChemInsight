@@ -30,6 +30,21 @@ def measurement_schema(window, *, include_page, assays, anchor_count=0):
     return _object(tables=_array(table), gaps=_array(text), no_result_evidence=text)
 
 
+def measurement_review_schema(cell_ids):
+    text = {"type": "string"}
+    return _object(
+        records=_array(_object(
+            cell_id={"type": "string", "enum": cell_ids},
+            supported={"type": "boolean"},
+            field={"type": "string", "enum": ["value", "unit", "endpoint", "target", "conditions", "subject", ""]},
+            printed=text,
+            issue=text,
+            evidence=_array(text),
+        )),
+        omissions=_array(_object(subject=text, value=text, endpoint=text, evidence=_array(text))),
+    )
+
+
 def markush_schema(anchor_count=None):
     assignment = _object(
         variable={"type": "string", "minLength": 1},

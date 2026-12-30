@@ -33,7 +33,7 @@ LEGEND_CUES = re.compile(
     r'not determined|n/?a|nd|nt)\b|[<>≤≥]',
     re.IGNORECASE,
 )
-NUMERIC_VALUE = re.compile(r'^\s*[<>≤≥~]?\s*\d+(?:\.\d+)?(?:\s*[±]\s*\d+(?:\.\d+)?)?\s*$')
+NUMERIC_VALUE = re.compile(r'^\s*[<>≤≥~]?\s*\d+(?:\.\d+)?(?:\s*[±]\s*\d+(?:\.\d+)?)?(?:\s*(?:[-–—]|to)\s*\d+(?:\.\d+)?)?\s*$')
 UNIT_PART = re.compile(r'\s*\([^()]*\)')
 PARENTHESIS = re.compile(r'\(([^()]*)\)')
 IDENTITY_COLUMNS = frozenset({'COMPOUND_ID', 'RECORD_ID', 'SUBJECT_ID'})

@@ -37,7 +37,7 @@ def _read(subject, value, page, endpoint, conditions, caption="TABLE 1", grid="C
 
 
 def _stub_page(monkeypatch, pages):
-    monkeypatch.setattr(measurement_evidence, "read_measurement_page",
+    monkeypatch.setattr(measurement_evidence, "read_reviewed_measurement_page",
                         lambda pdf_file, page_number, *, audit_path=None, assay_names=None: pages[page_number])
 
 

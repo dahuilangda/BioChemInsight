@@ -46,7 +46,9 @@ Scientific identity includes identifier namespace, compound, endpoint, target, c
 
 Model references contain inclusive line ranges. The host attaches excerpts from the original text, preserving line endings and Unicode spacing. Models select evidence rather than retype it. Reference validity alone does not prove that a scientific claim follows; the review checks support separately.
 
-The measurement reader cites the printed word of each value by its number in the page transcript. A cited word that does not print the value is a contract error returned to the reader; on the last attempt the value is recorded as a misplaced position in the gaps.
+The measurement reader cites the printed word of each value by its number in the page transcript. A cited word that does not print the value is a contract error returned to the reader; on the last attempt the value is recorded as a misplaced position in the gaps. A relative change such as a fold increase keeps its printed unit and comparator and is not assigned to an assay reported in another unit.
+
+Each read page is then reviewed by a second pass that sees the records without the reader's rationale and judges value, unit, endpoint, target, conditions and subject against the page, quoting spans that are verified against the page text, and lists printed results that no record covers. A page with findings is read once more with the findings as feedback and reviewed afresh. Records still rejected and results still omitted are recorded as gaps.
 
 Each stage allows two contract attempts with validation feedback. The default permits one semantic revision; two are available explicitly. All stages share one monotonic deadline, including retry delays, queueing, SDK timeouts, and response validation. No earlier candidate is returned after a later stage fails. Error details preserve issues, source references, and revision history.
 

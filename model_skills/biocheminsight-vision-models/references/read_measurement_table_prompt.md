@@ -17,7 +17,10 @@ essential category definitions. Use [] for absent notes and gaps, "" for absent 
 Each column has {grid,endpoint,target,unit,source_kind,conditions,header_evidence}.
 Copy the shortest exact header. source_kind is experimental, predicted, calculated or unknown.
 Each row has {grid,compound_id,values,sequence_ref,sequence_reference_evidence}.
-Use strings for printed values without units, null for blanks. Exclude sequence strings,
+Use strings for printed values without units, null for blanks. Copy into unit the unit the source
+prints for the value. A value given as a fold, ratio or percentage change relative to a comparator
+is a relative measurement: keep its printed unit such as fold, name the endpoint as that relative
+change, and put the comparator in conditions. Exclude sequence strings,
 identifiers and structures from endpoints. Leave no_result_evidence empty for results.
 
 For a blue grid, each subject and endpoint has exactly ONE physical axis label.
@@ -36,11 +39,13 @@ If the source prints subjects across columns and endpoints down rows, transpose 
 table so each output row is one subject. Use the scientific endpoint and condition
 combinations as output columns. Put the printed subject in compound_id. Reserve
 target for the biological target, and conditions for qualifiers such as route,
-dose or time point. Keep subject names out of conditions. Use identical condition text
+dose or time point or the comparator of a relative measurement. A section heading is not a
+condition. Keep subject names out of conditions. Use identical condition text
 for identical printed conditions across subjects. Preserve each reported condition separately.
 Each values array must have exactly one entry per column in the same order. Use null
 for an illegible/missing cell; a blank is not zero. Preserve uncertainty, inequality and
-categorical text. Keep distinct tables/panels separate. Do not fill a row from a neighbor,
+categorical text. Keep distinct tables/panels separate. In prose, use a separate table for each
+statement or endpoint group rather than one wide table that leaves most cells of a row blank. Do not fill a row from a neighbor,
 from a known drug's typical properties, or from a familiar series. Return an empty tables
 array when no compound-level results are extractable. Structure captions with associated
 results may be represented as records. Do not invent identifiers for unlabeled structures.

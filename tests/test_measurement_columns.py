@@ -68,7 +68,7 @@ def test_structure_results_read_table_by_page_and_preserve_distinct_endpoints(mo
             ],
         }
 
-    monkeypatch.setattr("utils.measurement_evidence.read_measurement_page", read_measurement_page)
+    monkeypatch.setattr("utils.measurement_evidence.read_reviewed_measurement_page", read_measurement_page)
     assert attach_result_tables(rows, "source.pdf", page_entities) == ([2], [])
     assert observation_values(rows[0]) == {"Target A · IC50 (µM)": "0.71", "Target B · IC50 (µM)": "12.0"}
     assert observation_values(rows[1]) == {}

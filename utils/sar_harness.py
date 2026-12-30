@@ -731,7 +731,7 @@ def inventory_result_pages(page_entities) -> list[int]:
 
 
 def attach_result_tables(records, pdf_file, page_entities, *, audit_path=None, check_cancel=None):
-    from utils.measurement_evidence import read_measurement_page
+    from utils.measurement_evidence import read_reviewed_measurement_page
 
     result_pages = inventory_result_pages(page_entities)
     gaps = []
@@ -739,7 +739,7 @@ def attach_result_tables(records, pdf_file, page_entities, *, audit_path=None, c
         if check_cancel:
             check_cancel()
         try:
-            result = read_measurement_page(pdf_file, page, audit_path=audit_path)
+            result = read_reviewed_measurement_page(pdf_file, page, audit_path=audit_path)
         except Exception as exc:
             gaps.append({'page': page, 'reason': str(exc)})
             continue
@@ -1010,7 +1010,7 @@ def reconcile_inventoried_structure_regions(records, page_entities):
 
 def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, result_pages=None, max_actions=8, audit_path=None, progress=None,
                      filtered_structures=(), markush_groups=None):
-    from utils.measurement_evidence import review_structure_regions, read_measurement_page
+    from utils.measurement_evidence import read_reviewed_measurement_page, review_structure_regions
     import constants
     from copy import deepcopy
     from utils.measurement_evidence import structure_result_fields
@@ -1145,7 +1145,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
                     attempt.update(status=result.get('status'), result=result, validation_revision=PEPTIDE_VALIDATION_REVISION)
                 elif operation == 'read_result_table':
                     attempt['reader_revision'] = measurement_reader_revision()
-                    result = read_measurement_page(pdf_file, int(action['page']), audit_path=audit_path)
+                    result = read_reviewed_measurement_page(pdf_file, int(action['page']), audit_path=audit_path)
                     _append_observations(records, result, page_entities)
                     from utils.text_fragment_assembly import attach_source_name_candidates
                     attach_source_name_candidates(records, page_entities)

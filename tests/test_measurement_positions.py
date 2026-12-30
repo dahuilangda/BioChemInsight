@@ -1,4 +1,5 @@
 import json
+import re
 
 import pymupdf
 import pytest
@@ -130,7 +131,7 @@ def test_native_reader_corrects_a_citation_that_does_not_print_the_value(tmp_pat
     monkeypatch.setattr(llm_utils, 'call_visual_model', stubborn)
     with pytest.raises(ValueError, match='No located results'):
         read_measurement_page(str(pdf), 1)
-    assert len(prompts) == 2
+    assert len(prompts) == 3
 
 
 @pytest.mark.parametrize('scale', [1, 2, 3])
@@ -177,7 +178,10 @@ def test_named_assay_preserves_grid_addresses_without_structures(tmp_path, monke
             page.draw_line((50, y), (350, y))
         document.save(pdf)
 
-    def read(*, parser, **kwargs):
+    def read(*, parser, task_name, prompt, **kwargs):
+        if task_name == 'review_measurement_records':
+            return parser(json.dumps({'records': [dict(cell_id=cell_id, supported=True, field='', printed='', issue='', evidence=['4.2'])
+                                                  for cell_id in re.findall(r'"cell_id": "(c\d+)"', prompt)], 'omissions': []}))
         column = dict(grid='C1', endpoint='IC50', unit='µM', target='', conditions='',
                       source_kind='experimental', header_evidence='IC50', assay='IC50')
         rows = [dict(grid=f'R{i}', compound_id=str(i), sequence_ref='', sequence_reference_evidence='',
@@ -233,3 +237,140 @@ def test_cited_word_must_print_the_value():
         ('2.0%', '2.0'), ('1,234', '1234'), ('>5', '5'), ('−0.5', '-0.5'), ('0.7', '0.70'), ('+++', '+++'), ('NT)', 'nt'),
         ('And', 'a'), ('for', '2.0'), ('12', 'NT'), ('0.5', '5'),
     ]] == [True] * 7 + [False] * 4
+
+
+def _review_page(tmp_path):
+    pdf = tmp_path / 'review.pdf'
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=200)
+        page.insert_text((20, 40), '2.0% for')
+        document.save(pdf)
+        left, top, right, bottom = page.get_text('words')[0][:4]
+    return pdf, [left / 400, top / 200, right / 400, bottom / 200]
+
+
+def _reading(unit):
+    column = dict(grid='', endpoint='Uptake', unit=unit, target='', conditions='',
+                  source_kind='experimental', header_evidence='Uptake')
+    row = dict(grid='', compound_id='Tat', sequence_ref='', sequence_reference_evidence='',
+               row_evidence='Tat', parameter='', values=[dict(value='2.0', source_id=1)])
+    return json.dumps(dict(tables=[dict(caption='', notes=[], columns=[column], rows=[row])], gaps=[], no_result_evidence=''))
+
+
+def _review(supported, field='', printed='', issue='', omissions=()):
+    return json.dumps({'records': [dict(cell_id='c1', supported=supported, field=field, printed=printed, issue=issue,
+                                        evidence=['2.0% for'])], 'omissions': list(omissions)})
+
+
+def test_reviewed_reader_revises_a_record_the_review_rejects(tmp_path, monkeypatch):
+    from utils import llm_utils, perception_provider
+    from utils.measurement_evidence import read_reviewed_measurement_page
+
+    pdf, box = _review_page(tmp_path)
+    reads, reviews = [], []
+
+    def answer(image_file, prompt, **kwargs):
+        if 'CANDIDATE RECORDS' in prompt:
+            reviews.append(prompt)
+            return _review(True) if len(reviews) > 1 else _review(False, 'unit', '%', 'the page prints a percentage')
+        reads.append(prompt)
+        return _reading('fold' if len(reads) == 1 else '%')
+
+    monkeypatch.setattr(llm_utils, 'call_visual_model', answer)
+    monkeypatch.setattr(llm_utils, 'get_retry_delays', lambda *args, **kwargs: [0, 0, 0])
+    monkeypatch.setattr(perception_provider, 'provider', lambda: 'deployment')
+    result = read_reviewed_measurement_page(str(pdf), 1)
+    cell = result['records'][0]['observations'][0]
+    assert cell['unit'] == '%' and cell['source_cell']['box'] == pytest.approx(box) and result['gaps'] == []
+    assert len(reads) == 2 and len(reviews) == 2
+    assert 'Tat · Uptake (fold) = 2.0: the page prints a percentage (the page prints: %)' in reads[1]
+    assert '"unit": "fold"' in reviews[0] and '"cited_word": "2.0%"' in reviews[0]
+
+
+def test_reviewed_reader_rereads_for_an_omission_and_records_a_persistent_one(tmp_path, monkeypatch):
+    from utils import llm_utils, perception_provider
+    from utils.measurement_evidence import read_reviewed_measurement_page
+
+    pdf, _ = _review_page(tmp_path)
+    prompts = []
+
+    def answer(image_file, prompt, **kwargs):
+        prompts.append(prompt)
+        if 'CANDIDATE RECORDS' in prompt:
+            return _review(True, omissions=[dict(subject='R9', value='4.5', endpoint='Uptake', evidence=['2.0% for'])])
+        return _reading('%')
+
+    monkeypatch.setattr(llm_utils, 'call_visual_model', answer)
+    monkeypatch.setattr(llm_utils, 'get_retry_delays', lambda *args, **kwargs: [0, 0, 0])
+    monkeypatch.setattr(perception_provider, 'provider', lambda: 'deployment')
+    result = read_reviewed_measurement_page(str(pdf), 1)
+    assert [cell['value'] for record in result['records'] for cell in record['observations']] == ['2.0']
+    assert result['gaps'] == ['Review omitted: R9 · Uptake · 4.5']
+    reads = [prompt for prompt in prompts if 'CANDIDATE RECORDS' not in prompt]
+    assert len(reads) == 2 and 'Omitted result: R9 · Uptake = 4.5' in reads[1]
+
+
+def test_reviewed_reader_drops_a_record_the_review_keeps_rejecting(tmp_path, monkeypatch):
+    from utils import llm_utils, perception_provider
+    from utils.measurement_evidence import read_reviewed_measurement_page
+
+    pdf, _ = _review_page(tmp_path)
+    prompts = []
+
+    def answer(image_file, prompt, **kwargs):
+        prompts.append(prompt)
+        return _review(False, 'unit', '%', 'the page prints a percentage') if 'CANDIDATE RECORDS' in prompt else _reading('fold')
+
+    monkeypatch.setattr(llm_utils, 'call_visual_model', answer)
+    monkeypatch.setattr(llm_utils, 'get_retry_delays', lambda *args, **kwargs: [0, 0, 0])
+    monkeypatch.setattr(perception_provider, 'provider', lambda: 'deployment')
+    result = read_reviewed_measurement_page(str(pdf), 1)
+    assert result['records'] == [] and result['gaps'] == ['Review rejected: Tat · Uptake (fold) · 2.0: the page prints a percentage']
+    assert sum('CANDIDATE RECORDS' in prompt for prompt in prompts) == 2
+
+
+def test_review_must_cover_every_record_with_printed_evidence():
+    from utils.measurement_evidence import parse_measurement_review
+
+    candidates = [('c1', {'subject_id': 'Tat'}), ('c2', {'subject_id': 'R9'})]
+    page_text = 'cytosolic delivery efficiency 2.0% for Tat 4.5 for R9'
+    verdicts = [
+        dict(cell_id='c1', supported=True, field='', printed='', issue='', evidence=['2.0% for Tat']),
+        dict(cell_id='c2', supported=False, field='unit', printed='%', issue='the page prints a percentage', evidence=['4.5 for R9']),
+    ]
+    omitted = dict(subject='Pen', value='1.8', endpoint='Uptake', evidence=['2.0% for Tat'])
+    issues, omissions = parse_measurement_review(json.dumps({'records': verdicts, 'omissions': [omitted]}), candidates, page_text)
+    assert [cell['subject_id'] for cell, _ in issues] == ['R9'] and issues[0][1]['printed'] == '%' and omissions == [omitted]
+    for broken in (
+        {'records': verdicts[:1]},
+        {'records': [verdicts[0], verdicts[0]]},
+        {'records': [verdicts[0], {**verdicts[1], 'evidence': []}]},
+        {'records': [verdicts[0], {**verdicts[1], 'evidence': ['60-fold higher than Tat']}]},
+        {'records': [verdicts[0], {**verdicts[1], 'field': 'assay'}]},
+        {'records': [verdicts[0], {**verdicts[1], 'issue': ' '}]},
+        {'records': verdicts, 'omissions': [{**omitted, 'evidence': ['not printed anywhere']}]},
+        {'records': verdicts, 'omissions': [{**omitted, 'value': ''}]},
+    ):
+        with pytest.raises(ValueError):
+            parse_measurement_review(json.dumps(broken), candidates, page_text)
+    assert parse_measurement_review(json.dumps({'records': [dict(verdicts[0], evidence=['not printed anywhere'])], 'omissions': []}), candidates[:1], '') == ([], [])
+    joined = dict(verdicts[0], evidence=['2.0% for ... 4.5 for R9'])
+    assert parse_measurement_review(json.dumps({'records': [joined, verdicts[1]], 'omissions': []}), candidates, page_text)[0] == [(candidates[1][1], verdicts[1])]
+    with pytest.raises(ValueError, match="evidence for c1 is not printed verbatim: '2.0% for Tat ... 60-fold'"):
+        parse_measurement_review(json.dumps({'records': [dict(joined, evidence=['2.0% for Tat ... 60-fold']), verdicts[1]], 'omissions': []}), candidates, page_text)
+
+
+def test_an_assigned_assay_must_share_the_printed_unit():
+    schema = measurement_schema({}, include_page=True, assays=['Uptake (%)'], anchor_count=2)
+
+    def table(unit, assay):
+        column = dict(grid='', endpoint='Uptake', unit=unit, target='', conditions='', source_kind='experimental',
+                      header_evidence='Uptake', assay=assay)
+        row = dict(grid='', compound_id='CPP1', values=[dict(value='3-12', source_id=1)],
+                   sequence_ref='', sequence_reference_evidence='', row_evidence='CPP1', parameter='')
+        return json.dumps(dict(tables=[dict(caption='', notes=[], columns=[column], rows=[row])], gaps=[], no_result_evidence=''))
+
+    assert parse_measurement_table(table('%', 'Uptake (%)'), schema=schema)['tables'][0]['columns'][0]['assay'] == 'Uptake (%)'
+    assert parse_measurement_table(table('fold', ''), schema=schema)['tables'][0]['columns'][0]['column'] == 'Uptake (fold)'
+    with pytest.raises(ValueError, match=r"prints 'fold' but assay 'Uptake \(%\)' is reported in '%'"):
+        parse_measurement_table(table('fold', 'Uptake (%)'), schema=schema)

@@ -31,6 +31,7 @@ MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 
 _TRAILING_PARENTHETICAL = re.compile(r'\s*\([^()]*\)\s*$')
 _NUMERIC_OR_UNIT = re.compile(r'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*(?:[pnmuµμ]?M|[µμmunp]?g/mL))?')
 _UNIT_ONLY = re.compile(r'(?:(?i:s\.?[de]\.?m?\.?)|[pnmuµμ]?M|[µμmunp]?g/mL)')
+READ_ATTEMPTS = 3
 _CHARACTERIZATION = re.compile(r'\b(?:chemical shifts?|elemental analysis)\b|^(?:[\d ]*[a-z]\s+)?n\s*m\s*r$', re.IGNORECASE)
 
 
@@ -41,7 +42,15 @@ def measurement_reader_prompt():
 
 
 def measurement_reader_revision():
-    return hashlib.sha256(f"source_result_columns:anchors-v2:{measurement_reader_prompt()}".encode()).hexdigest()
+    return hashlib.sha256(
+        f"source_result_columns:anchors-v2:{measurement_reader_prompt()}:{measurement_reviewer_prompt()}".encode()
+    ).hexdigest()
+
+
+def measurement_reviewer_prompt():
+    from utils.skill_prompt_loader import load_skill_reference
+
+    return load_skill_reference('biocheminsight-vision-models', 'references/review_measurement_records_prompt.md')
 
 
 def missing_result_endpoints(requested, results):
@@ -724,11 +733,17 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
             header = column.get('header_evidence')
             kind = column.get('source_kind')
             if not isinstance(kind, str) or kind not in KINDS or not isinstance(header, str) or not header.strip():
-                raise ValueError('Endpoint lacks header/provenance evidence')
+                raise ValueError(f"Column {column.get('endpoint')!r} lacks header_evidence or a known source_kind; copy the "
+                                 'shortest exact phrase that establishes the endpoint and its provenance')
             if 'conditions' in column and not isinstance(column['conditions'], str):
                 raise ValueError('Invalid result conditions')
             if 'assay' in column and not isinstance(column['assay'], str):
                 raise ValueError('Invalid endpoint assignment')
+            assigned = column.get('assay')
+            assay_unit = re.search(r'\(([^()]*)\)$', assigned) if assigned else None
+            if assay_unit and normalize_unit(column.get('unit')) and normalize_unit(assay_unit[1]) != normalize_unit(column.get('unit')):
+                raise ValueError(f"Column {column.get('endpoint')!r} prints {column['unit']!r} but assay {assigned!r} is reported "
+                                 f'in {assay_unit[1]!r}; leave assay empty for a relative change or a different unit')
             label = measurement_column(column)
             if label in labels:
                 raise ValueError('Indistinguishable result columns require better header context')
@@ -758,7 +773,8 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
             seen.add(subject_key)
             values = row.get('values')
             if not isinstance(values, list) or len(values) != len(columns):
-                raise ValueError('Row does not account for every result column')
+                raise ValueError(f"Row {subject!r} has {len(values) if isinstance(values, list) else 'no'} values for "
+                                 f'{len(columns)} columns; give exactly one value per column in column order, null for blanks')
             if schema and values and isinstance(values[0], dict):
                 row['source_ids'] = [cell['source_id'] or None for cell in values]
                 values = row['values'] = [cell['value'] for cell in values]
@@ -824,8 +840,9 @@ def _detected_endpoints_instruction(assay_names):
         return ''
     return (
         '\n\nEndpoints already detected in this document. Assign each column to the one it'
-        '\nmeasures, copied verbatim, in a string field `assay` of that column; leave the'
-        '\nfield empty when none of them applies:\n' + '\n'.join(f'- {name}' for name in names)
+        '\nmeasures in the same quantity and unit, copied verbatim, in a string field `assay` of that column;'
+        '\nleave the field empty when none applies, including a relative change such as a fold'
+        '\nincrease over a comparator:' + '\n'.join(f'- {name}' for name in names)
     )
 
 
@@ -855,12 +872,12 @@ def continuation_context(text: str) -> str:
     )
 
 
-def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None):
+def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback=''):
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-    from utils.llm_utils import VISION_MODEL_CONCURRENCY, VISION_MODEL_MAX_RETRIES, run_vision_json_task
-    from utils.model_harness import ModelCapacityError, classify_exception
+    from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
+    from utils.model_harness import ModelCapacityError, classify_exception, contract_correction
     from utils.table_regions import cell_source, table_windows
     from utils.source_geometry import anchor_words, image_anchors, measurement_source, page_anchors
     observations, all_tables, all_gaps = [], [], []
@@ -929,6 +946,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     'compound_id. Put the printed parameter number AND category in parameter, never in values or '
                     'compound_id. For ordinary tables use an empty parameter. Do not extract any readings from preceding pages.'
                 )
+            if feedback:
+                instruction = contract_correction(instruction, feedback)
             schema = measurement_schema(selection, include_page=len(windows) <= 1,
                                         assays=detected_names, anchor_count=len(anchors))
             attempt = 0
@@ -937,7 +956,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 nonlocal attempt
                 attempt += 1
                 result = parse_measurement_table(text, schema=schema, anchors=anchors, words=words,
-                                                 final=attempt >= VISION_MODEL_MAX_RETRIES)
+                                                 final=attempt >= READ_ATTEMPTS)
                 if not windows:
                     if result['tables'] and not any(
                         value is not None for table in result['tables'] for row in table['rows'] for value in row['values']
@@ -964,7 +983,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             try:
                 return run_vision_json_task(
                     task_name='read_measurement_table', image_files=images, prompt=instruction,
-                    parser=parse_window, retry=VISION_MODEL_MAX_RETRIES, audit_path=audit_path, response_schema=schema,
+                    parser=parse_window, retry=READ_ATTEMPTS, audit_path=audit_path, response_schema=schema,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
                               'source_region': selection['source_region']},
                     context={'assay_names': detected_names, 'contract': 'source_result_columns',
@@ -1211,3 +1230,128 @@ def observation_values(record):
                 f"{item['value']} [{measurement_location(item)}]" for item in items
             )
     return result
+
+
+REVIEW_ROUNDS = 2
+REVIEW_FIELDS = ('value', 'unit', 'endpoint', 'target', 'conditions', 'subject')
+
+
+def _plain(text):
+    return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(text)).lower())
+
+
+def _unprinted(quotes, printed):
+    printed = _plain(printed)
+    for quote in quotes:
+        for segment in filter(None, re.split(r'\.\.\.|…', str(quote))):
+            if printed and _plain(segment) not in printed:
+                return quote
+    return None
+
+
+def parse_measurement_review(text, candidates, page_text):
+    from utils.model_harness import require_json_object
+
+    result = require_json_object(text, 'review_measurement_records')
+    items, omissions = result.get('records'), result.get('omissions')
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise ValueError('Measurement review requires a records list of objects')
+    if not isinstance(omissions, list) or any(
+        not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key].strip() for key in ('subject', 'value', 'endpoint'))
+        for item in omissions
+    ):
+        raise ValueError('Measurement review omissions name a subject, a value and an endpoint')
+    by_id = {item.get('cell_id'): item for item in items}
+    if len(by_id) != len(items) or set(by_id) != {cell_id for cell_id, _ in candidates}:
+        raise ValueError('Measurement review must cover every record exactly once')
+    issues = []
+    for cell_id, cell in candidates:
+        item = by_id[cell_id]
+        evidence = item.get('evidence')
+        if not isinstance(evidence, list) or not evidence or not all(isinstance(quote, str) and quote.strip() for quote in evidence):
+            raise ValueError(f'Measurement review requires printed evidence for {cell_id}')
+        missing = _unprinted(evidence, page_text)
+        if missing is not None:
+            raise ValueError(f'Measurement review evidence for {cell_id} is not printed verbatim: {missing!r}; '
+                             'quote a shorter span exactly as the transcript prints it')
+        if item['supported']:
+            continue
+        if item['field'] not in REVIEW_FIELDS or not item['issue'].strip():
+            raise ValueError(f'Measurement review issue for {cell_id} names a field and a reason')
+        issues.append((cell, item))
+    for item in omissions:
+        evidence = item.get('evidence')
+        if not isinstance(evidence, list) or not evidence or not all(isinstance(quote, str) and quote.strip() for quote in evidence):
+            raise ValueError('Measurement review omissions require printed evidence')
+        missing = _unprinted(evidence, page_text)
+        if missing is not None:
+            raise ValueError(f"Measurement review omission evidence for {item['subject']} is not printed verbatim: {missing!r}")
+    return issues, omissions
+
+
+def review_measurement_records(pdf_file, page_number, records, *, audit_path=None, revision=0):
+    import fitz
+    import tempfile
+    from utils.llm_utils import run_vision_json_task
+    from utils.source_geometry import anchor_words, page_anchors
+    from utils.vision_schema import measurement_review_schema
+
+    cells = [cell for record in records for cell in record['observations']]
+    if not cells:
+        return [], []
+    with tempfile.TemporaryDirectory(prefix='bci-measurement-review-') as temporary, fitz.open(pdf_file) as document:
+        page = document[page_number - 1]
+        image = Path(temporary) / 'page.png'
+        page.get_pixmap(dpi=180, alpha=False).save(image)
+        anchors, transcript = page_anchors(page)
+        labels = anchor_words(transcript)
+        boxes = {tuple(anchors[key]): labels.get(key, '') for key in anchors}
+        candidates = [(f'c{index}', cell) for index, cell in enumerate(cells, 1)]
+        cited = [boxes.get(tuple((cell.get('source_cell') or {}).get('box', ())), '') for cell in cells]
+        page_text = page.get_text()
+        lines = []
+        for (cell_id, cell), word in zip(candidates, cited):
+            lines.append(json.dumps({
+                'cell_id': cell_id, 'subject': cell['subject_id'], 'parameter': cell.get('parameter') or '',
+                'value': cell['value'], 'endpoint': cell['endpoint'], 'target': cell.get('target') or '',
+                'unit': cell.get('unit') or '', 'conditions': cell.get('conditions') or '',
+                'source_kind': cell.get('source_kind') or '', 'header_evidence': cell.get('header_evidence') or '',
+                'row_evidence': cell.get('evidence') or '', 'cited_word': word,
+            }, ensure_ascii=False))
+        prompt = measurement_reviewer_prompt() + '\n\nCANDIDATE RECORDS:\n' + '\n'.join(lines)
+        if transcript:
+            prompt += '\n\nPAGE TRANSCRIPT, [N] marks a physical word:\n' + transcript
+        return run_vision_json_task(
+            task_name='review_measurement_records', image_files=(str(image),), prompt=prompt,
+            parser=lambda text: parse_measurement_review(text, candidates, page_text),
+            response_schema=measurement_review_schema([cell_id for cell_id, _ in candidates]),
+            audit_path=audit_path,
+            metadata={'page': page_number, 'scope': 'record_review', 'revision': revision, 'records': len(candidates)},
+            context={'contract': 'record_review', 'reviewer_revision': measurement_reader_revision()},
+        )
+
+
+def read_reviewed_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None):
+    result = read_measurement_page(pdf_file, page_number, audit_path=audit_path, assay_names=assay_names)
+    issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path)
+    for revision in range(1, REVIEW_ROUNDS):
+        if not issues and not omissions:
+            return result
+        result = read_measurement_page(
+            pdf_file, page_number, audit_path=audit_path, assay_names=assay_names,
+            feedback='\n'.join([f"{cell['subject_id']} · {cell['column']} = {cell['value']}: {item['issue']} (the page prints: {item['printed']})"
+                                for cell, item in issues]
+                               + [f"Omitted result: {item['subject']} · {item['endpoint']} = {item['value']}" for item in omissions]),
+        )
+        issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path, revision=revision)
+    if issues:
+        rejected = {id(cell) for cell, _ in issues}
+        result['gaps'].extend(f"Review rejected: {cell['subject_id']} · {cell['column']} · {cell['value']}: {item['issue']}"
+                              for cell, item in issues)
+        for record in result['records']:
+            record['observations'] = [cell for cell in record['observations'] if id(cell) not in rejected]
+        result['records'] = [record for record in result['records'] if record['observations']]
+    result['gaps'].extend(f"Review omitted: {item['subject']} · {item['endpoint']} · {item['value']}" for item in omissions)
+    return result
+
+

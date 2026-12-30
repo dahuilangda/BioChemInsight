@@ -688,11 +688,11 @@ def _check_grouped_assay_table(pdf_file, page_number, assay_dicts, ocr_context, 
 
 
 def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warnings=None):
-    from utils.measurement_evidence import read_measurement_page, visual_measurement_reason
+    from utils.measurement_evidence import read_reviewed_measurement_page, visual_measurement_reason
 
     requested = set(assay_names or ())
     try:
-        report = read_measurement_page(pdf_file, page_number, audit_path=audit_path,
+        report = read_reviewed_measurement_page(pdf_file, page_number, audit_path=audit_path,
                                        assay_names=list(assay_names or []))
     except (ModelCapacityError, PerceptionPromptNeeded):
         raise

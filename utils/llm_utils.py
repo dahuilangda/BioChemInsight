@@ -83,7 +83,7 @@ VISION_MODEL_CONCURRENCY = max(1, int(
 VISION_MAX_TOKENS = max(256, int(getattr(constants, 'VISION_MAX_TOKENS', 2048)))
 EXTRACTION_MAX_TOKENS = max(256, int(os.getenv('BCI_EXTRACTION_MAX_TOKENS', 131072)))
 EXTRACTION_TASKS = frozenset({
-    'extract_page_entities', 'extract_sequence_table', 'read_measurement_table', *STRUCTURE_SCHEMAS,
+    'extract_page_entities', 'extract_sequence_table', 'read_measurement_table', 'review_measurement_records', *STRUCTURE_SCHEMAS,
 })
 LLM_MODEL_TIMEOUT_SECONDS = int(getattr(constants, 'LLM_MODEL_TIMEOUT_SECONDS', 180))
 LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS = max(1, int(getattr(constants, 'LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS', 10)))
