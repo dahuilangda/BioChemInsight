@@ -82,6 +82,16 @@ WHERE json_type(payload, '$.data') IS NOT NULL""",
 }
 
 
+def _own_like(target: Path, model: Path, directory: bool = False) -> None:
+    try:
+        owned = model.stat()
+        if os.geteuid() == 0:
+            os.chown(target, owned.st_uid, owned.st_gid)
+        target.chmod(0o750 if directory else 0o640)
+    except OSError:
+        pass
+
+
 class TaskDatabase:
     def __init__(self, path: Path):
         self.path = path.resolve()
@@ -139,7 +149,8 @@ class TaskDatabase:
             db.commit()
 
     def maintain(self, directory: Path, keep: int, now: datetime | None = None) -> Path | None:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory.mkdir(mode=0o750, parents=True, exist_ok=True)
+        _own_like(directory, self.path, directory)
         stamp = datetime.now(timezone.utc) if now is None else now
         target = directory / f"tasks-{stamp:%Y%m%d}.sqlite3"
         if target.exists():
@@ -149,7 +160,8 @@ class TaskDatabase:
                 db.execute("PRAGMA optimize")
                 db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 db.execute("VACUUM INTO ?", (str(target),))
-            target.chmod(0o600)
+            _own_like(target, self.path)
+            target.chmod(0o640)
         except BaseException:
             target.unlink(missing_ok=True)
             raise
