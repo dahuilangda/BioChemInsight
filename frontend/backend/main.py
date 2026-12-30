@@ -75,6 +75,7 @@ except ImportError:
 
 from activity_parser import ASSAY_FAILURE_SCOPES, AssayOCRPageError, merge_assay_results
 from pipeline import (
+    assay_discovery_checkpoint_dir,
     auto_detect_assay_names,
     auto_detect_assay_pages,
     auto_detect_structure_pages_cached,
@@ -2242,6 +2243,7 @@ async def launch_assay_task(
                         assay_names=selected_assay_names,
                         progress_callback=assay_task_detection_progress,
                         audit_path=str(output_dir / "model_calls.jsonl"),
+                        checkpoint_dir=assay_discovery_checkpoint_dir(str(pdf_doc.stored_path), selected_assay_names),
                     ),
                 )
                 _raise_if_task_canceled(task_id)

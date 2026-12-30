@@ -1041,7 +1041,13 @@ def _parse_assay_page_detection_response(response_text, page_numbers):
     return sorted(detected), assay_names, decisions_by_page
 
 
-def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, assay_names=None, page_markdowns=None, progress_callback=None, audit_path=None, *, check_cancel=None, checkpoint_dir=None):
+def assay_discovery_checkpoint_dir(pdf_file, assay_names=None):
+    if not DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
+        return None
+    return Path(_get_document_auto_detect_cache_path(pdf_file, assay_names, stage='assay')).with_suffix('.pages')
+
+
+def detect_assay_pages_with_ocr_llm(pdf_file, page_numbers, progress_callback=None, audit_path=None, *, check_cancel=None, checkpoint_dir=None):
     from utils.measurement_evidence import discover_pdf_measurements
     return discover_pdf_measurements(pdf_file, sorted({int(page) for page in page_numbers}),
         audit_path=audit_path, progress_callback=progress_callback, check_cancel=check_cancel,
@@ -1103,9 +1109,7 @@ def auto_detect_structure_pages_cached(pdf_file, audit_path=None, *, check_cance
 
 
 def auto_detect_assay_pages_cached(pdf_file, assay_names=None, progress_callback=None, audit_path=None, *, check_cancel=None):
-    checkpoint_dir = None
-    if DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
-        checkpoint_dir = Path(_get_document_auto_detect_cache_path(pdf_file, assay_names, stage='assay')).with_suffix('.pages')
+    checkpoint_dir = assay_discovery_checkpoint_dir(pdf_file, assay_names)
     return _discover_pages_cached(
         pdf_file, 'assay', assay_names,
         lambda: auto_detect_assay_pages(
@@ -1126,7 +1130,6 @@ def auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=None, progres
     detected_pages, detected_names, decisions, page_markdowns = detect_assay_pages_with_ocr_llm(
         pdf_file,
         page_numbers,
-        assay_names=assay_names,
         progress_callback=progress_callback,
         audit_path=audit_path,
         check_cancel=check_cancel,
@@ -1156,7 +1159,11 @@ def auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=None, progres
 
 def auto_detect_assay_names(pdf_file, assay_pages=None, page_texts=None):
     if assay_pages is None:
-        assay_pages, diagnostics = auto_detect_assay_pages(pdf_file, assay_names=None, page_texts=page_texts)
+        if page_texts:
+            assay_pages, diagnostics = auto_detect_assay_pages(
+                pdf_file, page_texts=page_texts, checkpoint_dir=assay_discovery_checkpoint_dir(pdf_file))
+        else:
+            assay_pages, diagnostics = auto_detect_assay_pages_cached(pdf_file)
         for item in diagnostics:
             names = item.get('detected_assay_names') if isinstance(item, dict) else None
             if isinstance(names, list):
@@ -1167,9 +1174,7 @@ def auto_detect_assay_names(pdf_file, assay_pages=None, page_texts=None):
         return []
 
     _, detected_names, _, _ = detect_assay_pages_with_ocr_llm(
-        pdf_file,
-        assay_pages,
-        assay_names=None,
+        pdf_file, assay_pages, checkpoint_dir=assay_discovery_checkpoint_dir(pdf_file),
     )
     return detected_names
 

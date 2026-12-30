@@ -1062,9 +1062,11 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
             try:
                 if operation == 'discover_measurements':
                     import fitz
+                    from pipeline import assay_discovery_checkpoint_dir
                     from utils.measurement_evidence import discover_pdf_measurements
                     with fitz.open(pdf_file) as document: pages = list(range(1, document.page_count + 1))
-                    result_pages, names, decisions, texts = discover_pdf_measurements(pdf_file, pages, audit_path=audit_path)
+                    result_pages, names, decisions, _ = discover_pdf_measurements(
+                        pdf_file, pages, audit_path=audit_path, checkpoint_dir=assay_discovery_checkpoint_dir(pdf_file))
                     report['result_pages'] = result_pages
                     report['measurement_discovery'] = {'pages': result_pages, 'names': names, 'decisions': decisions}
                     attempt['status'] = 'reviewed'
