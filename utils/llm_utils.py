@@ -11,6 +11,7 @@ import math
 import re
 import sys
 import threading
+from collections import OrderedDict
 from contextvars import ContextVar
 
 logger = logging.getLogger(__name__)
@@ -2127,7 +2128,29 @@ def content_to_multi_assay_dict(
     )
 
 
+_IMAGE_DATA_URI_CACHE: "OrderedDict" = OrderedDict()
+_IMAGE_DATA_URI_CACHE_LOCK = threading.Lock()
+_IMAGE_DATA_URI_CACHE_SIZE = 16
+
+
 def encode_image_to_base64_data_uri(image_path):
+    stat = os.stat(image_path)
+    key = (os.path.abspath(image_path), stat.st_size, stat.st_mtime_ns)
+    with _IMAGE_DATA_URI_CACHE_LOCK:
+        cached = _IMAGE_DATA_URI_CACHE.get(key)
+        if cached is not None:
+            _IMAGE_DATA_URI_CACHE.move_to_end(key)
+            return cached
+    uri = _encode_image_to_data_uri(image_path)
+    with _IMAGE_DATA_URI_CACHE_LOCK:
+        _IMAGE_DATA_URI_CACHE[key] = uri
+        _IMAGE_DATA_URI_CACHE.move_to_end(key)
+        while len(_IMAGE_DATA_URI_CACHE) > _IMAGE_DATA_URI_CACHE_SIZE:
+            _IMAGE_DATA_URI_CACHE.popitem(last=False)
+    return uri
+
+
+def _encode_image_to_data_uri(image_path):
     try:
         with open(image_path, 'rb') as image_file_obj:
             encoded_image_bytes = base64.b64encode(image_file_obj.read())
