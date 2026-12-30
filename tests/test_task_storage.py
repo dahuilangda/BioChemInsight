@@ -10,7 +10,7 @@ import stat
 
 import pytest
 
-from frontend.backend.task_database import SCHEMA_VERSION, TaskDatabase
+from frontend.backend.task_database import _INDEXES, SCHEMA_VERSION, TaskDatabase
 from frontend.backend.task_manager import TaskManager, _user_summary_query
 
 
@@ -84,6 +84,7 @@ def test_a_schema_v1_database_is_upgraded_when_opened(tmp_path):
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert [row[0] for row in db.execute("SELECT task_id FROM task_data")] == ["with-rows"]
         assert all("data" not in json.loads(row[0]) for row in db.execute("SELECT payload FROM tasks"))
+        assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")} >= set(_INDEXES)
     assert manager.records(manager.get("with-rows")) == ROWS
     assert manager.records(manager.get("null-rows")) == [] and manager.records(manager.get("no-rows")) == []
     assert TaskDatabase(path).path == path.resolve()
@@ -172,6 +173,18 @@ def test_an_upgrade_killed_midway_leaves_a_v1_database_that_the_next_opener_comp
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("SELECT count(*) FROM task_data").fetchone()[0] == 250
     assert manager.records(manager.get("task-1")) == ROWS
+
+
+def test_a_schema_v2_database_receives_the_document_index(tmp_path):
+    path = tmp_path / "tasks.sqlite3"
+    _v1_database(path, 4)
+    manager = TaskManager(TaskDatabase(path))
+    assert manager.records(manager.get("task-1")) == ROWS
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")} >= set(_INDEXES)
+        plan = db.execute("EXPLAIN QUERY PLAN SELECT summary FROM tasks WHERE json_extract(summary, '$.pdf_id') = 'doc'").fetchone()[3]
+    assert "tasks_by_pdf" in plan
 
 
 def test_an_unknown_schema_version_is_rejected(tmp_path):
