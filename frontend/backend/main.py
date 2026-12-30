@@ -4191,6 +4191,16 @@ async def get_task_status(task_id: str, include_execution: bool = True) -> TaskS
     return await asyncio.to_thread(read_status)
 
 
+@app.get("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
+def get_task_structures(task_id: str) -> StructuresResultResponse:
+    return _task_structures(task_id)
+
+
+@app.get("/api/tasks/{task_id}/assays", response_model=AssayResultResponse)
+def get_task_assays(task_id: str) -> AssayResultResponse:
+    return _task_assays(task_id)
+
+
 @app.post("/api/tasks/{task_id}/cancel", response_model=TaskStatusResponse)
 def cancel_task(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
@@ -4213,8 +4223,7 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
     return _task_reference(updated)
 
 
-@app.get("/api/tasks/{task_id}/structures", response_model=StructuresResultResponse)
-def get_task_structures(task_id: str) -> StructuresResultResponse:
+def _task_structures(task_id: str, *, locked: bool = False) -> StructuresResultResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"structure_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain structure data")
@@ -4234,7 +4243,7 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
     from utils.measurement_evidence import structure_result_fields
 
     if task.type == "full_pipeline":
-        _bind_subjects(task, records, _load_csv_records(output_dir / "assays.csv", output_dir), output_dir)
+        _bind_subjects(task, records, _load_csv_records(output_dir / "assays.csv", output_dir), output_dir, locked=locked)
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     restore_sequences(records, output_dir)
     markush_relationships = _load_markush_relationships(_get_markush_relationships_path(task))
@@ -4278,8 +4287,7 @@ def prepare_task_assay_context(task_id: str, payload: AssayContextRequest | None
     return AssayContextResponse(assay_context=context)
 
 
-@app.get("/api/tasks/{task_id}/assays", response_model=AssayResultResponse)
-def get_task_assays(task_id: str) -> AssayResultResponse:
+def _task_assays(task_id: str, *, locked: bool = False) -> AssayResultResponse:
     task = _get_task_or_404(task_id)
     if task.type not in {"bioactivity_extraction", "full_pipeline"}:
         raise HTTPException(status_code=400, detail="Task does not contain assay data")
@@ -4290,7 +4298,7 @@ def get_task_assays(task_id: str) -> AssayResultResponse:
         records = _load_csv_records(output_dir / "assays.csv", output_dir)
         if not records:
             records = task.params.get("assay_records") if isinstance(task.params, dict) else []
-        _bind_subjects(task, _load_csv_records(Path(task.result_path), output_dir) if task.result_path else [], records, output_dir)
+        _bind_subjects(task, _load_csv_records(Path(task.result_path), output_dir) if task.result_path else [], records, output_dir, locked=locked)
     else:
         records = task_manager.records(task)
     from utils.measurement_evidence import result_fields
@@ -4325,8 +4333,8 @@ def get_extraction(task_id: str, assay_task_id: str | None = None) -> Extraction
         linked = _get_task_or_404(assay_task_id)
         if task.type != "structure_extraction" or linked.type != "bioactivity_extraction" or task.pdf_id != linked.pdf_id:
             raise HTTPException(status_code=409, detail="Activity results must belong to the same PDF")
-    structures = get_task_structures(task_id).records if task.type != "bioactivity_extraction" else []
-    assays = get_task_assays(assay_task_id or task_id).records if assay_task_id or task.type != "structure_extraction" else []
+    structures = _task_structures(task_id).records if task.type != "bioactivity_extraction" else []
+    assays = _task_assays(assay_task_id or task_id).records if assay_task_id or task.type != "structure_extraction" else []
     try:
         gaps = extraction_gaps(_task_output_dir(task)) if task.type == "full_pipeline" else []
         return extraction(structures, assays, gaps)
@@ -5315,7 +5323,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
             with (folder / ".review-write.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 structure = _get_task_or_404(structure.id)
-                result = get_task_structures(structure.id)
+                result = _task_structures(structure.id, locked=True)
                 fields["structures"] = writer.record_refs(result.records, folder)
                 fields["filtered"] = writer.record_refs(result.filtered_records, folder)
                 fields["relationships"] = writer.portable(result.markush_relationships, folder)
@@ -5325,7 +5333,7 @@ def export_workspace(task_id: str, payload: WorkspaceExportRequest):
                 for event in _review_events(structure):
                     fields["revisions"].append(writer.revision(event, folder))
         if assays:
-            fields["assays"] = writer.record_refs(get_task_assays(assays.id).records,
+            fields["assays"] = writer.record_refs(_task_assays(assays.id, locked=assays is task).records,
                                                   _task_output_dir(assays))
         workspace = archive.Workspace(
             source=archive.ArchiveSource(id=pdf.id, name=pdf.filename, sha256=pdf.content_sha256,
