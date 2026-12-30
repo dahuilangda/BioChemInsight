@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import structure_parser
+
 import pytest
 
 from utils.extraction_ledger import ExtractionLedger
@@ -125,3 +127,19 @@ def test_the_structure_parser_no_longer_pulls_in_matplotlib():
             "print('matplotlib' in sys.modules, 'utils.image_utils' in sys.modules)")
     loaded = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=True)
     assert loaded.stdout.strip().splitlines()[-1] == "False False"
+
+
+def test_a_capacity_error_while_reading_identifiers_is_raised_for_the_caller(monkeypatch):
+    from utils.model_harness import ModelCapacityError
+    import utils.measurement_evidence as evidence
+
+    def full(jobs, *, audit_path):
+        raise ModelCapacityError("Visual model is at capacity")
+
+    monkeypatch.setattr(evidence, "review_structure_regions", full)
+    from utils import perception_provider
+    monkeypatch.setattr(perception_provider, "resampling_enabled", lambda: True)
+    jobs = [{"row": {"COMPOUND_ID": ""}, "image_file": "a.png", "page_num": 1, "segment_idx": 0}]
+
+    with pytest.raises(ModelCapacityError):
+        structure_parser.resolve_structure_id_jobs(jobs, batch_size=1)
