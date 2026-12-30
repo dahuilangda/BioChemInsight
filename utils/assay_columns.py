@@ -28,7 +28,7 @@ def _text(value) -> str:
     return re.sub(r'\s+', ' ', str(value or '')).strip()
 
 
-def _fold(text) -> str:
+def fold_text(text) -> str:
     return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(text)).lower())
 
 
@@ -275,7 +275,7 @@ def parse_response(text: str, request: dict) -> dict:
         raise ModelEvidenceError(f'{TASK}: {reason}')
     if status != 'completed':
         errors.append('$.status: must be completed or insufficient_evidence')
-    sources = {item['source_id']: _fold(item['text']) for item in request['sources']}
+    sources = {item['source_id']: fold_text(item['text']) for item in request['sources']}
 
     def verified(items, path):
         kept = []
@@ -289,7 +289,7 @@ def parse_response(text: str, request: dict) -> dict:
             if not isinstance(item, dict) or set(item) != {'source_id', 'quote'}:
                 errors.append(f'{at}: expected exactly source_id, quote')
                 continue
-            quote = _fold(item.get('quote'))
+            quote = fold_text(item.get('quote'))
             if not isinstance(item.get('source_id'), str) or item['source_id'] not in sources:
                 errors.append(f'{at}.source_id: must reference a supplied source ID')
             elif not quote or quote not in sources[item['source_id']]:

@@ -8,6 +8,8 @@ import re
 import unicodedata
 from pathlib import Path
 
+from utils.assay_columns import fold_text
+
 import constants
 from utils import perception_provider
 from utils.vision_schema import measurement_schema
@@ -1238,15 +1240,13 @@ REVIEW_ROUNDS = 2
 REVIEW_FIELDS = ('value', 'unit', 'endpoint', 'target', 'conditions', 'subject')
 
 
-def _plain(text):
-    return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(text)).lower())
 
 
 def _unprinted(quotes, printed):
-    printed = _plain(printed)
+    printed = fold_text(printed)
     for quote in quotes:
         for segment in filter(None, re.split(r'\.\.\.|…', str(quote))):
-            if printed and _plain(segment) not in printed:
+            if printed and fold_text(segment) not in printed:
                 return quote
     return None
 

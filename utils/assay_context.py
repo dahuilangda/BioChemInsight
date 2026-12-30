@@ -7,6 +7,8 @@ import re
 import unicodedata
 from pathlib import Path
 
+from utils.assay_columns import fold_text
+
 TASK = 'describe_assays'
 CONTEXT_FILE = 'assay_context.json'
 PAGE_TEXT_FILE = 'assay_page_contents.json'
@@ -72,12 +74,10 @@ def missing_fields(assay_class, result_field, related):
     return [field.rstrip('!') for field in STANDARD.get(assay_class, ()) if field.endswith('!') and field.rstrip('!') not in found]
 
 
-def squash(text):
-    return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(text)).lower())
 
 
 def field_base(name):
-    return squash(UNIT_PART.sub('', str(name)))
+    return fold_text(UNIT_PART.sub('', str(name)))
 
 
 def field_unit(name):
@@ -89,7 +89,7 @@ def column_terms(column):
     terms = {}
     for part in str(column).split(' · '):
         for token in TERMS.findall(re.sub(r'\([^()]*\)', ' ', part)):
-            key = squash(token)
+            key = fold_text(token)
             if len(key) < 2:
                 continue
             weight = 0.5 if key in GENERIC_TERMS else 3 if re.search(r'\d|[A-Z]{2}', token) else 1
@@ -113,7 +113,7 @@ def is_heading(block):
 
 
 def passage_score(block, terms):
-    haystack = squash(block)
+    haystack = fold_text(block)
     return sum(weight for term, weight in terms if term in haystack) + (1 if PROTOCOL_CUES.search(block) else 0)
 
 
@@ -167,7 +167,7 @@ def protocol_passages(passages, terms):
             text = f"{blocks[candidate['index'] - 1]} {text}"
         if candidate['index'] + 1 < len(blocks) and passage_score(blocks[candidate['index'] + 1], terms) >= 1.5:
             text = f"{text} {blocks[candidate['index'] + 1]}"
-        if any(squash(text) in squash(item['text']) or squash(item['text']) in squash(text) for item in chosen):
+        if any(fold_text(text) in fold_text(item['text']) or fold_text(item['text']) in fold_text(text) for item in chosen):
             continue
         chosen.append({'page': candidate['page'], 'text': text})
         if len(chosen) >= MAX_METHOD_PASSAGES:
@@ -326,9 +326,6 @@ def _mentions(name, quote):
     return not tokens or bool(tokens & set(re.findall(r'[a-z]{4,}', quote.lower())))
 
 
-def _normal(text):
-    text = unicodedata.normalize('NFKC', str(text)).replace('’', "'").replace('“', '"').replace('”', '"')
-    return re.sub(r'[^a-z0-9]', '', text.lower())
 
 
 def _verified(rows, texts, pages):
@@ -336,7 +333,7 @@ def _verified(rows, texts, pages):
     for row in rows:
         if not isinstance(row, dict) or row.get('passage') not in texts or not isinstance(row.get('quote'), str):
             continue
-        quote = _normal(row['quote'])
+        quote = fold_text(row['quote'])
         if quote and quote in texts[row['passage']]:
             item = {'page': pages[row['passage']], 'quote': row['quote'].strip()[:240]}
             if item not in verified:
@@ -348,12 +345,12 @@ def standard_field(assay_class, name, unit=''):
     fields = [field for field in standard_fields(assay_class) if field_base(field) == field_base(name)]
     if not fields:
         return None
-    return next((field for field in fields if unit and squash(field_unit(field)) == squash(unit)), fields[0])
+    return next((field for field in fields if unit and fold_text(field_unit(field)) == fold_text(unit)), fields[0])
 
 
 def result_label(field, unit):
     own = field_unit(field)
-    if own and unit and squash(own) != squash(unit):
+    if own and unit and fold_text(own) != fold_text(unit):
         return f"{UNIT_PART.sub('', field).strip()} ({str(unit).strip()})"
     return field
 
@@ -372,7 +369,7 @@ def parse_response(text, columns, sources):
     if len(by_id) != len(items) or set(by_id) != {column['column_id'] for column in columns}:
         raise ValueError('Assay description must cover every column exactly once')
     pages = {entry['id']: entry['page'] for entry in sources}
-    texts = {entry['id']: _normal(entry['text']) for entry in sources}
+    texts = {entry['id']: fold_text(entry['text']) for entry in sources}
     result = []
     for column in columns:
         item = by_id[column['column_id']]
