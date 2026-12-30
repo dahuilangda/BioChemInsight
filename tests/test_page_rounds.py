@@ -183,13 +183,16 @@ def test_a_round_is_waited_for_once_whatever_its_number_of_requests(tmp_path, mo
 
 def test_an_answer_is_counted_once_whatever_the_rounds_that_read_it_again(tmp_path, monkeypatch, request, agent):
     from utils import metering
-    names = []
-    monkeypatch.setattr(metering, "record_model", lambda name, *args, **kwargs: names.append(name))
+    issued = []
+    monkeypatch.setattr(metering, "record_perception",
+                        lambda event, request_id, name, **fields: issued.append((event, request_id, name)))
 
     _page(tmp_path, monkeypatch, request, lambda pending: None)
 
     tasks = ["classify_structure_candidate"] * 3 + ["review_structure_box_completeness"] * 3
-    assert sorted(names) == sorted(f"perception:{task}" for task in tasks)
+    first = [entry for entry in issued if entry[0] == "issued"]
+    assert sorted(name for _, _, name in first) == sorted(tasks)
+    assert len({request_id for _, request_id, _ in first}) == len(tasks)
 
 
 def test_a_stage_asks_for_every_item_before_waiting(tmp_path, monkeypatch, agent):
