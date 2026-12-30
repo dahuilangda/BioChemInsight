@@ -367,6 +367,21 @@ def _mark_task_canceled(task_id: str) -> None:
     )
 
 
+def _fail_task(task_id: str, exc: BaseException, stage: str, *, failure: str = "") -> bool:
+    if isinstance(exc, TaskCanceledError):
+        _mark_task_canceled(task_id)
+    elif isinstance(exc, PerceptionPromptNeeded):
+        _mark_awaiting_perception(task_id, exc)
+        return True
+    elif isinstance(exc, TaskStepTimeoutError):
+        task_manager.update(task_id, status="failed", progress=1.0,
+                            message=f"{stage} timed out", error=str(exc))
+    else:
+        task_manager.update(task_id, status="failed", progress=1.0,
+                            message=failure or f"{stage} failed", error=str(exc))
+    return False
+
+
 async def _run_interruptible_step(
     task_id: str,
     label: str,
@@ -1860,27 +1875,9 @@ async def launch_auto_detect_task(
                 params=params,
                 data=[],
             )
-        except TaskCanceledError:
-            _mark_task_canceled(task_id)
-        except TaskStepTimeoutError as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Automatic detection timed out",
-                error=str(exc),
-            )
-        except PerceptionPromptNeeded as exc:
-            _mark_awaiting_perception(task_id, exc)
-            return
-        except Exception as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Automatic detection failed",
-                error=str(exc),
-            )
+        except (PerceptionPromptNeeded, Exception) as exc:
+            if _fail_task(task_id, exc, "Automatic detection"):
+                return
 
 
 async def launch_structure_task(
@@ -1996,27 +1993,9 @@ async def launch_structure_task(
                 data=records,
                 result_path=str(csv_path),
             )
-        except TaskCanceledError:
-            _mark_task_canceled(task_id)
-        except TaskStepTimeoutError as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Structure extraction timed out",
-                error=str(exc),
-            )
-        except PerceptionPromptNeeded as exc:
-            _mark_awaiting_perception(task_id, exc)
-            return
-        except Exception as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Extraction failed",
-                error=str(exc),
-            )
+        except (PerceptionPromptNeeded, Exception) as exc:
+            if _fail_task(task_id, exc, "Structure extraction", failure="Extraction failed"):
+                return
 
 
 async def launch_assay_task(
@@ -2245,27 +2224,9 @@ async def launch_assay_task(
                 data=records,
                 result_path=str(csv_path),
             )
-        except TaskCanceledError:
-            _mark_task_canceled(task_id)
-        except TaskStepTimeoutError as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Assay extraction timed out",
-                error=str(exc),
-            )
-        except PerceptionPromptNeeded as exc:
-            _mark_awaiting_perception(task_id, exc)
-            return
-        except Exception as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Assay extraction failed",
-                error=str(exc),
-            )
+        except (PerceptionPromptNeeded, Exception) as exc:
+            if _fail_task(task_id, exc, "Assay extraction"):
+                return
 
 
 async def launch_merge_task(
@@ -2409,24 +2370,8 @@ async def launch_merge_task(
                 data=records,
                 result_path=merged_csv_path,
             )
-        except TaskCanceledError:
-            _mark_task_canceled(task_id)
-        except TaskStepTimeoutError as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Data merge timed out",
-                error=str(exc),
-            )
         except Exception as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Data merge failed",
-                error=str(exc),
-            )
+            _fail_task(task_id, exc, "Data merge")
 
 
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -3377,19 +3322,6 @@ async def launch_full_pipeline_task(
                     "failed_assay_pages": failed_assay_pages,
                 },
             )
-        except TaskCanceledError:
-            _mark_task_canceled(task_id)
-        except TaskStepTimeoutError as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Full pipeline timed out",
-                error=str(exc),
-            )
-        except PerceptionPromptNeeded as exc:
-            _mark_awaiting_perception(task_id, exc)
-            return
 
         except MeasurementDiscoveryIncompleteError as exc:
             task = _get_task_or_404(task_id)
@@ -3400,15 +3332,9 @@ async def launch_full_pipeline_task(
                 error=str(exc),
                 params={**task.params, "measurement_review_failures": exc.failures},
             )
-
-        except Exception as exc:
-            task_manager.update(
-                task_id,
-                status="failed",
-                progress=1.0,
-                message="Full pipeline failed",
-                error=str(exc),
-            )
+        except (PerceptionPromptNeeded, Exception) as exc:
+            if _fail_task(task_id, exc, "Full pipeline"):
+                return
 
 
 @app.middleware("http")
