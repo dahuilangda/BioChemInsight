@@ -157,12 +157,16 @@ class DocumentHarness:
         by_label = {}
         evidence = sequence_evidence(self.page_entities)
         readings = {}
+        transcriptions = {}
         for entry in evidence:
-            if entry.get("notation_unverified"):
-                continue
             reader = entry["seq_id"].strip().casefold() or entry.get("source_label", "").strip()
-            if reader:
-                readings.setdefault(reader, set()).add((entry["sequence_one_letter"], bool(entry.get("cyclic"))))
+            if not reader:
+                continue
+            reading = (compact_notation(sequence_notation(entry["sequence_one_letter"], entry["sequence_text"])),
+                       bool(entry.get("cyclic")))
+            transcriptions.setdefault(reader, set()).add(reading)
+            if not entry.get("notation_unverified"):
+                readings.setdefault(reader, set()).add(reading)
         for row in structure_rows:
             if row.get("STRUCTURE_TYPE") != "sequence_only" or row.get("STRUCTURE_REVIEW_SOURCE") == "user":
                 continue
@@ -210,7 +214,8 @@ class DocumentHarness:
             ):
                 continue
             reader = ref.casefold() or label
-            agreed = not reader or len(readings.get(reader, ())) <= 1
+            agreed = (not reader or len(readings.get(reader, ())) == 1
+                      or not readings.get(reader) and len(transcriptions.get(reader, ())) <= 1)
             structure = (
                 sequence_structure(entry["sequence_one_letter"], bool(entry.get("cyclic")))
                 if agreed and not entry.get("notation_unverified") and entry.get("status") != "incomplete" else ""
