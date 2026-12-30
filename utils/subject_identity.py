@@ -6,6 +6,27 @@ from collections import defaultdict
 
 
 SUBJECT = "SUBJECT_ID"
+INTERNAL_STRUCTURE_COLUMNS = frozenset({
+    "CANDIDATE_SOURCE",
+    "FRAGMENT_SMILES",
+    "MOLNEXTR_EXPECTED_STRUCTURE_TYPE",
+    "MOLNEXTR_EXPERT_WEIGHTS",
+    "MOLNEXTR_ROUTED_EXPERT",
+    "MOLNEXTR_ROUTING_CONFIDENCE",
+    "MOLNEXTR_ROUTING_FORCED_COMPLETE",
+    "MOLNEXTR_ROUTING_FORCED_DEFAULT",
+    "MOLNEXTR_ROUTING_REQUIRED_THRESHOLD",
+    "MOLNEXTR_ROUTING_STRATEGY",
+    "MOLNEXTR_CONFIDENCE",
+    "STRUCTURE_POSE_CLEANUP",
+    "REJECTED_ORIG_SMILES",
+    "REJECTED_ORIG_MOLBLOCK",
+    "MOLNEXTR_RAW_MOLBLOCK",
+})
+
+
+def without_internal_columns(record: dict) -> dict:
+    return {key: value for key, value in record.items() if key not in INTERNAL_STRUCTURE_COLUMNS}
 
 
 def _key(value) -> str:
