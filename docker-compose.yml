@@ -97,7 +97,6 @@ services:
       - ./services:/app/services:ro
       - ./skills:/app/skills:ro
       - ./packages:/app/packages:ro
-      - ./experiments:/app/experiments:ro
       - ./frontend/backend/data:/app/frontend/backend/data
       - *task-storage
       - ./docker/static-server.py:/app/static-server.py:ro
@@ -147,7 +146,6 @@ services:
       - ./services:/app/services:ro
       - ./skills:/app/skills:ro
       - ./packages:/app/packages:ro
-      - ./experiments:/app/experiments:ro
       - ./frontend/backend/data:/app/frontend/backend/data
       - *task-storage
       - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
