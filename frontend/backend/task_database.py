@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _TABLES = """
 CREATE TABLE tasks (
@@ -48,30 +48,37 @@ CREATE TABLE queue_jobs (
 CREATE TABLE storage_migrations (name TEXT PRIMARY KEY);
 """
 
-_INDEXES = (
-    "CREATE INDEX tasks_by_creation ON tasks(created_at DESC, id DESC)",
-    "CREATE INDEX tasks_by_browser_owner ON tasks(json_extract(summary, '$.browser_owner'))",
-    "CREATE INDEX tasks_by_connection ON tasks(json_extract(summary, '$.connection'))",
-    "CREATE INDEX tasks_by_status ON tasks(json_extract(summary, '$.status'))",
-    "CREATE INDEX tasks_by_pdf ON tasks(json_extract(summary, '$.pdf_id'))",
-    "CREATE INDEX task_credentials_by_expiry ON task_credentials(expires_at)",
-    "CREATE INDEX task_credentials_by_kind_digest ON task_credentials(kind, digest, expires_at)",
-    "CREATE INDEX queue_by_partition ON queue_jobs(partition_id, claim_id, position)",
-)
+def _index(name: str, table: str, on: str) -> str:
+    return f"CREATE INDEX IF NOT EXISTS {name} ON {table}({on})"
+
+
+_INDEXES = {
+    "tasks_by_creation": _index("tasks_by_creation", "tasks", "created_at DESC, id DESC"),
+    "tasks_by_browser_owner": _index("tasks_by_browser_owner", "tasks", "json_extract(summary, '$.browser_owner')"),
+    "tasks_by_connection": _index("tasks_by_connection", "tasks", "json_extract(summary, '$.connection')"),
+    "tasks_by_status": _index("tasks_by_status", "tasks", "json_extract(summary, '$.status')"),
+    "tasks_by_pdf": _index("tasks_by_pdf", "tasks", "json_extract(summary, '$.pdf_id')"),
+    "task_credentials_by_expiry": _index("task_credentials_by_expiry", "task_credentials", "expires_at"),
+    "task_credentials_by_kind_digest": _index("task_credentials_by_kind_digest", "task_credentials", "kind, digest, expires_at"),
+    "queue_by_partition": _index("queue_by_partition", "queue_jobs", "partition_id, claim_id, position"),
+}
 
 _UPGRADES = {
     1: (
-        """CREATE TABLE task_data (
+        """CREATE TABLE IF NOT EXISTS task_data (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     data TEXT NOT NULL
 )""",
         """INSERT INTO task_data (task_id, data)
 SELECT id, json_extract(payload, '$.data') FROM tasks
-WHERE json_type(payload, '$.data') = 'array'""",
+WHERE json_type(payload, '$.data') = 'array'
+  AND id NOT IN (SELECT task_id FROM task_data)""",
         """UPDATE tasks SET payload = json_remove(payload, '$.data')
 WHERE json_type(payload, '$.data') IS NOT NULL""",
-        *(_INDEXES[index] for index in (1, 2, 3, 6)),
+        *(_INDEXES[name] for name in ("tasks_by_browser_owner", "tasks_by_connection", "tasks_by_status",
+                                      "task_credentials_by_kind_digest", "tasks_by_pdf")),
     ),
+    2: (_INDEXES["tasks_by_pdf"],),
 }
 
 
@@ -92,7 +99,8 @@ class TaskDatabase:
         with closing(sqlite3.connect(path, timeout=5)) as db:
             if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
                 raise RuntimeError("The task database requires local WAL storage")
-            db.executescript("BEGIN IMMEDIATE;" + _TABLES + ";".join(_INDEXES) + f";PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;" + _TABLES + ";".join(_INDEXES.values())
+                             + f";PRAGMA user_version = {SCHEMA_VERSION};COMMIT;")
         return cls(path)
 
     def _connect(self):
