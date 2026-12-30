@@ -218,7 +218,7 @@ def _perception_resume_sweeper() -> None:
         try:
             _resume_unblocked_awaiting_tasks()
         except Exception:
-            continue
+            logging.getLogger(__name__).exception("Perception resume sweep failed")
 
 
 STORAGE_BACKUP_KEEP = 7
