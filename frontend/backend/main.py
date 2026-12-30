@@ -17,7 +17,7 @@ import threading
 import time
 import zipfile
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from copy import deepcopy
 from functools import lru_cache, partial, wraps
@@ -1604,8 +1604,12 @@ def _values_by_column(records: List[Dict[str, Any]]) -> Dict[str, List[str]]:
     return values
 
 
+class AssayDescriptionsBusy(RuntimeError):
+    pass
+
+
 def _task_assay_context(task, output_dir: Path, pdf_doc, lang: str, *, refresh: bool = False,
-                        check_cancel=None) -> Optional[List[Dict[str, Any]]]:
+                        check_cancel=None) -> List[Dict[str, Any]]:
     import fcntl
     from utils.assay_context import describe_task_assays, load_assay_context, protocol_pages
 
@@ -1624,8 +1628,8 @@ def _task_assay_context(task, output_dir: Path, pdf_doc, lang: str, *, refresh: 
     with (output_dir / ".assay-context.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return None
+        except BlockingIOError as exc:
+            raise AssayDescriptionsBusy() from exc
         saved = load_assay_context(output_dir)
         if saved and not refresh:
             return saved
@@ -4277,17 +4281,19 @@ def get_task_assay_context(task_id: str) -> AssayContextResponse:
 _AGENT_DESCRIPTION_LOCK = threading.Lock()
 
 
-def _describe_in_task_scope(task, describe):
+@contextmanager
+def _task_model_scope(task):
     from utils.perception_provider import current_connection, current_task_id, direct_model_scope, set_task_id
 
     if (task.params or {}).get("perception_provider") != "agent":
         with direct_model_scope():
-            return describe()
+            yield
+        return
     with _AGENT_DESCRIPTION_LOCK:
         task_id, connection = current_task_id(), current_connection()
         set_task_id(task.id, connection=task.metadata.get("connection") or "")
         try:
-            return describe()
+            yield
         finally:
             set_task_id(task_id, connection=connection)
 
@@ -4300,13 +4306,12 @@ def prepare_task_assay_context(task_id: str, payload: AssayContextRequest | None
     output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
     pdf_doc = _ensure_pdf_or_404(task.pdf_id)
     try:
-        context = _describe_in_task_scope(task, lambda: _task_assay_context(
-            task, output_dir, pdf_doc, str((task.params or {}).get("lang") or DEFAULT_OCR_LANG),
-            refresh=bool(payload and payload.refresh),
-        ))
-    except PerceptionPromptNeeded:
-        return AssayContextResponse(pending=True)
-    if context is None:
+        with _task_model_scope(task):
+            context = _task_assay_context(
+                task, output_dir, pdf_doc, str((task.params or {}).get("lang") or DEFAULT_OCR_LANG),
+                refresh=bool(payload and payload.refresh),
+            )
+    except (PerceptionPromptNeeded, AssayDescriptionsBusy):
         return AssayContextResponse(pending=True)
     return AssayContextResponse(assay_context=context)
 

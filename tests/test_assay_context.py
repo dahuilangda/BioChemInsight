@@ -286,16 +286,19 @@ def test_on_demand_descriptions_follow_the_task_provider():
 
     seen = []
 
-    def describe():
+    def note():
         seen.append((perception_provider.provider(), perception_provider.current_task_id(), perception_provider.current_connection()))
-        return []
 
     task = SimpleNamespace(id='first', params={'perception_provider': 'deployment'}, metadata={'connection': 'conn'})
     perception_provider.set_provider('agent')
     try:
-        assert main._describe_in_task_scope(task, describe) == [] and seen.pop() == ('deployment', '', '')
+        with main._task_model_scope(task):
+            note()
+        assert seen.pop() == ('deployment', '', '')
         task.params['perception_provider'] = 'agent'
-        assert main._describe_in_task_scope(task, describe) == [] and seen.pop() == ('agent', 'first', 'conn')
+        with main._task_model_scope(task):
+            note()
+        assert seen.pop() == ('agent', 'first', 'conn')
         assert perception_provider.current_task_id() == '' and perception_provider.current_connection() == ''
     finally:
         perception_provider.set_provider('')
