@@ -62,16 +62,10 @@ try:
     from rdkit import Chem
     from rdkit.Chem import Draw
     from rdkit.Chem import rdDepictor
-    from rdkit.Chem import AllChem
-    from rdkit.Chem import rdchem
-    from rdkit.Geometry import Point3D
 except ImportError:
     Chem = None
     Draw = None
     rdDepictor = None
-    AllChem = None
-    rdchem = None
-    Point3D = None
 
 from activity_parser import ASSAY_FAILURE_SCOPES, AssayOCRPageError, merge_assay_results
 from pipeline import (
@@ -469,37 +463,6 @@ async def _run_parallel_steps(*steps):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-class EditorAtom(BaseModel):
-    id: int
-    element: str
-    x: float
-    y: float
-
-
-class EditorBond(BaseModel):
-    a1: int
-    a2: int
-    order: int = 1
-
-
-class MoleculeGraph(BaseModel):
-    atoms: List[EditorAtom]
-    bonds: List[EditorBond]
-
-
-class ParseSmilesResponse(MoleculeGraph):
-    smiles: str
-
-
-class BuildMoleculeRequest(MoleculeGraph):
-    pass
-
-
-class BuildMoleculeResponse(BaseModel):
-    smiles: str
-    image: str
-
-
 _RENDER_IMAGE_CACHE: "OrderedDict[str, str]" = OrderedDict()
 _RENDER_IMAGE_CACHE_MAX = 512
 _RENDER_IMAGE_CACHE_LOCK = threading.Lock()
@@ -778,101 +741,6 @@ def render_smiles_to_image(
     return _remember_render(cache_key, image)
 
 
-def smiles_to_graph(smiles: str) -> MoleculeGraph:
-    if Chem is None:
-        raise HTTPException(status_code=503, detail="结构解析服务不可用")
-
-    normalized = (smiles or "").strip()
-    if not normalized:
-        raise HTTPException(status_code=400, detail="SMILES 不能为空")
-
-    mol = Chem.MolFromSmiles(normalized)
-    if mol is None:
-        raise HTTPException(status_code=400, detail="无法解析提供的 SMILES")
-
-    rdDepictor.Compute2DCoords(mol)
-    conf = mol.GetConformer()
-
-    atoms: List[EditorAtom] = []
-    for atom in mol.GetAtoms():
-        pos = conf.GetAtomPosition(atom.GetIdx())
-        atoms.append(
-            EditorAtom(
-                id=atom.GetIdx(),
-                element=atom.GetSymbol(),
-                x=float(pos.x),
-                y=float(pos.y),
-            ),
-        )
-
-    bonds: List[EditorBond] = []
-    for bond in mol.GetBonds():
-        order = int(round(bond.GetBondTypeAsDouble()))
-        order = max(1, min(order, 3))
-        bonds.append(
-            EditorBond(
-                a1=bond.GetBeginAtomIdx(),
-                a2=bond.GetEndAtomIdx(),
-                order=order,
-            ),
-        )
-
-    return MoleculeGraph(atoms=atoms, bonds=bonds)
-
-
-def graph_to_mol(graph: MoleculeGraph) -> Chem.Mol:
-    if Chem is None or rdchem is None or AllChem is None:
-        raise HTTPException(status_code=503, detail="结构构建服务不可用")
-
-    if not graph.atoms:
-        raise HTTPException(status_code=400, detail="请至少提供一个原子")
-
-    rw_mol = Chem.RWMol()
-    id_map: Dict[int, int] = {}
-
-    for atom_data in graph.atoms:
-        try:
-            atom = Chem.Atom(atom_data.element)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"无法识别元素 {atom_data.element}") from exc
-        new_idx = rw_mol.AddAtom(atom)
-        id_map[atom_data.id] = new_idx
-
-    bond_type_map = {
-        1: rdchem.BondType.SINGLE,
-        2: rdchem.BondType.DOUBLE,
-        3: rdchem.BondType.TRIPLE,
-    }
-
-    for bond in graph.bonds:
-        if bond.a1 not in id_map or bond.a2 not in id_map:
-            raise HTTPException(status_code=400, detail="键连接了未知的原子")
-        order = max(1, min(int(bond.order or 1), 3))
-        try:
-            rw_mol.AddBond(id_map[bond.a1], id_map[bond.a2], bond_type_map[order])
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail="无法创建化学键") from exc
-
-    mol = rw_mol.GetMol()
-
-    try:
-        Chem.SanitizeMol(mol)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"结构不合法: {exc}") from exc
-
-    conf = Chem.Conformer(len(graph.atoms))
-    for atom_data in graph.atoms:
-        idx = id_map[atom_data.id]
-        if Point3D is None:
-            raise HTTPException(status_code=503, detail="结构坐标生成功能不可用")
-        conf.SetAtomPosition(idx, Point3D(float(atom_data.x), float(atom_data.y), 0.0))
-
-    mol.RemoveAllConformers()
-    mol.AddConformer(conf, assignId=True)
-    rdDepictor.Compute2DCoords(mol)
-    return mol
-
-
 @app.post("/api/chem/render", response_model=RenderSmilesResponse)
 @limit_request_work(render_capacity)
 def render_smiles_endpoint(payload: RenderSmilesRequest) -> RenderSmilesResponse:
@@ -909,20 +777,7 @@ def normalize_molblock_endpoint(payload: NormalizeMolblockRequest) -> NormalizeM
     return NormalizeMolblockResponse(molblock=molblock, changed=changed)
 
 
-@app.post("/api/chem/parse", response_model=ParseSmilesResponse)
-@limit_request_work(render_capacity)
-def parse_smiles_endpoint(payload: RenderSmilesRequest) -> ParseSmilesResponse:
-    graph = smiles_to_graph(payload.smiles)
-    return ParseSmilesResponse(smiles=payload.smiles.strip(), atoms=graph.atoms, bonds=graph.bonds)
 
-
-@app.post("/api/chem/build", response_model=BuildMoleculeResponse)
-@limit_request_work(render_capacity)
-def build_molecule_endpoint(payload: BuildMoleculeRequest) -> BuildMoleculeResponse:
-    mol = graph_to_mol(payload)
-    smiles = Chem.MolToSmiles(mol)
-    image = render_smiles_to_image(smiles, 280, 220)
-    return BuildMoleculeResponse(smiles=smiles, image=image)
 
 
 @app.post("/api/chem/render-batch", response_model=RenderSmilesBatchResponse)
@@ -2765,28 +2620,6 @@ def get_pdf_page(pdf_id: str, page_num: int, zoom: float = 2.0, max_width: Optio
     pdf_doc = _ensure_pdf_or_404(pdf_id)
     encoded = render_pdf_page(pdf_doc.stored_path, page_num, zoom, max_width)
     return {"page": page_num, "image": encoded}
-
-
-@lru_cache(maxsize=24)
-def _pdf_preview_image(path: str, modified: int, page_num: int) -> bytes:
-    with fitz.open(path) as document:
-        page = document[page_num - 1]
-        scale = min(1.5, 1100 / max(1, page.rect.width))
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-        with Image.open(io.BytesIO(pixmap.tobytes("png"))) as image:
-            output = io.BytesIO()
-            image.save(output, format="WEBP", quality=82)
-            return output.getvalue()
-
-
-@app.get("/api/pdfs/{pdf_id}/preview/{page_num}")
-@limit_request_work(render_capacity)
-def get_pdf_preview(pdf_id: str, page_num: int) -> Response:
-    document = _ensure_pdf_or_404(_ensure_usable_identifier(pdf_id, "PDF ID"))
-    if not 1 <= page_num <= document.total_pages:
-        raise HTTPException(status_code=404, detail="Page not found")
-    content = _pdf_preview_image(str(document.stored_path), document.stored_path.stat().st_mtime_ns, page_num)
-    return Response(content, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
 
 
 class ManualRegionRequest(BaseModel):
