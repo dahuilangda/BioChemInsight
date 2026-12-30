@@ -5,6 +5,8 @@ import re
 
 from rdkit import Chem, RDLogger
 
+from utils.markdown_text import strip_html_tags
+
 RDLogger.DisableLog("rdApp.*")
 
 _WS_RE = re.compile(r"\s+")
@@ -21,7 +23,7 @@ def candidates_from_markdown(markdown: str) -> list[str]:
     for row_match in re.finditer(r"<tr>(.*?)</tr>", markdown, re.S):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row_match.group(1), re.S)
         for cell in cells[1:]:
-            text = _clean_candidate(re.sub(r"<[^>]+>", "", cell))
+            text = _clean_candidate(strip_html_tags(cell, ""))
             for cand in _CAND_RE.findall(text):
                 if cand not in seen and "(=O)" in cand:
                     seen.add(cand)

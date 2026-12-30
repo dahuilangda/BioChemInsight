@@ -68,6 +68,30 @@ def test_passages_drop_tables_and_split_paragraphs():
     assert 'PD-L1-His (10 nM final)' in blocks[3]
 
 
+CODED_LEGEND = ('Results are shown in Table 1. The letter codes for EC50 include: A (<10 nM), B (10-100 nM), '
+                'C (100-1000 nM), D (>1000nM), The sign codes for Emax include: + (<50 %), ++ (50-120), +++ (>120).')
+
+
+def test_passages_keep_inequalities_and_drop_markup():
+    page = f'<div style="margin: 12px;">{CODED_LEGEND}</div>\n\n<p>EC50 &lt; 0.01 &amp; Emax &gt; 80%<sup>1</sup></p>'
+    assert assay_context.page_passages(page) == [CODED_LEGEND, 'EC50 < 0.01 & Emax > 80% 1']
+
+
+def test_legend_passages_cover_lowercase_codes_and_signs():
+    passages = {97: assay_context.page_passages(f'<div>{CODED_LEGEND}</div>')}
+    assert assay_context.legend_passages(passages, ['b', 'c', 'd']) == [{'page': 97, 'text': CODED_LEGEND}]
+    assert assay_context.legend_passages(passages, ['+', '++']) == [{'page': 97, 'text': CODED_LEGEND}]
+    assert assay_context.legend_passages({97: ['Cells were incubated for 1 h between 37 °C and 40 °C.']}, ['c']) == []
+
+
+def test_contexts_saved_by_an_older_extraction_are_not_served(tmp_path):
+    stale = json.dumps([{'column': COLUMN, 'status': 'described'}])
+    (tmp_path / 'assay_context.json').write_text(stale, encoding='utf-8')
+    assert assay_context.load_assay_context(tmp_path) == []
+    assay_context.save_assay_context(tmp_path, [{'column': COLUMN, 'status': 'described'}])
+    assert assay_context.load_assay_context(tmp_path) == [{'column': COLUMN, 'status': 'described'}]
+
+
 def test_method_passages_cover_the_procedure_and_its_table_caption():
     passages = {33: assay_context.page_passages(PROTOCOL_PAGE), 34: assay_context.page_passages(RESULT_PAGE)}
     assert assay_context.column_terms(COLUMN) == [('assay', 0.5), ('binding', 0.5), ('htrf', 3), ('ic50', 0.5), ('pd1pdl1', 3)]

@@ -8,9 +8,11 @@ import unicodedata
 from pathlib import Path
 
 from utils.assay_columns import fold_text
+from utils.markdown_text import strip_html_tags
 
 TASK = 'describe_assays'
 CONTEXT_FILE = 'assay_context.json'
+CONTEXT_VERSION = 1
 PAGE_TEXT_FILE = 'assay_page_contents.json'
 PASSAGE_CHARS = 4500
 LEGEND_CHARS = 1800
@@ -99,9 +101,7 @@ def column_terms(column):
 
 def page_passages(markdown):
     text = re.sub(r'<table.*?</table>', ' ', str(markdown or ''), flags=re.S | re.IGNORECASE)
-    text = re.sub(r'<img[^>]*>|</?div[^>]*>', ' ', text)
-    text = re.sub(r'<[^>]+>', ' ', text)
-    text = html.unescape(unicodedata.normalize('NFKC', text))
+    text = html.unescape(unicodedata.normalize('NFKC', strip_html_tags(text)))
     text = re.sub(r'\s*\$\s*([^$]*?)\s*\$', lambda match: re.sub(r'[\s{}^_]', '', match.group(1)), text)
     text = re.sub(r'\[\d+\]', ' ', text)
     blocks = [re.sub(r'\s+', ' ', block).strip() for block in re.split(r'\n\s*\n', text)]
@@ -123,7 +123,7 @@ def legend_score(block, symbols):
         if re.fullmatch(r'\+', symbol):
             score += 2 if re.search(rf'(?<![\w+]){re.escape(symbol)}+(?![\w+])', block) else 0
         elif len(symbol) == 1:
-            score += 1 if re.search(rf'(?<![A-Za-z]){re.escape(symbol)}(?![A-Za-z])', block) else 0
+            score += 1 if re.search(rf'(?<![A-Za-z°]){re.escape(symbol)}(?![A-Za-z])', block, re.IGNORECASE) else 0
         else:
             score += 2 if re.search(rf'(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])', block) else 0
     return score + (1 if LEGEND_CUES.search(block) else 0)
@@ -210,11 +210,13 @@ def load_assay_context(output_dir):
         data = json.loads((Path(output_dir) / CONTEXT_FILE).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return []
-    return [item for item in data if isinstance(item, dict) and isinstance(item.get('column'), str)] if isinstance(data, list) else []
+    if not isinstance(data, dict) or data.get('version') != CONTEXT_VERSION or not isinstance(data.get('items'), list):
+        return []
+    return [item for item in data['items'] if isinstance(item, dict) and isinstance(item.get('column'), str)]
 
 
 def save_assay_context(output_dir, context):
-    _save(Path(output_dir) / CONTEXT_FILE, context)
+    _save(Path(output_dir) / CONTEXT_FILE, {'version': CONTEXT_VERSION, 'items': context})
 
 
 def _save(path, payload):

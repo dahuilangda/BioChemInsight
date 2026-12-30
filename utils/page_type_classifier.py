@@ -6,6 +6,8 @@ from typing import Iterable
 
 from rdkit import Chem, RDLogger
 
+from utils.markdown_text import strip_html_tags
+
 RDLogger.DisableLog("rdApp.*")
 
 _SEQ_RE = re.compile(r"SEQ\s+ID\s*NO", re.IGNORECASE)
@@ -17,13 +19,9 @@ _SMILES_TOKEN_RE = re.compile(
 _TABLE_MARK_RE = re.compile(r"<table|<td", re.I)
 
 
-def _strip_tags(markdown: str) -> str:
-    return re.sub(r"<[^>]+>", " ", markdown)
-
-
 def _smiles_parseable(markdown: str) -> int:
     hits = 0
-    for line in re.sub(r"<[^>]+>", "\n", markdown).split("\n"):
+    for line in strip_html_tags(markdown, "\n").split("\n"):
         text = line.strip()
         if 20 <= len(text) <= 1500 and not re.search(r"[^A-Za-z0-9@\+\-\(\)\[\]=#%/\\\.]", text):
             if Chem.MolFromSmiles(text) is not None:
@@ -32,7 +30,7 @@ def _smiles_parseable(markdown: str) -> int:
 
 
 def page_signals(markdown: str) -> dict:
-    flat = _strip_tags(markdown)
+    flat = strip_html_tags(markdown)
     words = max(len(flat.split()), 1)
     return {
         "seq_mentions": len(_SEQ_RE.findall(flat)),

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import fitz
 
+from utils.markdown_text import strip_html_tags
 from utils.paddleocr_client import request_pdf_to_markdown
 
 logger = logging.getLogger(__name__)
@@ -83,9 +84,7 @@ def _ocr_items(payload):
     width, height = prediction["width"], prediction["height"]
     items = []
     for block in prediction.get("parsing_res_list", []):
-        text = html.unescape(
-            re.sub(r"<[^>]+>", " ", str(block.get("block_content") or ""))
-        ).strip()
+        text = html.unescape(strip_html_tags(str(block.get("block_content") or ""))).strip()
         bounds = block.get("block_bbox")
         if text and bounds and len(bounds) == 4:
             items.append({"text": text, "rect": _rect(bounds, width, height)})
