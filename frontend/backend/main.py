@@ -12,6 +12,7 @@ import io
 import os
 import re
 import sys
+import uuid
 import threading
 import time
 import zipfile
@@ -3597,6 +3598,12 @@ def metering_summary(since_ts: Optional[float] = None):
     return summary(since_ts)
 
 
+@app.get("/api/metering/perception")
+def metering_perception(since_ts: Optional[float] = None, task_id: str = ""):
+    from utils.metering import perception_summary
+    return perception_summary(since_ts, _ensure_usable_identifier(task_id, "Task ID") if task_id else "")
+
+
 @app.get("/api/capabilities")
 def platform_capabilities():
     from utils.structure_mode import markush_assembly_enabled
@@ -4553,6 +4560,70 @@ def structure_revision_history(task_id: str, record_id: Optional[str] = None):
         if record_id and not any(c['record_id'] == record_id for c in item['changes']): continue
         entries.append({key: item.get(key) for key in ("revision", "base_revision", "saved_at", "reason", "actor", "restore_of", "changes")})
     return {"revisions": entries, "current_revision": str((task.params or {}).get("records_revision") or "0")}
+
+
+def _task_accuracy(task: Task) -> dict | None:
+    from utils.review_audit import document_accuracy
+
+    records = _structure_records_for_task(task)
+    if not records:
+        return None
+    path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
+    events = _review_events(task) if (path.parent / "record_revisions").is_dir() else []
+    if not records:
+        return None
+    result = document_accuracy(events, records)
+    result["task_id"] = task.id
+    result["type"] = task.type
+    result["pdf_id"] = task.pdf_id
+    result["created_at"] = task.created_at.isoformat()
+    result["revisions"] = len(events)
+    return result
+
+
+@app.get("/api/tasks/{task_id}/accuracy")
+def task_accuracy(task_id: str) -> dict:
+    task = _get_task_or_404(task_id)
+    accuracy = _task_accuracy(task)
+    if accuracy is None:
+        raise HTTPException(status_code=404, detail="Task does not contain structure data")
+    return accuracy
+
+
+@app.get("/api/accuracy")
+def accuracy_summary(type: Optional[str] = None, since: Optional[str] = None) -> dict:
+    from utils.review_audit import correction_kinds
+
+    since_ts = datetime.fromisoformat(since).timestamp() if since else None
+    documents = []
+    for task in task_manager.summaries_where(status="completed", type={"structure_extraction", "full_pipeline", "bioactivity_extraction"}):
+        record = task_manager.get(task["task_id"])
+        if record is None or (type and record.type != type):
+            continue
+        if since_ts and record.created_at.timestamp() < since_ts:
+            continue
+        accuracy = _task_accuracy(record)
+        if accuracy is not None:
+            accuracy["corrections"] = sum(1 for event in _review_events(record) for change in event["changes"]
+                                         for kind in correction_kinds(change) if kind != "record")
+            documents.append(accuracy)
+
+    def pooled(section):
+        total = sum(d[section]["total"] for d in documents)
+        corrected = sum(d[section]["corrected"] for d in documents)
+        return {"total": total, "corrected": corrected,
+                "accuracy": round(1 - corrected / total, 4) if total else None}
+
+    reviewed = [d for d in documents if d["revisions"]]
+    return {
+        "documents": len(documents),
+        "reviewed_documents": len(reviewed),
+        "documents_with_corrections": sum(1 for d in reviewed if any(d[s]["corrected"] for s in ("structure", "identifier", "measurement"))),
+        "pooled": {section: pooled(section) for section in ("structure", "identifier", "measurement")},
+        "drafts": {"total": sum(d["structure"]["drafts"] for d in documents),
+                   "resolved": sum(d["structure"]["resolved"] for d in documents)},
+        "per_document": documents,
+    }
 
 
 @app.post("/api/tasks/{task_id}/structures/restore", response_model=StructuresResultResponse)
