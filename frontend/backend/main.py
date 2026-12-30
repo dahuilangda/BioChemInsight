@@ -19,6 +19,7 @@ import zipfile
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from copy import deepcopy
 from functools import lru_cache, partial, wraps
 
 try:
@@ -4536,7 +4537,7 @@ def _structure_records_for_task(task):
     return _load_csv_records(path, path.parent) if path.exists() else task_manager.records(task)
 
 
-def _review_events(task):
+def _review_events(task, records=None):
     from utils.review_audit import read_events
     path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
     revision_dir = path.parent / "record_revisions"
@@ -4546,7 +4547,8 @@ def _review_events(task):
             if json.loads(pending.read_text()).get('revision') == committed:
                 pending.replace(pending.with_suffix('.json'))
         except (OSError, ValueError): pass
-    events = read_events(path.parent / "record_revisions", _structure_records_for_task(task))
+    events = read_events(path.parent / "record_revisions",
+                         records if records is not None else _structure_records_for_task(task))
     from utils.review_audit import changes
     for event in events:
         event['records'] = _normalize_records(event['records'], path.parent, with_record_ids=True)
@@ -4565,23 +4567,40 @@ def structure_revision_history(task_id: str, record_id: Optional[str] = None):
     return {"revisions": entries, "current_revision": str((task.params or {}).get("records_revision") or "0")}
 
 
-def _task_accuracy(task: Task) -> dict | None:
-    from utils.review_audit import document_accuracy
+def _accuracy_stamp(task: Task, path: Path) -> tuple:
+    def stamp(target):
+        try:
+            stat = target.stat()
+            return stat.st_mtime_ns, stat.st_size
+        except OSError:
+            return None
+    return (stamp(path), stamp(path.parent / "record_revisions"),
+            str((task.params or {}).get('records_revision') or '0'))
 
+
+def _task_accuracy(task: Task) -> dict | None:
+    from utils.review_audit import correction_kinds, document_accuracy
+
+    path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
+    stamp = _accuracy_stamp(task, path)
+    cached = _ACCURACY_CACHE.get(task.id)
+    if cached and cached[0] == stamp:
+        return deepcopy(cached[1])
     records = _structure_records_for_task(task)
     if not records:
         return None
-    path = Path(task.result_path) if task.result_path else _task_output_dir(task) / "structures.csv"
-    events = _review_events(task) if (path.parent / "record_revisions").is_dir() else []
-    if not records:
-        return None
+    events = _review_events(task, records) if (path.parent / "record_revisions").is_dir() else []
     result = document_accuracy(events, records)
-    result["task_id"] = task.id
-    result["type"] = task.type
-    result["pdf_id"] = task.pdf_id
-    result["created_at"] = task.created_at.isoformat()
-    result["revisions"] = len(events)
-    return result
+    result.update(
+        task_id=task.id, type=task.type, pdf_id=task.pdf_id, created_at=task.created_at.isoformat(),
+        revisions=len(events),
+        corrections=sum(1 for event in events for change in event["changes"]
+                        for kind in correction_kinds(change) if kind != "record"),
+    )
+    if len(_ACCURACY_CACHE) >= 1024:
+        _ACCURACY_CACHE.clear()
+    _ACCURACY_CACHE[task.id] = (stamp, result)
+    return deepcopy(result)
 
 
 @app.get("/api/tasks/{task_id}/accuracy")
@@ -4593,10 +4612,11 @@ def task_accuracy(task_id: str) -> dict:
     return accuracy
 
 
+_ACCURACY_CACHE: dict[str, tuple[tuple, dict]] = {}
+
+
 @app.get("/api/accuracy")
 def accuracy_summary(type: Optional[str] = None, since: Optional[str] = None) -> dict:
-    from utils.review_audit import correction_kinds
-
     since_ts = datetime.fromisoformat(since).timestamp() if since else None
     documents = []
     for task in task_manager.summaries_where(status="completed", type={"structure_extraction", "full_pipeline", "bioactivity_extraction"}):
@@ -4607,8 +4627,6 @@ def accuracy_summary(type: Optional[str] = None, since: Optional[str] = None) ->
             continue
         accuracy = _task_accuracy(record)
         if accuracy is not None:
-            accuracy["corrections"] = sum(1 for event in _review_events(record) for change in event["changes"]
-                                         for kind in correction_kinds(change) if kind != "record")
             documents.append(accuracy)
 
     def pooled(section):
