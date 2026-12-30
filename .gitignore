@@ -93,7 +93,6 @@ skills/verify_synth_data.py
 !/training/molnextr_markush/tools/train_fragment_attachment_expert.py
 !/training/molnextr_markush/tools/train_decode_confidence.py
 /training/peptide_data/*
-/training/fusion/train_text_prior_v2.py
 
 # Generated data, reports and runtime state
 data/

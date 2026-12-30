@@ -592,7 +592,6 @@ class StructureRecognizer:
         stereo_head_path: str | None = None,
         confidence_head_path: str | None = None,
     ):
-        self._fusion_head = None
         self._lazy_lock = threading.RLock()
         self.detection_confidence = detection_confidence
         self.model_path = model_path
@@ -729,50 +728,7 @@ class StructureRecognizer:
                 continue
             detected.append(DetectedStructure(
                 image=crop, bbox=[x0, y0, x1, y1], score=score))
-        if detected:
-            return StructureDetectionResult(structures=detected, masks=None)
-        try:
-            import constants as _constants
-        except ImportError:
-            _constants = None
-        if bool(getattr(_constants, "STRUCTURE_FUSION_DETECTION_ENABLED", False)):
-            return self._detect_segments_fusion(page_bgr)
-        return StructureDetectionResult(structures=[], masks=None)
-
-    def _detect_segments_fusion(self, page_bgr: np.ndarray) -> StructureDetectionResult:
-        import torch as _torch
-        from utils.fusion.moldet import MolDetDetector
-        from utils.fusion.moldet import expand_boxes as _expand
-
-        with self._lazy_lock:
-            if self._fusion_head is None:
-                import constants as _cfg
-
-                weights = getattr(
-                    _cfg, "STRUCTURE_FUSION_DETECTION_HEAD",
-                    "models/moldet_v2_yolo11n_640_general.pt")
-                self._fusion_head = MolDetDetector(
-                    weights,
-                    device="cuda" if _torch.cuda.is_available() else "cpu",
-                    conf=float(getattr(_cfg, "STRUCTURE_FUSION_DETECTION_CONF", 0.10)),
-                )
-        height, width = page_bgr.shape[:2]
-        raw_boxes, raw_scores = self._fusion_head.detect(page_bgr, with_scores=True)
-        norm_boxes = _expand(raw_boxes, 0.08)
-        detected = []
-        for bi, box in enumerate(norm_boxes):
-            x1 = int(max(0.0, box[0]) * width)
-            y1 = int(max(0.0, box[1]) * height)
-            x2 = int(min(1.0, box[2]) * width)
-            y2 = int(min(1.0, box[3]) * height)
-            if x2 - x1 < 18 or y2 - y1 < 18:
-                continue
-            crop = page_bgr[y1:y2, x1:x2].copy()
-            score = float(raw_scores[bi]) if bi < len(raw_scores) else 0.0
-            detected.append(DetectedStructure(image=crop, bbox=[x1, y1, x2, y2],
-                                              score=score))
         return StructureDetectionResult(structures=detected, masks=None)
-
 
     def predict_segment_files(
         self,
