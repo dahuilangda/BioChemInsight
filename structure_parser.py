@@ -31,7 +31,7 @@ from utils.pdf_utils import split_pdf_to_images
 from utils.compound_id_utils import RECORDLESS_ROLES, is_nonfinal_label
 from utils.compound_labels import complete_compound_label, resolve_compound_labels
 from utils.file_utils import create_directory
-from utils.model_harness import ModelCapacityError
+from utils.model_harness import ModelCapacityError, ModelHarnessError
 from utils.llm_utils import (
     VISION_MODEL_CONCURRENCY,
     build_label_only_structure_role_review_prompt,
@@ -704,7 +704,7 @@ def batch_structure_to_id(image_jobs, batch_size=4, audit_path=None):
                 try:
                     cpd_id = future.result(timeout=MODEL_TIMEOUT)
                     results[index] = cpd_id
-                except ModelCapacityError:
+                except ModelHarnessError:
                     raise
                 except (TimeoutError, perception_provider._Deferred):
                     results[index] = None
@@ -1728,7 +1728,13 @@ def extract_structures_from_pdf(
             else:
                 jobs_to_process = pending_id_jobs[:flush_job_threshold]
                 pending_id_jobs = pending_id_jobs[flush_job_threshold:]
-            return resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
+            try:
+                return resolve_structure_id_jobs(jobs_to_process, resolved_id_batch_size, audit_path=audit_path)
+            except ModelHarnessError as exc:
+                for job in jobs_to_process:
+                    failed_pages[job['page_num']] = {'page': job['page_num'], 'error_type': exc.error_type, 'error': str(exc)[:200]}
+                pending_id_jobs = jobs_to_process + pending_id_jobs
+                return 0
 
         def merge_page_result(page_result, current_offset):
             nonlocal pending_id_jobs
