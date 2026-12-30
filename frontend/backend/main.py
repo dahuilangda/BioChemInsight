@@ -1291,8 +1291,11 @@ task_mail = TaskMail(task_manager, project_constants, _resolve_task_filename)
 
 
 def _ensure_usable_identifier(value: str, label: str) -> str:
+    value = str(value or "")
     if not value or value.strip() in {"undefined", "null"}:
         raise HTTPException(status_code=400, detail=f"{label} is missing")
+    if len(value) > 128 or not all(character.isalnum() or character in "-_" for character in value):
+        raise HTTPException(status_code=400, detail=f"{label} is malformed")
     return value
 
 
