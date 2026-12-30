@@ -260,8 +260,9 @@ def test_maintenance_writes_one_backup_a_day_and_prunes(database, tmp_path):
     database.maintain(backups, 2, now=first + timedelta(days=2))
 
     assert [path.name for path in sorted(backups.iterdir())] == ["tasks-20261229.sqlite3", "tasks-20261230.sqlite3"]
-    assert stat.S_IMODE(backups.stat().st_mode) == 0o700
-    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in backups.iterdir())
+    assert stat.S_IMODE(backups.stat().st_mode) == 0o750
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o640 for path in backups.iterdir())
+    assert backups.stat().st_uid == database.path.stat().st_uid
     with sqlite3.connect(backups / "tasks-20261230.sqlite3") as copy:
         assert json.loads(copy.execute("SELECT data FROM task_data").fetchone()[0]) == ROWS
         assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
