@@ -1401,6 +1401,8 @@ def _build_markush_structure_candidates(records, max_items=80):
             value not in {'', False, None}
             for value in markush_cell_payload.values()
         )
+        molnextr_raw = _preserve_molblock(
+            record.get('MOLNEXTR_RAW_MOLBLOCK') or record.get('MOLBLOCK'))
         candidates.append({
             'ref': ref,
             'page': page,
@@ -1408,8 +1410,8 @@ def _build_markush_structure_candidates(records, max_items=80):
             'smiles': str(record.get('FRAGMENT_SMILES') or record.get('SMILES') or '').strip(),
             'molblock': _truncate_text(record.get('MOLBLOCK'), 1200),
             'molblock_full': _preserve_molblock(record.get('MOLBLOCK')),
-            'molblock_molnextr_raw': _preserve_molblock(
-                record.get('MOLNEXTR_RAW_MOLBLOCK') or record.get('MOLBLOCK')),
+            **({'molblock_molnextr_raw': molnextr_raw}
+               if molnextr_raw != _preserve_molblock(record.get('MOLBLOCK')) else {}),
             'bbox': geometry.get('box'),
             'source_box': source_box(geometry.get('box'), geometry.get('page_width'), geometry.get('page_height')),
             'filter_reason': _truncate_text(record.get('STRUCTURE_FILTER_REASON'), 320),

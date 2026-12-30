@@ -4757,6 +4757,7 @@ def _load_annotation_items(task) -> List[dict]:
             "segment_file": _annotation_artifact_path(segment, output_dir),
             "page": rec.get("PAGE_NUM"),
         })
+    raw_items: Dict[str, dict] = {}
     for entry in _load_markush_relationships(_get_markush_relationships_path(task)):
         for cand in entry.get("structure_candidates") or []:
             molblock = str(cand.get("molblock_full") or cand.get("molblock") or "")
@@ -4764,7 +4765,7 @@ def _load_annotation_items(task) -> List[dict]:
             ref = str(cand.get("ref") or "")
             if not ref or (not molblock and not smiles):
                 continue
-            items.append({
+            raw_items["raw_%s" % ref] = {
                 "row_key": "raw_%s" % ref,
                 "kind": "raw_%s" % (str(cand.get("structure_type") or "candidate")),
                 "compound_id": str(cand.get("markush_cell") or ""),
@@ -4773,7 +4774,8 @@ def _load_annotation_items(task) -> List[dict]:
                 "segment_file": _annotation_artifact_path(
                     str(cand.get("segment_file") or ""), output_dir),
                 "page": cand.get("page"),
-            })
+            }
+    items.extend(raw_items.values())
     return items
 
 
