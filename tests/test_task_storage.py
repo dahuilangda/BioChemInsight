@@ -14,7 +14,7 @@ from frontend.backend.task_database import _INDEXES, SCHEMA_VERSION, TaskDatabas
 from frontend.backend.task_manager import TaskManager, _user_summary_query
 
 
-_V1_SCHEMA = """
+_LEGACY_SCHEMA = """
 CREATE TABLE tasks (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, payload TEXT NOT NULL, summary TEXT NOT NULL);
 CREATE INDEX tasks_by_creation ON tasks(created_at DESC, id DESC);
 CREATE TABLE extraction_identities (identity TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id));
@@ -66,11 +66,11 @@ def test_result_rows_live_outside_the_task_payload(database):
     assert manager.records(manager.get(task.id)) == [] and manager.data(task.id) is None
 
 
-def test_a_schema_v1_database_is_upgraded_when_opened(tmp_path):
+def test_a_database_with_result_rows_in_its_payload_is_upgraded_when_opened(tmp_path):
     path = tmp_path / "tasks.sqlite3"
     with sqlite3.connect(path) as db:
         db.execute("PRAGMA journal_mode = WAL")
-        db.executescript(_V1_SCHEMA)
+        db.executescript(_LEGACY_SCHEMA)
         rows = [
             ("with-rows", json.dumps({"id": "with-rows", "type": "bioactivity_extraction", "data": ROWS})),
             ("null-rows", json.dumps({"id": "null-rows", "type": "bioactivity_extraction", "data": None})),
@@ -90,10 +90,10 @@ def test_a_schema_v1_database_is_upgraded_when_opened(tmp_path):
     assert TaskDatabase(path).path == path.resolve()
 
 
-def _v1_database(path: Path, count: int) -> None:
+def _legacy_database(path: Path, count: int) -> None:
     with sqlite3.connect(path) as db:
         db.execute("PRAGMA journal_mode = WAL")
-        db.executescript(_V1_SCHEMA)
+        db.executescript(_LEGACY_SCHEMA)
         db.executemany("INSERT INTO tasks VALUES (?, ?, ?, ?)", [
             (f"task-{index}", "2026-12-01T00:00:00",
              json.dumps({"id": f"task-{index}", "type": "bioactivity_extraction", "data": ROWS if index % 2 else None}), "{}")
@@ -101,9 +101,9 @@ def _v1_database(path: Path, count: int) -> None:
         ])
 
 
-def test_concurrent_openers_upgrade_a_v1_database_once(tmp_path):
+def test_concurrent_openers_upgrade_a_legacy_database_once(tmp_path):
     path = tmp_path / "tasks.sqlite3"
-    _v1_database(path, 40)
+    _legacy_database(path, 40)
     errors = []
 
     def open_it():
@@ -126,7 +126,7 @@ def test_concurrent_openers_upgrade_a_v1_database_once(tmp_path):
 
 def test_an_upgrade_that_cannot_finish_leaves_the_database_untouched(tmp_path):
     path = tmp_path / "tasks.sqlite3"
-    _v1_database(path, 3)
+    _legacy_database(path, 3)
     with sqlite3.connect(path) as db:
         db.execute("UPDATE tasks SET payload = ? WHERE id = 'task-2'", ("{not json",))
         before = [row[0] for row in db.execute("SELECT payload FROM tasks ORDER BY id")]
@@ -139,9 +139,9 @@ def test_an_upgrade_that_cannot_finish_leaves_the_database_untouched(tmp_path):
         assert db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'task_data'").fetchone()[0] == 0
 
 
-def test_an_upgrade_killed_midway_leaves_a_v1_database_that_the_next_opener_completes(tmp_path):
+def test_an_upgrade_killed_midway_leaves_the_database_for_the_next_opener_to_complete(tmp_path):
     path = tmp_path / "tasks.sqlite3"
-    _v1_database(path, 500)
+    _legacy_database(path, 500)
     script = tmp_path / "kill_on_insert.py"
     script.write_text(
         "import os, signal, sqlite3, sys\n"
@@ -175,9 +175,9 @@ def test_an_upgrade_killed_midway_leaves_a_v1_database_that_the_next_opener_comp
     assert manager.records(manager.get("task-1")) == ROWS
 
 
-def test_a_schema_v2_database_receives_the_document_index(tmp_path):
+def test_a_database_without_the_document_index_receives_it_when_opened(tmp_path):
     path = tmp_path / "tasks.sqlite3"
-    _v1_database(path, 4)
+    _legacy_database(path, 4)
     manager = TaskManager(TaskDatabase(path))
     assert manager.records(manager.get("task-1")) == ROWS
     with sqlite3.connect(path) as db:
@@ -187,7 +187,7 @@ def test_a_schema_v2_database_receives_the_document_index(tmp_path):
     assert "tasks_by_pdf" in plan
 
 
-def test_an_unknown_schema_version_is_rejected(tmp_path):
+def test_an_unknown_database_layout_is_rejected(tmp_path):
     path = tmp_path / "tasks.sqlite3"
     TaskDatabase.initialize(path)
     with sqlite3.connect(path) as db:
@@ -220,7 +220,6 @@ def test_user_summaries_match_each_access_path(database):
 
 
 def test_user_summaries_are_served_from_indexes(database):
-    manager = TaskManager(database)
     sql, params = _user_summary_query("b", "t", ["l"])
     with database.connect() as db:
         plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, params))
