@@ -85,6 +85,7 @@ from pipeline import (
     verify_assay_names_for_pages,
 )
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure
+from utils.subject_identity import INTERNAL_STRUCTURE_COLUMNS
 from utils.perception_provider import PerceptionPromptNeeded
 from utils.measurement_evidence import MeasurementDiscoveryIncompleteError
 from utils.model_harness import append_jsonl
@@ -1007,28 +1008,11 @@ def _normalize_artifact_path(value: str, base_dir: Path) -> str:
 
 def _normalize_records(records_raw: List[dict], base_dir: Path, *, with_record_ids: bool = False) -> List[dict]:
     base_dir = base_dir.resolve()
-    internal_columns = {
-        "CANDIDATE_SOURCE",
-        "FRAGMENT_SMILES",
-        "MOLNEXTR_EXPECTED_STRUCTURE_TYPE",
-        "MOLNEXTR_EXPERT_WEIGHTS",
-        "MOLNEXTR_ROUTED_EXPERT",
-        "MOLNEXTR_ROUTING_CONFIDENCE",
-        "MOLNEXTR_ROUTING_FORCED_COMPLETE",
-        "MOLNEXTR_ROUTING_FORCED_DEFAULT",
-        "MOLNEXTR_ROUTING_REQUIRED_THRESHOLD",
-        "MOLNEXTR_ROUTING_STRATEGY",
-        "MOLNEXTR_CONFIDENCE",
-        "STRUCTURE_POSE_CLEANUP",
-        "REJECTED_ORIG_SMILES",
-        "REJECTED_ORIG_MOLBLOCK",
-        "MOLNEXTR_RAW_MOLBLOCK",
-    }
     records: List[dict] = []
     for record_index, item in enumerate(records_raw):
         normalized = {}
         for key, value in item.items():
-            if key in internal_columns:
+            if key in INTERNAL_STRUCTURE_COLUMNS:
                 continue
             if isinstance(value, str):
                 lower_key = key.lower()
