@@ -502,19 +502,6 @@ def _run_concurrently(step, items):
 
 
 _SPLIT_MIN_PAGES = 4
-_TIMEOUT_ATTEMPTS = 2
-_TIMEOUT_RETRY_SECONDS = 2
-
-
-def _ask_again_on_timeout(request):
-    for attempt in range(_TIMEOUT_ATTEMPTS):
-        if attempt:
-            time.sleep(_TIMEOUT_RETRY_SECONDS)
-        try:
-            return request()
-        except ModelTimeoutError as exc:
-            error = exc
-    raise error
 
 
 def _splits_batch(batch_pages, exc, state):
@@ -598,7 +585,7 @@ def detect_structure_pages_with_vision_contact_sheets(
                     context=context, state=state,
                     metadata={'scope': task_name, 'batch_index': batch_index, 'pages': batch_pages})
             try:
-                return _ask_again_on_timeout(request)
+                return request()
             except (ValueError, ModelOutputLimitError) as exc:
                 if not _splits_batch(batch_pages, exc, state):
                     raise RuntimeError(
@@ -685,7 +672,7 @@ def review_structure_pages_with_vision_contact_sheets(pdf_file, candidate_pages,
                     audit_path=audit_path, max_rejections=3,
                     metadata={'scope': 'structure_page_review', 'batch_index': batch_index, 'pages': batch_pages})
             try:
-                batch_reviewed, batch_decisions = _ask_again_on_timeout(request)
+                batch_reviewed, batch_decisions = request()
                 reviewed_pages.update(batch_reviewed)
                 decisions_by_page.update(batch_decisions)
             except PerceptionPromptNeeded:

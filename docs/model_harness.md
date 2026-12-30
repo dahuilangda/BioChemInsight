@@ -26,7 +26,7 @@ The provider receives a request-specific JSON Schema. Unsupported structured out
 
 ## Calls and audit
 
-The harness owns retries; SDK retries are disabled. Contract retries include validation feedback. Authentication, quota, context-size, and other permanent provider errors stop immediately. Missing source evidence is terminal.
+The harness owns retries; SDK retries are disabled. Contract retries include validation feedback. A call that times out in transport is asked once more, and that re-ask does not spend the contract attempts. Authentication, quota, context-size, and other permanent provider errors stop immediately, as does a call that exceeded its deadline or its capacity. Missing source evidence is terminal.
 
 Queueing and execution share the outer timeout. Timed-out workers retain their concurrency slot until they exit. Circuit recovery admits one probe per process. In Compose, vision calls share slots by provider URL across processes on the same host. The provider's retry interval applies within the call's retry budget.
 

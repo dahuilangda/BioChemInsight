@@ -139,6 +139,8 @@ def classify_exception(exc: BaseException | None) -> str:
 
 _RUN_JSON_AUDIT_LOCK = threading.Lock()
 
+TIMEOUT_REASKS = 1
+
 TASK_CIRCUIT_BREAKER_ENABLED = True
 TASK_CIRCUIT_WINDOW = 8
 TASK_CIRCUIT_FAILURE_RATIO = 0.5
@@ -236,13 +238,11 @@ def is_retryable_exception(exc: BaseException | None) -> bool:
     if exc is None:
         return True
     if isinstance(
-        exc, (ModelDownstreamVerificationError, ModelCircuitOpenError, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError, PerceptionPromptNeeded)
+        exc, (ModelDownstreamVerificationError, ModelCircuitOpenError, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError, ModelTimeoutError, PerceptionPromptNeeded)
     ):
         return False
     if isinstance(exc, ModelContractError):
         return True
-    if classify_exception(exc) == "timeout":
-        return False
     status = getattr(exc, "status_code", None)
     if (
         isinstance(status, int)
@@ -749,12 +749,13 @@ def run_json_task(
     attempt = 0
     try:
         allow_repair = repair_contract and attempts == 1
-        for next_attempt in range(1, attempts + 1 + int(allow_repair)):
+        answered = stalled = 0
+        while True:
             if deadline is not None and time.monotonic() >= deadline:
                 last_exc = ModelTimeoutError(f"{task_name} exceeded its deadline")
                 _write_audit(False, attempt, "", exc=last_exc)
                 break
-            attempt = next_attempt
+            attempt += 1
             response_text = ""
             operation_usage = {}
             operation_timing = None
@@ -783,8 +784,11 @@ def run_json_task(
                     False, attempt, response_text, exc=exc, usage=operation_usage,
                     timing=operation_timing,
                 )
-                can_repair = allow_repair and attempt == 1 and bool(response_text) and isinstance(exc, ModelContractError)
-                if not is_retryable_exception(exc) or (attempt >= attempts and not can_repair):
+                timed_out = classify_exception(exc) == "timeout"
+                stalled += timed_out
+                answered += not timed_out
+                can_repair = allow_repair and answered == 1 and bool(response_text) and isinstance(exc, ModelContractError)
+                if not is_retryable_exception(exc) or stalled > TIMEOUT_REASKS or (answered >= attempts and not can_repair):
                     break
                 delay = delays[attempt - 1] if attempt - 1 < len(delays) else attempt
                 delay = max(0.0, float(delay), retry_after_seconds(exc))
