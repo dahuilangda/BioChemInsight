@@ -59,8 +59,6 @@ def set_task_id(task_id: str, *, connection: str = "", page_review_layout: int =
         _CURRENT_TASK_ID = str(task_id or "")
         _CURRENT_CONNECTION = connection
         _PAGE_REVIEW_LAYOUT = page_review_layout
-    with _SERVED_LOCK:
-        _SERVED.clear()
     _WAIT_ABORTED.clear()
 
 
@@ -213,7 +211,7 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
                          response_schema, task_name)
     answer_path = os.path.join(answers_dir, f"{request_id}.json")
     if os.path.isfile(answer_path):
-        _meter_served(request_id, task_name, time.monotonic())
+        _meter_perception("served", request_id, task_name)
         with open(answer_path, "r", encoding="utf-8") as handle:
             return handle.read()
     request_path = os.path.join(requests_dir, f"{request_id}.json")
@@ -241,6 +239,8 @@ def visual_call(image_path: str | None, prompt: str, task_name: str,
             record["response_schema"] = response_schema
         if about:
             record["about"] = about
+    if record is not None:
+        _meter_perception("issued", request_id, task_name, task_id=record.get("task_id") or "")
     if _WAIT_ABORTED.is_set():
         if record is not None:
             _write_record(request_path, record)
@@ -268,12 +268,17 @@ def wait_for_answer(request_id: str, base: str, task_name: str = "") -> str:
         return handle.read()
 
 
+def _issued_ago(base: str, request_id: str) -> int | None:
+    record = _stored_record(base, request_id)
+    created = record.get("created_at_ns") if record else None
+    return max(0, int((time.time_ns() - created) // 1_000_000)) if created else None
+
+
 def wait_for_answers(requests) -> None:
     waiting = {}
-    started = time.monotonic()
     for request_id, base, task_name in requests:
         if _answered(base, request_id):
-            _meter_served(request_id, task_name, started)
+            _meter_perception("served", request_id, task_name)
         else:
             waiting[request_id] = (base, task_name)
     if not waiting:
@@ -288,16 +293,17 @@ def wait_for_answers(requests) -> None:
             for request_id in list(waiting):
                 base, task_name = waiting[request_id]
                 if _answered(base, request_id):
-                    _meter_served(request_id, task_name, started)
+                    _meter_perception("answered", request_id, task_name, elapsed_ms=_issued_ago(base, request_id))
                     del waiting[request_id]
             if not waiting or time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
     finally:
         _wait_ended()
+    for request_id, (base, task_name) in waiting.items():
+        _meter_perception("unanswered", request_id, task_name, elapsed_ms=_issued_ago(base, request_id))
     if waiting:
         request_id, (base, task_name) = next(iter(waiting.items()))
-        _meter_perception(request_id, task_name, False, started)
         raise PerceptionPromptNeeded(request_id, base)
     if _UNBLOCK_HOOK is not None:
         _UNBLOCK_HOOK(current_task_id())
@@ -387,6 +393,8 @@ def _ask(requests) -> None:
             pass
     for base, record in written:
         _write_record(_request_path(base, record["request_id"]), record)
+        for member in record["members"]:
+            _meter_perception("merged", member["request_id"], record.get("task_name", ""), task_id=record.get("task_id") or "")
     for request_id, (base, _, record, write) in records.items():
         earlier = record.get("merged_into")
         if request_id in sheets:
@@ -618,26 +626,12 @@ def _joins_waiters(record: dict) -> bool:
     return True
 
 
-def _meter_perception(request_id: str, task_name: str, answered: bool, started: float) -> None:
+def _meter_perception(event: str, request_id: str, task_name: str, **fields) -> None:
     try:
-        from utils.metering import record_model
-        record_model(f"perception:{task_name}", "perception", answered,
-                     attempts=1, elapsed_ms=int((time.monotonic() - started) * 1000),
-                     provider="agent", task_id=current_task_id(), request_id=request_id)
+        from utils.metering import record_perception
+        record_perception(event, request_id, task_name.removeprefix("perception:"), **fields)
     except Exception:
         pass
-
-
-_SERVED: set = set()
-_SERVED_LOCK = threading.Lock()
-
-
-def _meter_served(request_id: str, task_name: str, started: float) -> None:
-    with _SERVED_LOCK:
-        first_use = request_id not in _SERVED
-        _SERVED.add(request_id)
-    if first_use:
-        _meter_perception(request_id, task_name, True, started)
 
 
 REASK_LIMIT = 3
@@ -694,8 +688,7 @@ def reasking_parser(parse, *, prompt, image_path, extra_image_paths=None,
                     Path(answer_path).unlink(missing_ok=True)
             else:
                 Path(answer_path).unlink(missing_ok=True)
-            with _SERVED_LOCK:
-                _SERVED.discard(request_id)
+            _meter_perception("reasked", request_id, task_name, detail=str(exc)[:200])
             raise PerceptionPromptNeeded(request_id, request_dir()) from exc
         _release_request(_digest(prompt, image_path, context, extra_image_paths, response_schema, task_name))
         return parsed
@@ -859,7 +852,8 @@ def _same_answer(saved: str, submitted: str, contract: bool) -> bool:
         return False
 
 
-def store_answer(request_id: str, answer: str, *, contract: bool = False, task_id: str = "") -> dict:
+def store_answer(request_id: str, answer: str, *, contract: bool = False, task_id: str = "",
+                 usage: dict | None = None, model: str = "", batch_id: str = "") -> dict:
     base = request_dir()
     request = request_record(request_id)
     if request is None or (task_id and not waits_for(request, task_id)) or (not task_id and request.get("connection")):
