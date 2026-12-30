@@ -83,7 +83,7 @@ def prune_stale_inflight() -> int:
         if now - (lease_until or claimed_at) < WORKER_LOST_SECONDS:
             continue
         task = task_manager.get(task_id)
-        if task.status in TERMINAL_STATUSES or task.status == "awaiting_perception":
+        if task is None or task.status in TERMINAL_STATUSES or task.status == "awaiting_perception":
             pruned += clear_inflight(task_id, claim_id)
             continue
         if not inspected:
@@ -132,6 +132,7 @@ def main() -> None:
         flush=True,
     )
     next_recovery = 0.0
+    backoff = POLL_SECONDS
     while True:
         now = time.monotonic()
         recover = now >= next_recovery
@@ -139,8 +140,12 @@ def main() -> None:
             next_recovery = now + RECOVERY_INTERVAL_SECONDS
         try:
             dispatch_once(recover=recover)
+            backoff = POLL_SECONDS
         except Exception as exc:
             print(f"Queue dispatcher error: {exc}", flush=True)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60.0)
+            continue
         time.sleep(POLL_SECONDS)
 
 

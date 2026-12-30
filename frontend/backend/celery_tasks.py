@@ -180,7 +180,7 @@ def _run_job_in_child(task_id: str, job: dict, lock_token: str) -> None:
             status_read_failures = 0
             if task is None:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
-                raise ChildProcessStoppedError("Task disappeared while child process was running")
+                raise ChildProcessStoppedError(-1, "Task disappeared while child process was running")
             if task.status in {"canceled", "deleted"}:
                 _terminate_child(process, TASK_CHILD_TERMINATE_GRACE_SECONDS)
                 return
