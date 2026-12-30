@@ -22,14 +22,6 @@ bond to oxygen or sulfur, or more than three bonds.
 Without `STRUCTURE_RECOGNITION_CHECKPOINT`, the recognizer loads
 `models/molnextr_best.pth`, the public release.
 
-The fragment attachment expert stays off until
-`MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT` names a checkpoint. Its runtime is
-`utils/MolNexTR/fragment_attachment.py`, which the web image contains. The
-checkpoint names the frozen encoder it was trained with, and
-`MOLNEXTR_FRAGMENT_ATTACHMENT_BASE_CHECKPOINT` overrides that path. A
-configured expert that cannot be loaded fails the decode of every segment that
-needs it, instead of being skipped.
-
 A checkpoint that carries long-graph heads decodes each crop in one of two
 ways, chosen by the atom count the density head predicts for the crop. Below the
 checkpoint's `long_graph_min_atoms` the heads are not run and the decode is the

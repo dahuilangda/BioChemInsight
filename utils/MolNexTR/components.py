@@ -22,11 +22,6 @@ from .atom_refinement import AtomRefinement
 from .atom_refiner import AtomRefiner, reanchor
 from .bond_segments import BondSegmentHead
 from .image_pose import ImageAtomPose, MarkushPositionHead
-from .attachment_extension import (
-    AttachmentExtensionError,
-    allowed_extension_token_ids,
-    materialize_attachment_extension,
-)
 from .tokenization import SOS_ID, EOS_ID, PAD_ID, MASK_ID
 from .decoding import GreedySearch
 from .models import TransformerDecoder, Embeddings
@@ -459,7 +454,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
         mask_y_coordinate_context: bool = False,
         terminal_action_head=None,
         terminal_star_token_id: int | None = None,
-        allow_sep: bool = False,
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
         return_step_stats: bool = False,
@@ -576,11 +570,7 @@ class TransformerDecoderAR(TransformerDecoderBase):
                     dec_out, tokens if self.history is not None else None, image, scale, neighborhood
                 )
                 dec_logits = dec_logits.squeeze(1)
-            if (
-                not allow_sep
-                and sep_id is not None
-                and 0 <= int(sep_id) < dec_logits.size(-1)
-            ):
+            if sep_id is not None and 0 <= int(sep_id) < dec_logits.size(-1):
                 dec_logits[:, int(sep_id)] = float("-inf")
             if logit_bias is not None:
                 step_bias = logit_bias.to(dec_logits.device, dtype=dec_logits.dtype)
@@ -671,24 +661,6 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 exhausted = generated_star_counts.ge(star_budgets)
                 if bool(exhausted.any()):
                     log_probs[exhausted, int(star_token_id)] = -10000
-
-            if allow_sep and sep_id is not None:
-                for row_index, emitted_sequence in enumerate(
-                    decode_strategy.alive_seq.tolist()
-                ):
-                    allowed_ids = allowed_extension_token_ids(
-                        self.tokenizer, emitted_sequence
-                    )
-                    if allowed_ids is None:
-                        continue
-                    grammar_mask = torch.ones_like(
-                        log_probs[row_index], dtype=torch.bool
-                    )
-                    if allowed_ids:
-                        grammar_mask[list(allowed_ids)] = False
-                    else:
-                        grammar_mask[EOS_ID] = False
-                    log_probs[row_index].masked_fill_(grammar_mask, -10000)
 
             label = labels[:, step + 1] if labels is not None and step + 1 < labels.size(1) else None
             decode_strategy.advance(log_probs, attn, dec_out, label)
@@ -1216,7 +1188,6 @@ class Decoder(nn.Module):
         terminal_action_head=None,
         terminal_star_token_id=None,
         structured_terminal_dummy_edge=False,
-        allow_sep: bool = False,
         sampling_temp: float = 0.0,
         keep_topk: int = 1,
         unique_pose_cells: bool = False,
@@ -1247,7 +1218,6 @@ class Decoder(nn.Module):
                     terminal_star_token_id=(
                         terminal_star_token_id if format_ == 'chartok_coords' else None
                     ),
-                    allow_sep=(allow_sep if format_ == 'chartok_coords' else False),
                     sampling_temp=float(sampling_temp),
                     keep_topk=int(keep_topk),
                     return_step_stats=bool(compute),
@@ -1317,36 +1287,6 @@ class Decoder(nn.Module):
                         predictions[i][format_]['token_scores'] = list(token_scores[i][0])
                         predictions[i][format_]['second_scores'] = second_scores[i][0]
                         predictions[i][format_]['entropy_scores'] = entropy_scores[i][0]
-                        if allow_sep and getattr(self.tokenizer[format_], 'sep_id', None) in sequence:
-                            sep_position = sequence.index(
-                                self.tokenizer[format_].sep_id
-                            )
-                            extension_scores = []
-                            for token_position in range(
-                                sep_position + 1, len(sequence)
-                            ):
-                                if sequence[token_position] in (
-                                    EOS_ID,
-                                    PAD_ID,
-                                    self.tokenizer[format_].sep_id,
-                                ):
-                                    break
-                                if token_position < len(token_scores[i][0]):
-                                    extension_scores.append(
-                                        max(
-                                            float(token_scores[i][0][token_position]),
-                                            1.0e-12,
-                                        )
-                                    )
-                            if extension_scores:
-                                predictions[i][format_][
-                                    'attachment_extension_score'
-                                ] = float(
-                                    math.exp(
-                                        sum(math.log(value) for value in extension_scores)
-                                        / len(extension_scores)
-                                    )
-                                )
             if format_ == 'edges':
                 if 'atomtok_coords' in results:
                     atom_format = 'atomtok_coords'
@@ -1457,54 +1397,6 @@ class Decoder(nn.Module):
                         predictions[i][atom_format].pop('average_token_score')
                         predictions[i].pop('edge_score_product')
                     del hidden, indices, pred, prob, edge_score
-                if allow_sep and atom_format == 'chartok_coords':
-                    for prediction in predictions:
-                        if prediction.get('decode_quality_issue'):
-                            continue
-                        atom_data = prediction.get(atom_format) or {}
-                        extension_score = atom_data.get(
-                            'attachment_extension_score'
-                        )
-                        try:
-                            materialized_edges, extension_metadata = (
-                                materialize_attachment_extension(
-                                    atom_data,
-                                    prediction.get('edges') or [],
-                                    sep_count=int(
-                                        atom_data.get(
-                                            'extension_sep_count', 0
-                                        )
-                                    ),
-                                    invalid_extension_tokens=bool(
-                                        atom_data.get(
-                                            'extension_has_invalid_tokens',
-                                            False,
-                                        )
-                                    ),
-                                    attachment_confidence=extension_score,
-                                )
-                            )
-                        except AttachmentExtensionError as exc:
-                            prediction['decode_quality_issue'] = (
-                                'molnextr_invalid_attachment_extension:'
-                                + str(exc)
-                            )
-                            continue
-                        prediction['edges'] = materialized_edges
-                        prediction['attachment_extension'] = extension_metadata
-                        prediction['decode_atom_count'] = len(
-                            atom_data.get('symbols') or []
-                        )
-                        if compute:
-                            anchor_index = extension_metadata[
-                                'anchor_atom_index'
-                            ]
-                            dummy_index = extension_metadata[
-                                'dummy_atom_index'
-                            ]
-                            prediction.setdefault('edge_scores', {})[
-                                (anchor_index, dummy_index)
-                            ] = float(extension_score or 0.0)
                 for decoder in self.decoder.values():
                     if hasattr(decoder, "decoder") and hasattr(decoder.decoder, "state"):
                         decoder.decoder.state["cache"] = None

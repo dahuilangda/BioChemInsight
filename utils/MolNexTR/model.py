@@ -483,7 +483,6 @@ class MolnextrModel:
                     pred_dict["quality_issues"] = quality_issues_by_index[item_index]
                 for _meta_key in (
                     "confidence",
-                    "attachment_extension",
                     "decoder_fallback",
                 ):
                     if _meta_key in pred:

@@ -5,8 +5,6 @@ import os
 import re
 import threading
 import time
-import ctypes
-import gc
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,27 +39,6 @@ MOLNEXTR_ATTACHMENT_CONFIDENCE_MIN = float(
 )
 STRUCTURE_LABEL_REWRITE_ENABLED = bool(
     getattr(project_constants, "STRUCTURE_LABEL_REWRITE_ENABLED", False)
-)
-MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT = (
-    os.environ.get("MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT")
-    or str(getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT", "") or "").strip()
-)
-MOLNEXTR_FRAGMENT_ATTACHMENT_BASE_CHECKPOINT = (
-    os.environ.get("MOLNEXTR_FRAGMENT_ATTACHMENT_BASE_CHECKPOINT")
-    or str(getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_BASE_CHECKPOINT", "") or "").strip()
-)
-MOLNEXTR_FRAGMENT_ATTACHMENT_MIN_CONFIDENCE = float(
-    getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_MIN_CONFIDENCE", 0.20) or 0.20
-)
-MOLNEXTR_FRAGMENT_ATTACHMENT_MAX_ANCHOR_DISTANCE = float(
-    getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_MAX_ANCHOR_DISTANCE", 0.35) or 0.35
-)
-MOLNEXTR_FRAGMENT_ATTACHMENT_CONFIDENCE_TEMPERATURE = float(
-    getattr(project_constants, "MOLNEXTR_FRAGMENT_ATTACHMENT_CONFIDENCE_TEMPERATURE", 1.0) or 1.0
-)
-MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT = (
-    os.environ.get("MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT", "").strip().lower()
-    in ("1", "true", "yes", "on")
 )
 MOLNEXTR_WAVY_DETECT_CHECKPOINT = str(
     getattr(project_constants, "MOLNEXTR_WAVY_DETECT_CHECKPOINT", "")
@@ -176,24 +153,6 @@ _molnextr_model_path: str | None = None
 _molnextr_stereo_head_path: str | None = None
 _molnextr_confidence_head_path: str | None = None
 _molnextr_device: torch.device | None = None
-_libc = None
-
-
-def trim_process_memory() -> None:
-    global _libc
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    if os.name != "posix":
-        return
-    try:
-        if _libc is None:
-            _libc = ctypes.CDLL("libc.so.6")
-        _libc.malloc_trim(0)
-    except Exception:
-        pass
-
-
 @dataclass(frozen=True)
 class DetectedStructure:
     image: np.ndarray
@@ -216,7 +175,6 @@ class StructurePrediction:
     elapsed_seconds: float = 0.0
     quality_issues: tuple[str, ...] = ()
     confidence: float = -1.0
-    attachment_repair: Any = None
     expected_structure_type: str = ""
 
 
@@ -255,130 +213,6 @@ def extract_molblock(prediction: Any) -> str:
         if isinstance(value, str) and value.strip():
             return value
     return ""
-
-
-def _calibrate_confidence(raw: float, temperature: float) -> float:
-    c = float(min(1.0, max(0.0, raw)))
-    if c <= 0.0:
-        return 0.0
-    if c >= 1.0:
-        return 1.0
-    t = float(temperature)
-    if t <= 0.0 or abs(t - 1.0) < 1e-9:
-        return c
-    import math
-    logit = math.log(c) - math.log1p(-c)
-    return 1.0 / (1.0 + math.exp(-logit / t))
-
-
-def _molblock_has_dummy_atom_local(molblock: str) -> bool:
-    text = (molblock or "").strip()
-    if not text:
-        return False
-    try:
-        from rdkit import Chem
-        mol = Chem.MolFromMolBlock(text, sanitize=False, removeHs=False)
-    except Exception:
-        return False
-    if mol is None:
-        return False
-    return any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms())
-
-
-def _recover_fused_smiles(molblock: str) -> str:
-    from rdkit import Chem
-    try:
-        m = Chem.MolFromMolBlock(molblock or "", sanitize=False, removeHs=False)
-        if m is None:
-            return ""
-        try:
-            Chem.SanitizeMol(m)
-        except Exception:
-            try:
-                m.UpdatePropertyCache(strict=False)
-            except Exception:
-                return ""
-        return Chem.MolToSmiles(m, canonical=True) or ""
-    except Exception:
-        return ""
-
-
-def _accept_grafted_dummy(result: dict, molblock: str, smiles: str, calibrated: float) -> dict:
-    dummy_coord = None
-    try:
-        from rdkit import Chem
-        mol = Chem.MolFromMolBlock(molblock or "", sanitize=False, removeHs=False)
-        if mol is not None and mol.GetNumConformers() > 0:
-            conf = mol.GetConformer()
-            for atom in mol.GetAtoms():
-                if atom.GetAtomicNum() == 0:
-                    pos = conf.GetAtomPosition(atom.GetIdx())
-                    dummy_coord = (round(float(pos.x), 3), round(float(pos.y), 3))
-                    break
-    except Exception:
-        dummy_coord = None
-    atom_sets = result.get("atom_sets")
-    if isinstance(atom_sets, list):
-        new_entry = {
-            "atom_number": str(len(atom_sets)),
-            "atom_symbol": "*",
-            "confidence": calibrated,
-        }
-        if dummy_coord is not None:
-            new_entry["coords"] = dummy_coord
-        atom_sets.append(new_entry)
-    result["predicted_smiles"] = smiles
-    result["predicted_molfile"] = molblock
-    return result
-
-
-def _apply_fragment_attachment_fusion(
-    result: dict,
-    endpoint: dict | None,
-    *,
-    min_confidence: float,
-    max_anchor_distance: float,
-    temperature: float,
-    expected_type: str,
-) -> dict:
-    if str(expected_type or "").strip().lower() not in {"fragment", "markush"}:
-        return result
-    if not isinstance(result, dict) or not isinstance(endpoint, dict):
-        return result
-    backbone_smiles = result.get("predicted_smiles") or ""
-    backbone_molblock = extract_molblock(result)
-    if _molblock_has_dummy_atom_local(backbone_molblock):
-        return result
-    from utils.MolNexTR.fragment_attachment import fuse_dummy_attachment
-    fused = fuse_dummy_attachment(
-        backbone_smiles=backbone_smiles,
-        backbone_molblock=backbone_molblock,
-        endpoint=endpoint,
-        min_sidecar_confidence=float(min_confidence),
-        max_anchor_distance=float(max_anchor_distance),
-    )
-    sidecar_conf = float(endpoint.get("sidecar_confidence") or 0.0)
-    calibrated = _calibrate_confidence(sidecar_conf, temperature)
-    result["attachment_repair"] = {
-        "strategy": "baseline_backbone_plus_fragment_endpoint_expert",
-        "ready": bool(fused.ready),
-        "issue": str(fused.issue or ""),
-        "endpoint": fused.endpoint,
-        "anchor_atom_index": int(fused.anchor_atom_index),
-        "anchor_distance": float(fused.anchor_distance),
-        "sidecar_confidence": sidecar_conf,
-        "calibrated_confidence": calibrated,
-        "temperature": float(temperature),
-    }
-    if not fused.ready:
-        if "unparseable" in (fused.issue or "") and fused.molblock:
-            recovered = _recover_fused_smiles(fused.molblock)
-            if recovered:
-                result["attachment_repair"]["ready"] = True
-                result["attachment_repair"]["issue"] = "fused_smiles_recovered_from_molblock"
-                return _accept_grafted_dummy(result, fused.molblock, recovered, calibrated)
-        return result
-    return _accept_grafted_dummy(result, fused.molblock, fused.smiles, calibrated)
 
 
 def normalize_atom_symbol(symbol: Any) -> str:
@@ -581,13 +415,6 @@ class StructureRecognizer:
         self,
         model_path: str | None = None,
         device: torch.device | None = None,
-        fragment_attachment_checkpoint_path: str | None = None,
-        fragment_attachment_base_checkpoint_path: str | None = None,
-        disable_fragment_attachment: bool = False,
-        fragment_attachment_min_confidence: float | None = None,
-        fragment_attachment_max_anchor_distance: float | None = None,
-        fragment_attachment_confidence_temperature: float | None = None,
-        fragment_attachment_allow_debug_checkpoint: bool | None = None,
         detection_confidence: float | None = None,
         stereo_head_path: str | None = None,
         confidence_head_path: str | None = None,
@@ -599,38 +426,6 @@ class StructureRecognizer:
         self.stereo_head_path = stereo_head_path
         self.confidence_head_path = confidence_head_path
         self._model = None
-        self.fragment_attachment_checkpoint_path = (
-            str(fragment_attachment_checkpoint_path).strip()
-            if fragment_attachment_checkpoint_path is not None
-            else MOLNEXTR_FRAGMENT_ATTACHMENT_CHECKPOINT
-        )
-        self.fragment_attachment_base_checkpoint_path = (
-            str(fragment_attachment_base_checkpoint_path).strip()
-            if fragment_attachment_base_checkpoint_path is not None
-            else MOLNEXTR_FRAGMENT_ATTACHMENT_BASE_CHECKPOINT
-        )
-        self.disable_fragment_attachment = bool(disable_fragment_attachment)
-        self.fragment_attachment_min_confidence = float(
-            fragment_attachment_min_confidence
-            if fragment_attachment_min_confidence is not None
-            else MOLNEXTR_FRAGMENT_ATTACHMENT_MIN_CONFIDENCE
-        )
-        self.fragment_attachment_max_anchor_distance = float(
-            fragment_attachment_max_anchor_distance
-            if fragment_attachment_max_anchor_distance is not None
-            else MOLNEXTR_FRAGMENT_ATTACHMENT_MAX_ANCHOR_DISTANCE
-        )
-        self.fragment_attachment_confidence_temperature = float(
-            fragment_attachment_confidence_temperature
-            if fragment_attachment_confidence_temperature is not None
-            else MOLNEXTR_FRAGMENT_ATTACHMENT_CONFIDENCE_TEMPERATURE
-        )
-        self.fragment_attachment_allow_debug_checkpoint = bool(
-            fragment_attachment_allow_debug_checkpoint
-            if fragment_attachment_allow_debug_checkpoint is not None
-            else MOLNEXTR_FRAGMENT_ATTACHMENT_ALLOW_DEBUG_CHECKPOINT
-        )
-        self._fragment_attachment_runtime = None
         self.wavy_detect_checkpoint_path = MOLNEXTR_WAVY_DETECT_CHECKPOINT
         self.wavy_detect_score_threshold = float(MOLNEXTR_WAVY_DETECT_SCORE_THRESHOLD)
         self.wavy_detect_band_fraction = float(MOLNEXTR_WAVY_DETECT_BAND_FRACTION)
@@ -664,31 +459,6 @@ class StructureRecognizer:
                     confidence_head_path=self.confidence_head_path,
                 )
             return self._model
-
-    def _fragment_attachment_enabled(self) -> bool:
-        return bool(
-            not self.disable_fragment_attachment
-            and self.fragment_attachment_checkpoint_path
-        )
-
-    @property
-    def fragment_attachment_runtime(self):
-        with self._lazy_lock:
-            if self._fragment_attachment_runtime is None:
-                if self._fragment_attachment_enabled():
-                    from utils.MolNexTR.fragment_attachment import FragmentAttachmentFusionRuntime
-                    self._fragment_attachment_runtime = FragmentAttachmentFusionRuntime(
-                        checkpoint_path=self.fragment_attachment_checkpoint_path,
-                        base_checkpoint=self.fragment_attachment_base_checkpoint_path or None,
-                        device=self.device,
-                        batch_size=16,
-                        num_workers=0,
-                        allow_debug_checkpoint=self.fragment_attachment_allow_debug_checkpoint,
-                    )
-                else:
-                    self._fragment_attachment_runtime = False
-            runtime = self._fragment_attachment_runtime
-            return runtime if runtime is not False else None
 
     @property
     def wavy_detector(self):
@@ -859,27 +629,6 @@ class StructureRecognizer:
                         }
                 except Exception as exc:
                     logger.warning("inpaint re-decode failed; base result kept: %s", exc)
-        if frag_idx and self._fragment_attachment_enabled():
-            runtime = self.fragment_attachment_runtime
-            if runtime is not None:
-                try:
-                    endpoints = runtime.predict_endpoints(
-                        [segment_files[i] for i in frag_idx]
-                    )
-                    for i, endpoint in zip(frag_idx, endpoints):
-                        if isinstance(results[i], dict):
-                            _apply_fragment_attachment_fusion(
-                                results[i],
-                                endpoint,
-                                min_confidence=self.fragment_attachment_min_confidence,
-                                max_anchor_distance=self.fragment_attachment_max_anchor_distance,
-                                temperature=self.fragment_attachment_confidence_temperature,
-                                expected_type="fragment",
-                            )
-                except Exception as exc:
-                    logger.warning("fragment fusion failed; base results kept: %s", exc)
-                finally:
-                    trim_process_memory()
         predictions = []
         for result_index, (result, expected_type) in enumerate(zip(results, expected_structure_types)):
             if isinstance(result, dict):
@@ -927,13 +676,11 @@ class StructureRecognizer:
                     if atom_conf and edge_conf:
                         confidence = min(sum(atom_conf) / len(atom_conf),
                                          sum(edge_conf) / len(edge_conf))
-                attachment_repair = result.get("attachment_repair")
             else:
                 smiles = result or ""
                 molblock = ""
                 quality_issues = ()
                 confidence = -1.0
-                attachment_repair = None
             predictions.append(
                 StructurePrediction(
                     smiles=smiles,
@@ -942,7 +689,6 @@ class StructureRecognizer:
                     elapsed_seconds=per_image_elapsed,
                     quality_issues=quality_issues,
                     confidence=confidence,
-                    attachment_repair=attachment_repair,
                     expected_structure_type=str(expected_type or ""),
                 )
             )
