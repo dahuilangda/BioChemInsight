@@ -902,6 +902,15 @@ def store_answer(request_id: str, answer: str, *, contract: bool = False, task_i
                 os.replace(handle.name, destination)
             finally:
                 Path(handle.name).unlink(missing_ok=True)
+        _records_changed()
+    now = time.time()
+    for destination, _ in writes:
+        member_id = Path(destination).stem
+        member = _stored_record(base, member_id) or request
+        created = member.get("created_at_ns") or request.get("created_at_ns")
+        _meter_perception("answered", member_id, member.get("task_name", ""), task_id=member.get("task_id") or task_id,
+                          elapsed_ms=max(0, int((now - created / 1e9) * 1000)) if created else None,
+                          usage=usage, model=model, batch_id=batch_id)
     return {"ok": True, "answered": safe, "request": request}
 
 
