@@ -257,7 +257,6 @@ region_capacity = CapacityLimiter(2)
 render_capacity = CapacityLimiter(2)
 upload_capacity = CapacityLimiter(2)
 search_capacity = CapacityLimiter(2)
-metering_capacity = CapacityLimiter(1)
 
 
 @asynccontextmanager
@@ -3588,12 +3587,8 @@ async def meter_api_requests(request: Request, call_next):
             return response
         from utils.metering import record_api
         route_path = request.scope.get("route")
-        record = partial(
-            record_api, route_path.path if route_path else request.url.path,
-            request.method, response.status_code, int((time.monotonic() - started) * 1000),
-            caller=request.client.host if request.client else "",
-        )
-        await to_thread.run_sync(record, limiter=metering_capacity)
+        record_api(route_path.path if route_path else request.url.path, request.method,
+                   response.status_code, int((time.monotonic() - started) * 1000))
     except Exception:
         pass
     return response
@@ -5015,6 +5010,8 @@ def delete_task(task_id: str) -> TaskStatusResponse:
         shutil.rmtree(task_directory(task.id, task.created_at))
     except FileNotFoundError:
         pass
+    from utils.metering import forget_task
+    forget_task(task.id)
     return _task_reference(updated)
 
 

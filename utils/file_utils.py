@@ -51,6 +51,11 @@ def read_jsonl(path):
     return rows
 
 
+def forget_jsonl(path):
+    with _JSONL_CACHE_LOCK:
+        _JSONL_CACHE.pop(path, None)
+
+
 def read_text_file(file_path, encoding='utf-8'):
     with open(file_path, 'r', encoding=encoding) as file:
         return file.read()

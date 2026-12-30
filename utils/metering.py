@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -7,36 +8,41 @@ import time
 from collections import Counter as _Counter, defaultdict
 from typing import Any
 
-from utils.file_utils import read_jsonl
+from utils.file_utils import forget_jsonl, read_jsonl
 
 _METER_LOCK = threading.Lock()
 METER_DIR = os.environ.get("METER_DIR") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "output", "metering")
 
-_API_LEDGER = "api_usage.jsonl"
 _MODEL_LEDGER = "model_usage.jsonl"
 _PERCEPTION_LEDGER = "perception_events.jsonl"
 _PERCEPTION_EVENTS = ("issued", "served", "answered", "reasked", "rejected", "unanswered", "merged")
+_ANSWERED = ("answered", "merged")
+_API = {"since": time.time(), "calls": 0, "errors": 0}
+_API_ENDPOINTS: dict[str, dict[str, Any]] = {}
 
 
 def _ledger_path(name: str) -> str:
     return os.path.join(METER_DIR, name)
 
 
-def record_api(endpoint: str, method: str, status_code: int,
-               elapsed_ms: int, caller: str = "") -> None:
-    record = {
-        "ts": time.time(),
-        "endpoint": endpoint,
-        "method": method,
-        "status": status_code,
-        "elapsed_ms": int(elapsed_ms),
-        "caller": caller,
-    }
+def record_api(endpoint: str, method: str, status_code: int, elapsed_ms: int) -> None:
+    failed = status_code >= 400
     with _METER_LOCK:
-        os.makedirs(METER_DIR, exist_ok=True)
-        with open(_ledger_path(_API_LEDGER), "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        _API["calls"] += 1
+        _API["errors"] += failed
+        bucket = _API_ENDPOINTS.setdefault(f"{method} {endpoint}", {"calls": 0, "errors": 0, "total_ms": 0, "max_ms": 0})
+        bucket["calls"] += 1
+        bucket["errors"] += failed
+        bucket["total_ms"] += elapsed_ms
+        bucket["max_ms"] = max(bucket["max_ms"], elapsed_ms)
+
+
+def api_summary() -> dict[str, Any]:
+    with _METER_LOCK:
+        endpoints = {key: {**bucket, "avg_ms": round(bucket["total_ms"] / bucket["calls"], 1)}
+                     for key, bucket in _API_ENDPOINTS.items()}
+        return {"since": _API["since"], "calls": _API["calls"], "errors": _API["errors"], "by_endpoint": endpoints}
 
 
 def record_model(task_name: str, channel: str, ok: bool, attempts: int,
@@ -109,7 +115,7 @@ def _read_ledger(name: str) -> list[dict]:
 
 
 def task_usage(task_id: str) -> dict:
-    answered = set()
+    answered, turns = set(), {}
     deployment_tokens = []
     deployment_calls = 0
     records = _read_ledger(os.path.join("tasks", f"{task_id}.jsonl")) if task_id.isalnum() else []
@@ -121,35 +127,32 @@ def task_usage(task_id: str) -> dict:
         deployment_calls += 1
         if type(row.get("total_tokens")) is int:
             deployment_tokens.append(row["total_tokens"])
+    for row in _read_ledger(_PERCEPTION_LEDGER):
+        if row.get("task_id") == task_id and row.get("event") in _ANSWERED:
+            answered.add(row["request_id"])
+            if row.get("batch_id") and row.get("total_tokens") is not None:
+                turns[row["batch_id"]] = row["total_tokens"]
     return {
-        "answered_requests": len(answered) if records else None,
-        "agent_tokens": None,
+        "answered_requests": len(answered) if records or answered else None,
+        "agent_tokens": sum(turns.values()) if turns else None,
         "deployment_calls": deployment_calls,
         "deployment_tokens": sum(deployment_tokens) if deployment_tokens else None,
         "deployment_token_calls": len(deployment_tokens),
     }
 
+
+def forget_task(task_id: str) -> None:
+    if task_id.isalnum():
+        path = _ledger_path(os.path.join("tasks", f"{task_id}.jsonl"))
+        forget_jsonl(path)
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
 def summary(since_ts: float | None = None) -> dict[str, Any]:
-    api_rows = _read_ledger(_API_LEDGER)
     model_rows = [r for r in _read_ledger(_MODEL_LEDGER) if _is_production(r)]
     if since_ts is not None:
-        api_rows = [r for r in api_rows if r.get("ts", 0) >= since_ts]
         model_rows = [r for r in model_rows if r.get("ts", 0) >= since_ts]
-
-    api_by_endpoint: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"calls": 0, "errors": 0, "total_ms": 0, "max_ms": 0})
-    for row in api_rows:
-        key = f'{row.get("method", "?")} {row.get("endpoint", "?")}'
-        bucket = api_by_endpoint[key]
-        bucket["calls"] += 1
-        if row.get("status", 0) >= 400:
-            bucket["errors"] += 1
-        ms = row.get("elapsed_ms", 0)
-        bucket["total_ms"] += ms
-        bucket["max_ms"] = max(bucket["max_ms"], ms)
-    for bucket in api_by_endpoint.values():
-        bucket["avg_ms"] = (round(bucket["total_ms"] / bucket["calls"], 1)
-                            if bucket["calls"] else 0)
 
     model_by_task: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"calls": 0, "ok": 0, "attempts": 0, "total_ms": 0,
@@ -179,9 +182,11 @@ def summary(since_ts: float | None = None) -> dict[str, Any]:
                 bucket["total_tokens"] / bucket["token_calls"], 1)
         result_models[key] = entry
 
+    api = api_summary()
     totals = {
-        "api_calls": len(api_rows),
-        "api_errors": sum(1 for r in api_rows if r.get("status", 0) >= 400),
+        "api_calls": api["calls"],
+        "api_errors": api["errors"],
+        "api_since": api["since"],
         "model_calls": len(model_rows),
         "model_ok": sum(1 for r in model_rows if r.get("ok")),
         "model_tokens": sum(r.get("total_tokens") or 0 for r in model_rows
@@ -189,7 +194,7 @@ def summary(since_ts: float | None = None) -> dict[str, Any]:
         "model_ms": sum(r.get("elapsed_ms", 0) for r in model_rows),
     }
     return {"totals": totals,
-            "api_by_endpoint": dict(api_by_endpoint),
+            "api_by_endpoint": api["by_endpoint"],
             "model_by_task": result_models}
 
 

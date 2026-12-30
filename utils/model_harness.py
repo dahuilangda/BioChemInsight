@@ -709,10 +709,11 @@ def run_json_task(
         try:
             from utils.metering import record_model
             from utils.perception_provider import current_task_id, provider as _pp
-            record_model(task_name, channel, ok, attempt_number,
-                         audit.elapsed_ms, usage=audit.usage,
-                         provider=_pp() if _pp() == 'agent' else str((metadata or {}).get('model') or ''),
-                         task_id=str((metadata or {}).get('task_id') or current_task_id()))
+            if _pp() != 'agent':
+                record_model(task_name, channel, ok, attempt_number,
+                             audit.elapsed_ms, usage=audit.usage,
+                             provider=str((metadata or {}).get('model') or ''),
+                             task_id=str((metadata or {}).get('task_id') or current_task_id()))
         except Exception:
             pass
 
