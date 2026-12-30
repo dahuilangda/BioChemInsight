@@ -58,8 +58,9 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
           const { data } = await extractPdfRegion<StructureRecord>(pdfId, 'recognize', payload, signal);
           setReading('Rendering preview…');
           const block = draftBlock(data);
+          const molblock = block || String(data.MOLBLOCK || '');
           const image = await renderSmiles(String(data.SMILES || ''), {
-            width: 320, height: 150, molblock: block || String(data.MOLBLOCK || ''), draft: Boolean(block), signal,
+            width: 320, height: 150, molblock, draft: Boolean(block), preserveSourcePose: !block && Boolean(molblock), signal,
           });
           setResult({ structure: data, image });
         }
