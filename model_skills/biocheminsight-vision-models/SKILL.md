@@ -90,4 +90,6 @@ Sequences
 Measured results
 - `discover_measurement_page_prompt.md`, `review_measurement_scope.md`: whether a page holds measured results and which endpoints.
 - `read_measurement_table_prompt.md`: result records of a page.
+- `review_measurement_records_prompt.md`: second reading of the result records of a page, against its image and its transcript.
 - `review_assay_values_prompt.md`: audit of requested cells of an assay table.
+- `describe_assays_prompt.md`: what each measured-results column of a document measures, read from its passages; a text task without an image.
