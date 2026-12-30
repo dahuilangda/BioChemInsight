@@ -333,6 +333,21 @@ def _chunk_visual_review_payload(review_payload, max_items=ASSAY_VISUAL_VALUE_RE
     return chunks
 
 
+def _review_payload_for_pages(review_payload, assay_dicts, pages, *, unpaged):
+    selected = {}
+    for assay_name, items in review_payload.items():
+        values = assay_dicts.get(assay_name) if isinstance(assay_dicts, dict) else None
+        chosen = []
+        for item in items:
+            value = (values or {}).get(str(item.get('compound_id') or '')) if isinstance(values, dict) else None
+            source = (value or {}).get('source_page') if isinstance(value, dict) else None
+            if source in pages or (unpaged and not source):
+                chosen.append(item)
+        if chosen:
+            selected[assay_name] = chosen
+    return selected
+
+
 def _merge_visual_review_reports(reports):
     merged = {'corrections': []}
     for report in reports:
@@ -352,13 +367,11 @@ def _review_assay_values_with_vision(pdf_file, page_numbers, review_payload, ass
         reports = []
         for start in range(0, len(page_numbers), ASSAY_VISUAL_VALUE_REVIEW_MAX_PAGES):
             page_batch = page_numbers[start:start + ASSAY_VISUAL_VALUE_REVIEW_MAX_PAGES]
-            reports.append(_review_assay_values_with_vision(
-                pdf_file,
-                page_batch,
-                review_payload,
-                assay_dicts,
-                audit_path=audit_path,
-            ))
+            batch_payload = _review_payload_for_pages(review_payload, assay_dicts, page_batch,
+                                                      unpaged=start == 0)
+            if batch_payload:
+                reports.append(_review_assay_values_with_vision(
+                    pdf_file, page_batch, batch_payload, assay_dicts, audit_path=audit_path))
         return _merge_visual_review_reports(reports)
 
     with tempfile.TemporaryDirectory(prefix='biocheminsight_assay_visual_review_') as tmp_dir:

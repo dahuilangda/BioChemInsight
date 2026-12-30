@@ -285,3 +285,28 @@ def test_the_agent_decides_columns_through_a_perception_request(tmp_path, agent)
 
     assert list(resolved) == ["PARP10cat · IC50 (µM)", "PARP10cat · pIC50", "Solubility"]
     assert assay_columns.load_resolution(output)["status"] == "completed"
+
+
+def test_each_page_batch_reviews_only_the_values_printed_on_its_pages(monkeypatch, tmp_path):
+    import pymupdf
+
+    payload = {'IC50': [{'compound_id': 'a'}, {'compound_id': 'b'}, {'compound_id': 'c'}]}
+    assays = {'IC50': {'a': {'source_page': 1}, 'b': {'source_page': 2}}}
+    asked = []
+
+    def review(*, prompt, image_file, **kwargs):
+        asked.append(prompt)
+        return {'corrections': []}
+
+    monkeypatch.setattr(activity_parser, 'ASSAY_VISUAL_VALUE_REVIEW_MAX_PAGES', 1)
+    monkeypatch.setattr(activity_parser, '_render_assay_review_contact_sheet', lambda *args: None)
+    monkeypatch.setattr(activity_parser, 'run_vision_json_task', review)
+    pdf = tmp_path / 'pages.pdf'
+    with pymupdf.open() as document:
+        document.new_page()
+        document.new_page()
+        document.save(pdf)
+    report = activity_parser._review_assay_values_with_vision(str(pdf), [1, 2], payload, assays)
+    assert report == {'corrections': []} and len(asked) == 2
+    assert [name for name in 'abc' if f'"{name}"' in asked[0]] == ['a', 'c']
+    assert [name for name in 'abc' if f'"{name}"' in asked[1]] == ['b']
