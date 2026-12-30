@@ -1,12 +1,14 @@
 import React from 'react';
-import { prepareJSMEMolblock, renderSmiles, validateCorrection } from '../api/client';
+import { prepareJSMEMolblock } from '../api/client';
+import { loadJSME, type JsmeApplet } from '../utils/jsme';
 import {
-  buildJSMEInitOptions,
-  getJSMEMolfile,
-  getJSMESmiles,
-  loadJSME,
-  type JsmeApplet,
-} from '../utils/jsme';
+  collectJsmeStructure,
+  createJsmeEditor,
+  EDITOR_BOOT_FAILED_MESSAGE,
+  errorText,
+  resizeJsmeEditor,
+  STRUCTURE_SAVE_FAILED_MESSAGE,
+} from '../utils/jsmeEditor';
 import { useStructureIssues } from '../utils/useStructureIssues';
 import './structure-editor.css';
 
@@ -45,30 +47,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
   const [editorVersion, setEditorVersion] = React.useState(0);
 
   const applyEditorSize = React.useCallback(() => {
-    const host = hostRef.current;
-    const mount = mountRef.current;
-    const editor = editorRef.current;
-    if (!host || !mount) return;
-
-    const width = Math.max(1, Math.floor(host.clientWidth));
-    const height = Math.max(1, Math.floor(host.clientHeight));
-    mount.style.width = '100%';
-    mount.style.height = '100%';
-    if (!editor?.setSize) return;
-
-    try {
-      editor.setSize(width, height);
-    } catch {
-      try {
-        editor.setSize(`${width}`, `${height}`);
-      } catch {
-        try {
-          editor.setSize('100%', '100%');
-        } catch {
-          // JSME versions differ in setSize signatures.
-        }
-      }
-    }
+    resizeJsmeEditor(hostRef.current, mountRef.current, editorRef.current);
   }, []);
 
   React.useEffect(() => {
@@ -87,40 +66,27 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
       try {
         const JSApplet = await loadJSME();
         if (cancelled || !mountRef.current) return;
-
-        mountRef.current.innerHTML = '';
-        mountRef.current.id = editorIdRef.current;
-        const initialMolblockForEditor = await prepareJSMEMolblock(initialMolblockRef.current || '', initialSmilesRef.current || '', { preserveSourcePose: draft }).catch((err) => {
+        const initialMolblock = await prepareJSMEMolblock(
+          initialMolblockRef.current || '', initialSmilesRef.current || '', { preserveSourcePose: draft },
+        ).catch((err) => {
           console.warn('Molblock normalization failed; loading raw block.', err);
           return initialMolblockRef.current || '';
         });
         if (cancelled || !mountRef.current) return;
-        const editor = new JSApplet.JSME(
-          editorIdRef.current,
-          '100%',
-          '100%',
-          buildJSMEInitOptions(initialSmilesRef.current, initialMolblockForEditor),
+        const editor = createJsmeEditor(
+          JSApplet, mountRef.current, editorIdRef.current, initialSmilesRef.current, initialMolblock, (current) => {
+            dirtyRef.current = true;
+            setErrorMessage(null);
+            clear(current);
+          },
         );
-        const markDirty = () => {
-          dirtyRef.current = true;
-          setErrorMessage(null);
-          clear(editor);
-        };
-        editor.setCallBack?.('AfterStructureModified', markDirty);
-        editor.setAfterStructureModifiedCallback?.(markDirty);
         editorRef.current = editor;
         dirtyRef.current = false;
         setIsLoading(false);
         window.requestAnimationFrame(applyEditorSize);
       } catch (err) {
         if (cancelled) return;
-        const message =
-          err instanceof Error
-            ? err.message
-            : typeof err === 'string'
-              ? err
-              : 'Failed to initialize the structure editor.';
-        setErrorMessage(message);
+        setErrorMessage(errorText(err, EDITOR_BOOT_FAILED_MESSAGE));
         setIsLoading(false);
       }
     };
@@ -169,37 +135,17 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
   }, [onReset]);
 
   const handleSave = React.useCallback(async () => {
-    if (disabled) return;
     const editor = editorRef.current;
-    if (!editor) return;
+    if (disabled || !editor) return;
     setErrorMessage(null);
     try {
-      const editorSmiles = getJSMESmiles(editor);
-      const editorMolblock = getJSMEMolfile(editor);
-      const nextMolblock = (editorMolblock || '').trimEnd();
-      if (!editorSmiles || !nextMolblock) {
-        setErrorMessage('Draw or import a structure before saving.');
-        return;
-      }
-      if (draft) await validateCorrection(editorSmiles, nextMolblock);
-      let image: string | undefined;
-      try {
-        image = await renderSmiles(editorSmiles, { width: 240, height: 180, molblock: nextMolblock });
-      } catch (renderError) {
-        console.warn('Failed to render structure preview; SMILES will still be saved.', renderError);
-      }
-      await Promise.resolve(onSave({ smiles: editorSmiles, molblock: nextMolblock, image }));
-      initialSmilesRef.current = editorSmiles;
-      initialMolblockRef.current = nextMolblock;
+      const saved = await collectJsmeStructure(editor, draft, true);
+      await Promise.resolve(onSave(saved));
+      initialSmilesRef.current = saved.smiles;
+      initialMolblockRef.current = saved.molblock;
       dirtyRef.current = false;
     } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'string'
-            ? err
-            : 'Unable to save the structure.';
-      setErrorMessage(message);
+      setErrorMessage(errorText(err, STRUCTURE_SAVE_FAILED_MESSAGE));
       report(editor, err);
     }
   }, [disabled, draft, onSave, report]);
