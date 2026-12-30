@@ -3943,9 +3943,6 @@ const App: React.FC = () => {
         return saveStructure(editorState.replacement ?? row, smiles, molblockValue);
       }),
     );
-    if (image) {
-      setImageCache((prev) => ({ ...prev, [image]: image }));
-    }
     const previewKey = getStructurePreviewKey(smiles, molblockValue);
     if (image && previewKey) {
       setStructurePreviewCache((prev) => {
@@ -3979,9 +3976,6 @@ const App: React.FC = () => {
         return saveStructure(row, smiles, molblockValue);
       }),
     );
-    if (image) {
-      setImageCache((prev) => ({ ...prev, [image]: image }));
-    }
     const previewKey = getStructurePreviewKey(smiles, molblockValue);
     if (image && previewKey) {
       setStructurePreviewCache((prev) => {

@@ -65,7 +65,7 @@ export default function CellCapture({ pdfId, target, region, apply, cancel }: Pr
           setResult({ structure: data, image });
         }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : 'Adjust the box and try again.');
+        if (!signal.aborted) setError(cause instanceof Error ? cause.message : 'Adjust the box and try again.');
       } finally {
         request.current = undefined;
         setReading('');

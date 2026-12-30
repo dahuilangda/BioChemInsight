@@ -221,7 +221,7 @@ export default function ReviewHistory({
     a.href = url;
     a.download = `${taskId}-edit-history.json`;
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
   const renderField = (
     event: ReviewRevision,

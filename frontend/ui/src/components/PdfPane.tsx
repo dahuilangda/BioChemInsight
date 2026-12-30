@@ -193,7 +193,6 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const [sizes, setSizes] = React.useState<Record<number, { width: number; height: number }>>({});
   const [width, setWidth] = React.useState(0);
   const [zoom, setZoom] = React.useState<number | 'fit'>('fit');
-  const [renderCount, setRenderCount] = React.useState(0);
   const [release, setRelease] = React.useState<{ x: number; y: number }>();
   const [dragging, setDragging] = React.useState(false);
   const [manualDrawing, setDrawing] = React.useState(false);
@@ -241,7 +240,12 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   const onSize = React.useCallback((number: number, w: number, h: number) => {
     setSizes((previous) => previous[number]?.width === w && previous[number]?.height === h ? previous : { ...previous, [number]: { width: w, height: h } });
   }, []);
-  const onPaint = React.useCallback(() => { setRenderCount(value => value + 1); updatePdfLoad(pdfId, { phase: 'ready' }); }, [pdfId]);
+  const paints = React.useRef(0);
+  const onPaint = React.useCallback(() => {
+    paints.current += 1;
+    if (paneRef.current) paneRef.current.dataset.renderCount = String(paints.current);
+    updatePdfLoad(pdfId, { phase: 'ready' });
+  }, [pdfId]);
   const onDraft = React.useCallback((page: number, rect: Region | null) => setDraft({ page, rect }), []);
 
   React.useLayoutEffect(() => { retainDocument(pdfId); onDocumentMount?.(pdfId); return () => releaseDocument(pdfId); }, [pdfId]);
@@ -534,7 +538,7 @@ export default function PdfPane({ pdfId, target, onPageChange, onRecognizeRegion
   };
   const size = sizes[pageNumber] ?? sizes[0] ?? { width: 612, height: 792 };
   const scale = zoom === 'fit' ? Math.max(.1, (width - 24) / size.width) : zoom;
-  return <div ref={paneRef} onKeyDown={selectionKeyDown} className="pdf-pane" data-drawing={drawing} data-page={pageNumber} data-fit={zoom === 'fit'} data-render-count={renderCount} aria-label="Source PDF">
+  return <div ref={paneRef} onKeyDown={selectionKeyDown} className="pdf-pane" data-drawing={drawing} data-page={pageNumber} data-fit={zoom === 'fit'} data-render-count={paints.current} aria-label="Source PDF">
     <div className="pdf-pane__toolbar">
       <div className="pdf-pane__navigation">
         <button type="button" className="pdf-pane__zoom-btn" aria-label="Previous PDF page" disabled={!document || recognizing || pageNumber <= 1} onClick={() => changePage(pageNumber - 1)}>‹</button>
