@@ -80,6 +80,7 @@
 .review-field-actions button { border:0; background:#f2f5f9; border-radius:4px; padding:6px 8px; font-size:11px; color:#536b86; cursor:pointer; }
 .review-row-grip[aria-disabled="true"] { opacity:.25; cursor:default; }
 .review-row-grip { touch-action:none; user-select:none; }
+.container--review .review-table__cell--grip { width:28px; min-width:28px; padding-left:0; padding-right:2px; text-align:center; white-space:nowrap; }
 .container--review .columns-picker__panel .columns-picker__option { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:8px; width:100%; padding:5px 0; margin:0; text-align:left; white-space:normal; font-size:12px; font-weight:400; }
 .container--review .columns-picker__panel .columns-picker__option input[type="checkbox"] { appearance:auto; flex:0 0 14px; width:14px; height:14px; min-width:14px; min-height:14px; max-width:14px; padding:0; margin:0; box-shadow:none; accent-color:#517da8; }
 .container--review .columns-picker__panel .columns-picker__option > span { flex:1; min-width:0; line-height:1.4; }

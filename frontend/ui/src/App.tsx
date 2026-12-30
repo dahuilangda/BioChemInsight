@@ -5860,6 +5860,8 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               if (adjacent) moveGridRow(reviewRowKey(row), reviewRowKey(adjacent), direction > 0);
                             }} />
                         );
+                        const rowHandleColumn = displayedGridColumns.includes('page') ? null
+                          : ['id', 'sample'].find(key => displayedGridColumns.includes(key)) ?? 'row-handle';
                         const pageCell = (
                           <td data-column="page"
                             className="review-table__cell review-table__cell--page-number"
@@ -5934,7 +5936,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               </div>
                             </td>
                             {showCompoundId && <td data-column="id" className="review-table__cell review-table__cell--id">
-                              {!displayedGridColumns.includes('page') && rowHandle}
+                              {rowHandleColumn === 'id' && rowHandle}
                               {resultOnly && <strong className="review-result-id">{compoundIdValue}</strong>}
                               {molecularRow && <CompoundIdInput
                                 initialValue={compoundIdValue}
@@ -5952,6 +5954,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               {resultOnly && <ReviewValueInput value={compoundIdValue} label={`Sample for row ${index + 1}`}
                                 disabled={!editableTaskId || grouped || reviewRestoring} onActivate={() => selectReviewRow(row)}
                                 onSave={value => handleCompoundIdSave(index, value)} />}
+                              {rowHandleColumn === 'sample' && rowHandle}
                             </td>}
                             {showChain && <td data-column="chain">{sequenceField("CHAIN_ROLE", formatCellValue(record.CHAIN_ROLE))}</td>}
                             {showPeptideSequence && (
@@ -6059,6 +6062,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                   onSave={(value) => handleMeasurementSave(index, column, value)} />
                               </td>
                             ))}
+                            {rowHandleColumn === 'row-handle' && <td data-column="row-handle" className="review-table__cell review-table__cell--grip">{rowHandle}</td>}
                           </ReviewGridRow>}
                           {insertion?.after && newRow}
                           </React.Fragment>
