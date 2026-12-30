@@ -213,6 +213,7 @@ services:
       - ./output/.vision-slots:/app/output/.vision-slots
       - ./output/${PERCEPTION_DIR:-.perception}:/app/output/${PERCEPTION_DIR:-.perception}
       - ./models/moldetv2:/data/BioChemInsight/models/moldetv2:ro
+      - ./constants.py:/app/constants.py:ro
       - ./data:/data/BioChemInsight/data
       - ./data:/app/data
     networks:

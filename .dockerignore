@@ -13,6 +13,7 @@ frontend/ui/public/jsme
 frontend/ui/.vite
 frontend/ui/output
 frontend/ui/data
+constants.py
 frontend/ui/constants.py
 
 frontend/backend/data

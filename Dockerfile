@@ -120,7 +120,7 @@ RUN mkdir -p /app/models /app/experiments/moe/production && \
 COPY pipeline.py /app/pipeline.py
 COPY structure_parser.py /app/structure_parser.py
 COPY activity_parser.py /app/activity_parser.py
-COPY constants.py /app/constants.py
+COPY constants_example.py /app/constants.py
 COPY utils /app/utils
 COPY model_skills /app/model_skills
 RUN python -c "from utils.MolNexTR import data_aug; print('albumentations data_aug import ok')" && \
