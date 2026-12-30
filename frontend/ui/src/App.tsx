@@ -6283,7 +6283,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                 )}
 
                 {editedStructures.some((record) => record.MEASUREMENT_NOTES) && <details className="review-source-note"><summary>How to read these results</summary>{Array.from(new Set(editedStructures.map((record) => String(record.MEASUREMENT_NOTES || '')).filter(Boolean))).map((note) => <p key={note}>{note}</p>)}</details>}
-                <div ref={reviewCardsRef} className={`review-cards${reviewView === 'cards' ? ' review-cards--active' : ''}`}>
+                {reviewView === 'cards' && <div ref={reviewCardsRef} className="review-cards review-cards--active">
                   {paginatedStructureRows.map(row => (
                     <React.Fragment key={row.index}>{renderGroupHeaders(row,false)}{rowExpanded(row)&&<ReviewCompoundCard key={row.index} row={row} pdfId={pdfInfo?.pdf_id} assayTaskId={reviewTask?.task_id}
                       active={activeReviewRowIndex === row.index} onToggleSequence={toggleSequence} canEdit={!readOnlyReview && (!row.group || row.group.expanded) && row.index < editedStructures.length}
@@ -6306,7 +6306,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                       </span>
                     </div>
                   )}
-                </div>
+                </div>}
                   </div>
               </div>
             </div>
