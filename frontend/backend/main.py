@@ -357,6 +357,22 @@ def _raise_if_task_canceled(task_id: str) -> None:
         raise TaskCanceledError()
 
 
+def _detection_progress(event: dict, spans: tuple[float, ...]) -> tuple:
+    event = event or {}
+    stage = str(event.get("stage") or "")
+    current = int(event.get("current") or 0)
+    total = int(event.get("total") or 0)
+    fraction = max(0.0, min(1.0, current / total)) if total > 0 else 0.0
+    start, span, next_start, next_span, flat = spans
+    if stage == "ocr":
+        progress = start + fraction * span
+    elif stage == "llm":
+        progress = next_start + fraction * next_span
+    else:
+        progress = flat
+    return progress, current, total, stage
+
+
 def _mark_task_canceled(task_id: str) -> None:
     task_manager.update(
         task_id,
@@ -1772,21 +1788,9 @@ async def launch_auto_detect_task(
 
                 def assay_detection_progress(event: dict) -> None:
                     _raise_if_task_canceled(task_id)
-                    stage = str((event or {}).get("stage") or "")
-                    current = int((event or {}).get("current") or 0)
-                    total = int((event or {}).get("total") or 0)
-                    message = str((event or {}).get("message") or "Detecting bioactivity pages")
-                    if total > 0:
-                        fraction = max(0.0, min(1.0, current / total))
-                    else:
-                        fraction = 0.0
-                    if stage == "ocr":
-                        progress = 0.52 + fraction * 0.16
-                    elif stage == "llm":
-                        progress = 0.68 + fraction * 0.10
-                    else:
-                        progress = 0.52
-                    task_manager.update(task_id, progress=min(progress, 0.78), message=message)
+                    progress, _, _, _ = _detection_progress(event, (0.52, 0.16, 0.68, 0.10, 0.52))
+                    task_manager.update(task_id, progress=min(progress, 0.78),
+                                        message=str((event or {}).get("message") or "Detecting bioactivity pages"))
 
                 detected_assay_pages, assay_diagnostics = await _run_interruptible_step(
                     task_id,
@@ -2056,18 +2060,9 @@ async def launch_assay_task(
 
                 def assay_task_detection_progress(event: dict) -> None:
                     _raise_if_task_canceled(task_id)
-                    stage = str((event or {}).get("stage") or "")
-                    current = int((event or {}).get("current") or 0)
-                    total = int((event or {}).get("total") or 0)
-                    message = str((event or {}).get("message") or "Auto-detecting assay pages")
-                    fraction = max(0.0, min(1.0, current / total)) if total > 0 else 0.0
-                    if stage == "ocr":
-                        progress = 0.06 + fraction * 0.025
-                    elif stage == "llm":
-                        progress = 0.085 + fraction * 0.015
-                    else:
-                        progress = 0.06
-                    task_manager.update(task_id, progress=min(progress, 0.10), message=message)
+                    progress, _, _, _ = _detection_progress(event, (0.06, 0.025, 0.085, 0.015, 0.06))
+                    task_manager.update(task_id, progress=min(progress, 0.10),
+                                        message=str((event or {}).get("message") or "Auto-detecting assay pages"))
 
                 selected_pages, detection_diagnostics = await _run_interruptible_step(
                     task_id,
@@ -2982,16 +2977,7 @@ async def launch_full_pipeline_task(
 
             def assay_detection_progress(event: dict) -> None:
                 _raise_if_task_canceled(task_id)
-                stage = str((event or {}).get("stage") or "")
-                current = int((event or {}).get("current") or 0)
-                total = int((event or {}).get("total") or 0)
-                fraction = max(0.0, min(1.0, current / total)) if total > 0 else 0.0
-                if stage == "ocr":
-                    progress = 0.07 + fraction * 0.03
-                elif stage == "llm":
-                    progress = 0.10 + fraction * 0.02
-                else:
-                    progress = 0.07
+                progress, current, total, stage = _detection_progress(event, (0.07, 0.03, 0.10, 0.02, 0.07))
                 task_manager.update(
                     task_id, progress=min(progress, 0.12),
                     message=str((event or {}).get("message") or "Detecting measurement pages"),
