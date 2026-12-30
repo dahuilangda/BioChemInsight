@@ -27,7 +27,6 @@ from utils.structure_mode import markush_assembly_enabled
 from utils import perception_provider
 from utils.perception_provider import PerceptionPromptNeeded
 import constants as project_constants
-from utils.image_utils import save_box_image
 from utils.pdf_utils import split_pdf_to_images
 from utils.compound_id_utils import RECORDLESS_ROLES, is_nonfinal_label
 from utils.compound_labels import complete_compound_label, resolve_compound_labels
@@ -212,16 +211,28 @@ _SECONDARY_LOCAL_ID_PATTERN = re.compile(
 )
 
 
-def bbox_yxyx_to_xyxy(bbox):
+def box_coords(bbox):
     if bbox is None or len(bbox) != 4:
         raise ValueError(f"Invalid bbox: {bbox}")
-    x1, y1, x2, y2 = [int(v) for v in bbox]
-    return x1, y1, x2, y2
+    return [int(v) for v in bbox]
+
+
+_PNG_COMPRESSION = [cv2.IMWRITE_PNG_COMPRESSION, 9]
+
+
+def write_highlight(page, bbox, output_name):
+    height, width = page.shape[:2]
+    x1, y1, x2, y2 = box_coords(bbox)
+    x1, x2 = max(0, min(x1, width - 1)), max(0, min(x2, width - 1))
+    y1, y2 = max(0, min(y1, height - 1)), max(0, min(y2, height - 1))
+    highlighted = page.copy()
+    cv2.rectangle(highlighted, (x1, y1), (x2, y2), (0, 0, 255), 3, cv2.LINE_AA)
+    cv2.imwrite(output_name, highlighted, _PNG_COMPRESSION)
 
 
 def padded_segment_crop(page, bbox, page_num, idx, segmented_dir, pad_frac=0.2):
     try:
-        x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bbox)
+        x1, y1, x2, y2 = box_coords(bbox)
     except (ValueError, TypeError):
         return None
     if page is None or page.size == 0:
@@ -1426,15 +1437,9 @@ def process_page(
                     and [int(v) for v in bboxes[idx]] == [int(v) for v in done_segments[idx]]
                 )
                 try:
-                    cv2.imwrite(segment_name, segment)
                     candidate_source = segment_sources[idx] if idx < len(segment_sources) else 'detector'
-                    if masks is not None and candidate_source == 'detector':
-                        save_box_image(bboxes, masks, idx, page, output_name)
-                    else:
-                        x1, y1, x2, y2 = bbox_yxyx_to_xyxy(bboxes[idx])
-                        page_copy = page.copy()
-                        cv2.rectangle(page_copy, (x1, y1), (x2, y2), (0, 0, 255), 3, cv2.LINE_AA)
-                        cv2.imwrite(output_name, page_copy)
+                    cv2.imwrite(segment_name, segment, _PNG_COMPRESSION)
+                    write_highlight(page, bboxes[idx], output_name)
 
                     with open(box_coords_path, 'w') as f_json:
                         import json

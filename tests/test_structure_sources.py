@@ -89,3 +89,39 @@ def test_rejected_graph_exposes_only_an_opt_in_draft(tmp_path, monkeypatch):
     assert "draft_molblock" not in structure_api._recognize_file(str(crop))
     assert structure_api._recognize_file(str(crop), include_image_pose=True) == {
         "smiles": "", "ok": False, "error": "recognition_failed", "draft_molblock": "raw", "model": primary["model"]}
+
+
+def test_the_highlight_image_is_the_page_with_a_clipped_box_written_losslessly(tmp_path):
+    import cv2
+    import numpy as np
+    from structure_parser import write_highlight
+
+    page = np.full((240, 320, 3), 255, dtype=np.uint8)
+    cv2.putText(page, "IC50", (40, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 3)
+    expected = page.copy()
+    cv2.rectangle(expected, (10, 20), (300, 200), (0, 0, 255), 3, cv2.LINE_AA)
+    output = tmp_path / "highlight_3_0.png"
+    plain = tmp_path / "plain.png"
+
+    write_highlight(page, [10, 20, 300, 200], str(output))
+    cv2.imwrite(str(plain), expected)
+
+    assert np.array_equal(cv2.imread(str(output)), expected)
+    assert output.stat().st_size < plain.stat().st_size
+
+    write_highlight(page, [-50, -50, 900, 900], str(output))
+    written = cv2.imread(str(output))
+    red = lambda row, col: written[row, col].tolist() == [0, 0, 255]
+    assert written.shape == page.shape
+    assert red(0, 160) and red(239, 160) and red(120, 0) and red(120, 319)
+    assert written[120, 160].tolist() == [255, 255, 255]
+
+
+def test_the_structure_parser_no_longer_pulls_in_matplotlib():
+    import subprocess
+    import sys
+
+    code = ("import sys, structure_parser; "
+            "print('matplotlib' in sys.modules, 'utils.image_utils' in sys.modules)")
+    loaded = subprocess.run([sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=True)
+    assert loaded.stdout.strip().splitlines()[-1] == "False False"
