@@ -1,4 +1,5 @@
 import json
+import threading
 
 import pytest
 
@@ -110,3 +111,13 @@ def test_provider_output_limit_errors_are_not_retried(tmp_path):
     assert model_harness.as_output_limit_error(RuntimeError('connection reset')) is None
     assert model_harness.classify_exception(ModelOutputLimitError('limit')) == 'output_limit'
     assert not model_harness.is_retryable_exception(ModelOutputLimitError('limit'))
+
+
+def test_nested_collection_restores_the_outer_collector():
+    ident = threading.get_ident()
+    outer = perception_provider.CollectRequests()
+    with outer:
+        with perception_provider.CollectRequests() as inner:
+            assert perception_provider._COLLECTORS[ident] is inner
+        assert perception_provider._COLLECTORS[ident] is outer
+    assert ident not in perception_provider._COLLECTORS

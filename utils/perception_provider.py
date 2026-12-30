@@ -333,16 +333,23 @@ def propagate(fn):
 class CollectRequests:
     def __init__(self):
         self._requests: list = []
+        self._outer = None
 
     def _note(self, request_id: str, base: str, task_name: str, record) -> None:
         self._requests.append((request_id, base, task_name, record))
 
     def __enter__(self):
-        _COLLECTORS[threading.get_ident()] = self
+        ident = threading.get_ident()
+        self._outer = _COLLECTORS.get(ident)
+        _COLLECTORS[ident] = self
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        _COLLECTORS.pop(threading.get_ident(), None)
+        ident = threading.get_ident()
+        if self._outer is None:
+            _COLLECTORS.pop(ident, None)
+        else:
+            _COLLECTORS[ident] = self._outer
         return False
 
     def flush(self) -> bool:
