@@ -10,6 +10,7 @@ import argparse
 import json
 import hashlib
 import math
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1900,6 +1901,22 @@ def _aggregate_compound_relationships(plan, enabled=True):
 _DEFINITION_ROUNDS = 4
 
 
+_DEFINITIONS_READ = {}
+_DEFINITIONS_READ_LOCKS = {}
+_DEFINITIONS_READ_GUARD = threading.Lock()
+
+
+def _apply_definitions(context, assignments):
+    if not assignments:
+        return 0
+    return _augment_merge_definitions(context, list(context.get('text_assignments') or []), assignments)
+
+
+def _definitions_read_lock(key):
+    with _DEFINITIONS_READ_GUARD:
+        return _DEFINITIONS_READ_LOCKS.setdefault(key, threading.Lock())
+
+
 def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                                               markush_candidates, audit_path=None,
                                               enabled=True, max_pages=None):
@@ -1952,6 +1969,12 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         ]
         if not missing_variables:
             continue
+        read_key = (pdf_file, page, tuple(missing_variables))
+        with _DEFINITIONS_READ_GUARD:
+            remembered = _DEFINITIONS_READ.get(read_key)
+        if remembered is not None:
+            augmented += _apply_definitions(context, remembered)
+            continue
         definitions_cache_path = None
         if DOCUMENT_AUTO_DETECT_CACHE_ENABLED:
             try:
@@ -1973,9 +1996,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                 if cached is not None and isinstance(cached.get('assignments'), list):
                     assignments = cached['assignments']
                     if all(isinstance(item, dict) and item.get('variable_position') and item.get('substituent_text') for item in assignments):
-                        if assignments:
-                            augmented += _augment_merge_definitions(
-                                context, list(context.get('text_assignments') or []), assignments)
+                        augmented += _apply_definitions(context, assignments)
                         continue
             except OSError:
                 pass
@@ -2001,19 +2022,24 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
         target.append((context, page, missing_variables, temp_path, definitions_cache_path, words))
 
     def read(context, page, missing_variables, temp_path, definitions_cache_path, words):
+        read_key = (pdf_file, page, tuple(missing_variables))
         try:
             from utils.llm_utils import read_markush_definitions_from_page
-            assignments = _vote_markush_definitions(
-                lambda round_index: read_markush_definitions_from_page(
-                    temp_path,
-                    known_variables=missing_variables, words=words,
-                    audit_path=audit_path,
-                    metadata={'page': page, 'missing_variables': missing_variables,
-                              'source': 'image_embedded_r_table',
-                              'self_consistency_round': round_index},
-                ),
-                definition_rounds,
-            )
+            with _definitions_read_lock(read_key):
+                assignments = _DEFINITIONS_READ.get(read_key)
+                if assignments is None:
+                    assignments = _vote_markush_definitions(
+                        lambda round_index: read_markush_definitions_from_page(
+                            temp_path,
+                            known_variables=missing_variables, words=words,
+                            audit_path=audit_path,
+                            metadata={'page': page, 'missing_variables': missing_variables,
+                                      'source': 'image_embedded_r_table',
+                                      'self_consistency_round': round_index},
+                        ),
+                        definition_rounds,
+                    )
+                    _DEFINITIONS_READ[read_key] = assignments
         except Exception as exc:
             print(f"Warning: R-definition vision read failed for page {page}: {exc}")
             assignments = []
@@ -2026,10 +2052,7 @@ def _augment_text_assignments_from_page_image(page_contexts, pdf_file,
                 write_json_file(definitions_cache_path, {'assignments': assignments})
             except OSError:
                 pass
-        if not assignments:
-            return 0
-        return _augment_merge_definitions(
-            context, list(context.get('text_assignments') or []), assignments)
+        return _apply_definitions(context, assignments)
 
     for item in scoped_work:
         augmented += read(*item)
