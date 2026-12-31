@@ -970,7 +970,8 @@ def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], outpu
     if task.type != "full_pipeline":
         return
     if locked:
-        assign_subjects(structures, assays)
+        if assign_subjects(structures, assays):
+            _write_subject_column(assays, output_dir / "assays.csv")
         return
     with _write_lock(output_dir):
         if assign_subjects(structures, assays):

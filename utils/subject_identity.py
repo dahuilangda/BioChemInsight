@@ -46,6 +46,8 @@ def new_subject() -> str:
 
 
 def assign_subjects(structures: list[dict], assays: list[dict]) -> bool:
+    from utils.compound_id_utils import resolve_compound_id_with_trace
+
     changed = False
     owners: dict[str, list[str]] = defaultdict(list)
     for row in structures:
@@ -54,12 +56,21 @@ def assign_subjects(structures: list[dict], assays: list[dict]) -> bool:
             changed = True
         if _label(row):
             owners[_label(row)].append(row[SUBJECT])
+    official = [str(row.get("COMPOUND_ID") or "") for row in structures if _label(row)]
+
+    def canonical(label):
+        trace = resolve_compound_id_with_trace(label, official)
+        return _key(trace["canonical"] if trace["source"] != "unresolved" else label)
+
+    bound = {row[SUBJECT] for row in structures}
     for row in assays:
-        if has_subject(row):
-            continue
-        candidates = owners.get(_label(row), [])
-        row[SUBJECT] = candidates[0] if len(candidates) == 1 else new_subject()
-        changed = True
+        candidates = owners.get(canonical(_label(row)), [])
+        if row.get(SUBJECT) not in bound and len(candidates) == 1:
+            row[SUBJECT] = candidates[0]
+            changed = True
+        elif not has_subject(row):
+            row[SUBJECT] = new_subject()
+            changed = True
     return changed
 
 

@@ -149,3 +149,45 @@ def test_saving_a_renamed_record_updates_the_assay_identifier(tmp_path, monkeypa
     assert [(row["COMPOUND_ID"], row["SUBJECT_ID"], row["IC50"]) for row in assays] == [("Compound 1005", "s1", "0.0014")]
     events = [json.loads(path.read_text(encoding="utf-8")) for path in (tmp_path / "record_revisions").glob("*.json")]
     assert [change["compound_id"] for change in events[0]["changes"]] == ["Compound 1005"]
+
+
+def test_an_unbound_assay_binds_once_its_identifier_matches_a_structure():
+    structures = [{"COMPOUND_ID": "B-4", SUBJECT: "s1"}]
+    assays = [{"COMPOUND_ID": "4", SUBJECT: "s2", "EC50": "c"}]
+    assert assign_subjects(structures, assays) is False
+    structures[0]["COMPOUND_ID"] = "4"
+    assert assign_subjects(structures, assays) is True
+    assert assays[0][SUBJECT] == "s1"
+    assert assign_subjects(structures, assays) is False
+    structures.append({"COMPOUND_ID": "4 ", SUBJECT: "s3"})
+    assays.append({"COMPOUND_ID": "4"})
+    assert assign_subjects(structures, assays) is True
+    assert assays[1][SUBJECT] not in {"s1", "s3"}
+    assert assays[0][SUBJECT] == "s1"
+
+
+def test_backend_binds_unbound_assays_on_load(tmp_path):
+    from types import SimpleNamespace
+    from frontend.backend.main import _bind_subjects, _load_csv_records
+
+    def write(name, rows):
+        with (tmp_path / name).open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+
+    write("structures.csv", [{"RECORD_ID": "r1", "COMPOUND_ID": "4", SUBJECT: "s1"}])
+    write("assays.csv", [{"COMPOUND_ID": "4", SUBJECT: "s2", "EC50": "c"}])
+    task = SimpleNamespace(type="full_pipeline", result_path=str(tmp_path / "structures.csv"))
+    assays = _load_csv_records(tmp_path / "assays.csv", tmp_path)
+    _bind_subjects(task, _load_csv_records(tmp_path / "structures.csv", tmp_path), assays, tmp_path, locked=True)
+    assert _load_csv_records(tmp_path / "assays.csv", tmp_path)[0][SUBJECT] == "s1"
+    assert assays[0]["EC50"] == "c"
+
+
+def test_assay_identifiers_bind_through_the_alias_resolver():
+    structures = [{"COMPOUND_ID": "4", SUBJECT: "s1"}, {"COMPOUND_ID": "B-21", SUBJECT: "s2"}]
+    assays = [{"COMPOUND_ID": "Ex. No. 4"}, {"COMPOUND_ID": "B21"}, {"COMPOUND_ID": "21"}]
+    assert assign_subjects(structures, assays) is True
+    assert [row[SUBJECT] for row in assays] == ["s1", "s2", assays[2][SUBJECT]]
+    assert assays[2][SUBJECT] not in {"s1", "s2"}
