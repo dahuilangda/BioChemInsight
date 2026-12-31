@@ -5,7 +5,7 @@ import pytest
 
 from utils import model_steps, perception_provider
 from utils import model_harness
-from utils.model_harness import ModelOutputLimitError
+from utils.model_harness import ModelOutputLimitError, ModelRequestError
 
 
 def test_plan_steps_splits_by_size_and_by_budget():
@@ -99,16 +99,15 @@ def test_provider_output_limit_errors_are_not_retried(tmp_path):
 
     def operation():
         calls.append(1)
-        raise RuntimeError('Error code: 502 - structured output was incomplete (finish_reason=length); '
-                            'increase the output budget. Received Model Group=gemma4-31b')
+        raise ModelRequestError('Error code: 502 - structured output was incomplete', status=502, kind='structured_output_incomplete')
 
-    with pytest.raises(ModelOutputLimitError, match='finish_reason=length'):
+    with pytest.raises(ModelOutputLimitError, match='structured output was incomplete'):
         model_harness.run_json_task(task_name='describe_assays', channel='text', operation=operation, parser=json.loads,
                                     retry=3, audit_path=audit)
     assert len(calls) == 1
     record = json.loads(audit.read_text().strip().splitlines()[-1])
     assert record['attempts'] == 1 and record['error_type'] == 'output_limit' and record['ok'] is False
-    assert model_harness.as_output_limit_error(RuntimeError('connection reset')) is None
+    assert model_harness.as_output_limit_error(ModelRequestError('connection reset', kind='connection')) is None
     assert model_harness.classify_exception(ModelOutputLimitError('limit')) == 'output_limit'
     assert not model_harness.is_retryable_exception(ModelOutputLimitError('limit'))
 

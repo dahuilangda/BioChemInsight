@@ -5,7 +5,6 @@ import json
 import logging
 import math
 import os
-import re
 import threading
 import time
 
@@ -107,23 +106,29 @@ def preview_text(value: Any, limit: int = 8192) -> str:
 
 
 def is_timeout_exception(exc: BaseException | None) -> bool:
-    if isinstance(exc, TimeoutError):
-        return True
-    text = str(exc or "").lower()
-    return "timed out" in text or "timeout" in text
+    return isinstance(exc, TimeoutError)
 
 
-_OUTPUT_LIMIT_PATTERN = re.compile(
-    r"finish_reason\s*=\s*['\"]?length|structured output was incomplete|increase the output budget"
-    r"|model did not return valid JSON",
-    re.IGNORECASE,
-)
+class ModelRequestError(ModelHarnessError):
+    error_type = "provider_error"
+
+    def __init__(self, message, *, status=None, kind=None):
+        super().__init__(message)
+        self.status = status
+        self.kind = kind
+
+
+OUTPUT_LIMIT_CODES = frozenset({"output_limit", "structured_output_incomplete", "json_decode_error", "invalid_json", "json_invalid"})
+
+
+def is_output_limit_error(exc: BaseException) -> bool:
+    return isinstance(exc, ModelOutputLimitError) or getattr(exc, "kind", None) in OUTPUT_LIMIT_CODES
 
 
 def as_output_limit_error(exc: BaseException) -> ModelOutputLimitError | None:
-    if isinstance(exc, ModelOutputLimitError) or not _OUTPUT_LIMIT_PATTERN.search(str(exc)):
-        return None
-    return ModelOutputLimitError(str(exc))
+    if isinstance(exc, ModelOutputLimitError):
+        return exc
+    return ModelOutputLimitError(str(exc)) if is_output_limit_error(exc) else None
 
 
 def classify_exception(exc: BaseException | None) -> str:
@@ -218,40 +223,23 @@ def _release_circuit_probe(task_name: str) -> None:
             state['probe_in_flight'] = False
 
 
-_NON_RETRYABLE_ERROR_PATTERN = None
-
-
-def _non_retryable_pattern():
-    global _NON_RETRYABLE_ERROR_PATTERN
-    if _NON_RETRYABLE_ERROR_PATTERN is None:
-        import re
-        _NON_RETRYABLE_ERROR_PATTERN = re.compile(
-            r"insufficient_quota|quota exceeded|billing|usage limit reached"
-            r"|ContextWindowExceeded|maximum context length|context.?length"
-            r"|invalid_api_key|unauthorized|forbidden|permission denied"
-            r"|model_not_found|does not exist",
-            re.IGNORECASE,
-        )
-    return _NON_RETRYABLE_ERROR_PATTERN
+_PERMANENT_KINDS = frozenset({
+    "insufficient_quota", "billing_hard_limit_reached", "invalid_api_key", "authentication_error",
+    "permission_error", "model_not_found", "context_length_exceeded",
+})
+_TRANSIENT_STATUSES = frozenset({408, 409, 429})
 
 
 def is_retryable_exception(exc: BaseException | None) -> bool:
     if exc is None:
         return True
-    if isinstance(
-        exc, (ModelDownstreamVerificationError, ModelCircuitOpenError, ModelEvidenceError, ModelCapacityError, ModelOutputLimitError, ModelTimeoutError, PerceptionPromptNeeded)
-    ):
-        return False
-    if isinstance(exc, ModelContractError):
-        return True
-    status = getattr(exc, "status_code", None)
-    if (
-        isinstance(status, int)
-        and 400 <= status < 500
-        and status not in {408, 409, 429}
-    ):
-        return False
-    return _non_retryable_pattern().search(str(exc)) is None
+    if isinstance(exc, ModelRequestError):
+        return exc.kind not in _PERMANENT_KINDS and not (
+            isinstance(exc.status, int) and 400 <= exc.status < 500 and exc.status not in _TRANSIENT_STATUSES
+        )
+    if isinstance(exc, ModelHarnessError) or isinstance(exc, PerceptionPromptNeeded):
+        return isinstance(exc, ModelContractError)
+    return True
 
 
 def retry_after_seconds(exc: Exception) -> float:

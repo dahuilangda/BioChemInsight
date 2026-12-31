@@ -17,7 +17,7 @@ from contextvars import ContextVar
 logger = logging.getLogger(__name__)
 
 try:
-    from openai import OpenAI
+    from openai import APIConnectionError, APITimeoutError, APIStatusError, OpenAI
 except ImportError:
     OpenAI = None
 
@@ -138,6 +138,20 @@ def require_openai():
             raise
 
     return factory
+
+
+def _provider_failure(exc):
+    from utils.model_harness import ModelRequestError, ModelTimeoutError
+
+    if isinstance(exc, APITimeoutError):
+        return ModelTimeoutError(str(exc))
+    if isinstance(exc, APIConnectionError):
+        return ModelRequestError(str(exc), kind="connection")
+    if isinstance(exc, APIStatusError):
+        body = exc.body.get("error") if isinstance(exc.body, dict) and isinstance(exc.body.get("error"), dict) else exc.body
+        body = body if isinstance(body, dict) else {}
+        return ModelRequestError(str(exc), status=exc.status_code, kind=str(body.get("code") or body.get("type") or "") or None)
+    return exc
 
 
 def sanitize_model_response_text(response_text):
@@ -2373,7 +2387,7 @@ def _call_visual_model_inner(image_file, prompt, *, preserve_response=False,
         logger.error(
             "Error with OpenAI-compatible visual model '%s': %s", actual_model_name, e
         )
-        raise
+        raise _provider_failure(e) from e
     finally:
         _close_model_client(client)
 
@@ -2542,6 +2556,8 @@ def run_text_json_task(
                         )
                     return content
                 return sanitize_model_response_text(content or "")
+            except Exception as exc:
+                raise _provider_failure(exc) from exc
             finally:
                 _close_model_client(client)
 
