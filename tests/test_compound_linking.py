@@ -100,3 +100,26 @@ def test_the_review_endpoint_persists_the_match(tmp_path, monkeypatch):
     assert response.pending is False and response.matched == ["4"] and response.unmatched == []
     rows = main._load_csv_records(tmp_path / "assays.csv", tmp_path)
     assert [(row["COMPOUND_ID"], row["SUBJECT_ID"]) for row in rows] == [("4", "s1")]
+
+
+def test_the_review_endpoint_reports_unreadable_pages(tmp_path, monkeypatch):
+    import pipeline
+    from fastapi import HTTPException
+    from frontend.backend import main
+
+    path = tmp_path / "structures.csv"
+    path.write_text("COMPOUND_ID,SUBJECT_ID\n4,s1\n")
+    (tmp_path / "assays.csv").write_text("COMPOUND_ID,SUBJECT_ID,EC50 (nM),EC50 (nM)__source_page\nExample four,x,c,97\n")
+    task = main.Task(id="match", type="full_pipeline", status="completed", result_path=str(path), pdf_id="pdf", data=[], params={}, metadata={})
+    monkeypatch.setattr(main, "_require_editable_task", lambda task_id: task)
+    monkeypatch.setattr(main, "_ensure_pdf_or_404", lambda pdf_id: type("Pdf", (), {"stored_path": "doc.pdf"})())
+
+    def unreadable(*args, **kwargs):
+        raise main.AssayOCRPageError("PaddleOCR could not read pages [97]", failed_pages={97: "ConnectionError"})
+
+    monkeypatch.setattr(pipeline, "load_assay_name_sources", unreadable)
+
+    with pytest.raises(HTTPException) as caught:
+        main.match_task_compounds(task.id)
+
+    assert caught.value.status_code == 502 and caught.value.detail == "Page OCR failed for pages [97]"

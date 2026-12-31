@@ -4128,6 +4128,8 @@ def match_task_compounds(task_id: str) -> CompoundMatchResponse:
             _write_records_csv(assays, output_dir / "assays.csv")
     except PerceptionPromptNeeded:
         return CompoundMatchResponse(pending=True)
+    except AssayOCRPageError as exc:
+        raise HTTPException(status_code=502, detail=f"Page OCR failed for pages {sorted(exc.failed_pages)}")
     return CompoundMatchResponse(**summary)
 
 
