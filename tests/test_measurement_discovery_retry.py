@@ -1,10 +1,7 @@
-"""A page whose review was refused or timed out is read once more; a capacity
-failure is not."""
 import fitz
 import pytest
 
 from utils import measurement_evidence, perception_provider
-from utils.model_harness import ModelCapacityError
 
 
 @pytest.fixture

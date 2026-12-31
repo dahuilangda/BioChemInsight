@@ -1,5 +1,3 @@
-"""Fault injection for model calls."""
-
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +18,6 @@ def isolated_circuit_state():
 
 @pytest.fixture(autouse=True)
 def configured_models(monkeypatch):
-    """These tests inject faults into the configured models themselves."""
     monkeypatch.setenv("PERCEPTION_PROVIDER", "gemma")
 
 
@@ -188,7 +185,6 @@ def test_half_open_allows_one_probe_and_recovery(monkeypatch, outcome):
     with ThreadPoolExecutor(max_workers=32) as pool:
         admitted = list(pool.map(gate, range(32)))
     assert admitted.count(True) == 1
-    # Late successes must not close an active recovery probe.
     h._circuit_record("test", "ok")
     with pytest.raises(h.ModelCircuitOpenError):
         h._circuit_gate("test")
