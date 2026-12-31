@@ -14,8 +14,8 @@ from utils.paddleocr_client import (
     OcrJobError,
     extract_page_images,
     fetch_page_markdowns,
+    read_page_batches,
     save_page_layouts,
-    wait_for_ocr_retry,
 )
 from utils.llm_utils import (
     build_review_assay_values_prompt,
@@ -949,74 +949,10 @@ def _normalize_multi_assay_payload(payload, assay_names):
     return normalized
 
 
-class AssayOCRBatchError(RuntimeError):
-    pass
-
-
 class AssayOCRPageError(RuntimeError):
     def __init__(self, message, *, failed_pages=None):
         super().__init__(message)
         self.failed_pages = failed_pages or {}
-
-
-def _consecutive_batches(pages, size):
-    batches, batch = [], []
-    for page in pages:
-        if batch and (len(batch) == size or page != batch[-1] + 1):
-            batches.append(batch)
-            batch = []
-        batch.append(page)
-    return [*batches, batch] if batch else batches
-
-
-def _fetch_assay_batch(pdf_file, pages, lang, output_dir, document_key, check_cancel):
-    payload, content_list = fetch_page_markdowns(
-        pdf_file, pages, lang, PADDLEOCR_SERVER_URL, document_key=document_key,
-        return_raw=True, timeout_seconds=600, check_cancel=check_cancel)
-    if not content_list:
-        raise AssayOCRBatchError(f"PaddleOCR returned empty markdown for pages {pages[0]}-{pages[-1]}.")
-    save_page_layouts(payload, pages, output_dir)
-    saved_images, undecodable = extract_page_images(payload, pages, os.path.join(output_dir, 'imgs'))
-    notes = []
-    if saved_images:
-        notes.append({"scope": "assay_page_images", "message": f"saved chart crops for pages {sorted(saved_images)}"})
-    if undecodable:
-        notes.append({"scope": "assay_page_images", "message": "undecodable chart crops: " + ", ".join(undecodable)})
-    return content_list, notes
-
-
-def _fetch_assay_pages(pdf_file, pages, lang, output_dir, document_key, *, total_pages, report_progress, warnings=None, check_cancel=None):
-    failures, attempts, contents = {}, {}, {}
-    queue = _consecutive_batches(pages, ASSAY_OCR_BATCH_PAGES)
-    while queue:
-        batch, queue = queue[0], queue[1:]
-        first, last = batch[0], batch[-1]
-        if check_cancel:
-            check_cancel()
-        report_progress(0, total_pages, f"Running OCR for pages {first}-{last}")
-        try:
-            markdowns, notes = _fetch_assay_batch(pdf_file, batch, lang, output_dir, document_key, check_cancel)
-        except (requests.RequestException, ValueError, OcrJobError, AssayOCRBatchError) as exc:
-            if len(batch) > 1:
-                midpoint = max(1, len(batch) // 2)
-                print(f"Warning: PaddleOCR failed for pages {first}-{last}; "
-                      f"retrying as {batch[:midpoint][0]}-{batch[:midpoint][-1]} and {batch[midpoint:][0]}-{batch[midpoint:][-1]}.")
-                queue = [batch[:midpoint], batch[midpoint:], *queue]
-            elif isinstance(exc, (requests.RequestException, OcrJobError)) and attempts.get(first, 0) < ASSAY_OCR_SINGLE_PAGE_RETRIES:
-                attempts[first] = attempts.get(first, 0) + 1
-                delay = ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS * attempts[first]
-                print(f"Warning: PaddleOCR failed for page {first} ({exc}); retrying in {delay}s")
-                wait_for_ocr_retry(delay, check_cancel)
-                queue = [batch, *queue]
-            else:
-                failures[first] = exc
-                contents[first] = ""
-                print(f"Warning: PaddleOCR could not read page {first}: {exc}")
-            continue
-        if warnings is not None:
-            warnings.extend(notes)
-        contents.update(zip(batch, markdowns))
-    return [contents[page] for page in pages], failures
 
 
 def load_assay_page_contents(
@@ -1058,9 +994,27 @@ def load_assay_page_contents(
         raise RuntimeError("PaddleOCR server URL not configured. Set PADDLEOCR_SERVER_URL in constants.py.")
 
     document_key = file_sha256(pdf_file)
-    content_list, failed_pages = _fetch_assay_pages(
-        pdf_file, requested_pages, lang, output_dir, document_key, total_pages=total_pages,
-        report_progress=report_progress, warnings=warnings, check_cancel=check_cancel)
+
+    def request(batch):
+        payload, markdowns = fetch_page_markdowns(
+            pdf_file, batch, lang, PADDLEOCR_SERVER_URL, document_key=document_key,
+            return_raw=True, timeout_seconds=600, check_cancel=check_cancel)
+        save_page_layouts(payload, batch, output_dir)
+        saved_images, undecodable = extract_page_images(payload, batch, os.path.join(output_dir, 'imgs'))
+        if warnings is not None:
+            if saved_images:
+                warnings.append({"scope": "assay_page_images", "message": f"saved chart crops for pages {sorted(saved_images)}"})
+            if undecodable:
+                warnings.append({"scope": "assay_page_images", "message": "undecodable chart crops: " + ", ".join(undecodable)})
+        return markdowns
+
+    contents, failed_pages = read_page_batches(
+        requested_pages, request, batch_size=ASSAY_OCR_BATCH_PAGES,
+        errors=(requests.RequestException, ValueError, OcrJobError),
+        on_attempt=lambda first, last: report_progress(0, total_pages, f"Running OCR for pages {first}-{last}"),
+        page_retries=ASSAY_OCR_SINGLE_PAGE_RETRIES, backoff=ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS,
+        retryable=lambda exc: isinstance(exc, (requests.RequestException, OcrJobError)), check_cancel=check_cancel)
+    content_list = [contents.get(page, "") for page in requested_pages]
 
     if failed_pages:
         if warnings is None:
@@ -1070,7 +1024,7 @@ def load_assay_page_contents(
             )
         warnings.extend(
             {'scope': 'assay_ocr', 'page': page, 'error_type': classify_exception(error), 'error': str(error)}
-            for page, error in failed_pages.items()
+            for page, error in sorted(failed_pages.items())
         )
     elif cache_key is not None and len(content_list) <= ASSAY_PAGE_TEXT_CACHE_MAX_PAGES:
         _set_cached_assay_page_contents(cache_key, content_list)

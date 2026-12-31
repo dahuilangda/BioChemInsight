@@ -31,6 +31,52 @@ def fetch_page_markdowns(pdf_file, pages, lang, server_url, *, document_key, ret
     return payload, content_list
 
 
+def consecutive_batches(pages, size):
+    size = max(1, int(size or 1))
+    batches, batch = [], []
+    for page in pages:
+        if batch and (len(batch) == size or page != batch[-1] + 1):
+            batches.append(batch)
+            batch = []
+        batch.append(page)
+    return [*batches, batch] if batch else batches
+
+
+def read_page_batches(pages, request, *, batch_size, errors, on_attempt=None, batch_retries=0, page_retries=0,
+                      backoff=0, retryable=lambda exc: True, split=True, check_cancel=None):
+    contents, failures = {}, {}
+    queue = [(batch, 0) for batch in consecutive_batches(pages, batch_size)]
+    while queue:
+        batch, spent = queue[0]
+        queue = queue[1:]
+        first, last = batch[0], batch[-1]
+        label = f"pages {first}-{last}" if len(batch) > 1 else f"page {first}"
+        if check_cancel:
+            check_cancel()
+        if on_attempt:
+            on_attempt(first, last)
+        try:
+            contents.update(zip(batch, request(batch)))
+        except errors as exc:
+            budget = batch_retries if len(batch) > 1 else page_retries
+            if retryable(exc) and spent < budget:
+                delay = backoff * (spent + 1)
+                print(f"Warning: PaddleOCR failed for {label} ({type(exc).__name__}: {exc}); "
+                      f"retrying in {delay:g}s (attempt {spent + 2}/{budget + 1})...")
+                wait_for_ocr_retry(delay, check_cancel)
+                queue.insert(0, (batch, spent + 1))
+            elif len(batch) > 1 and split:
+                midpoint = max(1, len(batch) // 2)
+                left, right = batch[:midpoint], batch[midpoint:]
+                print(f"Warning: PaddleOCR failed for {label} ({type(exc).__name__}); "
+                      f"retrying as {left[0]}-{left[-1]} and {right[0]}-{right[-1]}.")
+                queue[:0] = [(left, spent), (right, spent)]
+            else:
+                failures.update({page: exc for page in batch})
+                print(f"Warning: PaddleOCR could not read {label} ({type(exc).__name__}: {exc}).")
+    return contents, failures
+
+
 def extract_page_markdowns(payload, expected_pages):
     if not isinstance(payload, dict):
         return []

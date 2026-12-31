@@ -28,10 +28,10 @@ from utils.markush_text_substituent import normalize_variable_position
 from utils.source_geometry import page_words, source_box
 from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, temporary_file, write_json_file
-from utils.paddleocr_client import fetch_page_markdowns, wait_for_ocr_retry
+from utils.paddleocr_client import fetch_page_markdowns, read_page_batches
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
-    ModelContractError, ModelOutputLimitError, ModelTimeoutError, PerceptionAnswerLimitError, array_shaped,
+    ModelContractError, ModelOutputLimitError, PerceptionAnswerLimitError, array_shaped,
     contract_correction, parse_validated_json_object, require_decision_contract, require_json_array, run_json_task,
 )
 
@@ -880,88 +880,43 @@ def load_auto_detect_page_markdowns(pdf_file, page_numbers, lang=DEFAULT_OCR_LAN
         f"Starting OCR for bioactivity page detection ({len(page_numbers)} page{'s' if len(page_numbers) != 1 else ''})",
     )
 
+    def ocr_batch(batch):
+        upload_pdf, page_range, page_number_offset, temp_pdf_path = pdf_file, (batch[0], batch[-1]), 0, None
+        try:
+            if ASSAY_AUTO_DETECT_OCR_SPLIT_PDF:
+                with tempfile.NamedTemporaryFile(
+                    prefix=f"biocheminsight_ocr_{batch[0]}_{batch[-1]}_",
+                    suffix=".pdf",
+                    delete=False,
+                ) as tmp:
+                    temp_pdf_path = tmp.name
+                _write_pdf_page_subset(pdf_file, batch, temp_pdf_path)
+                upload_pdf = temp_pdf_path
+                page_number_offset = batch[0] - 1
+                page_range = (1, len(batch))
+
+            _, content_list = fetch_page_markdowns(
+                pdf_file, batch, lang, server_url, document_key=document_key, return_raw=False,
+                upload_pdf=upload_pdf, request_pages=page_range,
+                page_number_offset=page_number_offset, timeout_seconds=ocr_timeout, check_cancel=check_cancel)
+            return content_list
+        finally:
+            if temp_pdf_path:
+                try:
+                    os.remove(temp_pdf_path)
+                except OSError:
+                    pass
+
     def fetch_group(group):
-        expected_pages = list(group)
-
-        def request_ocr_pages(batch_pages, _retry_count=0):
-            if check_cancel:
-                check_cancel()
-            batch_pages = list(batch_pages)
-            batch_page_start = batch_pages[0]
-            batch_page_end = batch_pages[-1]
-            upload_pdf = pdf_file
-            request_page_start = batch_page_start
-            request_page_end = batch_page_end
-            page_number_offset = 0
-            temp_pdf_path = None
-            try:
-                if ASSAY_AUTO_DETECT_OCR_SPLIT_PDF:
-                    with tempfile.NamedTemporaryFile(
-                        prefix=f"biocheminsight_ocr_{request_page_start}_{request_page_end}_",
-                        suffix=".pdf",
-                        delete=False,
-                    ) as tmp:
-                        temp_pdf_path = tmp.name
-                    _write_pdf_page_subset(pdf_file, batch_pages, temp_pdf_path)
-                    upload_pdf = temp_pdf_path
-                    page_number_offset = batch_page_start - 1
-                    request_page_start = 1
-                    request_page_end = len(batch_pages)
-
-                _, content_list = fetch_page_markdowns(
-                    pdf_file, batch_pages, lang, server_url, document_key=document_key, return_raw=False,
-                    upload_pdf=upload_pdf, request_pages=(request_page_start, request_page_end),
-                    page_number_offset=page_number_offset, timeout_seconds=ocr_timeout, check_cancel=check_cancel)
-                return dict(zip(batch_pages, content_list))
-
-            except (requests.RequestException, RuntimeError, ValueError, OSError) as exc:
-                if not isinstance(exc, ValueError) and _retry_count < ASSAY_AUTO_DETECT_OCR_MAX_RETRIES:
-                    backoff = ASSAY_AUTO_DETECT_OCR_RETRY_BACKOFF_SECONDS * (_retry_count + 1)
-                    print(
-                        f"Warning: PaddleOCR failed for pages {batch_page_start}-{batch_page_end} "
-                        f"({type(exc).__name__}: {exc}); retrying in {backoff:.0f}s "
-                        f"(attempt {_retry_count + 2}/{ASSAY_AUTO_DETECT_OCR_MAX_RETRIES + 1})..."
-                    )
-                    wait_for_ocr_retry(backoff, check_cancel)
-                    return request_ocr_pages(batch_pages, _retry_count + 1)
-
-                if ASSAY_AUTO_DETECT_OCR_SPLIT_RETRY_ENABLED and len(batch_pages) > 1:
-                    midpoint = max(1, len(batch_pages) // 2)
-                    left_pages = batch_pages[:midpoint]
-                    right_pages = batch_pages[midpoint:]
-                    print(
-                        f"Warning: PaddleOCR failed for pages {batch_page_start}-{batch_page_end} "
-                        f"({type(exc).__name__}); splitting into "
-                        f"{left_pages[0]}-{left_pages[-1]} and {right_pages[0]}-{right_pages[-1]}."
-                    )
-                    left_result = request_ocr_pages(
-                        left_pages, _retry_count=ASSAY_AUTO_DETECT_OCR_MAX_RETRIES
-                    )
-                    right_result = request_ocr_pages(
-                        right_pages, _retry_count=ASSAY_AUTO_DETECT_OCR_MAX_RETRIES
-                    )
-                    merged = dict(left_result)
-                    merged.update(right_result)
-                    return merged
-
-                failed_range = (
-                    f"page {batch_page_start}" if len(batch_pages) == 1
-                    else f"pages {batch_page_start}-{batch_page_end}"
-                )
-                print(
-                    f"Warning: PaddleOCR failed for {failed_range} "
-                    f"({type(exc).__name__}); "
-                    "continuing with blank markdown."
-                )
-                return {p: '' for p in batch_pages}
-            finally:
-                if temp_pdf_path:
-                    try:
-                        os.remove(temp_pdf_path)
-                    except OSError:
-                        pass
-
-        return request_ocr_pages(expected_pages)
+        contents, _ = read_page_batches(
+            group, ocr_batch, batch_size=ocr_batch_size,
+            errors=(requests.RequestException, RuntimeError, ValueError, OSError),
+            batch_retries=ASSAY_AUTO_DETECT_OCR_MAX_RETRIES,
+            page_retries=ASSAY_AUTO_DETECT_OCR_MAX_RETRIES,
+            backoff=ASSAY_AUTO_DETECT_OCR_RETRY_BACKOFF_SECONDS,
+            retryable=lambda exc: not isinstance(exc, ValueError),
+            split=ASSAY_AUTO_DETECT_OCR_SPLIT_RETRY_ENABLED, check_cancel=check_cancel)
+        return {page: contents.get(page, '') for page in group}
 
     if ocr_concurrency <= 1 or len(groups) <= 1:
         for group_index, group in enumerate(groups, start=1):

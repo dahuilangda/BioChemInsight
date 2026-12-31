@@ -2,6 +2,7 @@ import pytest
 import requests
 
 import activity_parser
+from utils import paddleocr_client
 
 
 @pytest.fixture
@@ -15,7 +16,7 @@ def loader(monkeypatch, tmp_path):
         monkeypatch.setattr(activity_parser, "extract_page_images", lambda *args, **kwargs: (images.append(list(args[1])) or ["97"], []))
         monkeypatch.setattr(activity_parser, "_get_cached_assay_page_contents", lambda key: None)
         monkeypatch.setattr(activity_parser, "file_sha256", lambda path: "digest")
-        monkeypatch.setattr(activity_parser, "wait_for_ocr_retry", lambda delay, check_cancel: delays.append(delay))
+        monkeypatch.setattr(paddleocr_client, "wait_for_ocr_retry", lambda delay, check_cancel: delays.append(delay))
         for name, value in {"ASSAY_PAGE_TEXT_CACHE_MAX_PAGES": 0, "ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS": 20, **overrides}.items():
             monkeypatch.setattr(activity_parser, name, value)
 
@@ -63,7 +64,7 @@ def test_a_failed_batch_is_split_down_to_single_pages(loader):
     def fetch(calls, pdf_file, pages, lang, server, **kwargs):
         calls.append(list(pages))
         if pages == [1, 2, 3]:
-            raise activity_parser.AssayOCRBatchError("empty markdown")
+            raise ValueError("empty markdown")
         return {"predictions": []}, [f"page {page}" for page in pages]
 
     install(fetch)
@@ -108,7 +109,7 @@ def test_unreadable_pages_are_reported_when_warnings_are_collected(loader):
     def fetch(calls, pdf_file, pages, lang, server, **kwargs):
         calls.append(list(pages))
         if pages in ([1, 2, 3], [2, 3], [2]):
-            raise activity_parser.AssayOCRBatchError("empty markdown")
+            raise ValueError("empty markdown")
         return {"predictions": []}, [f"page {page}" for page in pages]
 
     install(fetch)
