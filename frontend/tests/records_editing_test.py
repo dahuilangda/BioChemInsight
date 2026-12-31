@@ -199,6 +199,47 @@ class RecordsEditingTest(unittest.TestCase):
         latest = self.main.structure_revision_history(self.task.id)["revisions"][0]
         self.assertEqual(latest["columns"], {"removed": [], "added": []})
 
+    def test_a_corrected_structure_keeps_the_source_pose(self):
+        import numpy as np
+        from rdkit import Chem
+        from rdkit.Chem import rdDepictor
+        from rdkit.Geometry import Point3D
+
+        def laid_out(smiles):
+            mol = Chem.MolFromSmiles(smiles)
+            rdDepictor.Compute2DCoords(mol)
+            return mol
+
+        def positions(mol):
+            return np.asarray(mol.GetConformer().GetPositions())[:, :2]
+
+        source_mol = laid_out("CCc1ccccc1O")
+        angle = np.pi / 6
+        rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+        for atom in source_mol.GetAtoms():
+            point = source_mol.GetConformer().GetAtomPosition(atom.GetIdx())
+            x, y = rotation @ np.array([point.x, point.y]) + np.array([7.0, -3.0])
+            source_mol.GetConformer().SetAtomPosition(atom.GetIdx(), Point3D(float(x), float(y), 0.0))
+        source = Chem.MolToMolBlock(source_mol)
+        first = self.save([{"COMPOUND_ID": "subject", "SMILES": "CCc1ccccc1O", "MOLBLOCK": source, "SOURCE_MOLBLOCK": source}])
+        revision = first.task.params["records_revision"]
+        editor = Chem.MolToMolBlock(laid_out("CCc1ccccc1N"))
+
+        second = self.save([{**first.records[0], "SMILES": "CCc1ccccc1N", "MOLBLOCK": editor}], revision)
+
+        saved = second.records[0]
+        self.assertEqual(saved["STRUCTURE_POSE_SOURCE"], "constrained_source_core")
+        self.assertEqual(saved["SMILES"], "CCc1ccccc1N")
+        centered = lambda mol: positions(mol) - positions(mol).mean(axis=0)
+        self.assertLess(np.abs(centered(Chem.MolFromMolBlock(saved["MOLBLOCK"])) - centered(source_mol)).max(), 1e-3)
+        self.assertGreater(np.abs(centered(Chem.MolFromMolBlock(editor)) - centered(source_mol)).max(), 0.1)
+        unrelated = Chem.MolToMolBlock(laid_out("CCCCN"))
+
+        third = self.save([{**saved, "SMILES": "CCCCN", "MOLBLOCK": unrelated}], second.task.params["records_revision"])
+
+        self.assertEqual(third.records[0]["STRUCTURE_POSE_SOURCE"], "editor_layout")
+        self.assertLess(np.abs(positions(Chem.MolFromMolBlock(third.records[0]["MOLBLOCK"])) - positions(Chem.MolFromMolBlock(unrelated))).max(), 1e-3)
+
     def test_failed_persistence_rolls_back_export_and_does_not_publish_event(self):
         original = self.path.read_bytes()
         with patch.object(

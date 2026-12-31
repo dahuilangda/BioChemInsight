@@ -794,6 +794,23 @@ def _validate_correction(smiles: str, molblock: str) -> None:
         raise HTTPException(status_code=422, detail=CorrectionIssue(message=str(exc), atoms=exc.atoms, bonds=exc.bonds).model_dump()) from exc
 
 
+def _keep_source_pose(row: dict, reference_molblock: str | None) -> None:
+    from utils.pose_refinement import transfer_source_pose
+
+    posed = None
+    if Chem is not None and reference_molblock:
+        try:
+            reference = _mol_from_molblock(reference_molblock)
+            posed = transfer_source_pose(row["SMILES"], reference) if reference is not None else None
+        except Exception:
+            posed = None
+    if posed is None:
+        row["STRUCTURE_POSE_SOURCE"] = "editor_layout"
+        return
+    row["MOLBLOCK"] = molblock_kekule(posed)
+    row["STRUCTURE_POSE_SOURCE"] = posed.GetProp("_BCIPoseSource")
+
+
 @app.post("/api/chem/validate-correction", status_code=204)
 @limit_request_work(render_capacity)
 def validate_structure_correction(payload: NormalizeMolblockRequest) -> Response:
@@ -4207,6 +4224,8 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
         prior = previous.get(row["RECORD_ID"], {})
         if prior.get("DRAFT_MOLBLOCK") and row.get("SMILES") and row.get("SEGMENT_FILE") == prior.get("SEGMENT_FILE"):
             _validate_correction(row["SMILES"], row.get("MOLBLOCK", ""))
+        if row.get("SMILES") and row["SMILES"] != prior.get("SMILES"):
+            _keep_source_pose(row, prior.get("SOURCE_MOLBLOCK") or prior.get("MOLBLOCK"))
         if row.get("SEQUENCE_REVIEW_SOURCE") != "user" or row.get("STRUCTURE_TYPE") != "sequence_only":
             continue
         if row.get("SEQUENCE_TEXT") == prior.get("SEQUENCE_TEXT"):
