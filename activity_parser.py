@@ -949,6 +949,16 @@ def _normalize_multi_assay_payload(payload, assay_names):
     return normalized
 
 
+def _progress_reporter(progress_callback):
+    def report(current: int, total: int, message: str) -> None:
+        if progress_callback:
+            try:
+                progress_callback(current, total, message)
+            except TypeError:
+                progress_callback(message)
+    return report
+
+
 class AssayOCRPageError(RuntimeError):
     def __init__(self, message, *, failed_pages=None):
         super().__init__(message)
@@ -970,12 +980,7 @@ def load_assay_page_contents(
     requested_pages = [int(page) for page in page_list] if page_list else list(range(assay_page_start, assay_page_end + 1))
     total_pages = len(requested_pages)
 
-    def report_progress(current: int, total: int, message: str) -> None:
-        if progress_callback:
-            try:
-                progress_callback(current, total, message)
-            except TypeError:
-                progress_callback(message)
+    report_progress = _progress_reporter(progress_callback)
 
     cache_key = None
     if total_pages <= ASSAY_PAGE_TEXT_CACHE_MAX_PAGES:
@@ -1158,12 +1163,7 @@ def extract_activity_data_multi(
     total_pages = assay_page_end - assay_page_start + 1
     assay_dicts: Dict[str, Dict[str, str]] = {assay_name: {} for assay_name in assay_names}
 
-    def report_progress(current: int, total: int, message: str) -> None:
-        if progress_callback:
-            try:
-                progress_callback(current, total, message)
-            except TypeError:
-                progress_callback(message)
+    report_progress = _progress_reporter(progress_callback)
 
     report_progress(0, total_pages, f"Extracting assays from pages {assay_page_start}-{assay_page_end}")
 

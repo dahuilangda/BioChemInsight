@@ -8,7 +8,7 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdMolDescriptors
 
 from skills.registry import register as _register_skill
-from skills.residue_lexicon import (_LOCK, _load, _save, _canonical_fragment,
+from skills.residue_lexicon import (_LOCK, _client, _load, _save, _canonical_fragment,
                                    lexicon_snapshot, NotBackboneFormError)
 
 RDLogger.DisableLog("rdApp.*")
@@ -26,16 +26,6 @@ def _load_prompt() -> str:
 
 
 NOTATION_PROMPT = _load_prompt()
-
-
-def _client():
-    from constants import (LLM_OPENAI_COMPATIBLE_MODEL_KEY,
-                           LLM_OPENAI_COMPATIBLE_MODEL_NAME,
-                           LLM_OPENAI_COMPATIBLE_MODEL_URL)
-    from openai import OpenAI
-    return OpenAI(api_key=LLM_OPENAI_COMPATIBLE_MODEL_KEY,
-                  base_url=LLM_OPENAI_COMPATIBLE_MODEL_URL), \
-        LLM_OPENAI_COMPATIBLE_MODEL_NAME
 
 
 def _vocabulary_hint() -> str:

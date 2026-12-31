@@ -37,24 +37,6 @@ def _chainable_amine_indices(mol) -> list[int]:
     return out
 
 
-def _chainable_amine_indices(mol) -> list[int]:
-    out = []
-    for atom in mol.GetAtoms():
-        if (atom.GetSymbol() == "N" and not _is_amide_nitrogen(atom)
-                and atom.GetDegree() <= 2):
-            out.append(atom.GetIdx())
-    return out
-
-
-def _chainable_amine_indices(mol) -> list[int]:
-    out = []
-    for atom in mol.GetAtoms():
-        if (atom.GetSymbol() == "N" and not _is_amide_nitrogen(atom)
-                and atom.GetDegree() <= 2):
-            out.append(atom.GetIdx())
-    return out
-
-
 def backbone_fragment(smiles: str) -> str | None:
     if not smiles:
         return None
