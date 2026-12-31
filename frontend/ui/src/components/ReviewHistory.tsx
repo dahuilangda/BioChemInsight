@@ -267,6 +267,44 @@ export default function ReviewHistory({
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
+  const confirmRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (pending) confirmRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [pending]);
+  const isPending = (scope: string, revision: string, extra = true) =>
+    Boolean(pending && pending.scope === scope && pending.event.revision === revision && extra);
+  const confirmBlock = () => (
+    <div className="audit-confirm" role="status" ref={confirmRef}>
+      <strong>
+        {pending!.scope === 'column'
+          ? `${pending!.column?.kind === 'removed' ? 'Restore' : 'Remove'} column ${pending!.column?.column}?`
+          : pending!.scope === 'record' && pendingOperation === 'add'
+          ? 'Remove this added record?'
+          : pending!.scope === 'record' && pendingOperation === 'delete'
+            ? 'Recover this deleted record?'
+            : `Restore ${pending!.scope === 'version' ? 'the entire result set' : pending!.scope === 'field' ? fieldName(pending!.field!) : 'this compound'}?`}
+      </strong>
+      <p>
+        {pending!.scope === 'column'
+          ? pending!.column?.kind === 'removed'
+            ? 'The column and its values return for every compound.'
+            : 'The column and its values are removed for every compound.'
+          : pending!.side === 'before'
+            ? 'Use the values before this change.'
+            : 'Use the values after this change.'}{' '}
+        {pending!.scope === 'version'
+          ? 'All current records will be replaced.'
+          : 'Other edits stay as they are.'}{' '}
+        A new history entry will be saved.
+      </p>
+      <button disabled={busy} onClick={() => void restore()}>
+        {busy ? 'Restoring…' : 'Confirm restore'}
+      </button>
+      <button disabled={busy} onClick={() => setPending(null)}>
+        Cancel
+      </button>
+    </div>
+  );
   const renderField = (
     event: ReviewRevision,
     field: ReviewChange['fields'][number],
@@ -306,6 +344,7 @@ export default function ReviewHistory({
           <AuditValue field={field.field} value={field.after} />
         </div>
       </div>
+      {isPending('field', event.revision, pending?.recordId === change.record_id && pending?.field === field.field) && confirmBlock()}
     </div>
   );
   return (
@@ -373,38 +412,6 @@ export default function ReviewHistory({
             {error}
           </p>
         )}
-        {pending && (
-          <div className="audit-confirm" role="status">
-            <strong>
-              {pending.scope === 'column'
-                ? `${pending.column?.kind === 'removed' ? 'Restore' : 'Remove'} column ${pending.column?.column}?`
-                : pending.scope === 'record' && pendingOperation === 'add'
-                ? 'Remove this added record?'
-                : pending.scope === 'record' && pendingOperation === 'delete'
-                  ? 'Recover this deleted record?'
-                  : `Restore ${pending.scope === 'version' ? 'the entire result set' : pending.scope === 'field' ? fieldName(pending.field!) : 'this compound'}?`}
-            </strong>
-            <p>
-              {pending.scope === 'column'
-                ? pending.column?.kind === 'removed'
-                  ? 'The column and its values return for every compound.'
-                  : 'The column and its values are removed for every compound.'
-                : pending.side === 'before'
-                  ? 'Use the values before this change.'
-                  : 'Use the values after this change.'}{' '}
-              {pending.scope === 'version'
-                ? 'All current records will be replaced.'
-                : 'Other edits stay as they are.'}{' '}
-              A new history entry will be saved.
-            </p>
-            <button disabled={busy} onClick={() => void restore()}>
-              {busy ? 'Restoring…' : 'Confirm restore'}
-            </button>
-            <button disabled={busy} onClick={() => setPending(null)}>
-              Cancel
-            </button>
-          </div>
-        )}
         <div className="audit-timeline" aria-busy={loading}>
           {loading ? (
             <p>Loading history…</p>
@@ -452,17 +459,21 @@ export default function ReviewHistory({
                   </span>
                   <code title={event.revision}>{event.revision.slice(0, 8)}</code>
                 </div>
+                {isPending('version', event.revision) && confirmBlock()}
                 {operations.map((operation) => (
                   <div className="audit-column" key={`${operation.kind}:${operation.column}`}>
-                    <span>
-                      {operation.kind === 'removed' ? 'Removed' : 'Added'} column <strong>{operation.column}</strong>
-                    </span>
-                    <button
-                      disabled={busy}
-                      onClick={() => setPending({ event, scope: 'column', column: operation, side: 'before' })}
-                    >
-                      {operation.kind === 'removed' ? 'Restore column' : 'Remove column'}
-                    </button>
+                    <div className="audit-column__row">
+                      <span>
+                        {operation.kind === 'removed' ? 'Removed' : 'Added'} column <strong>{operation.column}</strong>
+                      </span>
+                      <button
+                        disabled={busy}
+                        onClick={() => setPending({ event, scope: 'column', column: operation, side: 'before' })}
+                      >
+                        {operation.kind === 'removed' ? 'Restore column' : 'Remove column'}
+                      </button>
+                    </div>
+                    {isPending('column', event.revision, pending?.column?.column === operation.column) && confirmBlock()}
                   </div>
                 ))}
                 {changes.length > 0 && (
@@ -509,6 +520,7 @@ export default function ReviewHistory({
                                   : 'Restore record'}
                             </button>
                           </div>
+                          {isPending('record', event.revision, pending?.recordId === change.record_id) && confirmBlock()}
                           {change.fields
                             .filter((field) => !isDetailField(field.field))
                             .map((field) => renderField(event, field, change))}

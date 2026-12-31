@@ -271,9 +271,6 @@
   margin: 12px auto;
 }
 .audit-column {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   margin: 0 14px 8px;
   padding: 8px 10px;
   background: #fff7e8;
@@ -281,12 +278,24 @@
   border-radius: 6px;
   font-size: 13px;
 }
-.audit-column span {
+.audit-column__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.audit-column__row span {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.audit-column button {
+.audit-column__row button {
   margin-left: auto;
   white-space: nowrap;
+}
+.audit-column .audit-confirm {
+  margin: 8px 0 0;
+}
+.audit-record .audit-confirm,
+.audit-field .audit-confirm {
+  margin: 10px 0 0;
 }
