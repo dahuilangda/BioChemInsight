@@ -31,6 +31,8 @@ const operationLabels: Record<string, string> = {
   delete: 'Deleted',
   update: 'Modified',
 };
+const recordButtons: Record<string, string> = { add: 'Undo addition', delete: 'Recover record', update: 'Restore record' };
+const recordVerbs: Record<string, string> = { add: 'removed', delete: 'recovered', update: 'restored' };
 const columnMetadata = new Set(['USER_MEASUREMENT_EDITS', 'USER_REMOVED_MEASUREMENTS', 'BIOACTIVITY_OBSERVATIONS']);
 type ColumnOperation = { column: string; kind: 'removed' | 'added' };
 function columnOperations(event: ReviewRevision): ColumnOperation[] {
@@ -134,7 +136,7 @@ export default function ReviewHistory({
   initialRecordId?: string;
   initialRecordLabel?: string;
   onClose: () => void;
-  onRestored: (result: StructuresResult) => void;
+  onRestored: (result: StructuresResult, message: string) => void;
   onBusyChange: (busy: boolean) => void;
 }) {
   const [history, setHistory] = React.useState<ReviewRevision[]>([]);
@@ -144,14 +146,7 @@ export default function ReviewHistory({
   const [query, setQuery] = React.useState('');
   const [record, setRecord] = React.useState(initialRecordId || '');
   const [operation, setOperation] = React.useState('');
-  const [pending, setPending] = React.useState<{
-    event: ReviewRevision;
-    scope: 'version' | 'record' | 'field' | 'column';
-    recordId?: string;
-    field?: string;
-    column?: ColumnOperation;
-    side: 'before' | 'after';
-  } | null>(null);
+  const [confirming, setConfirming] = React.useState<{ revision: string; side: 'before' | 'after' } | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
   const [eventLimit, setEventLimit] = React.useState(30);
@@ -214,26 +209,21 @@ export default function ReviewHistory({
     );
     if (latest) setExpanded((previous) => new Set([...previous, latest.revision]));
   }, [record, history]);
-  const pendingOperation = pending?.event.changes.find(
-    (change) => change.record_id === pending.recordId,
-  )?.operation;
-  async function restore() {
-    if (!pending) return;
+  async function restore(
+    event: ReviewRevision,
+    scope: 'version' | 'record' | 'field' | 'column',
+    message: string,
+    options: { recordId?: string; field?: string; column?: string } = {},
+    side: 'before' | 'after' = 'before',
+  ) {
     setBusy(true);
     onBusyChange(true);
     setError('');
     try {
       const result = await restoreReviewRevision(
-        taskId,
-        pending.event.revision,
-        base,
-        pending.scope,
-        pending.recordId,
-        pending.field,
-        pending.column?.column,
-        pending.side,
+        taskId, event.revision, base, scope, options.recordId, options.field, options.column, side,
       );
-      onRestored(result);
+      onRestored(result, message);
       onClose();
       anchor?.focus({ preventScroll: true });
     } catch (e) {
@@ -267,66 +257,20 @@ export default function ReviewHistory({
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
-  const confirmRef = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
-    if (pending) confirmRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [pending]);
-  const isPending = (scope: string, revision: string, extra = true) =>
-    Boolean(pending && pending.scope === scope && pending.event.revision === revision && extra);
-  const confirmBlock = () => (
-    <div className="audit-confirm" role="status" ref={confirmRef}>
-      <strong>
-        {pending!.scope === 'column'
-          ? `${pending!.column?.kind === 'removed' ? 'Restore' : 'Remove'} column ${pending!.column?.column}?`
-          : pending!.scope === 'record' && pendingOperation === 'add'
-          ? 'Remove this added record?'
-          : pending!.scope === 'record' && pendingOperation === 'delete'
-            ? 'Recover this deleted record?'
-            : `Restore ${pending!.scope === 'version' ? 'the entire result set' : pending!.scope === 'field' ? fieldName(pending!.field!) : 'this compound'}?`}
-      </strong>
-      <p>
-        {pending!.scope === 'column'
-          ? pending!.column?.kind === 'removed'
-            ? 'The column and its values return for every compound.'
-            : 'The column and its values are removed for every compound.'
-          : pending!.side === 'before'
-            ? 'Use the values before this change.'
-            : 'Use the values after this change.'}{' '}
-        {pending!.scope === 'version'
-          ? 'All current records will be replaced.'
-          : 'Other edits stay as they are.'}{' '}
-        A new history entry will be saved.
-      </p>
-      <button disabled={busy} onClick={() => void restore()}>
-        {busy ? 'Restoring…' : 'Confirm restore'}
-      </button>
-      <button disabled={busy} onClick={() => setPending(null)}>
-        Cancel
-      </button>
-    </div>
-  );
-  const renderField = (
-    event: ReviewRevision,
-    field: ReviewChange['fields'][number],
-    change: ReviewChange,
-  ) => (
+  const renderField = (event: ReviewRevision, field: ReviewChange['fields'][number], change: ReviewChange) => (
     <div className="audit-field" key={field.field}>
       <div>
         <strong>{fieldName(field.field)}</strong>
         {!isDetailField(field.field) &&
-          field.field !== 'RECORD_ID' && !lockedFields.includes(field.field) &&
-          !field.field.startsWith('USER_') &&
-          !field.field.startsWith('__') &&
+          field.field !== 'RECORD_ID' &&
+          !lockedFields.includes(field.field) &&
           change.operation === 'update' && (
             <button
               disabled={busy}
               onClick={() =>
-                setPending({
-                  event,
-                  scope: 'field',
+                void restore(event, 'field', `${fieldName(field.field)} in ${compoundLabel(change)} restored.`, {
                   recordId: change.record_id,
                   field: field.field,
-                  side: 'before',
                 })
               }
             >
@@ -344,9 +288,13 @@ export default function ReviewHistory({
           <AuditValue field={field.field} value={field.after} />
         </div>
       </div>
-      {isPending('field', event.revision, pending?.recordId === change.record_id && pending?.field === field.field) && confirmBlock()}
     </div>
   );
+  const recordActions = {
+    delete: ['Recover record', 'recovered'],
+    add: ['Undo addition', 'removed'],
+    update: ['Restore record', 'restored'],
+  } as const;
   return (
     <ReviewPopover
       anchor={anchor}
@@ -368,10 +316,10 @@ export default function ReviewHistory({
       <section
         className="audit-panel"
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && pending && !busy) {
+          if (event.key === 'Escape' && confirming && !busy) {
             event.preventDefault();
             event.stopPropagation();
-            setPending(null);
+            setConfirming(null);
           }
         }}
       >
@@ -435,139 +383,158 @@ export default function ReviewHistory({
               const operations = columnOperations(event);
               const changes = event.changes;
               return (
-              <article key={event.revision}>
-                <div className="audit-event-title">
-                  <time dateTime={event.saved_at}>
-                    {new Date(
-                      event.saved_at.endsWith('Z') ? event.saved_at : `${event.saved_at}Z`,
-                    ).toLocaleString()}
-                  </time>
-                  <span
-                    title={
-                      event.actor?.kind === 'browser_session'
-                        ? 'Browser session; account identity is not verified'
-                        : undefined
-                    }
-                  >
-                    {event.actor?.label || 'Author not recorded'}
-                  </span>
-                </div>
-                <div className="audit-event-meta">
-                  <span className="audit-event-summary">
-                    {eventSummary(event)}
-                    {event.restore_of && ` · Restored from ${event.restore_of.slice(0, 8)}`}
-                  </span>
-                  <code title={event.revision}>{event.revision.slice(0, 8)}</code>
-                </div>
-                {isPending('version', event.revision) && confirmBlock()}
-                {operations.map((operation) => (
-                  <div className="audit-column" key={`${operation.kind}:${operation.column}`}>
-                    <div className="audit-column__row">
-                      <span>
-                        {operation.kind === 'removed' ? 'Removed' : 'Added'} column <strong>{operation.column}</strong>
-                      </span>
-                      <button
-                        disabled={busy}
-                        onClick={() => setPending({ event, scope: 'column', column: operation, side: 'before' })}
-                      >
-                        {operation.kind === 'removed' ? 'Restore column' : 'Remove column'}
-                      </button>
-                    </div>
-                    {isPending('column', event.revision, pending?.column?.column === operation.column) && confirmBlock()}
+                <article key={event.revision}>
+                  <div className="audit-event-title">
+                    <time dateTime={event.saved_at}>
+                      {new Date(
+                        event.saved_at.endsWith('Z') ? event.saved_at : `${event.saved_at}Z`,
+                      ).toLocaleString()}
+                    </time>
+                    <span
+                      title={
+                        event.actor?.kind === 'browser_session'
+                          ? 'Browser session; account identity is not verified'
+                          : undefined
+                      }
+                    >
+                      {event.actor?.label || 'Author not recorded'}
+                    </span>
                   </div>
-                ))}
-                {changes.length > 0 && (
-                <details
-                  open={expanded.has(event.revision)}
-                  onToggle={(e) => {
-                    const isOpen = e.currentTarget.open;
-                    setExpanded((previous) => {
-                      const next = new Set(previous);
-                      if (isOpen) next.add(event.revision);
-                      else next.delete(event.revision);
-                      return next;
-                    });
-                  }}
-                >
-                  <summary>Review changes</summary>
-                  {expanded.has(event.revision) && (
-                    <>
-                      {changes.slice(0, changeLimits[event.revision] || 100).map((change) => (
-                        <div className="audit-record" key={change.record_id}>
-                          <div className="audit-record-title">
-                            <strong>{compoundLabel(change)}</strong>
-                            <span>
-                              {change.operation === 'update' &&
-                              change.fields.every((field) => isDetailField(field.field))
-                                ? 'Source / review updated'
-                                : operationLabels[change.operation] || change.operation}
-                            </span>
-                            <button
-                              disabled={busy}
-                              onClick={() =>
-                                setPending({
-                                  event,
-                                  scope: 'record',
-                                  recordId: change.record_id,
-                                  side: 'before',
-                                })
-                              }
-                            >
-                              {change.operation === 'delete'
-                                ? 'Recover record'
-                                : change.operation === 'add'
-                                  ? 'Undo addition'
-                                  : 'Restore record'}
-                            </button>
-                          </div>
-                          {isPending('record', event.revision, pending?.recordId === change.record_id) && confirmBlock()}
-                          {change.fields
-                            .filter((field) => !isDetailField(field.field))
-                            .map((field) => renderField(event, field, change))}
-                          {change.fields.some((field) => isDetailField(field.field)) && (
-                            <details className="audit-source-details">
-                              <summary>Source and review details</summary>
-                              {change.fields
-                                .filter((field) => isDetailField(field.field))
-                                .map((field) => renderField(event, field, change))}
-                            </details>
-                          )}
-                        </div>
-                      ))}
-                      {changes.length > (changeLimits[event.revision] || 100) && (
+                  <div className="audit-event-meta">
+                    <span className="audit-event-summary">
+                      {eventSummary(event)}
+                      {event.restore_of && ` · Restored from ${event.restore_of.slice(0, 8)}`}
+                    </span>
+                    <code title={event.revision}>{event.revision.slice(0, 8)}</code>
+                  </div>
+                  {operations.map((item) => (
+                    <div className="audit-column" key={`${item.kind}:${item.column}`}>
+                      <div className="audit-column__row">
+                        <span>
+                          {item.kind === 'removed' ? 'Removed' : 'Added'} column <strong>{item.column}</strong>
+                        </span>
                         <button
-                          className="audit-show-more"
+                          disabled={busy}
                           onClick={() =>
-                            setChangeLimits((previous) => ({
-                              ...previous,
-                              [event.revision]: (previous[event.revision] || 100) + 100,
-                            }))
+                            void restore(
+                              event,
+                              'column',
+                              item.kind === 'removed' ? `Column ${item.column} restored.` : `Column ${item.column} removed.`,
+                              { column: item.column },
+                            )
                           }
                         >
-                          Show 100 more compounds
+                          {item.kind === 'removed' ? 'Restore column' : 'Remove column'}
                         </button>
-                      )}
-                    </>
+                      </div>
+                    </div>
+                  ))}
+                  {changes.length > 0 && (
+                  <details
+                    open={expanded.has(event.revision)}
+                    onToggle={(e) => {
+                      const isOpen = e.currentTarget.open;
+                      setExpanded((previous) => {
+                        const next = new Set(previous);
+                        if (isOpen) next.add(event.revision);
+                        else next.delete(event.revision);
+                        return next;
+                      });
+                    }}
+                  >
+                    <summary>Review changes</summary>
+                    {expanded.has(event.revision) && (
+                      <>
+                        {changes.slice(0, changeLimits[event.revision] || 100).map((change) => (
+                          <div className="audit-record" key={change.record_id}>
+                            <div className="audit-record-title">
+                              <strong>{compoundLabel(change)}</strong>
+                              <span>
+                                {change.operation === 'update' &&
+                                change.fields.every((field) => isDetailField(field.field))
+                                  ? 'Source / review updated'
+                                  : operationLabels[change.operation] || change.operation}
+                              </span>
+                              <button
+                                disabled={busy}
+                                onClick={() =>
+                                  void restore(event, 'record', `Compound ${compoundLabel(change)} ${recordVerbs[change.operation]}.`, {
+                                    recordId: change.record_id,
+                                  })
+                                }
+                              >
+                                {recordButtons[change.operation]}
+                              </button>
+                            </div>
+                            {change.fields
+                              .filter((field) => !isDetailField(field.field))
+                              .map((field) => renderField(event, field, change))}
+                            {change.fields.some((field) => isDetailField(field.field)) && (
+                              <details className="audit-source-details">
+                                <summary>Source and review details</summary>
+                                {change.fields
+                                  .filter((field) => isDetailField(field.field))
+                                  .map((field) => renderField(event, field, change))}
+                              </details>
+                            )}
+                          </div>
+                        ))}
+                        {changes.length > (changeLimits[event.revision] || 100) && (
+                          <button
+                            className="audit-show-more"
+                            onClick={() =>
+                              setChangeLimits((previous) => ({
+                                ...previous,
+                                [event.revision]: (previous[event.revision] || 100) + 100,
+                              }))
+                            }
+                          >
+                            Show 100 more compounds
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </details>
                   )}
-                </details>
-                )}
-                <details className="audit-version-options">
-                  <summary>Version options</summary>
-                  <footer>
-                    <button
-                      disabled={busy}
-                      onClick={() => setPending({ event, scope: 'version', side: 'before' })}
-                    >
-                      Restore before this change
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => setPending({ event, scope: 'version', side: 'after' })}
-                    >
-                      Restore this version
-                    </button>
-                  </footer>
-                </details>
+                  <details className="audit-version-options">
+                    <summary>Version options</summary>
+                    <footer>
+                      {confirming?.revision === event.revision ? (
+                        <div className="audit-confirm" role="status">
+                          <strong>
+                            {confirming.side === 'before'
+                              ? 'Replace all current records with the state before this change?'
+                              : 'Replace all current records with this version?'}
+                          </strong>
+                          <p>The replaced records stay in history. A new history entry will be saved.</p>
+                          <button
+                            disabled={busy}
+                            onClick={() => void restore(event, 'version', 'Version restored.', {}, confirming.side)}
+                          >
+                            {busy ? 'Restoring…' : 'Confirm restore'}
+                          </button>
+                          <button disabled={busy} onClick={() => setConfirming(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            disabled={busy}
+                            onClick={() => setConfirming({ revision: event.revision, side: 'before' })}
+                          >
+                            Restore before this change
+                          </button>
+                          <button
+                            disabled={busy}
+                            onClick={() => setConfirming({ revision: event.revision, side: 'after' })}
+                          >
+                            Restore this version
+                          </button>
+                        </>
+                      )}
+                    </footer>
+                  </details>
               </article>
               );
             })

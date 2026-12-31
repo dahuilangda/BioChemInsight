@@ -827,11 +827,12 @@ const App: React.FC = () => {
   const [reviewFocusMode, setReviewFocusMode] = React.useState(false);
   const [reviewRestoring,setReviewRestoring]=React.useState(false);
   const undoneEdits = React.useRef<Set<string>>(new Set());
+  const derivedEdits = React.useRef<Set<string>>(new Set());
   const redoEdits = React.useRef<string[]>([]);
   const reviewRestoreEpoch=React.useRef(0);
   const setReviewRestoreBusy=(busy:boolean)=>{if(busy)reviewRestoreEpoch.current+=1;setReviewRestoring(busy);};
   const [reviewHistoryOpen, setReviewHistoryOpen] = React.useState(false);
-  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);undoneEdits.current=new Set();redoEdits.current=[];},[editableTaskId]);
+  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);undoneEdits.current=new Set();derivedEdits.current=new Set();redoEdits.current=[];},[editableTaskId]);
   const [reviewAddKind, setReviewAddKind] = React.useState<'compound' | 'measurement' | null>(null);
   const [sarOpen, setSarOpen] = React.useState(false);
   const [sarReport, setSarReport] = React.useState<EvidenceGapReport | null>(null);
@@ -3734,6 +3735,7 @@ const App: React.FC = () => {
       if (result.task.task_id !== activeSaveTaskRef.current) return false;
       const records = result.records.map((row) => ({ ...row }));
       editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved');
+      derivedEdits.current.add(String(result.task.params?.records_revision || ''));
       return true;
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Restore failed'); return false; }
     finally { setReviewRestoreBusy(false); }
@@ -3742,7 +3744,7 @@ const App: React.FC = () => {
     if (!editableTaskId || reviewRestoring || !(await flushPendingEdits())) return;
     try {
       const target = (await fetchReviewHistory(editableTaskId)).revisions.find((event) =>
-        event.reason === 'user_edit' && !undoneEdits.current.has(event.revision) && (!column || event.columns?.removed?.includes(column)));
+        !derivedEdits.current.has(event.revision) && !undoneEdits.current.has(event.revision) && (!column || event.columns?.removed?.includes(column)));
       if (!target) { showToast('Nothing to undo.'); return; }
       if (!(await restoreEdit(target.revision, 'before'))) return;
       undoneEdits.current.add(target.revision); redoEdits.current.push(target.revision);
@@ -6176,7 +6178,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
           }} />
         </ReviewPopover>
       )}
-      {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); showToast('Restored. Your previous changes remain in history.'); }} />}
+      {reviewHistoryOpen && editableTaskId && <ReviewHistory key={editableTaskId} taskId={editableTaskId} onBusyChange={setReviewRestoreBusy} anchor={reviewToolbarRef.current?.anchor('history')||null} initialRecordId={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.RECORD_ID||'')} initialRecordLabel={activeReviewRowIndex===null?undefined:String(editedStructures[activeReviewRowIndex]?.COMPOUND_ID||'')} onClose={() => setReviewHistoryOpen(false)} onRestored={(result, message) => { if(result.task.task_id!==activeSaveTaskRef.current)return;const records = result.records.map(row => ({...row})); editedStructuresRef.current = records; setEditedStructures(records); setStructures(records); setSaveStatus('saved'); showToast(message, { label: 'Undo', run: () => void undoLastEdit() }); }} />}
       {reviewAddKind && <ReviewAddDialog kind={reviewAddKind} returnFocus={reviewToolbarRef.current?.anchor('add') ?? null} onClose={() => setReviewAddKind(null)} onAdd={handleAddReviewData} />}
       </React.Suspense>
       {modalArtifact && (

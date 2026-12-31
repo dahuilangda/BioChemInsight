@@ -16,7 +16,7 @@ const sourcePdf = (() => {
 const thumbnail = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l5sAAAAASUVORK5CYII=';
 const figure = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"><path d="M20 70L60 30L100 70" stroke="#334155" fill="none"/></svg>').toString('base64');
 let revision = 0;
-const events = [];
+const events = [], states = [];
 const removed = record => JSON.parse(record.USER_REMOVED_MEASUREMENTS || '[]');
 const isRemoved = rows => rows.length > 0 && rows.every(record => removed(record).includes(COLUMN));
 let records = [{ RECORD_ID: 'record-1', COMPOUND_ID: '1', PAGE_NUM: 1, SMILES: 'CCO', SEGMENT_FILE: '/fixture.png' },
@@ -27,8 +27,10 @@ const save = (rows, reason, columns) => {
   records = rows; revision++;
   const changes = rows.flatMap((row, index) => JSON.stringify(row) === JSON.stringify(before[index]) ? [] : [{ record_id: row.RECORD_ID, compound_id: row.COMPOUND_ID,
     operation: 'update', fields: Object.keys({ ...before[index], ...row }).filter(key => JSON.stringify(before[index][key]) !== JSON.stringify(row[key])).map(key => ({ field: key, before: before[index][key], after: row[key] })) }]);
+  states.push(JSON.parse(JSON.stringify(records)));
   events.push({ revision: String(revision), saved_at: '2026-12-31T10:00:00', reason, actor: { kind: 'browser_session', label: 'Browser test' }, changes, columns });
 };
+states.push(JSON.parse(JSON.stringify(records)));
 (async () => {
  const browser = await chromium.launch();
  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
@@ -45,9 +47,9 @@ const save = (rows, reason, columns) => {
   else if (path.endsWith('/structures/restore')) {
    const body = request.postDataJSON(); restores.push(body);
    assert.equal(body.base_revision, String(revision));
-   const visible = body.side === 'before';
-   save(records.map(record => { const next = { ...record }; if (visible) { const left = removed(record).filter(name => name !== body.column && name !== COLUMN); if (left.length) next.USER_REMOVED_MEASUREMENTS = JSON.stringify(left); else delete next.USER_REMOVED_MEASUREMENTS; } else next.USER_REMOVED_MEASUREMENTS = JSON.stringify([...new Set([...removed(record), COLUMN])]); return next; }),
-    `restore_${body.scope}`, visible ? { removed: [], added: [COLUMN] } : { removed: [COLUMN], added: [] });
+   const target = Number(body.revision), wasRemoved = isRemoved(states[target - 1]), nowRemoved = isRemoved(states[target]);
+   save(JSON.parse(JSON.stringify(body.side === 'before' ? states[target - 1] : states[target])), `restore_${body.scope}`,
+    wasRemoved === nowRemoved ? { removed: [], added: [] } : nowRemoved ? { removed: [COLUMN], added: [] } : { removed: [], added: [COLUMN] });
    json = { task: task(), records, filtered_records: [] };
   } else if (path.endsWith('/structures')) {
    if (request.method() === 'PUT') { const body = request.postDataJSON(); assert.equal(body.base_revision, String(revision)); save(body.records, 'user_edit', isRemoved(body.records) && !isRemoved(records) ? { removed: [COLUMN], added: [] } : { removed: [], added: [] }); }
@@ -63,57 +65,64 @@ const save = (rows, reason, columns) => {
  });
  const header = () => page.locator(`th[data-column="assay:${COLUMN}"]`);
  const saved = async count => { for (let n = 0; n < 100 && revision < count; n++) await page.waitForTimeout(100); assert.equal(revision, count); };
+ const toast = message => page.getByRole('status').filter({ hasText: message });
+ const remove = async count => { await page.getByRole('button', { name: `Remove measurement ${COLUMN}`, exact: true }).click(); await saved(count); await header().waitFor({ state: 'detached' }); };
  try {
   await page.goto(`${process.env.WORKBENCH_URL || 'http://127.0.0.1:5174'}/?pdf=history-pdf&fullPipelineTask=history-task&step=4`);
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   await page.locator('tbody tr[data-row-index]').first().waitFor();
   await header().waitFor();
-  await page.getByRole('button', { name: `Remove measurement ${COLUMN}`, exact: true }).click();
-  await saved(1);
-  await header().waitFor({ state: 'detached' });
-  await page.locator('[data-review-command="history"]').click();
-  const popover = page.locator('.review-history-popover'); await popover.waitFor();
-  await popover.locator('.audit-column').filter({ hasText: `Removed column ${COLUMN}` }).waitFor();
-  assert.equal(await popover.locator('.audit-column strong').innerText(), COLUMN);
-  assert.equal(await popover.getByText('Source / review updated').count(), 0);
-  assert.equal(await popover.getByRole('button', { name: 'Restore record' }).count(), 0);
-  await popover.getByRole('button', { name: 'Restore column', exact: true }).click();
-  await popover.getByRole('status').filter({ hasText: `Restore column ${COLUMN}?` }).waitFor();
-  await popover.getByRole('button', { name: 'Confirm restore', exact: true }).click();
+  await remove(1);
+  await toast(`Removed column ${COLUMN}.`).getByRole('button', { name: 'Undo', exact: true }).click();
   await saved(2);
-  await popover.waitFor({ state: 'detached' });
   await header().waitFor();
-  assert.equal(restores.length, 1);
-  assert.equal(restores[0].scope, 'column'); assert.equal(restores[0].column, COLUMN); assert.equal(restores[0].side, 'before');
-  await page.getByRole('button', { name: `Remove measurement ${COLUMN}`, exact: true }).click();
-  await saved(3);
-  await page.getByRole('status').filter({ hasText: `Removed column ${COLUMN}.` }).getByRole('button', { name: 'Undo', exact: true }).click();
+  assert.deepEqual([restores[0].scope, restores[0].side, restores[0].revision], ['event', 'before', '1']);
+  await remove(3);
+  await page.keyboard.press('Control+z');
   await saved(4);
   await header().waitFor();
-  assert.equal(restores[1].scope, 'event'); assert.equal(restores[1].side, 'before');
-  await page.getByRole('button', { name: `Remove measurement ${COLUMN}`, exact: true }).click();
+  await page.keyboard.press('Control+Shift+Z');
   await saved(5);
   await header().waitFor({ state: 'detached' });
   await page.keyboard.press('Control+z');
   await saved(6);
   await header().waitFor();
-  await page.keyboard.press('Control+Shift+Z');
-  await saved(7);
-  await header().waitFor({ state: 'detached' });
-  await page.keyboard.press('Control+z');
+  assert.deepEqual(restores.slice(1).map(body => [body.scope, body.side, body.revision]), [['event', 'before', '3'], ['event', 'after', '3'], ['event', 'before', '3']]);
+  await toast('Change undone').getByRole('button', { name: 'Got it', exact: true }).click();
+  await remove(7);
+  await page.locator('[data-review-command="history"]').click();
+  const popover = page.locator('.review-history-popover'); await popover.waitFor();
+  await popover.locator('.audit-column').filter({ hasText: `Removed column ${COLUMN}` }).last().scrollIntoViewIfNeeded();
+  await popover.getByRole('button', { name: 'Restore column', exact: true }).last().click();
   await saved(8);
+  await popover.waitFor({ state: 'detached' });
   await header().waitFor();
-  assert.deepEqual(restores.slice(2).map(body => [body.scope, body.side, body.revision]), [['event', 'before', '5'], ['event', 'after', '5'], ['event', 'before', '5']]);
-  await page.getByRole('button', { name: 'Got it', exact: true }).click();
+  assert.deepEqual([restores[4].scope, restores[4].side, restores[4].column], ['column', 'before', COLUMN]);
+  await toast(`Column ${COLUMN} restored.`).getByRole('button', { name: 'Undo', exact: true }).click();
+  await saved(9);
+  await header().waitFor({ state: 'detached' });
+  assert.deepEqual([restores[5].scope, restores[5].side, restores[5].revision], ['event', 'before', '8']);
+  await page.keyboard.press('Control+Shift+Z');
+  await saved(10);
+  await header().waitFor();
+  await toast('Change restored').getByRole('button', { name: 'Got it', exact: true }).click();
   await page.locator('[data-review-command="history"]').click();
   await popover.waitFor();
   assert.equal(await popover.locator('.audit-column').first().innerText(), `Added column ${COLUMN}\nRemove column`);
+  await popover.locator('.audit-version-options summary').first().click();
+  await popover.getByRole('button', { name: 'Restore this version', exact: true }).click();
+  await popover.getByRole('status').filter({ hasText: 'Replace all current records with this version?' }).waitFor();
+  assert.equal(await popover.getByRole('button', { name: 'Restore this version', exact: true }).count(), 0);
+  await popover.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(restores.length, 7);
   await popover.getByLabel('Filter history by change').selectOption('column_removed');
-  assert.equal(await popover.locator('.audit-column').count(), 4);
+  const removedCount = events.filter(event => event.columns.removed.length).length;
+  assert.ok(removedCount >= 3);
+  assert.equal(await popover.locator('.audit-column').count(), removedCount);
   await popover.getByLabel('Search edit history').fill('nothing-matches');
   await popover.getByText('No changes match these filters.').waitFor();
   await popover.getByLabel('Search edit history').fill(COLUMN);
-  assert.equal(await popover.locator('.audit-column').count(), 4);
+  assert.equal(await popover.locator('.audit-column').count(), removedCount);
   await popover.getByLabel('Filter history by change').selectOption('update');
   await popover.getByText('No changes match these filters.').waitFor();
   await popover.getByLabel('Filter history by change').selectOption('');

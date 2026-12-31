@@ -191,8 +191,8 @@
   flex-wrap: wrap;
 }
 .audit-confirm {
-  margin: 4px 24px 12px;
-  padding: 14px;
+  margin: 0;
+  padding: 12px;
   background: #eff5fc;
   border: 1px solid #d4e2f2;
   border-radius: 8px;
@@ -291,11 +291,4 @@
 .audit-column__row button {
   margin-left: auto;
   white-space: nowrap;
-}
-.audit-column .audit-confirm {
-  margin: 8px 0 0;
-}
-.audit-record .audit-confirm,
-.audit-field .audit-confirm {
-  margin: 10px 0 0;
 }
