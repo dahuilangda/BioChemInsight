@@ -1986,26 +1986,38 @@ def reconcile_assay_values_with_visual_report(ocr_context, assay_dicts, visual_r
     if not isinstance(visual_report, dict) or not visual_report:
         return assay_dicts
 
+    task_name = 'reconcile_assay_values_with_visual_report'
     prompt = build_reconcile_assay_values_with_visual_report_prompt(ocr_context, assay_dicts, visual_report)
+    requested = list(assay_dicts)
+
+    def _normalize(payload):
+        return {
+            assay_name: normalize_single_assay_dict_payload(
+                values, expected_assay_name=assay_name, requested_assay_names=requested)
+            for assay_name, values in payload.items()
+        }
 
     def _parser(response_text):
         payload = parse_validated_json_object(
-            response_text,
-            TEXT_MODEL_OUTPUT_SCHEMAS.get('reconcile_assay_values_with_visual_report', {}),
-            'reconcile_assay_values_with_visual_report',
-        )
-        normalized = {}
-        for assay_name, assay_payload in payload.items():
-            normalized_assay_name = str(assay_name)
-            normalized[normalized_assay_name] = normalize_single_assay_dict_payload(
-                assay_payload,
-                expected_assay_name=normalized_assay_name,
-                requested_assay_names=list((assay_dicts or {}).keys()),
-            )
+            response_text, TEXT_MODEL_OUTPUT_SCHEMAS.get(task_name, {}), task_name)
+        require_multi_assay_top_level_keys(payload, requested, task_name)
+        unknown = [assay_name for assay_name in payload if assay_name not in assay_dicts]
+        if unknown:
+            raise ModelContractError(
+                f"{task_name} returned assay names outside the request: " + ', '.join(unknown[:5]))
+        normalized = _normalize(payload)
+        dropped = [
+            f'{assay_name} / {compound_id}'
+            for assay_name, values in _normalize(assay_dicts).items()
+            for compound_id in values
+            if compound_id not in normalized[assay_name]
+        ]
+        if dropped:
+            raise ModelContractError(f"{task_name} dropped requested compound IDs: " + ', '.join(dropped[:10]))
         return normalized
 
     return run_text_json_task(
-        task_name='reconcile_assay_values_with_visual_report',
+        task_name=task_name,
         prompt=prompt,
         parser=_parser,
         retry=retry,

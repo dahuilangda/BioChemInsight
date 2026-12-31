@@ -771,19 +771,29 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
     return results or None
 
 
-def _apply_visual_value_review(pdf_file, page_numbers, assay_dicts, ocr_context, audit_path=None):
+def _apply_visual_value_review(pdf_file, page_numbers, assay_dicts, ocr_context, audit_path=None, warnings=None):
     if not ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
         return assay_dicts
+    pages = [int(page) for page in page_numbers]
+
+    def failed(stage, exc):
+        print(f"Warning: assay visual {stage} failed for pages {pages}: {exc}")
+        if warnings is not None:
+            warnings.append({'scope': 'assay_table_review', 'pages': pages,
+                             'error_type': classify_exception(exc), 'error': str(exc)})
+
     try:
         review_payload = identify_assay_visual_review_requests(
             ocr_context=ocr_context,
             assay_dicts=assay_dicts,
             parsed_tables=_extract_ocr_tables(ocr_context),
             audit_path=audit_path,
-            metadata={'scope': 'assay_visual_review_planning', 'pages': [int(page) for page in page_numbers]},
+            metadata={'scope': 'assay_visual_review_planning', 'pages': pages},
         )
+    except (ModelCapacityError, PerceptionPromptNeeded):
+        raise
     except Exception as exc:
-        print(f"Warning: assay visual review planning failed for pages {page_numbers}: {exc}")
+        failed('review planning', exc)
         return assay_dicts
     if not review_payload:
         return assay_dicts
@@ -793,27 +803,31 @@ def _apply_visual_value_review(pdf_file, page_numbers, assay_dicts, ocr_context,
 
     try:
         visual_report = _review_assay_values_with_vision(pdf_file, page_numbers, review_payload, assay_dicts, audit_path=audit_path)
+    except (ModelCapacityError, PerceptionPromptNeeded):
+        raise
     except Exception as exc:
-        print(f"Warning: assay visual value review failed for pages {page_numbers}: {exc}")
+        failed('value review', exc)
         return assay_dicts
 
     visual_report = _downgrade_low_confidence_visual_replacements(visual_report)
     corrections = visual_report.get('corrections')
     if isinstance(corrections, list) and all(item.get('action') == 'keep' for item in corrections):
         return assay_dicts
-    fallback = _apply_high_confidence_visual_corrections(assay_dicts, visual_report)
+    corrected = _apply_high_confidence_visual_corrections(assay_dicts, visual_report)
     try:
         reconciled = reconcile_assay_values_with_visual_report(
             ocr_context=ocr_context,
-            assay_dicts=fallback,
+            assay_dicts=corrected,
             visual_report=visual_report,
             audit_path=audit_path,
-            metadata={'scope': 'assay_visual_reconciliation', 'pages': [int(page) for page in page_numbers]},
+            metadata={'scope': 'assay_visual_reconciliation', 'pages': pages},
         )
+    except (ModelCapacityError, PerceptionPromptNeeded):
+        raise
     except Exception as exc:
-        print(f"Warning: assay visual reconciliation failed for pages {page_numbers}: {exc}")
-        return fallback
-    return reconciled if isinstance(reconciled, dict) and reconciled else fallback
+        failed('reconciliation', exc)
+        return corrected
+    return reconciled
 
 
 def build_alias_resolution_context(chunk, assay_name, raw_key, raw_value):
@@ -1328,6 +1342,7 @@ def extract_activity_data_multi(
                 assay_dicts=normalized_chunk,
                 ocr_context=chunk,
                 audit_path=model_audit_path,
+                warnings=extraction_warnings,
             )
 
         if ASSAY_VISUAL_VALUE_REVIEW_ENABLED:
