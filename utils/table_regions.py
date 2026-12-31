@@ -51,6 +51,15 @@ def _grids(image, layout=None):
     return grids
 
 
+def _separators(image,bounds,columns):
+    import numpy as np
+    left,top,right,bottom=bounds
+    band=np.asarray(image.convert('L').crop((left+2,top+3,right-2,bottom-3)))
+    if band.size==0 or not columns:return False
+    ink=(band<128).mean(axis=0)
+    return any(ink[col-left-2:col-left+3].max()>.6 for col in columns if left<col<right)
+
+
 def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=None):
     from PIL import Image, ImageDraw, ImageFont
     image = Image.open(image_path).convert('RGB')
@@ -68,12 +77,13 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=N
         repeat=[i for i,text in enumerate(headers) if headers and headers[0] and text==headers[0]]
         stride=repeat[1] if len(repeat)>1 else len(headers)
         groups=[(i,min(i+stride,len(headers))) for i in range(0,len(headers),stride)] if stride>0 and repeat==list(range(0,len(headers),stride)) else [(0,len(headers))]
+        title_rows=int(len(rows)>4 and not _separators(image,(x,rows[0],x+w,rows[1]),columns[1:-1]))
         for group_index,(first,last) in enumerate(groups):
             limit=max(1,min(max_rows,max_cells//max(1,last-first)))
-            for start in range(1,len(rows)-1,limit):
+            for start in range(1+title_rows,len(rows)-1,limit):
                 end=min(len(rows)-1,start+limit)
                 left,right=columns[first],columns[last]
-                header=image.crop((left,rows[0],right+2,rows[1]+2))
+                header=image.crop((left,rows[0],right+2,rows[1+title_rows]+2))
                 body=image.crop((left,rows[start],right+2,rows[end]+2))
                 margin, top = 76, 36
                 offset = top + header.height + 8
@@ -84,9 +94,9 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=N
                 font = ImageFont.load_default(size=17)
                 row_bounds = {}
                 column_bounds = {}
-                for i in [0, *range(start, end)]:
+                for i in [*range(1+title_rows), *range(start, end)]:
                     y0, y1 = rows[i:i+2]
-                    center = top + (y1-y0)/2 if not i else offset + (y0+y1)/2 - rows[start]
+                    center = top + (y0+y1)/2 - rows[0] if i <= title_rows else offset + (y0+y1)/2 - rows[start]
                     draw.text((margin/2, center), f'R{i}', '#245baa', font, anchor='mm')
                     row_bounds[f'R{i}'] = [y0/image.height, y1/image.height]
                 for i in range(first, last):
@@ -94,7 +104,7 @@ def table_windows(page,image_path,output_dir,max_rows=24,max_cells=64,*,layout=N
                     draw.text((margin + (x0+x1)/2 - left, top/2), f'C{i}', '#245baa', font, anchor='mm')
                     column_bounds[f'C{i}'] = [x0/image.width, x1/image.width]
                 path=output/f'table_{table_index}_group_{group_index}_rows_{start}_{end}.png';combined.save(path)
-                windows.append({'image':str(path),'table_index':table_index,'group_index':group_index,'row_start':start,'row_end':end,
+                windows.append({'image':str(path),'table_index':table_index,'group_index':group_index,'row_start':start,'row_end':end,'header_rows':1+title_rows,
                     'source_region':f'grid:{table_index}:columns:{first}-{last}:rows:{start}-{end}',
                     'bbox':[left/image.width,rows[start]/image.height,right/image.width,rows[end]/image.height],
                     'context':context, 'rows':row_bounds, 'columns':column_bounds})

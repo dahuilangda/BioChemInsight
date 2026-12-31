@@ -387,7 +387,7 @@ def test_a_single_window_keeps_its_repeated_header_rule(tmp_path, monkeypatch):
     crop = tmp_path / 'window.png'
     crop.write_bytes(b'\x89PNG\r\n\x1a\n')
     monkeypatch.setattr(table_regions, 'table_windows', lambda *args, **kwargs: [
-        dict(image=str(crop), table_index=1, source_region='r1', context='Table 1', row_start=2)])
+        dict(image=str(crop), table_index=1, source_region='r1', context='Table 1', row_start=2, header_rows=1)])
     prompts = []
 
     def read(*, parser, prompt, image_files, **kwargs):
@@ -397,5 +397,5 @@ def test_a_single_window_keeps_its_repeated_header_rule(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_utils, 'run_vision_json_task', read)
     read_measurement_page(str(pdf), 1)
     instruction, images = prompts[0]
-    assert 'R0 is repeated context only. Exclude R0 from the result rows.' in instruction
+    assert 'Rows R0 to R0 are repeated header context only. Exclude them from the result rows.' in instruction
     assert 'Read the entire first page' in instruction and images[1] == str(crop)

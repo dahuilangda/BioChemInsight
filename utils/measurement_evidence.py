@@ -914,8 +914,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             instruction = prompt
             if windows:
                 instruction+='\nThis image is a host-selected table window with its original header. Read only the visible subject rows. Page captions/footnotes (context only; do not import result rows):\n'+selection['context']
-                if selection['row_start'] != 1:
-                    instruction += '\nR0 is repeated context only. Exclude R0 from the result rows.'
+                if selection['row_start'] != selection['header_rows']:
+                    instruction += '\nRows R0 to R%d are repeated header context only. Exclude them from the result rows.' % (selection['header_rows'] - 1)
             images = [selection['image']]
             if len(windows) == 1:
                 images.insert(0, str(image))
