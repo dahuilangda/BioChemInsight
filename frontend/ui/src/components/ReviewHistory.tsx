@@ -84,16 +84,17 @@ function isDetailField(field: string) {
     field.includes('__')
   );
 }
-const structureFields = ['MOLBLOCK', 'DRAFT_MOLBLOCK', 'SMILES'];
+const molblockFields = ['MOLBLOCK', 'DRAFT_MOLBLOCK'];
+const lockedFields = ['MOLBLOCK', 'DRAFT_MOLBLOCK', 'SMILES'];
 
 function AuditValue({ value, field }: { value: unknown; field: string }) {
   const [open, setOpen] = React.useState(false);
   const [image, setImage] = React.useState('');
   React.useEffect(() => {
-    if (!open || !value || !structureFields.includes(field)) return;
+    if (!open || !value || !molblockFields.includes(field)) return;
     let live = true;
-    renderSmiles(field === 'SMILES' ? String(value) : '', {
-      molblock: field === 'SMILES' ? undefined : String(value),
+    renderSmiles('', {
+      molblock: String(value),
       draft: field === 'DRAFT_MOLBLOCK',
       width: 360,
       height: 200,
@@ -106,7 +107,7 @@ function AuditValue({ value, field }: { value: unknown; field: string }) {
       live = false;
     };
   }, [open, value, field]);
-  if (structureFields.includes(field) && value)
+  if (molblockFields.includes(field) && value)
     return (
       <details className="audit-structure" onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary>View molecular structure</summary>
@@ -275,7 +276,7 @@ export default function ReviewHistory({
       <div>
         <strong>{fieldName(field.field)}</strong>
         {!isDetailField(field.field) &&
-          field.field !== 'RECORD_ID' && !structureFields.includes(field.field) &&
+          field.field !== 'RECORD_ID' && !lockedFields.includes(field.field) &&
           !field.field.startsWith('USER_') &&
           !field.field.startsWith('__') &&
           change.operation === 'update' && (
