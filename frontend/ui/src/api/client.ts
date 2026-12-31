@@ -83,7 +83,7 @@ let taskSession: Promise<void> | undefined;
 api.interceptors.request.use(async (request) => {
   const path = request.url ?? '';
   const taskAction = path.startsWith('/tasks/') &&
-    ['/access', '/retry', '/exports', '/sar/recover', '/email-code', '/email-recovery'].some(action => path.endsWith(action));
+    ['/access', '/resume', '/exports', '/sar/recover', '/email-code', '/email-recovery'].some(action => path.endsWith(action));
   const pdfRegion = path.startsWith('/pdfs/') && path.includes('/regions/');
   if (request.method === 'post' && (taskSubmissionPaths.has(path) || taskAction || pdfRegion)) {
     taskSession ??= Promise.resolve(navigator.locks.request('biocheminsight-task-session', async () => {
@@ -182,9 +182,9 @@ export async function queueFullPipelineTask(payload: FullPipelineRequest): Promi
   return response.data;
 }
 
-export async function retryMeasurementReview(taskId: string): Promise<TaskStatus> {
+export async function resumeTask(taskId: string): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
-  const response = await api.post<TaskStatus>(`/tasks/${taskId}/retry`);
+  const response = await api.post<TaskStatus>(`/tasks/${taskId}/resume`);
   return response.data;
 }
 

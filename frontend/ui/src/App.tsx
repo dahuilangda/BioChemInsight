@@ -53,7 +53,7 @@ import {
   fetchTasks,
   queueAssayTask,
   queueFullPipelineTask,
-  retryMeasurementReview,
+  resumeTask,
   queueStructureTask,
   renderSmilesBatch,
   updateTaskStructures,
@@ -63,6 +63,7 @@ import {
 import type {
   AssayRecord,
   AssayTaskRequest,
+  StructureTaskRequest,
   FullPipelineRequest,
   StructureRecord,
   TaskListResponse,
@@ -357,6 +358,14 @@ function parsePagesInput(input: string): number[] {
 
 function pagesToString(pages: number[]): string {
   return pages.join(', ');
+}
+
+function sameExtractionRequest(task: TaskStatus, request: object): boolean {
+  const params = task.params ?? {};
+  const canonical = (key: string, value: unknown) => key === 'pages'
+    ? (Array.isArray(value) && value.length ? pagesToString(value.map(Number)) : '')
+    : JSON.stringify(value ?? undefined);
+  return Object.entries(request).every(([key, value]) => key === 'pdf_id' || canonical(key, params[key]) === canonical(key, value));
 }
 
 function parsePageListParam(value: unknown): number[] {
@@ -3279,15 +3288,30 @@ const App: React.FC = () => {
     applyDetectedAssayNames, applyDetectedAssayPages, applyDetectedStructurePages,
     applyDetectedStructurePages, coerceAutoDetectionFlag, coerceStructureFilterStrictness]);
 
+  const resumableTask = (kind: 'structure' | 'assay', request: object): TaskStatus | null => {
+    const stopped = (task: TaskStatus | null) => Boolean(task) && (task!.status === 'failed' || task!.status === 'canceled')
+      && task!.can_manage !== false && task!.pdf_id === pdfInfo?.pdf_id;
+    const stage = kind === 'structure' ? structureTask : assayTask;
+    const type = kind === 'structure' ? 'structure_extraction' : 'bioactivity_extraction';
+    if (stage && stopped(stage) && stage.type === type && sameExtractionRequest(stage, request)) return stage;
+    return fullPipelineTask && stopped(fullPipelineTask) ? fullPipelineTask : null;
+  };
+
+  const resumableTaskRef = React.useRef(resumableTask);
+  resumableTaskRef.current = resumableTask;
+
   const submitAssayTask = React.useCallback(
     async (request: AssayTaskRequest) => {
+      const resumable = resumableTaskRef.current('assay', request);
       try {
         setIsAssaySubmitting(true);
-        const taskStatus = await queueAssayTask(request);
-        setAssayTask(taskStatus);
+        const taskStatus = resumable ? await resumeTask(resumable.task_id) : await queueAssayTask(request);
+        setSelectedJobId(taskStatus.task_id);
+        if (taskStatus.type === 'full_pipeline') setFullPipelineTask(taskStatus);
+        else setAssayTask(taskStatus);
         setAssaySelectionFeedback(null);
         setAssayRecords([]);
-        showToast('Bioactivity extraction submitted.');
+        showToast(resumable ? 'Resuming the job.' : 'Bioactivity extraction submitted.');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to submit bioactivity extraction task');
       } finally {
@@ -3396,20 +3420,24 @@ const App: React.FC = () => {
     if (useSelectedPages) {
       setStructurePagesInput(pageString);
     }
+    const request: StructureTaskRequest = {
+      pdf_id: pdfInfo.pdf_id,
+      pages: useSelectedPages ? pageString : undefined,
+      auto_detect_pages: useAutomaticPages,
+      structure_filter_strictness: structureFilterStrictness,
+      assemble_markush: assembleMarkush && assemblyAvailable,
+    };
+    const resumable = resumableTask('structure', request);
     try {
       setIsStructureSubmitting(true);
       if (useAutomaticPages) {
         appliedStructureDetectedPagesRef.current = '';
       }
-      const taskStatus = await queueStructureTask({
-        pdf_id: pdfInfo.pdf_id,
-        pages: useSelectedPages ? pageString : undefined,
-        auto_detect_pages: useAutomaticPages,
-        structure_filter_strictness: structureFilterStrictness,
-        assemble_markush: assembleMarkush && assemblyAvailable,
-      });
+      const taskStatus = resumable ? await resumeTask(resumable.task_id) : await queueStructureTask(request);
       suppressAutoStepUntilNextJobRef.current = false;
-      setStructureTask(taskStatus);
+      setSelectedJobId(taskStatus.task_id);
+      if (taskStatus.type === 'full_pipeline') setFullPipelineTask(taskStatus);
+      else setStructureTask(taskStatus);
       setStructureAddonTask(null);
       setPendingStructureAddonPages([]);
       structureAddonSubmittedPagesRef.current = [];
@@ -3420,7 +3448,7 @@ const App: React.FC = () => {
       editedStructuresRef.current = [];
       setLoadedStructureTaskId(undefined);
       setSaveStatus('idle');
-      showToast('Structure extraction submitted.');
+      showToast(resumable ? 'Resuming the job.' : 'Structure extraction submitted.');
       autoAdvanceRef.current = false;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit structure extraction task');
@@ -3513,11 +3541,11 @@ const App: React.FC = () => {
 
   const canSubmitEmail = mailAvailable && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
-  const handleStartFullPipeline = async (retryOf?: string) => {
-    if (fullPipelineSubmissionRef.current || (!retryOf && !canSubmitEmail)) return;
+  const handleStartFullPipeline = async (resumeOf?: string) => {
+    if (fullPipelineSubmissionRef.current || (!resumeOf && !canSubmitEmail)) return;
     resetNotifications();
     if (!pdfInfo) { setError('Upload a PDF first.'); return; }
-    if (!retryOf && !pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
+    if (!resumeOf && !pdfReadyForDetection) { setError('Wait for the PDF to finish loading.'); return; }
     const submission = { cancelRequested: false };
     fullPipelineSubmissionRef.current = submission;
     setIsFullPipelineSubmitting(true);
@@ -3535,7 +3563,7 @@ const App: React.FC = () => {
         structure_filter_strictness: structureFilterStrictness,
         assemble_markush: assembleMarkush && assemblyAvailable,
       };
-      const taskStatus = await (retryOf ? retryMeasurementReview(retryOf) : queueFullPipelineTask(request));
+      const taskStatus = resumeOf ? await resumeTask(resumeOf) : await queueFullPipelineTask(request);
       setEmail('');
       clearJobResultState();
       setSelectedJobId(taskStatus.task_id);
@@ -3556,7 +3584,7 @@ const App: React.FC = () => {
           showToast('The job finished before cancellation.');
         }
       } else {
-        showToast(retryOf ? 'Measurement review retry queued.' : 'Extraction started.');
+        showToast(resumeOf ? 'Resuming the job.' : 'Extraction started.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit full pipeline task');
@@ -4811,6 +4839,8 @@ const App: React.FC = () => {
     const disabled = busy || !pdfInfo || (structure
       ? !autoDetectStructurePages && !structureSelection.size
       : (!autoDetectAssayPages && !assaySelection.size) || (!autoDetectAssayNames && !assayNames.length && !assayNameDraft.trim()) || isAssayWaitingForStructures);
+    const resumable = Boolean(fullPipelineTask) && !busy && (fullPipelineTask!.status === 'failed' || fullPipelineTask!.status === 'canceled')
+      && fullPipelineTask!.can_manage !== false && fullPipelineTask!.pdf_id === pdfInfo?.pdf_id;
     return <div className="stage-workspace__heading">
       <StepGlyph type={structure ? 'structures' : 'bioactivity'} className="stage-heading-icon" />
       <h2>{structure ? 'Structures' : 'Activity & ADME'}</h2>
@@ -4818,7 +4848,7 @@ const App: React.FC = () => {
       <span className="stage-workspace__selection" title="Selected pages">{count ? `${count} selected` : 'Auto'}</span>
       <button type="button" className="stage-options-toggle" aria-label="Page settings" title="Page settings" aria-expanded={stageOptionsOpen} onClick={() => setStageOptionsOpen((open) => !open)}><Icon name="filter" className="button-icon" /></button>
       <button type="button" className="stage-results-button" aria-label="Review results" title="Review results" disabled={!canViewResults} onClick={() => handleStepNavigation(4)}><StepGlyph type="review" className="button-icon" /></button>
-      <button type="button" className="stage-run-button" disabled={disabled} aria-label={structure ? 'Extract structures' : 'Extract bioactivity'} title={busy ? 'Running' : structure ? 'Extract structures' : 'Extract bioactivity'} onClick={structure ? handleStartStructureExtraction : handleStartAssayExtraction}><Icon name="play" className="button-icon" /><span>{busy ? 'Running' : 'Run'}</span></button>
+      <button type="button" className="stage-run-button" disabled={disabled} aria-label={resumable ? 'Resume job' : structure ? 'Extract structures' : 'Extract bioactivity'} title={busy ? 'Running' : resumable ? 'Continue the stopped job' : structure ? 'Extract structures' : 'Extract bioactivity'} onClick={structure ? handleStartStructureExtraction : handleStartAssayExtraction}><Icon name="play" className="button-icon" /><span>{busy ? 'Running' : resumable ? 'Resume' : 'Run'}</span></button>
     </div>;
   };
 

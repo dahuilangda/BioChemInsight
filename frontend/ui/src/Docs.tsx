@@ -56,7 +56,7 @@ export default function Docs() {
             <ol>
               <li>Open <a href={workbench}>Workbench</a> and drop in a PDF. For a patent, you can also enter its publication number and click <strong>Fetch PDF</strong>.</li>
               <li>Click <strong>Start extraction</strong>. To work on specific pages, select them in <strong>Structures</strong> or <strong>Activity &amp; ADME</strong>.</li>
-              <li>Follow the run in <strong>Jobs</strong>. When it finishes, open the result in <strong>Review</strong>.</li>
+              <li>Follow the run in <strong>Jobs</strong>. When it finishes, open the result in <strong>Review</strong>. If a job fails, open it and click <strong>Resume</strong> to continue the same job.</li>
             </ol>
           </section>
 
