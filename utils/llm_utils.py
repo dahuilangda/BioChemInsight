@@ -62,6 +62,7 @@ from utils.model_harness import (
     retry_after_seconds,
     run_json_task,
     is_retryable_exception,
+    is_server_failure,
     _thread_local_usage,
     _thread_local_timing,
 )
@@ -2494,6 +2495,7 @@ def run_text_json_task(
 
     repair_messages = []
     repair_temperatures = []
+    unstructured_retry = False
     call_metadata = {
         **(metadata or {}),
         'structured_output': response_schema is not None,
@@ -2507,6 +2509,9 @@ def run_text_json_task(
     }
 
     def _on_retry(exc, response_text, attempt):
+        nonlocal unstructured_retry
+        if is_server_failure(exc):
+            unstructured_retry = True
         if isinstance(exc, ModelContractError) and response_text:
             repair_temperatures.append(min(1.0, temperature + 0.4 * len(repair_temperatures)))
             repair_messages[:] = [
@@ -2533,7 +2538,7 @@ def run_text_json_task(
         call_metadata.update(
             prompt_sha256=hashlib.sha256(current_prompt.encode()).hexdigest()[:16],
             prompt_chars=len(current_prompt),
-            structured_output=current_schema is not None,
+            structured_output=current_schema is not None and not unstructured_retry,
         )
         logger.info(
             "Calling LLM '%s' at '%s' for %s.",
@@ -2558,7 +2563,7 @@ def run_text_json_task(
                     max_retries=0,
                 )
                 structured_options = {}
-                if current_schema is not None:
+                if current_schema is not None and not unstructured_retry:
                     structured_options["response_format"] = {
                         "type": "json_schema",
                         "json_schema": {
@@ -2732,11 +2737,25 @@ def run_vision_json_task(
     if image_files is not None:
         image_files = tuple(paths)
 
+    request = {"schema": response_schema}
+    call_metadata = {
+        **(metadata or {}),
+        "preserve_response": preserve_response,
+        "model": VISUAL_MODEL_NAME,
+        "url": VISUAL_MODEL_URL,
+        "image_file": str(image_file),
+        "image_files": [str(path) for path in paths],
+        "max_tokens": max_response_tokens if max_response_tokens is not None else VISION_MAX_TOKENS,
+        "structured_output": response_schema is not None,
+        "prompt_chars": len(str(prompt or "")),
+    }
+
     def _ask(asked):
-        if image_files is not None or response_schema is not None or max_response_tokens is not None:
+        schema = request["schema"]
+        if image_files is not None or schema is not None or max_response_tokens is not None:
             return call_visual_model(
                 image_file, asked, retries=1, preserve_response=preserve_response,
-                image_files=image_files, response_schema=response_schema,
+                image_files=image_files, response_schema=schema,
                 **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
             )
         if preserve_response:
@@ -2745,6 +2764,13 @@ def run_vision_json_task(
 
     def _operation():
         return _ask(contract_correction(prompt, refused[-1]) if refused else prompt)
+
+    def _on_retry(exc, response_text, number):
+        if is_server_failure(exc):
+            request["schema"] = None
+            call_metadata["structured_output"] = False
+        if on_retry is not None:
+            on_retry(exc, response_text, number)
 
     return run_json_task(
         task_name=task_name,
@@ -2756,18 +2782,8 @@ def run_vision_json_task(
             VISION_MODEL_RUNTIME, task_name, channel="vision"
         ),
         audit_path=audit_path,
-        on_retry=on_retry,
-        metadata={
-            **(metadata or {}),
-            "preserve_response": preserve_response,
-            "model": VISUAL_MODEL_NAME,
-            "url": VISUAL_MODEL_URL,
-            "image_file": str(image_file),
-            "image_files": [str(path) for path in paths],
-            "max_tokens": max_response_tokens if max_response_tokens is not None else VISION_MAX_TOKENS,
-            "structured_output": response_schema is not None,
-            "prompt_chars": len(str(prompt or "")),
-        },
+        on_retry=_on_retry,
+        metadata=call_metadata,
     )
 
 def analyze_border_contact(image_file, dark_threshold=245, band_width=4, ratio_threshold=0.035):

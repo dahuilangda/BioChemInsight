@@ -362,6 +362,117 @@ def test_text_contract_retry_receives_bounded_validation_feedback(monkeypatch):
     assert len(closed) == 2
 
 
+def text_client(monkeypatch, create):
+    def factory(**kwargs):
+        assert kwargs["max_retries"] == 0
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+    monkeypatch.setattr(llm, "require_openai", lambda: factory)
+    monkeypatch.setattr(llm, "LLM_TEXT_MODEL_NAME", "fake")
+    monkeypatch.setattr(llm, "LLM_TEXT_MODEL_URL", "https://fake")
+    monkeypatch.setattr(llm, "LLM_TEXT_MODEL_KEY", "fake")
+    monkeypatch.setattr(llm, "get_retry_delays", lambda *a, **kw: [0])
+
+
+def test_a_structured_request_the_provider_rejects_is_asked_again_without_the_schema(monkeypatch, tmp_path):
+    calls = []
+    answer = '{"columns": [{"column_id": "C1"}]}\nOnly the requested columns are listed.'
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if "response_format" in kwargs:
+            raise h.ModelRequestError("model did not return valid JSON: Extra data", status=502)
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+    text_client(monkeypatch, create)
+    audit = tmp_path / "model_calls.jsonl"
+
+    result = llm.run_text_json_task(
+        task_name="test", prompt="extract", parser=lambda raw: h.require_json_object(raw, "test"),
+        retry=3, response_schema={"type": "object"}, audit_path=str(audit),
+    )
+
+    assert result == {"columns": [{"column_id": "C1"}]}
+    assert ["response_format" in call for call in calls] == [True, False]
+    rows = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert [(row["ok"], row["metadata"]["structured_output"]) for row in rows] == [(False, True), (True, False)]
+
+
+def test_a_rejected_structured_request_that_still_breaks_the_contract_gets_validation_feedback(monkeypatch):
+    calls = []
+    answers = iter(['{"columns": [{"column_id": "C1"}]}\n{"columns": [{"column_id": "C2"}]}', '{"columns": [{"column_id": "C1"}]}'])
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if "response_format" in kwargs:
+            raise h.ModelRequestError("model did not return valid JSON: Extra data", status=502)
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content=next(answers)))])
+
+    text_client(monkeypatch, create)
+
+    result = llm.run_text_json_task(
+        task_name="test", prompt="extract", parser=lambda raw: h.require_json_object(raw, "test"),
+        retry=3, response_schema={"type": "object"},
+    )
+
+    assert result == {"columns": [{"column_id": "C1"}]}
+    assert ["response_format" in call for call in calls] == [True, False, False]
+    assert [len(call["messages"]) for call in calls] == [2, 2, 4]
+    assert "returned invalid JSON" in calls[2]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("failure", [h.ModelRequestError("refused", kind="connection"), h.ModelRequestError("busy", status=429)])
+def test_transport_failures_are_retried_with_the_same_structured_request(monkeypatch, failure):
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise failure
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content='{"columns": []}'))])
+
+    text_client(monkeypatch, create)
+
+    result = llm.run_text_json_task(
+        task_name="test", prompt="extract", parser=lambda raw: h.require_json_object(raw, "test"),
+        retry=3, response_schema={"type": "object"},
+    )
+
+    assert result == {"columns": []}
+    assert ["response_format" in call for call in calls] == [True, True]
+
+
+def test_a_visual_structured_request_the_provider_rejects_is_asked_again_without_the_schema(monkeypatch, tmp_path):
+    monkeypatch.setenv("PERCEPTION_PROVIDER", "gemma")
+    calls = []
+    raw = '{"evidence": "row 22 reads 2.7"}'
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if "response_format" in kwargs:
+            raise h.ModelRequestError("model did not return valid JSON: Expecting property name", status=502)
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content=raw))])
+
+    text_client(monkeypatch, create)
+    monkeypatch.setattr(llm, "VISUAL_MODEL_NAME", "visual-model")
+    monkeypatch.setattr(llm, "VISUAL_MODEL_URL", "https://visual-provider")
+    monkeypatch.setattr(llm, "VISUAL_MODEL_KEY", "unused")
+    image = tmp_path / "source.png"
+    image.write_bytes(b"image fixture")
+    audit = tmp_path / "model_calls.jsonl"
+
+    result = llm.run_vision_json_task(
+        task_name="test", image_file=str(image), prompt="read",
+        parser=lambda text: h.require_json_object(text, "test", allow_wrapped=False),
+        retry=3, response_schema={"type": "object"}, audit_path=str(audit),
+    )
+
+    assert result == {"evidence": "row 22 reads 2.7"}
+    assert ["response_format" in call for call in calls] == [True, False]
+    rows = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert [row["metadata"]["structured_output"] for row in rows] == [True, False]
+
+
 def test_client_closes_on_provider_failure(monkeypatch):
     closed = []
 

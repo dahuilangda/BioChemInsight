@@ -589,6 +589,7 @@ def resolve_assay_columns(assay_dicts, requested, output_dir, *, audit_path=None
             timeout_seconds=150,
             metadata={
                 'column_count': len(request['columns']),
+                'part': [column['column_id'] for column in part['columns']],
                 'source_count': len(request['sources']),
                 'requested': requested,
                 'split': depth,

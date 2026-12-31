@@ -243,6 +243,10 @@ def is_retryable_exception(exc: BaseException | None) -> bool:
     return True
 
 
+def is_server_failure(exc: BaseException) -> bool:
+    return isinstance(exc, ModelRequestError) and isinstance(exc.status, int) and exc.status >= 500
+
+
 def retry_after_seconds(exc: Exception) -> float:
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None) or {}
