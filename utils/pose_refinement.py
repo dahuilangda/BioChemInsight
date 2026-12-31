@@ -350,49 +350,6 @@ def trace_fragment_pose(smiles, positions, image_size):
     return trace_source_pose(smiles, positions, image_size, attachment=True)
 
 
-def map_fragment_attachment_pose(smiles, reference):
-    from rdkit import Chem
-
-    target = Chem.MolFromSmiles(smiles)
-    if target is None or reference is None or not reference.GetNumConformers():
-        return None
-    dummies = [atom for atom in target.GetAtoms() if atom.GetAtomicNum() == 0]
-    if len(dummies) != 1 or dummies[0].GetDegree() != 1 or len(Chem.GetMolFrags(target)) != 1:
-        return None
-    if any(atom.GetAtomicNum() == 0 for atom in reference.GetAtoms()):
-        if Chem.MolToSmiles(target) != Chem.MolToSmiles(reference):
-            return None
-        return transfer_source_pose(smiles, reference, minimum_coverage=1.0)
-    dummy = dummies[0].GetIdx()
-    anchor = dummies[0].GetNeighbors()[0].GetIdx()
-    core = Chem.RWMol(target)
-    core.RemoveAtom(dummy)
-    match_limit = 256
-    matches = reference.GetSubstructMatches(core, useChirality=True, uniquify=False, maxMatches=match_limit)
-    if len(matches) == match_limit:
-        return None
-    attachment_mappings = {}
-    for match in matches:
-        external = [
-            (index, neighbor.GetIdx()) for index in match
-            for neighbor in reference.GetAtomWithIdx(index).GetNeighbors()
-            if neighbor.GetIdx() not in match
-        ]
-        if len(external) == 1 and external[0][0] == match[anchor - (anchor > dummy)]:
-            attachment_mappings.setdefault(external[0], match)
-    if len(attachment_mappings) != 1:
-        return None
-    (_, endpoint), match = next(iter(attachment_mappings.items()))
-    source_coordinates = reference.GetConformer()
-    coordinates = Chem.Conformer(target.GetNumAtoms())
-    coordinates.Set3D(False)
-    for index in range(target.GetNumAtoms()):
-        original = endpoint if index == dummy else match[index - (index > dummy)]
-        coordinates.SetAtomPosition(index, source_coordinates.GetAtomPosition(original))
-    target.AddConformer(coordinates, assignId=True)
-    return transfer_source_pose(smiles, target, minimum_coverage=1.0)
-
-
 _source_coordinate_cache = {}
 _source_coordinate_lock = threading.RLock()
 

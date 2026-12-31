@@ -37,9 +37,3 @@ def over_valent_labels(mol: Chem.Mol) -> dict[int, str]:
     return labels
 
 
-def apply_atom_render_labels(drawer, mol: Chem.Mol) -> None:
-    draw_options = drawer.drawOptions()
-    for atom in mol.GetAtoms():
-        label = get_atom_render_label(atom)
-        if label:
-            draw_options.atomLabels[atom.GetIdx()] = label

@@ -192,20 +192,6 @@ def extract_page_images(payload, expected_pages, imgs_dir):
     return saved, undecodable
 
 
-def check_server_health(server_url: str, timeout: int = 10) -> bool:
-    try:
-        response = requests.get(
-            f"{server_url.rstrip('/')}/healthz",
-            timeout=timeout,
-        )
-        if response.status_code != 200:
-            return False
-        payload = response.json()
-        return str(payload.get("redis", "")).startswith("ok")
-    except requests.RequestException:
-        return False
-
-
 def _get_job_status(server_url: str, job_id: str, timeout: float) -> Dict[str, Any]:
     response = requests.get(f"{server_url.rstrip('/')}/v1/jobs/{job_id}", timeout=timeout)
     response.raise_for_status()

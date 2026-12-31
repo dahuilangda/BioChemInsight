@@ -7,7 +7,6 @@ import random
 import numpy as np
 from PIL import Image
 from rdkit import Chem
-from rdkit.Chem import rdDepictor
 from rdkit.Chem.Draw import rdMolDraw2D
 from rdkit.Geometry import Point3D
 
@@ -60,22 +59,6 @@ def apply_profile(opts: rdMolDraw2D.MolDrawOptions, profile: dict,
     opts.useBWAtomPalette = True
     opts.setAtomPalette({k: (0.0, 0.0, 0.0) for k in range(-1, 121)})
     opts.singleColourWedgeBonds = True
-
-
-def coordgen_coords(mol: Chem.Mol):
-    order = list(range(mol.GetNumAtoms()))
-    rng = random.Random(sum(a.GetAtomicNum() for a in mol.GetAtoms())
-                        + mol.GetNumBonds() * 17)
-    rng.shuffle(order)
-    shuffled = Chem.RenumberAtoms(mol, order)
-    try:
-        rdDepictor.SetPreferCoordGen(True)
-        rdDepictor.Compute2DCoords(shuffled, clearConfs=True)
-        rdDepictor.SetPreferCoordGen(False)
-    except Exception:
-        rdDepictor.SetPreferCoordGen(False)
-        return None
-    return shuffled
 
 
 def draw_molecule(mol: Chem.Mol, profile: dict, rng: random.Random,

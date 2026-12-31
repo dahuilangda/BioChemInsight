@@ -166,9 +166,3 @@ class ExtractionLedger:
                 pass
 
 
-def load_ledger(output_dir):
-    path = Path(output_dir) / 'extraction_ledger.json'
-    if not path.exists():
-        return None
-    with open(path, encoding='utf-8') as fh:
-        return json.load(fh)

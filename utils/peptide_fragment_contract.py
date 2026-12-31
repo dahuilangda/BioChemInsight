@@ -78,10 +78,6 @@ def backbone_fragment(smiles: str) -> str | None:
     return None
 
 
-def is_amino_acid_skeleton(smiles: str) -> bool:
-    return backbone_fragment(smiles) is not None
-
-
 def _carboxyl_oh_pairs(mol):
     pairs = []
     for atom in mol.GetAtoms():

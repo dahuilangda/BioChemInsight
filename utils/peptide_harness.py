@@ -212,33 +212,6 @@ def load_builtin_dictionary(path: str | None = None,
     return index
 
 
-def load_monomer_dictionary(sdf_path: str,
-                            code_props=("m_abbr", "symbol", "abbr", "code"),
-                            name_prop="m_name") -> dict[str, list[dict]]:
-    from rdkit import Chem
-    dictionary: dict[str, list[dict]] = {}
-    for mol in Chem.SDMolSupplier(str(sdf_path), removeHs=True):
-        if mol is None:
-            continue
-        props = mol.GetPropsAsDict()
-        smiles = Chem.MolToSmiles(mol)
-        name = str(props.get(name_prop, "")).strip()
-        codes = [str(props.get(prop, "")).strip() for prop in code_props]
-        entry = {"backbone": backbone_fragment(smiles),
-                 "cap": cap_fragment(smiles), "name": name,
-                 "sources": ["sdf"]}
-        for code in codes:
-            if not code or code.lower() == "none":
-                continue
-            fold = re.sub(r"[\s_]+", "", code).casefold()
-            if not fold:
-                continue
-            slot = dictionary.setdefault(fold, [])
-            if entry not in slot:
-                slot.append(entry)
-    return dictionary
-
-
 def _name_candidates(code: str, names: list[str]) -> list[Candidate]:
     out = []
     seen_names = set()
@@ -1160,11 +1133,6 @@ def write_results_csv(harness: "PeptideResolutionHarness", out_path: str,
             ])
             written += 1
     return written
-
-
-def tables_from_ocr_json(path: str) -> list:
-    return [tuple(item) for item in
-            json.loads(Path(path).read_text(encoding="utf-8"))]
 
 
 if __name__ == "__main__":

@@ -95,10 +95,6 @@ def is_markush_label(label: str, bonds: int | None = None) -> bool:
     return markush_label_category(label, bonds) == "markush_variable_label"
 
 
-def is_fixed_substituent_label(label: str) -> bool:
-    return markush_label_category(label) == "fixed_substituent_abbreviation"
-
-
 def is_generic_markush_class_label(label: str) -> bool:
     text = normalize_label(label)
     if text in GENERIC_WORD_LABELS:
@@ -114,36 +110,3 @@ def expected_labels(smiles: str) -> list[str]:
     return sorted({normalize_label(label) for label in BRACKET_TOKEN_RE.findall(str(smiles)) if is_markush_label(label)})
 
 
-def label_features(labels: list[str]) -> set[str]:
-    values = {normalize_label(label) for label in labels}
-    features = set()
-    count = len(values)
-    if count:
-        features.add("has_markush_label")
-    features.add(f"label_count_{count}" if count < 4 else "label_count_4plus")
-    if count >= 3:
-        features.add("label_count_3plus")
-    for label in values:
-        if "'" in label:
-            features.add("has_prime")
-        if re.search(r"\d", label):
-            features.add("has_digit")
-        if re.search(r"\d{2,}", label):
-            features.add("has_digit_10plus")
-        if re.fullmatch(r"R[a-z]", label):
-            features.add("has_r_letter")
-        if is_generic_markush_class_label(label):
-            features.add("has_generic_word")
-        if label in SINGLE_LETTER_LABELS:
-            features.add("has_single_letter")
-    return features
-
-
-def label_weight(smiles: str, feature_weights: dict[str, float], default_weight: float = 1.0) -> tuple[float, set[str]]:
-    labels = expected_labels(smiles)
-    features = label_features(labels)
-    weight = float(default_weight)
-    for feature in features:
-        if feature in feature_weights:
-            weight *= float(feature_weights[feature])
-    return weight, features

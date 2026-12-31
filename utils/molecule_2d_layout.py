@@ -181,28 +181,6 @@ def median_bond_length(mol, default=1.2) -> float:
     return (lengths[middle - 1] + lengths[middle]) / 2.0
 
 
-def copy_conformer_with_added_attachment_dummy(mol, normalized_mol, dummy_idx: int, anchor_idx: int):
-    if not has_conformer(mol) or Point3D is None:
-        return
-    old_conf = mol.GetConformer()
-    new_conf = Chem.Conformer(normalized_mol.GetNumAtoms())
-    for atom_idx in range(mol.GetNumAtoms()):
-        pos = old_conf.GetAtomPosition(atom_idx)
-        new_conf.SetAtomPosition(atom_idx, Point3D(pos.x, pos.y, pos.z))
-
-    anchor = coord(mol, anchor_idx)
-    direction = (0.0, 0.0, 0.0)
-    anchor_atom = mol.GetAtomWithIdx(anchor_idx)
-    for neighbor in anchor_atom.GetNeighbors():
-        neighbor_coord = coord(mol, neighbor.GetIdx())
-        direction = add(direction, sub(anchor, neighbor_coord))
-    direction = normalized_2d(direction) or (1.0, 0.0, 0.0)
-    dummy_coord = add(anchor, scale(direction, average_bond_length(mol)))
-    new_conf.SetAtomPosition(dummy_idx, Point3D(*dummy_coord))
-    normalized_mol.RemoveAllConformers()
-    normalized_mol.AddConformer(new_conf, assignId=True)
-
-
 def _copy_mol(mol):
     return Chem.Mol(mol) if mol is not None else None
 
@@ -281,24 +259,6 @@ def fragment_layout_collision_score(
     inward_penalty = max(0.0, bond_length * 0.4 - mean_projection) / bond_length
 
     return close_penalty * 10.0 + overlap_penalty + inward_penalty * 3.0
-
-
-def _side_atoms_after_bond(mol, start_idx: int, blocked_idx: int) -> set[int]:
-    visited = {blocked_idx}
-    stack = [start_idx]
-    side = set()
-    while stack:
-        atom_idx = stack.pop()
-        if atom_idx in visited:
-            continue
-        visited.add(atom_idx)
-        side.add(atom_idx)
-        atom = mol.GetAtomWithIdx(atom_idx)
-        for neighbor in atom.GetNeighbors():
-            neighbor_idx = neighbor.GetIdx()
-            if neighbor_idx not in visited:
-                stack.append(neighbor_idx)
-    return side
 
 
 def optimize_fragment_rigid_pose(scaffold_mol, fragment_mol, scaffold_anchor: int, fragment_anchor: int):

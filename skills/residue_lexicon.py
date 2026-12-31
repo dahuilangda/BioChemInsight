@@ -208,29 +208,6 @@ def define(spec: str, context: str = "", use_cache: bool = True) -> dict | None:
     return defn
 
 
-def define_batch(specs: list[str], context: str = "",
-                 progress=None) -> dict[str, dict]:
-    out: dict[str, dict] = {}
-    with _LOCK:
-        lexicon = _load()
-    for i, spec in enumerate(specs):
-        spec = normalize_spec(spec)
-        if not spec:
-            continue
-        if spec in lexicon:
-            out[spec] = lexicon[spec]
-            continue
-        defn = _validate(_ask(spec, context))
-        if defn is not None:
-            out[spec] = defn
-            with _LOCK:
-                lexicon[spec] = defn
-                _save(lexicon)
-        if progress:
-            progress(i + 1, len(specs), spec, defn is not None)
-    return out
-
-
 def lexicon_snapshot() -> dict[str, Any]:
     with _LOCK:
         return _load()

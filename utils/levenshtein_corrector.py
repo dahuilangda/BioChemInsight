@@ -69,7 +69,3 @@ def correct_r_label(raw: str, known_labels: list[int] | None = None,
     return None
 
 
-def batch_correct_r_labels(raw_labels: list[str | int],
-                           known_labels: list[int] | None = None,
-                           max_distance: float = 1.5) -> list[int | None]:
-    return [correct_r_label(raw, known_labels, max_distance) for raw in raw_labels]
