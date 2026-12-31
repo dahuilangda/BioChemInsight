@@ -28,7 +28,7 @@ from utils.markush_text_substituent import normalize_variable_position
 from utils.source_geometry import page_words, source_box
 from utils.series_id_utils import split_series_member_keys
 from utils.file_utils import file_sha256, temporary_file, write_json_file
-from utils.paddleocr_client import fetch_page_markdowns, read_page_batches
+from utils.paddleocr_client import consecutive_batches, fetch_page_markdowns, read_page_batches
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
     ModelContractError, ModelOutputLimitError, PerceptionAnswerLimitError, array_shaped,
@@ -869,7 +869,7 @@ def load_auto_detect_page_markdowns(pdf_file, page_numbers, lang=DEFAULT_OCR_LAN
     page_markdowns = {}
     ocr_batch_size = max(1, int(ASSAY_AUTO_DETECT_OCR_BATCH_SIZE or ASSAY_AUTO_DETECT_LLM_BATCH_SIZE or 1))
     ocr_concurrency = max(1, int(ASSAY_AUTO_DETECT_OCR_CONCURRENCY or 1))
-    groups = [batch for group in group_consecutive_pages(page_numbers) for batch in _chunked(group, ocr_batch_size)]
+    groups = consecutive_batches(page_numbers, ocr_batch_size)
     total_groups = len(groups)
     ocr_timeout = max(15, int(ASSAY_AUTO_DETECT_OCR_TIMEOUT_SECONDS or 180))
     _emit_auto_detect_progress(
@@ -909,7 +909,7 @@ def load_auto_detect_page_markdowns(pdf_file, page_numbers, lang=DEFAULT_OCR_LAN
 
     def fetch_group(group):
         contents, _ = read_page_batches(
-            group, ocr_batch, batch_size=ocr_batch_size,
+            group, ocr_batch, batch_size=len(group),
             errors=(requests.RequestException, RuntimeError, ValueError, OSError),
             batch_retries=ASSAY_AUTO_DETECT_OCR_MAX_RETRIES,
             page_retries=ASSAY_AUTO_DETECT_OCR_MAX_RETRIES,
