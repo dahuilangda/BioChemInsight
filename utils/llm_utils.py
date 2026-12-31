@@ -1311,8 +1311,9 @@ def verify_compound_id_assignments(
     audit_path=None,
     metadata=None,
     timeout_seconds=None,
+    ask_agent=False,
 ):
-    if not perception_provider.resampling_enabled():
+    if not ask_agent and not perception_provider.resampling_enabled():
         return assay_payload
     allowlist = [str(item).strip() for item in (compound_id_list or []) if str(item).strip()]
     allowed = set(allowlist)
@@ -1321,7 +1322,12 @@ def verify_compound_id_assignments(
     if not allowed:
         return assay_payload
 
+    printed_text = re.sub(r'\s+', ' ', str(content or '')).casefold()
     compound_ids = [str(key) for key in assay_payload.keys()]
+
+    def _printed(evidence):
+        segments = [segment.strip() for segment in re.split(r'\.\.\.|…', evidence) if segment.strip()]
+        return bool(segments) and all(re.sub(r'\s+', ' ', segment).casefold() in printed_text for segment in segments)
 
     def _is_alias_compatible(current_id, canonical_id):
         current_token = canonicalize_alias_token(current_id)
@@ -1361,17 +1367,23 @@ def verify_compound_id_assignments(
                 reason = str(decision.get('reason') or '').strip()
                 if not reason:
                     raise ModelContractError(f"verify_compound_id_assignments item {current_id!r} has empty reason")
+                evidence = str(decision.get('evidence') or '').strip()
                 if decision['valid_current_id'] is not True:
                     continue
-                linked = canonical_id != 'None' and _is_alias_compatible(current_id, canonical_id)
+                linked = canonical_id != 'None' and (
+                    _is_alias_compatible(current_id, canonical_id) or _printed(evidence)
+                )
                 if not linked:
                     canonical_id = current_id
                 next_value = dict(batch_payload[current_id])
                 next_match = dict(next_value.get('assay_match') or {})
+                next_match['printed_compound_id'] = current_id
                 next_match['compound_id_verified_by'] = 'verify_compound_id_assignments'
                 next_match['structure_id_supported'] = linked
                 next_match['compound_id_verification_confidence'] = confidence
                 next_match['compound_id_verification_reason'] = reason
+                if linked:
+                    next_match['compound_id_evidence'] = evidence
                 next_value['assay_match'] = next_match
                 if canonical_id not in verified:
                     verified[canonical_id] = next_value

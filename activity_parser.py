@@ -481,7 +481,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
             'assay_match': {
                 **{key: raw_match[key] for key in (
                     'compound_id_verified_by', 'compound_id_verification_confidence',
-                    'compound_id_verification_reason', 'structure_id_supported',
+                    'compound_id_verification_reason', 'compound_id_evidence', 'printed_compound_id', 'structure_id_supported',
                     'verified_by', 'verification_confidence', 'verification_reason',
                     'value_verified_by', 'value_verification_confidence', 'value_verification_reason',
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',

@@ -21,6 +21,7 @@ Rules
 4) If the current key is only a fragment of a complete ID, set `valid_current_id=false`; if the allowlist contains a confirmable complete ID, fill in that original string.
 5) Identify the printed subject of the value from its row or complete column header. An allowlist entry alone gives no ownership evidence. Use an alias only if the source explicitly links the printed subject to that ID. A generic formula or series cannot represent an individually named comparator.
 6) Choose only raw strings from the allowlist for canonical_compound_id, or use `"None"` when no mapping is supported. A complete, source-supported identifier can be valid even when canonical_compound_id is `"None"`.
+7) When the printed subject and the allowlist ID differ beyond prefix, parentheses or spacing (for example an example number against a compound code), set `evidence` to a verbatim quote from the OCR that names both the printed subject and that ID, such as the sentence or table row that connects them. The mapping is accepted only when the quote is found in the OCR; otherwise leave `evidence` empty and use `"None"`.
 
 Output contract
 Return a JSON object with exactly one entry per compound_id received above:
@@ -29,12 +30,14 @@ Return a JSON object with exactly one entry per compound_id received above:
   "__CURRENT_COMPOUND_ID_1__": {
     "valid_current_id": true,
     "canonical_compound_id": "__ALLOWLIST_ID_OR_None__",
+    "evidence": "verbatim OCR quote linking the subject to that ID, or empty",
     "confidence": "high|medium|low",
     "reason": "short reason"
   },
   "__CURRENT_COMPOUND_ID_2__": {
     "valid_current_id": true,
     "canonical_compound_id": "__ALLOWLIST_ID_OR_None__",
+    "evidence": "verbatim OCR quote linking the subject to that ID, or empty",
     "confidence": "high|medium|low",
     "reason": "short reason"
   }
