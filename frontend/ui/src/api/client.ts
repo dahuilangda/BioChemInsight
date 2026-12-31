@@ -343,15 +343,6 @@ export function fetchBoxArtifact(path: string): Promise<ArtifactResponse> {
   return request;
 }
 
-export function getTaskDownloadUrl(taskId: string): string {
-  assertUsableId(taskId, 'Task ID');
-  const base = api.defaults.baseURL ?? '/api';
-  if (base.endsWith('/')) {
-    return `${base}tasks/${taskId}/download`;
-  }
-  return `${base}/tasks/${taskId}/download`;
-}
-
 export async function fetchTaskDownload(taskId: string): Promise<Blob> {
   assertUsableId(taskId, 'Task ID');
   try {
@@ -507,11 +498,6 @@ export interface EditorBond {
   a1: number;
   a2: number;
   order: number;
-}
-
-export interface MoleculeGraph {
-  atoms: EditorAtom[];
-  bonds: EditorBond[];
 }
 
 export interface ReviewChange { record_id: string; compound_id: string; operation: string; fields: {field: string; before: unknown; after: unknown}[] }
