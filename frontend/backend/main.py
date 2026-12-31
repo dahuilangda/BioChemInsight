@@ -107,6 +107,7 @@ from .schemas import (
     AssayContextRequest,
     AssayContextResponse,
     AssayResultResponse,
+    CompoundMatchResponse,
     AssayTaskRequest,
     FullPipelineRequest,
     PerceptionProvider,
@@ -4105,6 +4106,29 @@ def prepare_task_assay_context(task_id: str, payload: AssayContextRequest | None
     except (PerceptionPromptNeeded, AssayDescriptionsBusy):
         return AssayContextResponse(pending=True)
     return AssayContextResponse(assay_context=context)
+
+
+@app.post("/api/tasks/{task_id}/assays/match", response_model=CompoundMatchResponse)
+def match_task_compounds(task_id: str) -> CompoundMatchResponse:
+    from utils.compound_linking import match_unlinked_compounds
+
+    task = _require_editable_task(task_id)
+    if task.type != "full_pipeline" or task.status != "completed":
+        raise HTTPException(status_code=409, detail="Compound matching needs a completed pipeline with assays")
+    output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
+    pdf_doc = _ensure_pdf_or_404(task.pdf_id)
+    try:
+        with _task_model_scope(task), _write_lock(output_dir):
+            structures = _structure_records_for_task(task)
+            assays = _load_csv_records(output_dir / "assays.csv", output_dir)
+            summary = match_unlinked_compounds(
+                str(pdf_doc.stored_path), output_dir, structures, assays,
+                str((task.params or {}).get("lang") or DEFAULT_OCR_LANG), audit_path=str(output_dir / "model_calls.jsonl"),
+            )
+            _write_records_csv(assays, output_dir / "assays.csv")
+    except PerceptionPromptNeeded:
+        return CompoundMatchResponse(pending=True)
+    return CompoundMatchResponse(**summary)
 
 
 def _task_assays(task_id: str, *, locked: bool = False) -> AssayResultResponse:

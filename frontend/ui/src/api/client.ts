@@ -259,6 +259,13 @@ export async function fetchTaskAssays(taskId: string): Promise<AssayResult> {
   return response.data;
 }
 
+export interface CompoundMatchResult { pending: boolean; matched: string[]; unmatched: string[]; structures_without_assay: string[] }
+
+export async function matchUnlinkedCompounds(taskId: string): Promise<CompoundMatchResult> {
+  const response = await api.post<CompoundMatchResult>(`/tasks/${encodeURIComponent(taskId)}/assays/match`, {}, { timeout: 600_000 });
+  return response.data;
+}
+
 export interface AnnotationItem {
   row_key: string;
   kind: string;

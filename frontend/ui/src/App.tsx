@@ -43,6 +43,7 @@ import {
   extractPdfRegion,
   fetchTask,
   fetchTaskAssays,
+  matchUnlinkedCompounds,
   fetchTaskDownload,
   exportExtraction,
   exportWorkspace,
@@ -1350,6 +1351,8 @@ const App: React.FC = () => {
     for (const [id, { values }] of assayDataMap) assaySources.set(JSON.stringify(['ambiguous_identity', id]), values);
     for (const [id, { values }] of unverifiedAssayDataMap) assaySources.set(JSON.stringify(['identifier_unverified', id]), values);
     const captured = new Set(moleculeRows.map(row => row.record.REVIEW_ASSAY_SOURCE).filter(Boolean));
+    const structureIds = new Set(moleculeRows.map(row => String(row.record.CANONICAL_COMPOUND_ID || row.id).trim()));
+    const withAssay = assayDataMap.size + unverifiedAssayDataMap.size > 0;
     const rows = moleculeRows.map((row) => {
       const status=String(row.record.MEASUREMENT_LINK_STATUS || '');
       const canonicalId = String(row.record.CANONICAL_COMPOUND_ID || row.id).trim();
@@ -1358,7 +1361,9 @@ const App: React.FC = () => {
       const subject = measurementSubject(row.record);
       if (mayLink && !linked && status !== 'manual') legacyLinkedIds.add(subject);
       const assay = linked ?? (mayLink && status !== 'manual' ? assayDataMap.get(subject)?.values : undefined);
-      return { ...row, assayData: { ...assay, ...measurementValues(row.record) } as Record<string, unknown> };
+      const assayData = { ...assay, ...measurementValues(row.record) } as Record<string, unknown>;
+      const linkFlag = withAssay && mayLink && status !== 'manual' && !Object.values(assayData).some(value => String(value ?? '').trim()) ? 'assay_missing' : '';
+      return { ...row, assayData, linkFlag };
     });
     const usedIds = new Set(rows.filter(row => row.record.MEASUREMENT_LINK_STATUS !== 'manual')
       .map(row => measurementSubject(row.record)));
@@ -1368,6 +1373,7 @@ const App: React.FC = () => {
       const pages = evidencePages([assayData]).sort((a, b) => a - b);
       rows.push({
         id,
+        linkFlag: status === 'ambiguous_identity' ? 'ambiguous' : 'structure_missing',
         record: {
           COMPOUND_ID: compoundId, SUBJECT_ID: id, RESULT_ONLY: 'true', MEASUREMENT_LINK_STATUS: status, REVIEW_ASSAY_SOURCE: source,
           PAGE_NUM: pages[0], source_pages: pages.join(', '),
@@ -1397,7 +1403,7 @@ const App: React.FC = () => {
     };
     assayDataMap.forEach((entry, id) => {
       if (id && (!usedIds.has(id) || !legacyLinkedIds.has(id) && !rows.some((row) => measurementSubject(row.record) === id && String(row.record.RESULT_ONLY).toLowerCase() === 'true'))) {
-        addAssayOnlyRow(id, entry, 'ambiguous_identity');
+        addAssayOnlyRow(id, entry, structureIds.has(entry.compoundId.trim()) ? 'ambiguous_identity' : 'structure_missing');
       }
     });
     unverifiedAssayDataMap.forEach((entry, id) => {
@@ -3727,6 +3733,20 @@ const App: React.FC = () => {
     showToast(`Removed column ${column}.`, { label: 'Undo', run: () => void undoLastEdit(column) });
   };
 
+  const matchUnlinked = async () => {
+    const taskId = editableTaskId;
+    if (!taskId || reviewRestoring || !(await flushPendingEdits())) return;
+    setReviewRestoreBusy(true);
+    try {
+      const result = await matchUnlinkedCompounds(taskId);
+      if (result.pending) { showToast('Waiting for the perception prompt.'); return; }
+      if (activeSaveTaskRef.current !== taskId) return;
+      setAssayRecords((await fetchTaskAssays(taskId)).records);
+      const count = (labels: string[], text: string) => labels.length ? `${labels.length} ${text}` : '';
+      showToast([count(result.matched, 'matched'), count(result.unmatched, 'without a structure'), count(result.structures_without_assay, 'without assay data')].filter(Boolean).join(' · ') + '.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Matching failed'); }
+    finally { setReviewRestoreBusy(false); }
+  };
   const restoreEdit = async (revision: string, side: 'before' | 'after') => {
     if (!editableTaskId) return false;
     setReviewRestoreBusy(true);
@@ -5653,7 +5673,7 @@ const App: React.FC = () => {
                   onHistory={async()=>{if(reviewHistoryOpen){setReviewHistoryOpen(false);return;}if(await flushPendingEdits())setReviewHistoryOpen(true);}}
                   onAddCompound={()=>setReviewAddKind('compound')} onAddMeasurement={()=>setReviewAddKind('measurement')}
                   onReset={()=>{gridLayout.reset();setReviewSearch('');setCollapsedGroups(new Set());}}
-                  onUndo={()=>void undoLastEdit()} onRedo={()=>void redoLastEdit()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()}
+                  onUndo={()=>void undoLastEdit()} onRedo={()=>void redoLastEdit()} onReview={()=>setSarOpen(value=>!value)} onRecover={()=>void startSarRecovery()} onMatch={()=>void matchUnlinked()}
                   exportOptions={workspaceExportTaskId && pendingResultRestores.size === 0 ? <>
                     <button type="button" disabled={isDownloading} onClick={() => void downloadFile(
                       workspaceExportTaskId, 'extraction.json',
@@ -5971,6 +5991,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                                 disabled={!canEditStructure}
                                 onSave={handleCompoundIdSave}
                               />}
+                              {row.linkFlag === 'structure_missing' && <span className="review-link-flag">No structure</span>}
+                              {row.linkFlag === 'ambiguous' && <span className="review-link-flag">Ambiguous</span>}
+                              {row.linkFlag === 'assay_missing' && <span className="review-link-flag">No assay</span>}
                               {identityIssue && <div className="muted">{identityIssue}</div>}
                             </td>}
                             {showSequenceId && <td data-column="seq-id">{sequenceField("SEQUENCE_REF", formatCellValue(record.SEQUENCE_REF))}</td>}

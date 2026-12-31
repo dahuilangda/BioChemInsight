@@ -189,6 +189,13 @@ class AssayContextResponse(BaseModel):
     pending: bool = False
 
 
+class CompoundMatchResponse(BaseModel):
+    pending: bool = False
+    matched: List[str] = Field(default_factory=list)
+    unmatched: List[str] = Field(default_factory=list)
+    structures_without_assay: List[str] = Field(default_factory=list)
+
+
 class AssayTaskRequest(BaseModel):
     perception_provider: Optional[PerceptionProvider] = Field(
         None, description="Who answers perception requests: the deployment or the calling agent")

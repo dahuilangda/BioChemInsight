@@ -171,3 +171,15 @@
 .sequence-readings button { color:#315e97; background:#edf4fb; padding:2px 5px; margin:2px 3px 0 0; border:0; border-radius:4px; cursor:pointer; }
 .sequence-readings > button { justify-self:start; background:transparent; padding-left:0; }
 .sequence-readings button:hover { text-decoration:underline; }
+
+.review-link-flag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}

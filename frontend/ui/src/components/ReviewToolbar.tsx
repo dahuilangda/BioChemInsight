@@ -105,6 +105,7 @@ interface Props {
   onRedo: () => void;
   onReview: () => void;
   onRecover: () => void;
+  onMatch: () => void;
   exportOptions?: React.ReactNode;
   onCollapseGroups: () => void;
   onExpandGroups: () => void;
@@ -503,6 +504,9 @@ const ReviewToolbar = React.forwardRef<ReviewToolbarHandle, Props>(
                   Redo
                 </button>
                 <button onClick={run(props.onReview)}>Needs review</button>
+                <button disabled={!props.canEdit} onClick={run(props.onMatch)}>
+                  Match unmatched compounds
+                </button>
                 <button disabled={!props.canEdit} onClick={run(props.onRecover)}>
                   Find missing data
                 </button>
