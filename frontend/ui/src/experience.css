@@ -1,5 +1,13 @@
 @keyframes paper-breathe { 50% { opacity: .45; } }
 :root { scrollbar-gutter: stable; }
+@supports not (selector(::-webkit-scrollbar)) {
+  :where(.container) * { scrollbar-width: thin; scrollbar-color: #b7c3d2 transparent; }
+}
+:where(.container) ::-webkit-scrollbar { width: 12px; height: 12px; }
+:where(.container) ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+:where(.container) ::-webkit-scrollbar-track, :where(.container) ::-webkit-scrollbar-corner { background: transparent; }
+:where(.container) ::-webkit-scrollbar-thumb { background: #b7c3d2; background-clip: padding-box; border: 3px solid transparent; border-radius: 8px; min-width: 36px; min-height: 36px; }
+:where(.container) ::-webkit-scrollbar-thumb:hover, :where(.container) ::-webkit-scrollbar-thumb:active { background-color: #93a4b8; }
 button, a, input, select { transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease; }
 .page-card::before, .page-card::after { display: none !important; }
 .page-card, .page-card.structure-selected, .page-card.assay-selected { background-image: none !important; }

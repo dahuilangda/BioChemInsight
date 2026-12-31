@@ -241,7 +241,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 .container--workspace { position: relative; }
 .container--workspace > .jobs-button { grid-column: 2; grid-row: 1; place-self: center end; gap: 6px; min-width: 80px; z-index: 40; }
-.container--workspace .step-nav { padding-right: 108px; }
+.container--workspace .step-nav { padding-right: 108px; flex-wrap: wrap; }
+.container--workspace .pipeline-chip { max-width: clamp(180px, calc(100vw - 940px), min(52vw, 640px)); margin-left: 0; }
 .container--workspace .jobs-button__count { min-width: 18px; height: 18px; padding: 0 4px; font-size: 11px; line-height: 1; }
 @media (max-width: 900px) {
   .container--workspace > .jobs-button { grid-column: 1; }
