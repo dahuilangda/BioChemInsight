@@ -63,9 +63,9 @@ def queue_perception_resume(manager, task_id, task_name, partition_id, *, args, 
         task.error = None
         if from_status != "awaiting_perception":
             task.params.pop("measurement_review_failures", None)
+            task.params.pop("retry_of", None)
             task.work_progress = None
-            if task.progress >= 1.0:
-                task.progress = 0.0
+            task.progress = 0.0
         task.updated_at = datetime.utcnow()
         task.metadata["queue_partition"] = partition_id
         enqueue_task(task_id, task_name, partition_id, args, kwargs, transaction=db)

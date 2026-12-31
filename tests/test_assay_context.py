@@ -297,7 +297,7 @@ def test_readers_can_request_assay_descriptions_without_owning_the_task():
         assert can_access_task(None, None, 'owner', 'first')
         http_request.set(request('POST', '/assay-context'))
         assert can_access_task(None, None, 'owner', 'first')
-        http_request.set(request('POST', '/retry'))
+        http_request.set(request('POST', '/resume'))
         assert not can_access_task(None, None, 'owner', 'first')
     finally:
         http_request.reset(token)

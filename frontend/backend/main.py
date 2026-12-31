@@ -3741,10 +3741,13 @@ def queue_full_pipeline_task(payload: FullPipelineRequest) -> TaskStatusResponse
 
 
 @app.post("/api/tasks/{task_id}/resume", response_model=TaskStatusResponse, status_code=202)
-def resume_agent_task(task_id: str) -> TaskStatusResponse:
+def resume_task(task_id: str) -> TaskStatusResponse:
     task = _get_task_or_404(task_id)
-    if not task.metadata.get("connection") or (task.params or {}).get("perception_provider") != "agent":
-        raise HTTPException(status_code=409, detail="Resume requires a private agent task")
+    if (task.params or {}).get("perception_provider") == "agent":
+        if not task.metadata.get("connection"):
+            raise HTTPException(status_code=409, detail="Resume requires a private agent task")
+    else:
+        task = _require_editable_task(task_id)
     if task.status in {"pending", "running", "completed"}:
         return _task_status_response(task)
     if task.status == "awaiting_perception":
@@ -3757,25 +3760,6 @@ def resume_agent_task(task_id: str) -> TaskStatusResponse:
     else:
         raise HTTPException(status_code=409, detail="Task cannot be resumed")
     return _task_status_response(_get_task_or_404(task.id))
-
-
-@app.post("/api/tasks/{task_id}/retry", response_model=TaskStatusResponse, status_code=202)
-def retry_measurement_review(task_id: str) -> TaskStatusResponse:
-    source = _get_task_or_404(task_id)
-    if not _measurement_retry_pages(source):
-        raise HTTPException(status_code=409, detail="Task has no incomplete measurement review to retry")
-    _ensure_pdf_or_404(source.pdf_id)
-    params = {**source.params, "retry_of": source.id}
-    params.pop("measurement_review_failures", None)
-    if params.get("perception_provider") == "agent":
-        connection = source.metadata.get("connection")
-        if not connection:
-            raise HTTPException(status_code=409, detail="This task predates private task connections")
-        return resume_agent_task(source.id)
-    recipient = task_mail.recipient(source.id) if source.metadata.get("email_recovery") else None
-    task = _queue_full_pipeline(source.pdf_id, params, metadata={"browser_owner": workbench_owner(task_manager)},
-                                recipient=recipient)
-    return _task_status_response(task)
 
 
 @app.get("/api/tasks", response_model=TaskListResponse)
