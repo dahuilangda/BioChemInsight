@@ -512,15 +512,37 @@ STEP_CHARS = 60000
 
 
 def _column_parts(request: dict, send, concurrency=1) -> list[dict]:
+    from utils.model_harness import ModelContractError
     from utils.model_steps import run_item_steps
 
     def part_of(columns):
         cited = {source for column in columns for source in column['sources']}
         return {**request, 'columns': columns, 'sources': [item for item in request['sources'] if item['source_id'] in cited]}
 
+    def salvage(columns, exc):
+        complete = exc.complete[0] if exc.complete else {}
+        decided = complete.get('columns')
+        if not isinstance(decided, list) or not isinstance(complete.get('assays'), list):
+            return ()
+        kept = []
+        for column, decision in zip(columns, decided):
+            if not isinstance(decision, dict) or decision.get('column_id') != column['column_id']:
+                break
+            kept.append(column)
+        if not kept:
+            return ()
+        cited = {source for column in kept for source in column['sources']}
+        part = {**part_of(kept), 'sources': [item for item in request['sources'] if item['source_id'] in cited]}
+        answer = json.dumps({'status': 'completed', 'reason': 'decided before the output limit',
+                             'columns': decided[:len(kept)], 'assays': complete['assays']})
+        try:
+            return kept, [parse_response(answer, part)]
+        except ModelContractError:
+            return ()
+
     return run_item_steps(request['columns'], lambda columns: len(prompt(part_of(columns))),
                           lambda columns, depth: [send(part_of(columns), depth)],
-                          size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=concurrency, splits=2)
+                          size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=concurrency, splits=2, salvage=salvage, reasks=1)
 
 
 def _merge(request: dict, parts: list[dict]) -> dict:

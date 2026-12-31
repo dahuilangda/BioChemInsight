@@ -120,3 +120,63 @@ def test_nested_collection_restores_the_outer_collector():
             assert perception_provider._COLLECTORS[ident] is inner
         assert perception_provider._COLLECTORS[ident] is outer
     assert ident not in perception_provider._COLLECTORS
+
+
+def _cut_response(items, done):
+    body = ', '.join(json.dumps({'id': item, 'value': f'v{item}'}) for item in items[:done])
+    return ModelOutputLimitError('cut', '{"assays": [' + body + ', {"id": 3, "va')
+
+
+def test_salvaged_items_are_kept_and_only_the_rest_is_asked_again():
+    asked = []
+
+    def send(group, depth):
+        asked.append((list(group), depth))
+        if len(group) > 2 and depth == 0:
+            raise _cut_response(group, 2)
+        return [{'id': item, 'value': f'v{item}'} for item in group]
+
+    def salvage(group, exc):
+        done = [item['id'] for item in (exc.complete[0] or {}).get('assays', [])]
+        kept = []
+        for item, decided in zip(group, done):
+            if item != decided:
+                break
+            kept.append({'id': item, 'value': f'v{item}'})
+        return kept[:2], kept[:2]
+
+    done = model_steps.run_item_steps(list(range(5)), len, send, size=5, salvage=salvage)
+    assert [item['id'] for item in done] == [0, 1, 2, 3, 4]
+    assert asked == [([0, 1, 2, 3, 4], 0), ([2, 3, 4], 1)]
+
+
+def test_a_cut_response_with_no_complete_items_splits_the_step():
+    asked = []
+
+    def send(group, depth):
+        asked.append((list(group), depth))
+        if depth == 0:
+            raise ModelOutputLimitError('cut', '{"assays": [{"id')
+        return group
+
+    assert model_steps.run_item_steps(list(range(4)), len, send, size=4, salvage=lambda group, exc: []) == [0, 1, 2, 3]
+    assert asked == [([0, 1, 2, 3], 0), ([0, 1], 1), ([2, 3], 1)]
+
+
+def test_a_contract_error_is_reasked_once_before_it_fails():
+    asked = []
+
+    def send(group, depth):
+        asked.append(list(group))
+        if len(asked) == 1:
+            raise model_harness.ModelContractError('column c2 lacks evidence')
+        return [f'{item}!' for item in group]
+
+    assert model_steps.run_item_steps(list('abc'), len, send, size=3, reasks=1) == ['a!', 'b!', 'c!']
+    assert asked == [['a', 'b', 'c'], ['a', 'b', 'c']]
+
+    def stubborn(group, depth):
+        raise model_harness.ModelContractError('no')
+
+    with pytest.raises(model_harness.ModelContractError):
+        model_steps.run_item_steps(list('abc'), len, stubborn, size=3, reasks=1)

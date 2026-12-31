@@ -1045,3 +1045,33 @@ def test_shared_vision_slot_blocks_other_processes(tmp_path):
     finally:
         llm_utils.os.close(slot)
     subprocess.run(probe, check=True)
+
+
+def test_complete_members_and_items_keep_what_was_finished_before_the_cut():
+    members, cut = h.complete_members('{"status": "completed", "columns": [{"column_id": "c1"}, {"column_id": "c2"}], "assays": [{"assay_id": 1}, {"ass"')
+    assert cut and members == {"status": "completed", "columns": [{"column_id": "c1"}, {"column_id": "c2"}], "assays": [{"assay_id": 1}]}
+    assert h.complete_members('{"a": [1, 2], "b": {"x": 1}}') == ({"a": [1, 2], "b": {"x": 1}}, False)
+    assert h.complete_members('{"a": [1, {"x": 2') == ({"a": [1]}, True)
+    assert h.complete_members('{"a": "unterminated') == ({}, True)
+    assert h.complete_members('not json') is None
+    assert h.complete_items('[{"id": 1}, {"id": 2}, {"i') == ([{"id": 1}, {"id": 2}], True)
+    assert h.complete_items('[1, 2]') == ([1, 2], False)
+    assert h.complete_items('{"a": 1}') is None
+
+
+def test_an_output_limit_carries_the_complete_prefix(tmp_path, monkeypatch):
+    monkeypatch.setenv("PERCEPTION_PROVIDER", "gemma")
+    raw = '{"records": [{"id": 1, "value": "a"}, {"id": 2'
+
+    def create(**kwargs):
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(finish_reason="length", message=SimpleNamespace(content=raw))])
+
+    monkeypatch.setattr(llm, "require_openai", lambda: lambda **kwargs: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=lambda: None))
+    monkeypatch.setattr(llm, "LLM_TEXT_MODEL_NAME", "fake")
+    monkeypatch.setattr(llm, "LLM_TEXT_MODEL_URL", "https://fake")
+    monkeypatch.setattr(llm, "LLM_TEXT_MODEL_KEY", "fake")
+    with pytest.raises(h.ModelOutputLimitError) as caught:
+        llm.run_text_json_task(task_name="salvage", prompt="read", parser=json.loads, max_tokens=64,
+                               response_schema={"type": "object"}, audit_path=tmp_path / "calls.jsonl")
+    assert caught.value.complete == ({"records": [{"id": 1, "value": "a"}]}, True)

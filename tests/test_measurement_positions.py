@@ -399,3 +399,18 @@ def test_a_single_window_keeps_its_repeated_header_rule(tmp_path, monkeypatch):
     instruction, images = prompts[0]
     assert 'Rows R0 to R0 are repeated header context only. Exclude them from the result rows.' in instruction
     assert 'Read the entire first page' in instruction and images[1] == str(crop)
+
+
+def test_the_last_attempt_keeps_the_table_and_rejects_only_the_malformed_row():
+    from utils.measurement_evidence import parse_measurement_table
+
+    column = dict(grid='', endpoint='Uptake', unit='%', target='', conditions='', source_kind='experimental', header_evidence='Uptake')
+    good = dict(grid='', compound_id='Tat', sequence_ref='', sequence_reference_evidence='', row_evidence='Tat', parameter='', values=['2.0'])
+    bad = dict(grid='', compound_id='Dup', sequence_ref='', sequence_reference_evidence='', row_evidence='Dup', parameter='', values=['1.0', '9'])
+    table = json.dumps(dict(tables=[dict(caption='', notes=[], columns=[column], rows=[good, bad])], gaps=[], no_result_evidence=''))
+
+    with pytest.raises(ValueError, match='2 values for 1 columns'):
+        parse_measurement_table(table, schema=None)
+    final = parse_measurement_table(table, schema=None, final=True)
+    assert [row['compound_id'] for row in final['tables'][0]['rows']] == ['Tat']
+    assert final['gaps'] == ['Rejected row: Row \'Dup\' has 2 values for 1 columns; give exactly one value per column in column order, null for blanks']

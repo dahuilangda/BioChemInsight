@@ -480,9 +480,27 @@ def describe_task_assays(
             },
         )
 
+    def salvage(group, exc):
+        prompt, request_columns, sources = request_of(group)
+        assays = (exc.complete[0] if exc.complete else {}).get('assays')
+        if not isinstance(assays, list):
+            return ()
+        kept = 0
+        for item in assays:
+            if kept >= len(group) or not isinstance(item, dict) or item.get('column_id') != request_columns[kept]['column_id']:
+                break
+            kept += 1
+        if not kept:
+            return ()
+        described = json.dumps({'assays': assays[:kept]})
+        try:
+            return group[:kept], parse_response(described, request_columns[:kept], sources)
+        except ValueError:
+            return ()
+
     described = run_item_steps(
         columns, lambda group: len(request_of(group)[0]), send,
-        size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=LLM_TEXT_MODEL_CONCURRENCY,
+        size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=LLM_TEXT_MODEL_CONCURRENCY, salvage=salvage, reasks=1,
     )
     save_assay_context(output_dir, described)
     return described

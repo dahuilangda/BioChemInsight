@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -326,3 +327,31 @@ def test_on_demand_descriptions_follow_the_task_provider():
         assert perception_provider.current_task_id() == '' and perception_provider.current_connection() == ''
     finally:
         perception_provider.set_provider('')
+
+
+def test_descriptions_finished_before_an_output_limit_are_kept(monkeypatch, tmp_path):
+    from utils import assay_context, llm_utils
+    from utils.model_harness import ModelOutputLimitError
+
+    asked = []
+
+    def run(**kwargs):
+        ids = re.findall(r'"column_id": "(c\d+)"', kwargs["prompt"])
+        asked.append(ids)
+        if len(asked) == 1:
+            answer = json.dumps({"assays": [_description(cid) for cid in ids[:2]]})
+            raise ModelOutputLimitError("cut", answer[:-1] + ', {"column_id": "c3", "assay_class": "P')
+        return kwargs["parser"](json.dumps({"assays": [_description(cid) for cid in ids]}))
+
+    monkeypatch.setattr(llm_utils, "run_text_json_task", run)
+    monkeypatch.setattr(assay_context, "STEP_COLUMNS", 4)
+    monkeypatch.setattr(assay_context, "load_page_text", lambda output_dir: {"7": "Protocol\nCells were incubated for 1 h.\n", "9": "Results\n"})
+    columns = {f"Assay {number}": [str(number)] for number in range(4)}
+    described = assay_context.describe_task_assays("x.pdf", str(tmp_path), "en", columns, [7], [9])
+    assert [len(ids) for ids in asked] == [4, 2]
+    assert sorted(item["column"] for item in described) == [f"Assay {number}" for number in range(4)]
+
+
+def _description(column_id):
+    return {"column_id": column_id, "assay_class": "Other", "result_type": "", "unit": "", "method": "", "data_analysis": "",
+            "value_meaning": "cells were incubated", "legend": [], "related_results": [], "evidence": []}

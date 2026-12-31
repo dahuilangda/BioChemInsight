@@ -752,7 +752,7 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
             labels.add(label)
             column['column'] = label
         seen = set()
-        for row in rows:
+        for row in rows[:]:
             if not isinstance(row, dict):
                 raise ValueError('Invalid table row')
             _grid_axis(row)
@@ -775,8 +775,13 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
             seen.add(subject_key)
             values = row.get('values')
             if not isinstance(values, list) or len(values) != len(columns):
-                raise ValueError(f"Row {subject!r} has {len(values) if isinstance(values, list) else 'no'} values for "
-                                 f'{len(columns)} columns; give exactly one value per column in column order, null for blanks')
+                problem = (f"Row {subject!r} has {len(values) if isinstance(values, list) else 'no'} values for "
+                           f'{len(columns)} columns; give exactly one value per column in column order, null for blanks')
+                if not final:
+                    raise ValueError(problem)
+                result['gaps'].append(f'Rejected row: {problem}')
+                rows.remove(row)
+                continue
             if schema and values and isinstance(values[0], dict):
                 row['source_ids'] = [cell['source_id'] or None for cell in values]
                 values = row['values'] = [cell['value'] for cell in values]

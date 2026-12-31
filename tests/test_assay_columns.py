@@ -385,3 +385,41 @@ def test_an_output_limit_splits_a_part_down_to_single_columns(monkeypatch, tmp_p
     assay_dicts = _many_columns(3)
     resolved = assay_columns.resolve_assay_columns(assay_dicts, list(assay_dicts), tmp_path)
     assert sizes == [3, 2, 1, 1, 1] and len(resolved) == 3
+
+
+def test_columns_decided_before_an_output_limit_are_kept(monkeypatch, tmp_path):
+    from utils import llm_utils
+    from utils.model_harness import ModelOutputLimitError
+
+    asked = []
+
+    def request_for(kwargs):
+        asked.append(kwargs)
+        ids = re.findall(r'"column_id": "(c\d+)"', kwargs["prompt"])
+        request = assay_columns.build_request(_many_columns(4), [f"a{number}" for number in range(4)])
+        return {**request, "columns": [column for column in request["columns"] if column["column_id"] in ids]}
+
+    def run(**kwargs):
+        request = request_for(kwargs)
+        if len(asked) == 1:
+            raise ModelOutputLimitError("cut", _part_answer(request, decided=2)[:-30])
+        return kwargs["parser"](_part_answer(request, decided=len(request["columns"])))
+
+    monkeypatch.setattr(llm_utils, "run_text_json_task", run)
+    monkeypatch.setattr(assay_columns, "STEP_COLUMNS", 4)
+    assay_dicts = _many_columns(4)
+    resolved = assay_columns.resolve_assay_columns(assay_dicts, list(assay_dicts), tmp_path)
+    assert [len(re.findall(r'"column_id": "(c\d+)"', item["prompt"])) for item in asked] == [4, 2, 2]
+    groups = assay_columns.load_resolution(tmp_path)["groups"]
+    assert [column["column_id"] for group in groups for column in group["columns"]] == ["c1", "c2", "c3", "c4"]
+
+
+def _part_answer(request, decided):
+    columns = [{"column_id": column["column_id"], "assay_id": index + 1, "confidence": "high",
+                "evidence": [{"source_id": column["sources"][0], "quote": column["header"]}], "reason": "same printed header"}
+               for index, column in enumerate(request["columns"][:decided])]
+    assays = [{"assay_id": index + 1, "requested_id": None, "target": "PARP10cat", "endpoint": column["header"], "unit": "", "conditions": "",
+               "source_kind": "experimental", "assay_class": "Pharmacology", "result_type": "",
+               "evidence": [{"source_id": column["sources"][0], "quote": column["header"]}], "reason": "enzyme inhibition"}
+              for index, column in enumerate(request["columns"][:decided])]
+    return json.dumps({"status": "completed", "columns": columns, "assays": assays, "reason": "part"})

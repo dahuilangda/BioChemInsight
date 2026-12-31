@@ -48,6 +48,7 @@ class ModelOutputLimitError(ModelHarnessError):
     def __init__(self, message, response_text=''):
         super().__init__(message)
         self.response_text = response_text
+        self.complete = complete_members(response_text)
 
 
 class ModelEvidenceError(ModelHarnessError):
@@ -299,6 +300,66 @@ def _save_response_artifact(audit_path, call_id, attempt, response_text):
     except OSError as exc:
         logger.warning("Cannot save model response artifact: %s", exc)
     return info
+
+
+def complete_members(text):
+    text = str(text or "").strip()
+    if not text.startswith("{"):
+        return None
+    decoder = json.JSONDecoder()
+    pos, end, members = 1, len(text), {}
+    try:
+        while True:
+            while pos < end and text[pos] in " \t\r\n,":
+                pos += 1
+            if pos >= end:
+                return members, True
+            if text[pos] == "}":
+                return members, False
+            name, pos = decoder.raw_decode(text, pos)
+            while pos < end and text[pos] in " \t\r\n":
+                pos += 1
+            if pos >= end or text[pos] != ":":
+                return members, True
+            pos += 1
+            while pos < end and text[pos] in " \t\r\n":
+                pos += 1
+            if pos >= end:
+                return members, True
+            if text[pos] == "[":
+                members[name], pos, cut = _complete_array(text, pos)
+                if cut:
+                    return members, True
+                continue
+            members[name], pos = decoder.raw_decode(text, pos)
+    except ValueError:
+        return members, True
+
+
+def complete_items(text):
+    text = str(text or "").strip()
+    if not text.startswith("["):
+        return None
+    items, _, cut = _complete_array(text, 0)
+    return items, cut
+
+
+def _complete_array(text, pos):
+    decoder = json.JSONDecoder()
+    end, items = len(text), []
+    pos += 1
+    try:
+        while True:
+            while pos < end and text[pos] in " \t\r\n,":
+                pos += 1
+            if pos >= end:
+                return items, end, True
+            if text[pos] == "]":
+                return items, pos + 1, False
+            item, pos = decoder.raw_decode(text, pos)
+            items.append(item)
+    except ValueError:
+        return items, end, True
 
 
 def extract_json_content(text: str) -> str | None:
