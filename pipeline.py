@@ -61,7 +61,6 @@ STRUCTURE_AUTO_DETECT_VISION_REVIEW_THUMB_WIDTH = int(getattr(_constants, 'STRUC
 MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS = int(getattr(_constants, 'MARKUSH_REVIEW_SELF_CONSISTENCY_ROUNDS', 3)) if _constants else 3
 MARKUSH_RELATIONSHIP_REVIEW_ROUNDS = int(getattr(_constants, 'MARKUSH_RELATIONSHIP_REVIEW_ROUNDS', 1)) if _constants else 1
 ASSAY_AUTO_DETECT_LLM_BATCH_SIZE = int(getattr(_constants, 'ASSAY_AUTO_DETECT_LLM_BATCH_SIZE', 6)) if _constants else 6
-ASSAY_AUTO_DETECT_LLM_MAX_PAGE_CHARS = int(getattr(_constants, 'ASSAY_AUTO_DETECT_LLM_MAX_PAGE_CHARS', 5000)) if _constants else 5000
 ASSAY_AUTO_DETECT_LLM_MAX_RETRIES = int(getattr(_constants, 'ASSAY_AUTO_DETECT_LLM_MAX_RETRIES', 1)) if _constants else 1
 ASSAY_AUTO_DETECT_OCR_BATCH_SIZE = int(getattr(_constants, 'ASSAY_AUTO_DETECT_OCR_BATCH_SIZE', 3)) if _constants else 3
 ASSAY_AUTO_DETECT_OCR_CONCURRENCY = int(getattr(_constants, 'ASSAY_AUTO_DETECT_OCR_CONCURRENCY', 1)) if _constants else 1
@@ -963,103 +962,6 @@ def load_auto_detect_page_markdowns(pdf_file, page_numbers, lang=DEFAULT_OCR_LAN
                 )
 
     return page_markdowns
-
-
-def _build_assay_page_detection_prompt(batch_pages, assay_names=None):
-    assay_names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
-    pages_payload = []
-    max_chars = max(500, int(ASSAY_AUTO_DETECT_LLM_MAX_PAGE_CHARS or 5000))
-    for page_num, markdown in batch_pages:
-        text = str(markdown or '').strip()
-        if len(text) > max_chars:
-            text = text[:max_chars] + "\n...[truncated]"
-        pages_payload.append({'page': int(page_num), 'markdown': text})
-    return render_skill_reference(
-        'biocheminsight-text-models',
-        'references/detect_assay_pages_prompt.md',
-        {
-            'ASSAY_NAMES_JSON': json.dumps(assay_names, ensure_ascii=False),
-            'PAGES_JSON': json.dumps(pages_payload, ensure_ascii=False),
-        },
-    )
-
-
-def _parse_assay_page_detection_response(response_text, page_numbers):
-    from utils.llm_utils import TEXT_MODEL_OUTPUT_SCHEMAS
-
-    task_name = 'detect_assay_pages'
-    payload = parse_validated_json_object(
-        response_text,
-        TEXT_MODEL_OUTPUT_SCHEMAS.get(task_name, {}),
-        task_name,
-    )
-    allowed_pages = {int(page) for page in page_numbers}
-    allowed_page_count = len(allowed_pages)
-
-    detected = set()
-    for item in payload.get('assay_pages', []) if isinstance(payload.get('assay_pages', []), list) else []:
-        try:
-            page = int(item)
-        except Exception:
-            continue
-        if page in allowed_pages:
-            detected.add(page)
-
-    assay_names = []
-    seen_names = set()
-    for item in payload.get('assay_names', []) if isinstance(payload.get('assay_names', []), list) else []:
-        name = str(item or '').strip()
-        key = name.lower()
-        if name and key not in seen_names:
-            seen_names.add(key)
-            assay_names.append(name)
-
-    decisions_by_page = {}
-    raw_decisions = payload.get('decisions', [])
-    if not isinstance(raw_decisions, list):
-        raise ValueError(f"{task_name} payload decisions must be a list")
-    if len(raw_decisions) != allowed_page_count:
-        raise ValueError(
-            f"{task_name} payload must include one decision per page "
-            f"({len(raw_decisions)} decisions for {allowed_page_count} pages)"
-        )
-    schema = TEXT_MODEL_OUTPUT_SCHEMAS.get(task_name, {})
-    for item in raw_decisions:
-        require_decision_contract(item, schema, task_name)
-        page = item.get('page')
-        if page not in allowed_pages:
-            raise ValueError(f"{task_name} decision contains out-of-batch page: {page}")
-        if page in decisions_by_page:
-            raise ValueError(f"{task_name} decision duplicates page: {page}")
-        has_assay_data = item.get('has_assay_data')
-        if has_assay_data:
-            detected.add(page)
-        page_names = []
-        raw_page_names = item.get('assay_names')
-        for name_item in raw_page_names:
-            name = str(name_item or '').strip()
-            if name:
-                page_names.append(name)
-                key = name.lower()
-                if key not in seen_names:
-                    seen_names.add(key)
-                    assay_names.append(name)
-        decisions_by_page[page] = {
-            'has_assay_data': has_assay_data,
-            'confidence': str(item.get('confidence') or '').strip().lower(),
-            'assay_names': page_names,
-            'reason': str(item.get('reason') or '').strip(),
-        }
-
-    missing_pages = allowed_pages - set(decisions_by_page)
-    if missing_pages:
-        raise ValueError(f"{task_name} payload missing decisions for pages: {sorted(missing_pages)}")
-
-    assay_names = normalize_detected_assay_names(assay_names)
-    for decision in decisions_by_page.values():
-        decision['assay_names'] = normalize_detected_assay_names(decision.get('assay_names') or [])
-
-    return sorted(detected), assay_names, decisions_by_page
 
 
 def assay_discovery_checkpoint_dir(pdf_file, assay_names=None):

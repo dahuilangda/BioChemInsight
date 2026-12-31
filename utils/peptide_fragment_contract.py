@@ -55,37 +55,6 @@ def _chainable_amine_indices(mol) -> list[int]:
     return out
 
 
-def _nearest_carbonyl_carbon(mol, alpha_idx: int, blocked: int,
-                             max_depth: int = 3) -> int | None:
-    seen = {alpha_idx, blocked}
-    frontier = [alpha_idx]
-    for depth in range(1, max_depth + 1):
-        nxt = []
-        for idx in frontier:
-            for b in mol.GetAtomWithIdx(idx).GetBonds():
-                nb_idx = b.GetOtherAtomIdx(idx)
-                if nb_idx in seen:
-                    continue
-                nb = mol.GetAtomWithIdx(nb_idx)
-                if nb.GetSymbol() == "C" and _is_carbonyl_carbon(nb):
-                    return nb_idx
-                nxt.append(nb_idx)
-                seen.add(nb_idx)
-        frontier = nxt
-    return None
-
-
-def _strip_free_oh(em: Chem.RWMol, carbonyl_idx: int) -> bool:
-    for b in em.GetAtomWithIdx(carbonyl_idx).GetBonds():
-        oc = em.GetAtomWithIdx(b.GetOtherAtomIdx(carbonyl_idx))
-        if (oc.GetSymbol() == "O" and oc.GetDegree() == 1
-                and any(bb.GetBondTypeAsDouble() == 1
-                        for bb in oc.GetBonds())):
-            em.RemoveAtom(oc.GetIdx())
-            return True
-    return False
-
-
 def backbone_fragment(smiles: str) -> str | None:
     if not smiles:
         return None

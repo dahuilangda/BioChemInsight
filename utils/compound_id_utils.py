@@ -36,13 +36,6 @@ TARGET_COMPOUND_ID_PREFIXES = (
     '化合物',
     '编号',
 )
-NON_TARGET_COMPOUND_ID_PREFIXES = (
-    'Embodiment',
-    'Intermediate',
-    'Int.',
-    'Preparation',
-)
-
 _PREFIX_PATTERN = '|'.join(re.escape(prefix) for prefix in COMPOUND_ID_PREFIXES)
 _COMPOUND_ID_SUFFIX_PATTERN = r'(?:[-–—][A-Za-z0-9]+)?'
 _COMPOUND_ID_CORE_PATTERN = rf'(?:[A-Za-z]?\d+[A-Za-z]?{_COMPOUND_ID_SUFFIX_PATTERN}|[IVXLCM]+[A-Za-z]?{_COMPOUND_ID_SUFFIX_PATTERN})'

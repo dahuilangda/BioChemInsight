@@ -4,14 +4,6 @@ import numpy as np
 from PIL import Image
 
 
-def _long_run_energy(mask: np.ndarray) -> float:
-    h, w = mask.shape
-    if w == 0 or h == 0:
-        return 0.0
-    runs = mask.any(axis=0) if mask.shape[1] else np.zeros(0, dtype=bool)
-    return float(runs.mean())
-
-
 def _rule_energy(gray: np.ndarray) -> tuple[float, float]:
     h, w = gray.shape
     x0, x1 = int(w * 0.10), int(w * 0.95)

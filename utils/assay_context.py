@@ -57,7 +57,6 @@ STANDARD = {
     'PK': ('Dose (mg/kg)!', 'AUC0-t (nM.h)!', 'AUCinf (nM.h)', 'C0 (nM)!', 'Clast (nM)!', 'Cmax (nM)!', 'Cmin (nM)!', 'T-half (h)', 'T-last (h)!',
            'Tmax (h)!', 'CL (ml/min/kg)', 'Vd (L/kg)', 'Vss (L/kg)', 'MRT (h)', 'Kp', 'Bioavailability (%)', 'Num study animals!'),
 }
-STANDARD_FIELDS = {name.rstrip('!'): mandatory == '!' for fields in STANDARD.values() for name, mandatory in ((f[:-1], f[-1]) for f in fields)}
 
 
 def standard_fields(assay_class):

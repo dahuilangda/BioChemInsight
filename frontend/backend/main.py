@@ -1560,29 +1560,6 @@ def _task_assay_context(task, output_dir: Path, pdf_doc, lang: str, *, refresh: 
 _HEAVY_TASK_PARAM_KEYS = {"structure_records", "assay_records"}
 
 
-def _compact_task_params_for_list(params: Dict[str, Any]) -> Dict[str, Any]:
-    compact: Dict[str, Any] = {}
-    for key, value in (params or {}).items():
-        if key in _HEAVY_TASK_PARAM_KEYS:
-            if isinstance(value, (list, dict)):
-                compact[f"{key}_count"] = len(value)
-            continue
-        if isinstance(value, list):
-            if len(value) > 80:
-                compact[f"{key}_count"] = len(value)
-            elif all(not isinstance(item, (dict, list, tuple, set)) for item in value):
-                compact[key] = value
-            else:
-                compact[f"{key}_count"] = len(value)
-            continue
-        if isinstance(value, dict):
-            compact[f"{key}_keys"] = list(value.keys())[:20]
-            compact[f"{key}_count"] = len(value)
-            continue
-        compact[key] = value
-    return compact
-
-
 def _compact_task_params_for_detail(params: Dict[str, Any]) -> Dict[str, Any]:
     compact: Dict[str, Any] = {}
     for key, value in (params or {}).items():
@@ -5220,7 +5197,6 @@ class WorkspaceExportRequest(BaseModel):
 
 @app.post("/api/tasks/{task_id}/workspace")
 def export_workspace(task_id: str, payload: WorkspaceExportRequest):
-    import fcntl
     from starlette.background import BackgroundTask
     from . import workspace_archive as archive
 

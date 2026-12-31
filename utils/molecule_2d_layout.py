@@ -6,11 +6,9 @@ import math
 import re
 from typing import Any
 
-import numpy as np
-
 try:
     from rdkit import Chem
-    from rdkit.Chem import rdCoordGen, rdDepictor, rdMolAlign
+    from rdkit.Chem import rdCoordGen, rdDepictor
     from rdkit.Geometry import Point3D
     _HAS_COORDGEN = True
 except ImportError:
@@ -228,33 +226,6 @@ def _rotate_atoms_around_anchor(mol, atom_indices: list[int], anchor_idx: int, t
         set_coord(mol, atom_idx, add(anchor, rotated))
 
 
-def _rotate_atoms_around_bond(mol, atom_indices: list[int], pivot_a: int, pivot_b: int, theta: float):
-    if not has_conformer(mol):
-        return
-    point_a = coord(mol, pivot_a)
-    point_b = coord(mol, pivot_b)
-    axis = normalized_2d(sub(point_b, point_a))
-    if axis is None:
-        return
-    cos_t = math.cos(theta)
-    sin_t = math.sin(theta)
-    ux, uy, _ = axis
-    for atom_idx in atom_indices:
-        if atom_idx in {pivot_a, pivot_b}:
-            continue
-        point = coord(mol, atom_idx)
-        relative = sub(point, point_b)
-        parallel_len = relative[0] * ux + relative[1] * uy
-        parallel = (parallel_len * ux, parallel_len * uy, 0.0)
-        perpendicular = (relative[0] - parallel[0], relative[1] - parallel[1], relative[2])
-        rotated_perpendicular = (
-            perpendicular[0] * cos_t - perpendicular[1] * sin_t,
-            perpendicular[0] * sin_t + perpendicular[1] * cos_t,
-            perpendicular[2],
-        )
-        set_coord(mol, atom_idx, add(point_b, add(parallel, rotated_perpendicular)))
-
-
 def _bbox_for_indices(mol, atom_indices: list[int]):
     coords = [coord(mol, atom_idx) for atom_idx in atom_indices]
     if not coords:
@@ -312,15 +283,6 @@ def fragment_layout_collision_score(
     return close_penalty * 10.0 + overlap_penalty + inward_penalty * 3.0
 
 
-def _pose_drift_score(reference_mol, candidate_mol, atom_indices: list[int], bond_length: float) -> float:
-    if not atom_indices:
-        return 0.0
-    drift = 0.0
-    for atom_idx in atom_indices:
-        drift += length(sub(coord(reference_mol, atom_idx), coord(candidate_mol, atom_idx)))
-    return drift / (len(atom_indices) * max(bond_length, 1e-6))
-
-
 def _side_atoms_after_bond(mol, start_idx: int, blocked_idx: int) -> set[int]:
     visited = {blocked_idx}
     stack = [start_idx]
@@ -337,38 +299,6 @@ def _side_atoms_after_bond(mol, start_idx: int, blocked_idx: int) -> set[int]:
             if neighbor_idx not in visited:
                 stack.append(neighbor_idx)
     return side
-
-
-def _rotatable_fragment_bonds(mol, fragment_anchor: int) -> list[tuple[int, int, list[int]]]:
-    if mol is None:
-        return []
-    rotors = []
-    for bond in mol.GetBonds():
-        if bond.GetBondType() != Chem.BondType.SINGLE:
-            continue
-        if bond.IsInRing():
-            continue
-        begin = bond.GetBeginAtomIdx()
-        end = bond.GetEndAtomIdx()
-        begin_atom = mol.GetAtomWithIdx(begin)
-        end_atom = mol.GetAtomWithIdx(end)
-        if begin_atom.GetAtomicNum() == 1 or end_atom.GetAtomicNum() == 1:
-            continue
-        begin_side = _side_atoms_after_bond(mol, begin, end)
-        end_side = _side_atoms_after_bond(mol, end, begin)
-        if fragment_anchor in begin_side:
-            mobile = end_side
-            pivot_a, pivot_b = begin, end
-        elif fragment_anchor in end_side:
-            mobile = begin_side
-            pivot_a, pivot_b = end, begin
-        else:
-            continue
-        if len(mobile) < 2 or len(mobile) >= mol.GetNumAtoms() - 1:
-            continue
-        rotors.append((pivot_a, pivot_b, sorted(mobile)))
-    rotors.sort(key=lambda item: (len(item[2]), item[0], item[1]))
-    return rotors
 
 
 def optimize_fragment_rigid_pose(scaffold_mol, fragment_mol, scaffold_anchor: int, fragment_anchor: int):
@@ -516,31 +446,6 @@ def normalize_bond_lengths(mol, target: float = 1.5) -> int:
         p = conf.GetAtomPosition(i)
         conf.SetAtomPosition(i, Point3D(p.x * scale, p.y * scale, p.z * scale))
     return len(lengths)
-
-
-def _regenerate_with_coordgen(mol) -> bool:
-    if not _HAS_COORDGEN or not has_conformer(mol):
-        return False
-    try:
-        wedge_dirs = []
-        for bond in mol.GetBonds():
-            d = bond.GetBondDir()
-            if d is not None and d != Chem.BondDir.NONE:
-                wedge_dirs.append((bond.GetIdx(), d))
-
-        params = rdCoordGen.CoordGenParams()
-        rdCoordGen.AddCoords(mol, params)
-
-        if wedge_dirs:
-            for bidx, d in wedge_dirs:
-                bond = mol.GetBondWithIdx(bidx)
-                if bond.GetBondDir() != d:
-                    bond.SetBondDir(d)
-
-        normalize_bond_lengths(mol)
-        return has_conformer(mol)
-    except Exception:
-        return False
 
 
 def optimize_2d_layout(mol, structure_type: str | None = None) -> str:

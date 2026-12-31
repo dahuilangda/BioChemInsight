@@ -33,7 +33,6 @@ This skill inherits shared runtime conventions from `biocheminsight-model-common
 - `references/content_to_multi_assay_dict_prompt.md`
 - `references/extract_compound_measurements_prompt.md`
 - `references/review_compound_measurements_prompt.md`
-- `references/detect_assay_pages_prompt.md`
 - `references/resolve_compound_id_alias_prompt.md`
 - `references/runtime.json`
 - `references/output_schemas.json`

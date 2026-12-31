@@ -103,8 +103,6 @@ ASSAY_EXTRACTION_PROMPT_MAX_COMPOUND_IDS = max(
     0,
     int(getattr(constants, 'ASSAY_EXTRACTION_PROMPT_MAX_COMPOUND_IDS', 128) or 128),
 )
-LOG_PREVIEW_CHARS = 8192
-
 HTTP_PROXY = getattr(constants, 'HTTP_PROXY', '')
 HTTPS_PROXY = getattr(constants, 'HTTPS_PROXY', '')
 _visual_model_semaphore = threading.BoundedSemaphore(VISION_MODEL_CONCURRENCY)
@@ -1702,12 +1700,6 @@ def verify_assay_value_assignments(
     return _verified_in_batches('value_verifier', compound_ids, assay_payload,
                                 ASSAY_VALUE_VERIFIER_MAX_ITEMS, _decide, metadata)
 
-
-def _normalize_confidence_text(value, default='medium'):
-    normalized = str(value or '').strip().lower()
-    if normalized in {'high', 'medium', 'low'}:
-        return normalized
-    return default
 
 def parse_compound_id_payload(response_text, schema_name, task_name, allowed_ids=None, none_value=None):
     schema = TEXT_MODEL_OUTPUT_SCHEMAS.get(schema_name, {})

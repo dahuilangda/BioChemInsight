@@ -15,13 +15,6 @@
         2
       ]
     },
-    "detect_assay_pages": {
-      "temperature": 0.0,
-      "retry_delays_seconds": [
-        1,
-        2
-      ]
-    },
     "reconcile_detected_assay_names": {
       "temperature": 0.0,
       "retry_delays_seconds": [

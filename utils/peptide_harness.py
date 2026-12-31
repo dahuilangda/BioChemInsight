@@ -20,7 +20,7 @@ RDLogger.DisableLog("rdApp.*")
 from skills.peptide_assembly import (MASS_TOLERANCE, _assemble, exact_mass,
                                      normalize_token, resolve_token,
                                      split_merged, split_notation)
-from skills.residue_lexicon import _LOCK, _load as _lexicon_load
+from skills.residue_lexicon import _load as _lexicon_load
 from skills.residue_lexicon import _save as _lexicon_save
 from utils.peptide_fragment_contract import (backbone_fragment,
                                              cap_fragment)
@@ -537,7 +537,6 @@ class PeptideResolutionHarness:
             return record
         if reading_mol is not None and (row.declared_mass is not None
                                         or row.ion_mz is not None):
-            from rdkit.Chem import Descriptors
             ok, delta, conv = _declared_mass_matches(
                 row.smiles_reading, row.declared_mass,
                 row.ion_mz, row.ion_charge)
@@ -1112,19 +1111,6 @@ class PeptideResolutionHarness:
                     names.append(name)
                     count += 1
         return count
-
-
-def _combo_iter(pools_list):
-    def rec(idx, acc):
-        if idx == len(pools_list):
-            yield list(acc)
-            return
-        for chosen in pools_list[idx]:
-            acc.append(chosen)
-            yield from rec(idx + 1, acc)
-            acc.pop()
-
-    yield from rec(0, [])
 
 
 def rows_from_json(path: str) -> list[NotationRow]:

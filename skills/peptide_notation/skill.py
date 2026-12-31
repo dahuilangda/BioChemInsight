@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from typing import Any
 
 from rdkit import Chem, RDLogger
@@ -245,73 +244,6 @@ def _assemble(units: list[dict], parsed: dict,
         return Chem.MolToSmiles(mol), "", notes
     except Exception as exc:
         return None, f"{type(exc).__name__}: {str(exc)[:160]}", notes
-
-
-def _cap_acyl_smiles(cap: dict) -> str:
-    smi = str((cap or {}).get("fragment_smiles", "")).strip()
-    return smi
-
-
-def _to_backbone_form(fragment: str) -> str:
-    mol = Chem.MolFromSmiles(fragment)
-    if mol is None:
-        return fragment
-    em = Chem.RWMol(mol)
-    amine = mol.GetAtomWithIdx(0)
-    if amine.GetSymbol() != "N":
-        return fragment
-    tail = em.GetAtomWithIdx(em.GetNumAtoms() - 1)
-    if (tail.GetSymbol() == "O" and tail.GetDegree() == 1
-            and tail.GetFormalCharge() == 0):
-        prev = next(iter(tail.GetNeighbors()), None)
-        if prev is not None and prev.GetSymbol() != "C":
-            pass
-        elif prev is not None and not any(
-                b.GetBondTypeAsDouble() == 2 for b in prev.GetBonds()):
-            em.RemoveAtom(tail.GetIdx())
-            try:
-                Chem.SanitizeMol(em.GetMol())
-                fragment = Chem.MolToSmiles(em.GetMol(), rootedAtAtom=0)
-                em = Chem.RWMol(Chem.MolFromSmiles(fragment))
-                amine = em.GetMol().GetAtomWithIdx(0)
-            except Exception:
-                return fragment
-    for alpha in amine.GetNeighbors():
-        if alpha.GetSymbol() != "C":
-            continue
-        for cand in alpha.GetNeighbors():
-            if cand.GetSymbol() != "C":
-                continue
-            dbl_o = oh = None
-            for b in cand.GetBonds():
-                x = b.GetOtherAtomIdx(cand.GetIdx())
-                xa = em.GetAtomWithIdx(x)
-                if b.GetBondTypeAsDouble() == 2 and xa.GetSymbol() == "O":
-                    dbl_o = x
-                elif xa.GetSymbol() == "O" and xa.GetDegree() == 1:
-                    oh = x
-            if dbl_o is not None and oh is not None:
-                em.RemoveAtom(oh)
-                out = em.GetMol()
-                try:
-                    Chem.SanitizeMol(out)
-                    return Chem.MolToSmiles(out)
-                except Exception:
-                    return fragment
-    return fragment
-
-
-def _head_amine(fragment: str, digit: int, branch: str) -> str:
-    mol = Chem.MolFromSmiles(fragment)
-    if mol is None:
-        return fragment
-    smiles = Chem.MolToSmiles(mol, rootedAtAtom=0)
-    if smiles.startswith("N") and not smiles.startswith("["):
-        return f"N%{digit}{branch}{smiles[1:]}"
-    if smiles.startswith("[N"):
-        close = smiles.index("]")
-        return f"{smiles[:close]}%{digit}{branch}{smiles[close:]}"
-    return fragment
 
 
 def _exact_mass(smiles: str) -> float | None:

@@ -167,41 +167,6 @@
     "type": "object",
     "description": "Dictionary mapping compound IDs to independent assay-value verification objects with valid_assay_value, corrected_value, corrected_unit, confidence, and reason."
   },
-  "detect_assay_pages": {
-    "type": "object",
-    "required_keys": [
-      "assay_pages",
-      "assay_names",
-      "decisions"
-    ],
-    "decision_required_keys": [
-      "page",
-      "has_assay_data",
-      "confidence",
-      "assay_names",
-      "reason"
-    ],
-    "decision_integer_keys": [
-      "page"
-    ],
-    "decision_boolean_keys": [
-      "has_assay_data"
-    ],
-    "decision_list_keys": [
-      "assay_names"
-    ],
-    "decision_non_empty_string_keys": [
-      "reason"
-    ],
-    "decision_allowed_values": {
-      "confidence": [
-        "high",
-        "medium",
-        "low"
-      ]
-    },
-    "description": "OCR/LLM assay-page detection. Every provided page must have exactly one decision object; assay_pages are derived from decisions where has_assay_data=true."
-  },
   "reconcile_detected_assay_names": {
     "type": "object",
     "required_keys": [
