@@ -53,6 +53,7 @@ DEFAULT_OCR_LANG = str(getattr(constants, 'PADDLEOCR_LANG', 'auto') or 'auto')
 ASSAY_PAGE_TEXT_CACHE_ENABLED = bool(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_ENABLED', True))
 ASSAY_OCR_SINGLE_PAGE_RETRIES = max(0, int(getattr(constants, 'ASSAY_OCR_SINGLE_PAGE_RETRIES', 3)))
 ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS = max(1, int(getattr(constants, 'ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS', 20)))
+ASSAY_OCR_BATCH_PAGES = 3
 ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES = max(1, int(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_MAX_ENTRIES', 4) or 4))
 ASSAY_PAGE_TEXT_CACHE_MAX_PAGES = max(1, int(getattr(constants, 'ASSAY_PAGE_TEXT_CACHE_MAX_PAGES', 64) or 64))
 ASSAY_VISUAL_VALUE_REVIEW_ENABLED = bool(getattr(constants, 'ASSAY_VISUAL_VALUE_REVIEW_ENABLED', True))
@@ -948,10 +949,74 @@ def _normalize_multi_assay_payload(payload, assay_names):
     return normalized
 
 
+class AssayOCRBatchError(RuntimeError):
+    pass
+
+
 class AssayOCRPageError(RuntimeError):
     def __init__(self, message, *, failed_pages=None):
         super().__init__(message)
         self.failed_pages = failed_pages or {}
+
+
+def _consecutive_batches(pages, size):
+    batches, batch = [], []
+    for page in pages:
+        if batch and (len(batch) == size or page != batch[-1] + 1):
+            batches.append(batch)
+            batch = []
+        batch.append(page)
+    return [*batches, batch] if batch else batches
+
+
+def _fetch_assay_batch(pdf_file, pages, lang, output_dir, document_key, check_cancel):
+    payload, content_list = fetch_page_markdowns(
+        pdf_file, pages, lang, PADDLEOCR_SERVER_URL, document_key=document_key,
+        return_raw=True, timeout_seconds=600, check_cancel=check_cancel)
+    if not content_list:
+        raise AssayOCRBatchError(f"PaddleOCR returned empty markdown for pages {pages[0]}-{pages[-1]}.")
+    save_page_layouts(payload, pages, output_dir)
+    saved_images, undecodable = extract_page_images(payload, pages, os.path.join(output_dir, 'imgs'))
+    notes = []
+    if saved_images:
+        notes.append({"scope": "assay_page_images", "message": f"saved chart crops for pages {sorted(saved_images)}"})
+    if undecodable:
+        notes.append({"scope": "assay_page_images", "message": "undecodable chart crops: " + ", ".join(undecodable)})
+    return content_list, notes
+
+
+def _fetch_assay_pages(pdf_file, pages, lang, output_dir, document_key, *, total_pages, report_progress, warnings=None, check_cancel=None):
+    failures, attempts, contents = {}, {}, {}
+    queue = _consecutive_batches(pages, ASSAY_OCR_BATCH_PAGES)
+    while queue:
+        batch, queue = queue[0], queue[1:]
+        first, last = batch[0], batch[-1]
+        if check_cancel:
+            check_cancel()
+        report_progress(0, total_pages, f"Running OCR for pages {first}-{last}")
+        try:
+            markdowns, notes = _fetch_assay_batch(pdf_file, batch, lang, output_dir, document_key, check_cancel)
+        except (requests.RequestException, ValueError, OcrJobError, AssayOCRBatchError) as exc:
+            if len(batch) > 1:
+                midpoint = max(1, len(batch) // 2)
+                print(f"Warning: PaddleOCR failed for pages {first}-{last}; "
+                      f"retrying as {batch[:midpoint][0]}-{batch[:midpoint][-1]} and {batch[midpoint:][0]}-{batch[midpoint:][-1]}.")
+                queue = [batch[:midpoint], batch[midpoint:], *queue]
+            elif isinstance(exc, (requests.RequestException, OcrJobError)) and attempts.get(first, 0) < ASSAY_OCR_SINGLE_PAGE_RETRIES:
+                attempts[first] = attempts.get(first, 0) + 1
+                delay = ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS * attempts[first]
+                print(f"Warning: PaddleOCR failed for page {first} ({exc}); retrying in {delay}s")
+                wait_for_ocr_retry(delay, check_cancel)
+                queue = [batch, *queue]
+            else:
+                failures[first] = exc
+                contents[first] = ""
+                print(f"Warning: PaddleOCR could not read page {first}: {exc}")
+            continue
+        if warnings is not None:
+            warnings.extend(notes)
+        contents.update(zip(batch, markdowns))
+    return [contents[page] for page in pages], failures
 
 
 def load_assay_page_contents(
@@ -968,9 +1033,6 @@ def load_assay_page_contents(
 ):
     requested_pages = [int(page) for page in page_list] if page_list else list(range(assay_page_start, assay_page_end + 1))
     total_pages = len(requested_pages)
-
-    class _PaddleOCRBatchError(RuntimeError):
-        pass
 
     def report_progress(current: int, total: int, message: str) -> None:
         if progress_callback:
@@ -996,75 +1058,9 @@ def load_assay_page_contents(
         raise RuntimeError("PaddleOCR server URL not configured. Set PADDLEOCR_SERVER_URL in constants.py.")
 
     document_key = file_sha256(pdf_file)
-    failed_pages = {}
-
-    def read_page_markdowns(page_numbers):
-        if check_cancel:
-            check_cancel()
-        page_numbers = [int(page) for page in page_numbers]
-        page_start = page_numbers[0]
-        page_end = page_numbers[-1]
-        report_progress(0, total_pages, f"Running OCR for pages {page_start}-{page_end}")
-        try:
-            payload, content_list = fetch_page_markdowns(
-                pdf_file, page_numbers, lang, PADDLEOCR_SERVER_URL, document_key=document_key,
-                return_raw=True, timeout_seconds=600, check_cancel=check_cancel)
-            if not content_list:
-                raise _PaddleOCRBatchError(
-                    f"PaddleOCR returned empty markdown for pages {page_start}-{page_end}."
-                )
-            save_page_layouts(payload, page_numbers, output_dir)
-            saved_images, undecodable = extract_page_images(
-                payload, page_numbers, os.path.join(output_dir, 'imgs'))
-            if saved_images and warnings is not None:
-                warnings.append({
-                    "scope": "assay_page_images",
-                    "message": f"saved chart crops for pages {sorted(saved_images)}",
-                })
-            if undecodable and warnings is not None:
-                warnings.append({
-                    "scope": "assay_page_images",
-                    "message": "undecodable chart crops: " + ", ".join(undecodable),
-                })
-            return content_list
-        except (requests.RequestException, ValueError, OcrJobError, _PaddleOCRBatchError) as exc:
-            if len(page_numbers) > 1:
-                midpoint = max(1, len(page_numbers) // 2)
-                left_pages = page_numbers[:midpoint]
-                right_pages = page_numbers[midpoint:]
-                print(
-                    f"Warning: PaddleOCR failed for pages {page_start}-{page_end}; "
-                    f"retrying as {left_pages[0]}-{left_pages[-1]} and {right_pages[0]}-{right_pages[-1]}."
-                )
-                left_content = read_page_markdowns(left_pages)
-                right_content = read_page_markdowns(right_pages)
-                return left_content + right_content
-            if isinstance(exc, (requests.RequestException, OcrJobError)) and (
-                single_page_attempts.get(page_start, 0) < ASSAY_OCR_SINGLE_PAGE_RETRIES
-            ):
-                single_page_attempts[page_start] = single_page_attempts.get(page_start, 0) + 1
-                delay = ASSAY_OCR_SINGLE_PAGE_RETRY_DELAY_SECONDS * single_page_attempts[page_start]
-                print(
-                    f"Warning: PaddleOCR failed for page {page_start} "
-                    f"({exc}); retrying in {delay}s"
-                )
-                wait_for_ocr_retry(delay, check_cancel)
-                return read_page_markdowns(page_numbers)
-            failed_pages[page_start] = exc
-            print(f"Warning: PaddleOCR could not read page {page_start}: {exc}")
-            return [""]
-
-    single_page_attempts = {}
-    content_list = []
-    chunk_size = 3
-    batch = []
-    for page in requested_pages:
-        if batch and (len(batch) == chunk_size or page != batch[-1] + 1):
-            content_list.extend(read_page_markdowns(batch))
-            batch = []
-        batch.append(page)
-    if batch:
-        content_list.extend(read_page_markdowns(batch))
+    content_list, failed_pages = _fetch_assay_pages(
+        pdf_file, requested_pages, lang, output_dir, document_key, total_pages=total_pages,
+        report_progress=report_progress, warnings=warnings, check_cancel=check_cancel)
 
     if failed_pages:
         if warnings is None:
