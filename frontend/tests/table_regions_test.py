@@ -38,6 +38,7 @@ class TableRegionsTest(unittest.TestCase):
             self.assertEqual({(item['header_rows'],item['row_start']) for item in windows},{(2,2)})
             self.assertEqual(windows[0]['row_end'],15)
             document.close()
+    def test_plain_page_does_not_become_a_table(self):
         with tempfile.TemporaryDirectory() as temporary:
             document=fitz.open();page=document.new_page();page.insert_text((40,80),'Document prose without a table.')
             image=Path(temporary)/'page.png';page.get_pixmap().save(image)
