@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -332,3 +333,55 @@ def test_an_unread_chart_image_is_reported_in_the_log_only(monkeypatch, tmp_path
 
     assert f"Chart image not read on page 17 (imgs/a.jpg): {gap['reason']}" in capsys.readouterr().out
     assert not list(tmp_path.glob("chart_extraction_gaps*"))
+
+
+
+def _many_columns(count):
+    return {f"a{number}": {"22": _read("22", str(number), 17 + number, f"EP{number}", "", caption=f"TABLE {number}", grid="C1",
+                                         assigned=f"a{number}")} for number in range(count)}
+
+
+def _decide(kwargs):
+    part_ids = re.findall(r'"column_id": "(c\d+)"', kwargs["prompt"])
+    return {"status": "completed", "reason": "part", "requested": [], "groups": [
+        {"name": f"PARP10cat · EP{cid}", "target": "PARP10cat", "endpoint": f"EP{cid}", "unit": "", "conditions": "",
+         "source_kind": "experimental", "assay_class": "Pharmacology", "result_type": "", "requested": [], "evidence": [],
+         "columns": [{"column_id": cid, "key": "17:0:C1", "assay": f"PARP10cat · EP{cid}", "confidence": "high",
+                      "evidence": [], "reason": "own header"}], "assay_ids": [1]} for cid in part_ids]}
+
+
+def test_columns_are_decided_in_small_parts(monkeypatch, tmp_path):
+    from utils import llm_utils
+
+    asked = []
+
+    def run(**kwargs):
+        asked.append(kwargs)
+        return _decide(kwargs)
+
+    monkeypatch.setattr(llm_utils, "run_text_json_task", run)
+    monkeypatch.setattr(llm_utils, "LLM_TEXT_MODEL_CONCURRENCY", 2)
+    monkeypatch.setattr(assay_columns, "STEP_COLUMNS", 4)
+    assay_dicts = _many_columns(10)
+    resolved = assay_columns.resolve_assay_columns(assay_dicts, list(assay_dicts), tmp_path)
+    assert [len(re.findall(r'"column_id": "(c\d+)"', item["prompt"])) for item in asked] == [4, 4, 2]
+    assert len(resolved) == 10 and assay_columns.load_resolution(tmp_path)["status"] == "completed"
+
+
+def test_an_output_limit_splits_a_part_down_to_single_columns(monkeypatch, tmp_path):
+    from utils import llm_utils
+    from utils.model_harness import ModelOutputLimitError
+
+    sizes = []
+
+    def run(**kwargs):
+        size = len(re.findall(r'"column_id": "(c\d+)"', kwargs["prompt"]))
+        sizes.append(size)
+        if size > 1:
+            raise ModelOutputLimitError("model did not return valid JSON: Extra data")
+        return _decide(kwargs)
+
+    monkeypatch.setattr(llm_utils, "run_text_json_task", run)
+    assay_dicts = _many_columns(3)
+    resolved = assay_columns.resolve_assay_columns(assay_dicts, list(assay_dicts), tmp_path)
+    assert sizes == [3, 2, 1, 1, 1] and len(resolved) == 3

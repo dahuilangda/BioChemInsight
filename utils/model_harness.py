@@ -114,7 +114,8 @@ def is_timeout_exception(exc: BaseException | None) -> bool:
 
 
 _OUTPUT_LIMIT_PATTERN = re.compile(
-    r"finish_reason\s*=\s*['\"]?length|structured output was incomplete|increase the output budget",
+    r"finish_reason\s*=\s*['\"]?length|structured output was incomplete|increase the output budget"
+    r"|model did not return valid JSON",
     re.IGNORECASE,
 )
 

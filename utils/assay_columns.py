@@ -507,6 +507,35 @@ def resolved_names(output_dir) -> list[str]:
     return [str(name) for name in load_resolution(output_dir).get('names') or [] if str(name).strip()]
 
 
+STEP_COLUMNS = 6
+STEP_CHARS = 60000
+
+
+def _column_parts(request: dict, send, concurrency=1) -> list[dict]:
+    from utils.model_steps import run_item_steps
+
+    def part_of(columns):
+        cited = {source for column in columns for source in column['sources']}
+        return {**request, 'columns': columns, 'sources': [item for item in request['sources'] if item['source_id'] in cited]}
+
+    return run_item_steps(request['columns'], lambda columns: len(prompt(part_of(columns))),
+                          lambda columns, depth: [send(part_of(columns), depth)],
+                          size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=concurrency, splits=2)
+
+
+def _merge(request: dict, parts: list[dict]) -> dict:
+    groups: "OrderedDict[str, dict]" = OrderedDict()
+    for part in parts:
+        for group in part['groups']:
+            merged = groups.setdefault(group['name'], {**group, 'assay_ids': [], 'requested': [], 'evidence': [], 'columns': []})
+            for key in ('assay_ids', 'requested', 'evidence', 'columns'):
+                merged[key].extend(item for item in group[key] if item not in merged[key])
+    resolution = {'status': 'completed', 'reason': ' '.join(part['reason'] for part in parts if part['reason']).strip(),
+                  'requested': request['requested'], 'groups': list(groups.values())}
+    _order(resolution)
+    return resolution
+
+
 def _order(resolution: dict) -> None:
     order = {item['requested_id']: number for number, item in enumerate(resolution.get('requested', []))}
     resolution['groups'].sort(key=lambda group: (
@@ -515,7 +544,7 @@ def _order(resolution: dict) -> None:
 
 def resolve_assay_columns(assay_dicts, requested, output_dir, *, audit_path=None, check_cancel=None) -> "OrderedDict[str, dict]":
     from utils.assay_context import load_page_text
-    from utils.llm_utils import run_text_json_task
+    from utils.llm_utils import LLM_TEXT_MODEL_CONCURRENCY, run_text_json_task
 
     requested = [str(name).strip() for name in (requested or []) if str(name).strip()]
     request = build_request(assay_dicts, requested, load_page_text(output_dir))
@@ -524,22 +553,29 @@ def resolve_assay_columns(assay_dicts, requested, output_dir, *, audit_path=None
         return OrderedDict(assay_dicts or {})
     if check_cancel:
         check_cancel()
-    resolution = run_text_json_task(
-        task_name=TASK,
-        prompt=prompt(request),
-        parser=lambda text: parse_response(text, request),
-        response_schema=response_schema(
-            [column['column_id'] for column in request['columns']], request['requested_ids'], request['classes']),
-        audit_path=audit_path,
-        timeout_seconds=150,
-        metadata={
-            'column_count': len(request['columns']),
-            'source_count': len(request['sources']),
-            'requested': requested,
-            'source_sha256': hashlib.sha256(json.dumps(request['sources'], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
-        },
-    )
-    _order(resolution)
+
+    def send(part, depth):
+        if check_cancel:
+            check_cancel()
+        return run_text_json_task(
+            task_name=TASK,
+            prompt=prompt(part),
+            parser=lambda text: parse_response(text, part),
+            response_schema=response_schema(
+                [column['column_id'] for column in part['columns']], part['requested_ids'], part['classes']),
+            audit_path=audit_path,
+            timeout_seconds=150,
+            metadata={
+                'column_count': len(request['columns']),
+                'source_count': len(request['sources']),
+                'requested': requested,
+                'split': depth,
+                'source_sha256': hashlib.sha256(json.dumps(request['sources'], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
+            },
+        )
+
+    parts = _column_parts(request, send, LLM_TEXT_MODEL_CONCURRENCY)
+    resolution = _merge(request, parts)
     resolved = apply_resolution(assay_dicts, resolution)
     resolution['names'] = list(resolved)
     save_resolution(output_dir, resolution)
