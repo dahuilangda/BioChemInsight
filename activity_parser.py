@@ -998,7 +998,7 @@ def load_assay_page_contents(
     document_key = file_sha256(pdf_file)
     failed_pages = {}
 
-    def fetch_page_markdowns(page_numbers):
+    def read_page_markdowns(page_numbers):
         if check_cancel:
             check_cancel()
         page_numbers = [int(page) for page in page_numbers]
@@ -1036,8 +1036,8 @@ def load_assay_page_contents(
                     f"Warning: PaddleOCR failed for pages {page_start}-{page_end}; "
                     f"retrying as {left_pages[0]}-{left_pages[-1]} and {right_pages[0]}-{right_pages[-1]}."
                 )
-                left_content = fetch_page_markdowns(left_pages)
-                right_content = fetch_page_markdowns(right_pages)
+                left_content = read_page_markdowns(left_pages)
+                right_content = read_page_markdowns(right_pages)
                 return left_content + right_content
             if isinstance(exc, (requests.RequestException, OcrJobError)) and (
                 single_page_attempts.get(page_start, 0) < ASSAY_OCR_SINGLE_PAGE_RETRIES
@@ -1049,7 +1049,7 @@ def load_assay_page_contents(
                     f"({exc}); retrying in {delay}s"
                 )
                 wait_for_ocr_retry(delay, check_cancel)
-                return fetch_page_markdowns(page_numbers)
+                return read_page_markdowns(page_numbers)
             failed_pages[page_start] = exc
             print(f"Warning: PaddleOCR could not read page {page_start}: {exc}")
             return [""]
@@ -1060,11 +1060,11 @@ def load_assay_page_contents(
     batch = []
     for page in requested_pages:
         if batch and (len(batch) == chunk_size or page != batch[-1] + 1):
-            content_list.extend(fetch_page_markdowns(batch))
+            content_list.extend(read_page_markdowns(batch))
             batch = []
         batch.append(page)
     if batch:
-        content_list.extend(fetch_page_markdowns(batch))
+        content_list.extend(read_page_markdowns(batch))
 
     if failed_pages:
         if warnings is None:
