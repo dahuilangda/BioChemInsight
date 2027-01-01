@@ -1,7 +1,9 @@
 Verify candidate measurement records against this page. Another pass read them from the page;
-judge each one only from what the page prints. The cited_word of a record is the page word that
-was cited for its value. A numbered transcript of the page words follows when the page has a
-text layer.
+judge each one only from what the page prints. Each record carries ocr_printed: what an OCR pass
+read in the cell or block the record cites. The OCR reading is a witness, not the judge: when the
+image prints the value the record states and the OCR misread it, the record is supported; when
+the record repeats an OCR misreading that the image does not print, the record is contradicted.
+A transcript of the page text follows when the page has a text layer or an OCR reading.
 
 A record is supported only when the page prints, for that subject, that value as that endpoint
 in that unit. Check each field against the page:

@@ -14,27 +14,29 @@ analytical records used solely to confirm identity, and unassigned general discu
 Return one JSON object only. No Markdown, analysis, summaries or extra keys.
 tables contains {caption,notes,columns,rows}. Copy only a short printed title and
 essential category definitions. Use [] for absent notes and gaps, "" for absent text.
-Each column has {grid,endpoint,target,unit,source_kind,conditions,header_evidence}.
+Each column has the address named by the request, then endpoint,target,unit,source_kind,conditions,header_evidence.
 Copy the shortest exact header. source_kind is experimental, predicted, calculated or unknown.
-Each row has {grid,compound_id,values,sequence_ref,sequence_reference_evidence}.
+Each row has the address named by the request, then compound_id,values,sequence_ref,sequence_reference_evidence,parameter.
 Use strings for printed values without units, null for blanks. Copy into unit the unit the source
 prints for the value. A value given as a fold, ratio or percentage change relative to a comparator
 is a relative measurement: keep its printed unit such as fold, name the endpoint as that relative
 change, and put the comparator in conditions. Exclude sequence strings,
 identifiers and structures from endpoints. Leave no_result_evidence empty for results.
 
-For a blue grid, each subject and endpoint has exactly ONE physical axis label.
-Subjects down the left: rows[].grid is R#, columns[].grid is C#.
-Subjects across the top: rows[].grid is C#, columns[].grid is R#.
-Example: two subjects across C1,C2 with two endpoints down R2,R3 produce
-two columns (grid R2,R3) and two rows (grid C1,C2), each with two values.
-Never duplicate endpoints per subject. Count blank cells. Blue labels are addresses only.
-Read only the indexed table in a selected window. Do not copy context tables.
-For full-page readings include row_evidence (short subject anchor) and parameter (row qualifier or empty string). Each element of values
-is an object {"value":"printed result","source_id":N}. Copy N from the address of the word that prints the value itself, its
-number or category symbol; the unit that follows it and any neighbouring word are not the address. Use {"value":null,"source_id":null} for blanks. For blue grid rows
-use source_id null and supply both physical axes. For all other results use empty grid strings.
-Never estimate coordinates. Report missing or ambiguous positions in gaps. Use a separate table for prose.
+The request names how a result is addressed. For a table request the address of a row is its
+ocr_row and the address of a column is its ocr_column, the OCR grid indices supplied with the
+request; cite the cell the value is printed in. For a page request the address is source_block,
+the id of the OCR block whose printed text carries the result. Addresses name where the result is
+printed; they are never result values. Cite the cell or block the result is printed in, not a
+neighbouring one.
+
+OCR is a reading of the page, not the page itself. The image decides: where the image prints a
+cell differently from the OCR grid, transcribe the image and cite the cell as printed. Report in
+gaps what the image does not settle; never complete a cell from its row, its column, a known
+drug's typical properties or a familiar series. Each values array has exactly one entry per column
+in the same order. Use null for an illegible or missing cell; a blank is not zero. Preserve
+uncertainty, inequality and categorical text.
+
 If the source prints subjects across columns and endpoints down rows, transpose the
 table so each output row is one subject. Use the scientific endpoint and condition
 combinations as output columns. Put the printed subject in compound_id. Reserve
@@ -42,12 +44,9 @@ target for the biological target, and conditions for qualifiers such as route,
 dose or time point or the comparator of a relative measurement. A section heading is not a
 condition. Keep subject names out of conditions. Use identical condition text
 for identical printed conditions across subjects. Preserve each reported condition separately.
-Each values array must have exactly one entry per column in the same order. Use null
-for an illegible/missing cell; a blank is not zero. Preserve uncertainty, inequality and
-categorical text. Keep distinct tables/panels separate. In prose, use a separate table for each
-statement or endpoint group rather than one wide table that leaves most cells of a row blank. Do not fill a row from a neighbor,
-from a known drug's typical properties, or from a familiar series. Return an empty tables
-array when no compound-level results are extractable. Structure captions with associated
+Keep distinct tables/panels separate. In prose, use a separate table for each
+statement or endpoint group rather than one wide table that leaves most cells of a row blank. Do not fill a row from a neighbor.
+Return an empty tables array when no compound-level results are extractable. Structure captions with associated
 results may be represented as records. Do not invent identifiers for unlabeled structures.
 
 Repeated side-by-side blocks with identical endpoint headers are continuations, not different assays. Recover every subject once across all blocks. Preserve categorical symbols and untested labels exactly; do not invent numeric point estimates from categories.
@@ -72,8 +71,8 @@ directional pairs, preserve each condition and both directions with their own
 values. Keep a gap if the exponent or directional order is unreadable.
 
 If the same source page explicitly binds the measured subject to a sequence
-listing identifier, include sequence_ref and sequence_reference_evidence in
-the row. Put only the printed identifier in sequence_ref and quote the
+listing identifier, include sequence_ref and sequence_reference_evidence in the
+row. Put only the printed identifier in sequence_ref and quote the
 subject-to-identifier statement in sequence_reference_evidence. Keep the
 measurement's printed compound_id as written. Use empty strings for both fields for indirect
 associations, unrelated sequence mentions or inferred identifiers.
