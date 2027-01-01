@@ -49,18 +49,9 @@ def _match(item: dict) -> dict:
 
 def source_location(item: dict) -> str | None:
     match = _match(item)
-    cell = match.get('visual_source_cell', match.get('source_cell'))
-    if isinstance(cell, str):
-        try:
-            cell = json.loads(cell)
-        except ValueError:
-            cell = None
     page = match.get('visual_page', match.get('page'))
     table = match.get('visual_table_index', match.get('table_index'))
-    address = match.get('visual_ocr_cell') or {}
-    position = address.get('column')
-    if position is None:
-        position = cell.get('column') if isinstance(cell, dict) else match.get('visual_column_index')
+    position = (match.get('visual_ocr_cell') or match.get('ocr_cell') or {}).get('column')
     if page is None or table is None or position is None or isinstance(position, bool):
         return None
     return f'{page}:{table}:{position}'
@@ -121,7 +112,7 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
             'column_id': f'c{number}',
             'page': int(page) if page.lstrip('-').isdigit() else page,
             'table': int(table) if table.lstrip('-').isdigit() else table,
-            'position': position,
+            'position': int(position) if position.lstrip('-').isdigit() else position,
             'header': _most(entry['headers']),
             'other_header_readings': [header for header, _ in entry['headers'].most_common()[1:]],
             'caption': _most(entry['captions']),

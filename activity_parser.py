@@ -752,7 +752,7 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                 'visual_subject': subject,
                 'visual_page': page_number,
             }
-            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell', 'column_index'):
+            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell', 'column_index', 'ocr_cell'):
                 if cell.get(field) is not None:
                     match[f'visual_{field}'] = cell[field]
             if cell.get('table_caption'):
@@ -1077,6 +1077,7 @@ def _table_observation(assay_name, value, caption=''):
         'table_index': match.get('visual_table_index'),
         'table_caption': match.get('visual_table_caption') or '',
         'source_cell': match.get('visual_source_cell'),
+        'ocr_cell': match.get('visual_ocr_cell'),
         'header_evidence': match.get('visual_header', ''),
         'evidence': match.get('visual_row', ''),
     }
