@@ -41,7 +41,6 @@ def _grids(image, layout=None):
     grids=[]
     for contour in contours:
         x,y,w,h=cv2.boundingRect(contour)
-        if w<image.width*.25 or w*h<image.width*image.height*.035:continue
         rows=[y+v for v in _centers(horizontal[y:y+h,x:x+w],1,w*.65)]
         columns=[x+v for v in _centers(vertical[y:y+h,x:x+w],0,h*.65)]
         if len(rows)>=4 and len(columns)>=3:grids.append((x,y,w,h,rows,columns))

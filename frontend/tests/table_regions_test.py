@@ -23,6 +23,19 @@ class TableRegionsTest(unittest.TestCase):
                 self.assertEqual(selected[0]['row_start'],1)
                 self.assertEqual(selected[-1]['row_end'],29)
             document.close()
+    def test_narrow_side_by_side_blocks_are_tables(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            document=fitz.open();page=document.new_page(width=600,height=800)
+            step=18
+            for left,width in ((30,130),(235,130),(440,130)):
+                for column in range(3):page.draw_line((left+column*width/2,100),(left+column*width/2,100+step*18),width=.7)
+                for row in range(19):page.draw_line((left,100+row*step),(left+width,100+row*step),width=.7)
+                for row in range(18):page.insert_text((left+3,100+step*(row+1)+12),str(row+1),fontsize=8)
+            image=Path(temporary)/'page.png';page.get_pixmap(dpi=180).save(image)
+            windows=table_windows(page,image,Path(temporary)/'windows')
+            self.assertEqual(sorted({item['table_index'] for item in windows}),[0,1,2])
+            self.assertTrue(all(item['row_start']==1 for item in windows))
+            document.close()
     def test_title_row_stays_in_the_header_of_every_window(self):
         with tempfile.TemporaryDirectory() as temporary:
             document=fitz.open();page=document.new_page(width=600,height=800)
