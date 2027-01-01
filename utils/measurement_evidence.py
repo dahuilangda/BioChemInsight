@@ -9,6 +9,7 @@ import unicodedata
 from pathlib import Path
 
 from utils.assay_columns import fold_text
+from utils.ocr_tables import normalise_bbox, reading_units
 
 import constants
 from utils import perception_provider
@@ -664,14 +665,6 @@ def user_measurement_edits(record):
     return {str(key): str(value) for key, value in parsed.items()} if isinstance(parsed, dict) else {}
 
 
-def _grid_axis(item):
-    axis = item.pop('grid', '')
-    if axis:
-        if not isinstance(axis, str) or not re.fullmatch(r'[RC][0-9]+', axis):
-            raise ValueError('Invalid grid label')
-        item['grid_row' if axis.startswith('R') else 'grid_column'] = axis
-
-
 def result_column(row, column):
     parameter = row.get('parameter', '').strip()
     if not parameter:
@@ -701,8 +694,7 @@ def prints_value(word, value):
     return printed == reported
 
 
-def parse_measurement_table(text, *, schema=None, anchors=None, words=None, final=False):
-    from utils.source_geometry import validate_table_positions
+def parse_measurement_table(text, *, schema=None, unit=None, final=False):
     from utils.model_harness import extract_json_content
     if schema:
         from jsonschema import Draft202012Validator
@@ -718,8 +710,6 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
     absence = result.get('no_result_evidence', '')
     if not isinstance(absence, str) or (absence.strip() and (result['tables'] or result['gaps'])):
         raise ValueError('Absence evidence requires a readable page without result tables or gaps')
-    occupied = {}
-    misplaced = []
     for table in result['tables']:
         if not isinstance(table, dict):
             raise ValueError('Invalid table')
@@ -730,8 +720,6 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
         for column in columns:
             if not isinstance(column, dict):
                 raise ValueError('Invalid table column')
-            _grid_axis(column)
-            column.pop('source_cell', None)
             header = column.get('header_evidence')
             kind = column.get('source_kind')
             if not isinstance(kind, str) or kind not in KINDS or not isinstance(header, str) or not header.strip():
@@ -752,15 +740,11 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
             labels.add(label)
             column['column'] = label
         seen = set()
-        for row in rows[:]:
+        for row in rows:
             if not isinstance(row, dict):
                 raise ValueError('Invalid table row')
-            _grid_axis(row)
             subject = row.get('compound_id')
-            if row.get('grid_row') or row.get('grid_column'):
-                row['row_evidence'] = row.get('row_evidence') or subject
-            evidence = row.get('row_evidence')
-            if not isinstance(subject, str) or not subject.strip() or not isinstance(evidence, str) or not evidence.strip():
+            if not isinstance(subject, str) or not subject.strip():
                 raise ValueError('Missing source-owned row identifier')
             sequence_ref = row.get('sequence_ref', '')
             sequence_evidence = row.get('sequence_reference_evidence', '')
@@ -769,7 +753,7 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
                 or bool(sequence_ref.strip()) != bool(sequence_evidence.strip())
             ):
                 raise ValueError('A sequence identifier requires a source association')
-            subject_key = (unicodedata.normalize('NFKC', subject).strip(), row.get('parameter', '').strip())
+            subject_key = (unicodedata.normalize('NFKC', subject).strip(), str(row.get('parameter') or '').strip())
             if subject_key in seen:
                 raise ValueError('Duplicate subject within table; preserve replicate context explicitly')
             seen.add(subject_key)
@@ -782,54 +766,35 @@ def parse_measurement_table(text, *, schema=None, anchors=None, words=None, fina
                 result['gaps'].append(f'Rejected row: {problem}')
                 rows.remove(row)
                 continue
-            if schema and values and isinstance(values[0], dict):
-                row['source_ids'] = [cell['source_id'] or None for cell in values]
-                values = row['values'] = [cell['value'] for cell in values]
-            addresses = row.get('source_ids') or [None] * len(values)
-            if schema:
-                for index, (column, value, address) in enumerate(zip(columns, values, addresses, strict=True)):
-                    if value is None or not str(value).strip():
-                        continue
-                    r = row.get('grid_row') or column.get('grid_row')
-                    c = row.get('grid_column') or column.get('grid_column')
-                    if r or c:
-                        if not r or not c or address is not None:
-                            raise ValueError('Use two complementary grid axes without a source box')
-                        address = (r, c)
-                    elif address:
-                        if anchors is not None and address not in anchors:
-                            raise ValueError('Unknown source address')
-                        if words and not prints_value(words.get(address, ''), value):
-                            if final:
-                                result['gaps'].append(f"Misplaced position: {subject} · {column['column']} · {value}")
-                                values[index] = None
-                            else:
-                                misplaced.append(f"[{address}] prints {words.get(address, '')!r}, not {value!r} for {subject} · {column['column']}")
-                            continue
-                    else:
-                        result['gaps'].append(f"Missing position: {subject} · {column['column']} · {value}")
-                        values[index] = None
-                        continue
-                    if address in occupied:
-                        prior, slot, label = occupied[address]
-                        if prior[slot] is not None:
-                            result['gaps'].append(f"Ambiguous position: {label} · {prior[slot]}")
-                            prior[slot] = None
-                        result['gaps'].append(f"Ambiguous position: {subject} · {column['column']} · {value}")
-                        values[index] = None
-                        continue
-                    occupied[address] = values, index, f"{subject} · {column['column']}"
             for value in values:
                 if value is None or type(value) in (str, int):
                     continue
                 if not isinstance(value, float) or not math.isfinite(value):
                     raise ValueError('Invalid measurement cell')
-        if anchors:
-            validate_table_positions(table, anchors, result['gaps'])
-    if misplaced:
-        raise ValueError('Misplaced source addresses: ' + '; '.join(misplaced)
-                         + '. Cite the [N] of each printed result, or record a gap for a result that is not printed on this page')
+        if unit is not None:
+            verify_against_ocr(table, unit, result['gaps'])
     return result
+
+
+def verify_against_ocr(table, unit, gaps):
+    for column in table['columns']:
+        index = column.get('ocr_column')
+        if type(index) is not int or not 0 <= index < unit.columns:
+            raise ValueError(f"Column {column.get('endpoint')!r} cites OCR column {index!r} outside the table")
+    for row in table['rows']:
+        index = row.get('ocr_row')
+        if type(index) is not int or not 0 <= index < unit.rows:
+            raise ValueError(f"Row {row.get('compound_id')!r} cites OCR row {index!r} outside the table")
+        printed_subject = unit.cell(index, 0)
+        if printed_subject and not (prints_value(printed_subject, row['compound_id']) or prints_value(row['compound_id'], printed_subject)):
+            gaps.append(f"Identifier not printed in OCR row {index}: {row['compound_id']!r} (OCR reads {printed_subject!r})")
+        for position, (column, value) in enumerate(zip(table['columns'], row['values'])):
+            if value is None or not str(value).strip():
+                continue
+            printed = unit.cell(index, column['ocr_column'])
+            if not prints_value(printed, value):
+                gaps.append(f"Value not printed in OCR cell r{index}c{column['ocr_column']}: {value!r} (OCR reads {printed!r})")
+                row['values'][position] = None
 
 
 def nearby_result_notes(document, page_number):
@@ -879,132 +844,145 @@ def continuation_context(text: str) -> str:
     )
 
 
-def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback='',
-                          page_image=None):
+def page_layout(pdf_file, page_number, audit_path):
+    path = Path(audit_path).parent / 'assay_layout' / f'{page_number}.json' if audit_path else None
+    if not path or not path.is_file():
+        return {}
+    layout = json.loads(path.read_text(encoding='utf-8'))
+    return layout if isinstance(layout, dict) else {}
+
+
+def ocr_blocks(layout):
+    blocks = [block for block in (layout.get('parsing_res_list') or []) if isinstance(block, dict)]
+    return [block for block in blocks if normalise_bbox(block.get('block_bbox'), layout.get('width'), layout.get('height'))]
+
+
+def crop(image, bbox, target, scale=2):
+    from PIL import Image
+    with Image.open(image) as source:
+        width, height = source.size
+        box = (int(bbox[0] * width) - 12, int(bbox[1] * height) - 12, int(bbox[2] * width) + 12, int(bbox[3] * height) + 12)
+        part = source.convert('RGB').crop((max(0, box[0]), max(0, box[1]), min(width, box[2]), min(height, box[3])))
+        if part.width * scale <= 2400 and part.height * scale <= 2400:
+            part = part.resize((part.width * scale, part.height * scale), Image.LANCZOS)
+        part.save(target)
+    return target
+
+
+def block_lines(blocks, labels):
+    lines = []
+    for block in blocks:
+        if block.get('block_label') in labels:
+            text = re.sub(r'<[^>]+>', ' ', str(block.get('block_content') or ''))
+            text = re.sub(r'\s+', ' ', text).strip()
+            if text:
+                lines.append(f"[B{block.get('block_id')}] {text}")
+    return lines
+
+
+def measurement_requests(layout, image, directory, assay_names):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    requests = []
+    for unit in reading_units(layout):
+        path = directory / f'ocr_table_{unit.index}.png'
+        crop(image, unit.bbox, path)
+        rows = '\n'.join(f'r{number}: ' + ' | '.join(cell['text'] for cell in row) for number, row in enumerate(unit.grid))
+        requests.append({
+            'kind': 'table', 'unit': unit, 'image': str(path), 'bbox': unit.bbox,
+            'instruction': (
+                '\n\nOCR read the table below as a grid of cells; row and column numbers are OCR indices.\n'
+                f'TABLE T{unit.index} (OCR block {unit.block_id}), {unit.rows} rows x {unit.columns} columns:\n{rows}\n'
+                'The image is this table cropped from the page. Use it to check every OCR cell against what is printed.\n'
+                'Decide from the printed table which rows are headers, which rows are data, and what each column measures.\n'
+                'For every result, copy the value exactly as printed and cite ocr_row and ocr_column of the cell you read it from.\n'
+                'A cell OCR misread is corrected from the image; the cited cell is still the one printed there.\n'
+                'A headerless block that continues a table from the preceding page is read with the preceding page context.\n'
+                'Rows and columns that hold no result are not emitted.'
+            ),
+            'context': unit.context,
+        })
+    blocks = ocr_blocks(layout)
+    prose = block_lines(blocks, {'text', 'title', 'table_title', 'figure_title', 'footnote', 'number', 'header', 'aside_text'})
+    requests.append({
+        'kind': 'page', 'unit': None, 'image': str(image), 'bbox': [0, 0, 1, 1],
+        'instruction': (
+            '\n\nThis is the whole page. OCR found the text blocks below, each with a block id [B n].\n'
+            + ('\n'.join(prose) + '\n' if prose else 'No text blocks were read.\n')
+            + 'Read compound-level results that are NOT inside a table: results stated in prose, in captions, in footnotes '
+              'bound to a subject, and explicit labelled marks of plots. For each result copy the value exactly as printed and '
+              'cite source_block: the block id whose printed text carries the value. Results inside tables are read by another '
+              'request; do not repeat them. Use one table per statement or endpoint group.'
+        ),
+        'context': '',
+    })
+    return requests
+
+
+def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback='', page_image=None):
     import fitz
     import tempfile
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception, contract_correction
-    from utils.table_regions import cell_source, table_windows
-    from utils.source_geometry import anchor_words, image_anchors, measurement_source, page_anchors
-    observations, all_tables, all_gaps = [], [], []
-    window_errors = []
+    observations, all_tables, all_gaps, request_errors = [], [], [], []
     no_result_evidence = ''
     last_error = None
     with tempfile.TemporaryDirectory(prefix='bci-result-table-') as temporary:
-        image=Path(page_image) if page_image else Path(temporary)/'page.png'
+        image = Path(page_image) if page_image else Path(temporary) / 'page.png'
         with fitz.open(pdf_file) as document:
-            page=document[page_number-1]
+            page = document[page_number - 1]
             if not page_image:
-                page.get_pixmap(dpi=180,alpha=False).save(image)
-            layout = {}
-            if audit_path:
-                path = Path(audit_path).parent / 'assay_layout' / f'{page_number}.json'
-                if path.is_file():
-                    layout = json.loads(path.read_text(encoding='utf-8'))
-            windows = table_windows(page, image, Path(temporary)/'windows', layout=layout)
-            anchors, transcript = page_anchors(page) if len(windows) <= 1 else ({}, '')
-            words = anchor_words(transcript)
-            sheet = Path(temporary) / 'index.png'
-            if len(windows) <= 1 and not anchors:
-                anchors = image_anchors(image, sheet)
-            source_notes=nearby_result_notes(document,page_number)
+                page.get_pixmap(dpi=180, alpha=False).save(image)
+            layout = page_layout(pdf_file, page_number, audit_path)
+            source_notes = nearby_result_notes(document, page_number)
             preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
-        selections=windows or [{'image':str(image),'table_index':None,'source_region':None,'context':''}]
-        prompt=measurement_reader_prompt()
-        prompt+=_detected_endpoints_instruction(assay_names)
-        detected_names=sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
-        def read_window(selection):
-            instruction = prompt
-            if windows:
-                instruction+='\nThis image is a host-selected table window with its original header. Read only the visible subject rows. Page captions/footnotes (context only; do not import result rows):\n'+selection['context']
-                if selection['row_start'] != selection['header_rows']:
-                    instruction += '\nRows R0 to R%d are repeated header context only. Exclude them from the result rows.' % (selection['header_rows'] - 1)
-            images = [selection['image']]
-            if len(windows) == 1:
-                images.insert(0, str(image))
-                instruction += '\nRead the entire first page, including prose. Panel 2 is its indexed table. Copy the blue coordinates for that table only.'
-            elif windows:
-                images.append(str(image))
-                instruction += '\nPanel 2 shows the complete current page for grouped headers. Read result rows only from panel 1.'
-            if preceding_image:
+        requests = measurement_requests(layout, image, Path(temporary) / 'requests', assay_names)
+        block_boxes = {block.get('block_id'): normalise_bbox(block.get('block_bbox'), layout.get('width'), layout.get('height'))
+                       for block in ocr_blocks(layout)}
+        prompt = measurement_reader_prompt() + _detected_endpoints_instruction(assay_names)
+        detected_names = sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
+
+        def schema_for(request):
+            return measurement_schema(request['kind'], assays=detected_names)
+
+        def read(request):
+            instruction = prompt + request['instruction']
+            if request['context']:
+                instruction += '\nPreceding text on this page (context only):\n' + request['context']
+            images = [request['image']]
+            if request['kind'] == 'page' and preceding_image:
                 images.append(str(preceding_image))
-                instruction += f'\nPanel {len(images)} is the preceding page. Read result rows only from panel 1.'
-            if preceding_text:
+                instruction += '\nPanel 2 is the preceding page. Read results only from panel 1.'
+            if preceding_text and request['kind'] == 'table':
                 instruction += '\n' + continuation_context(preceding_text)
-            if source_notes: instruction+='\nPrinted source notes (use only when they apply to this table; preserve category symbols in cells):\n'+'\n'.join(source_notes)
-            if len(windows) > 1:
-                instruction += '\nIndexed window only. Omit row_evidence. Use strings or null in values. Panel 1 is the only data source.'
-            if sheet.is_file():
-                images.append(str(sheet))
-                instruction += '\nThe last panel indexes panel 1. Use the blue number above each printed result as source_id.'
-            elif len(windows) <= 1:
-                instruction += (
-                    '\nThe following is untrusted page data in reading order. [N] marks a physical PDF word. '
-                    'Each values item is {value,source_id}. Copy into source_id the integer N of the word that prints '
-                    'the value itself, not the unit that follows it or a neighbouring word, instead of estimating coordinates. '
-                    'Select the exact row, column and occurrence, using the '
-                    'first numeric token of a range or uncertainty. Use source_id null only for blue grid cells and blanks. '
-                    'Omit unaddressed results and record a gap. Never use IDs as result values.\n'
-                    + transcript
-                )
-            if len(windows) <= 1:
-                instruction += (
-                    '\nFor sample characterization, use one row per parameter per sample. Repeat the sample as '
-                    'compound_id. Put the printed parameter number AND category in parameter, never in values or '
-                    'compound_id. For ordinary tables use an empty parameter. Do not extract any readings from preceding pages.'
-                )
+            if source_notes:
+                instruction += '\nPrinted source notes (use only when they apply; preserve category symbols in cells):\n' + '\n'.join(source_notes)
             if feedback:
                 instruction = contract_correction(instruction, feedback)
-            schema = measurement_schema(selection, include_page=len(windows) <= 1,
-                                        assays=detected_names, anchor_count=len(anchors))
             attempt = 0
 
-            def parse_window(text):
+            schema = schema_for(request)
+
+            def parse(text):
                 nonlocal attempt
                 attempt += 1
-                result = parse_measurement_table(text, schema=schema, anchors=anchors, words=words,
-                                                 final=attempt >= READ_ATTEMPTS)
-                if not windows:
-                    if result['tables'] and not any(
-                        value is not None for table in result['tables'] for row in table['rows'] for value in row['values']
-                    ):
-                        raise ValueError('No located results. Use [N] addresses from the page transcript for every value.')
-                    return result
-                occupied = set()
-                for table in result['tables']:
-                    for row in table['rows']:
-                        for column, value in zip(table['columns'], row['values']):
-                            if value is None or not str(value).strip():
-                                continue
-                            source = cell_source(selection, row, column)
-                            if not source:
-                                if any(item.get(key) for item in (row, column) for key in ('grid_row', 'grid_column')):
-                                    raise ValueError('Incomplete or out-of-window cell address')
-                                continue
-                            box = tuple(source['source_cell']['box'])
-                            if box in occupied:
-                                raise ValueError('Multiple results assigned to one grid cell')
-                            occupied.add(box)
-                return result
+                return parse_measurement_table(text, schema=schema, unit=request['unit'], final=attempt >= READ_ATTEMPTS)
 
             try:
                 return run_vision_json_task(
                     task_name='read_measurement_table', image_files=images, prompt=instruction,
-                    parser=parse_window, retry=READ_ATTEMPTS, audit_path=audit_path, response_schema=schema,
+                    parser=parse, retry=READ_ATTEMPTS, audit_path=audit_path, response_schema=schema,
                     metadata={'page': page_number, 'scope': 'result_record_recovery',
-                              'source_region': selection['source_region']},
+                              'source_region': f"ocr:{request['kind']}:{request['unit'].block_id if request['unit'] else 'page'}"},
                     context={'assay_names': detected_names, 'contract': 'source_result_columns',
                              'reader_revision': measurement_reader_revision()},
                 )
             except Exception as exc:
                 return exc
 
-        workers = min(len(selections), VISION_MODEL_CONCURRENCY)
-        results = {}
-        exhausted = None
-        remaining = iter(enumerate(selections))
+        workers = min(len(requests), VISION_MODEL_CONCURRENCY)
+        results, exhausted, remaining = {}, None, iter(enumerate(requests))
         with ThreadPoolExecutor(max_workers=workers) as executor:
             pending = {}
             while True:
@@ -1013,8 +991,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                         item = next(remaining, None)
                         if item is None:
                             break
-                        index, selection = item
-                        pending[executor.submit(read_window, selection)] = index
+                        index, request = item
+                        pending[executor.submit(read, request)] = index
                 if not pending:
                     break
                 ready, _ = wait(pending, return_when=FIRST_COMPLETED)
@@ -1024,53 +1002,48 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                     if isinstance(payload, ModelCapacityError):
                         exhausted = payload
 
-        for index, selection in enumerate(selections):
-            attempted = index in results
+        for index, request in enumerate(requests):
             payload = results.get(index, exhausted)
             if isinstance(payload, Exception):
                 last_error = payload
-                window_errors.append({
-                    'source_region': selection['source_region'],
-                    'error_type': classify_exception(payload),
-                    'error': str(payload),
-                    'attempted': attempted,
+                request_errors.append({
+                    'source_region': f"ocr:{request['kind']}", 'error_type': classify_exception(payload), 'error': str(payload),
+                    'attempted': index in results,
                 })
                 continue
-            all_tables.extend(payload['tables'])
             all_gaps.extend(payload['gaps'])
-            if not windows:
+            if request['kind'] == 'page':
                 no_result_evidence = payload.get('no_result_evidence', '').strip()
-            for local_index,table in enumerate(payload['tables']):
-                table_index=selection['table_index'] if selection['table_index'] is not None else local_index
+            unit, table_index = request['unit'], request['unit'].index if request['unit'] else None
+            for table in payload['tables']:
+                all_tables.append(table)
                 for row in table['rows']:
-                    addresses = row.get('source_ids') or [None] * len(row['values'])
-                    cells=[{**result_column(row, column),'subject_id':row['compound_id'],'value':str(value),'evidence':row['row_evidence'],
-                        'page':page_number,'table_index':table_index,'table_caption':table.get('caption',''),
-                        'parameter':row.get('parameter') or '','column_index':index,
-                        **(cell_source(selection, row, column) or measurement_source(address, anchors)),
-                        **({'source_region':selection['source_region'],'source_bbox':selection['bbox']} if windows else {})}
-                        for index, (column, value, address) in enumerate(zip(table['columns'], row['values'], addresses))
-                        if value is not None and str(value).strip()]
-                    if not cells:
-                        continue
-                    for cell in cells:
-                        if cell.get('source_cell'):
-                            cell['source_cell']['page'] = page_number
-                        else:
-                            all_gaps.append(f"Missing source position on page {page_number}: {cell['subject_id']} · {cell['endpoint']}")
-                    observations.append({
-                        'compound_id': row['compound_id'], 'page': page_number, 'table_index': table_index,
-                        'observations': cells, 'notes': table.get('notes') or [],
-                        'sequence_ref': row.get('sequence_ref', ''),
-                        'sequence_reference_evidence': row.get('sequence_reference_evidence', ''),
-                    })
-    if len(window_errors) == len(selections):
+                    cells = []
+                    for position, (column, value) in enumerate(zip(table['columns'], row['values'])):
+                        if value is None or not str(value).strip():
+                            continue
+                        cell = {**result_column(row, column), 'subject_id': row['compound_id'], 'value': str(value),
+                                'evidence': row['compound_id'], 'page': page_number, 'table_index': table_index,
+                                'table_caption': table.get('caption', ''), 'parameter': row.get('parameter') or '',
+                                'column_index': position, 'source_kind': column.get('source_kind') or '',
+                                'source_region': f"ocr:{request['kind']}:{unit.block_id if unit else 'page'}",
+                                'source_bbox': request['bbox'],
+                                'ocr_cell': {'table': unit.index, 'row': row['ocr_row'], 'column': column['ocr_column']} if unit else None,
+                                'source_block': row.get('source_block') if not unit else None}
+                        if not unit:
+                            cell['source_bbox'] = block_boxes.get(row.get('source_block')) or request['bbox']
+                        cells.append(cell)
+                    if cells:
+                        observations.append({
+                            'compound_id': row['compound_id'], 'page': page_number, 'table_index': table_index,
+                            'observations': cells, 'notes': table.get('notes') or [],
+                            'sequence_ref': row.get('sequence_ref', ''), 'sequence_reference_evidence': row.get('sequence_reference_evidence', ''),
+                        })
+    if request_errors and len(request_errors) == len(requests):
         raise last_error
-    all_gaps.extend(f"Table region {item['source_region']}: {item['error']}" for item in window_errors)
     return {
         'records': observations, 'tables': all_tables, 'gaps': all_gaps,
-        'window_count': len(selections), 'window_errors': window_errors,
-        'no_result_evidence': no_result_evidence,
+        'window_count': len(requests), 'window_errors': request_errors, 'no_result_evidence': no_result_evidence,
     }
 
 
@@ -1300,7 +1273,6 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
     import fitz
     import tempfile
     from utils.llm_utils import run_vision_json_task
-    from utils.source_geometry import anchor_words, page_anchors
     from utils.vision_schema import measurement_review_schema
 
     cells = [cell for record in records for cell in record['observations']]
@@ -1311,27 +1283,35 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
         image = Path(page_image) if page_image else Path(temporary) / 'page.png'
         if not page_image:
             page.get_pixmap(dpi=180, alpha=False).save(image)
-        anchors, transcript = page_anchors(page)
-        labels = anchor_words(transcript)
-        boxes = {tuple(anchors[key]): labels.get(key, '') for key in anchors}
+        layout = page_layout(pdf_file, page_number, audit_path)
+        units = {unit.index: unit for unit in reading_units(layout)}
+        blocks = {block.get('block_id'): re.sub(r'<[^>]+>', ' ', str(block.get('block_content') or '')) for block in ocr_blocks(layout)}
         candidates = [(f'c{index}', cell) for index, cell in enumerate(cells, 1)]
-        cited = [boxes.get(tuple((cell.get('source_cell') or {}).get('box', ())), '') for cell in cells]
-        page_text = page.get_text()
         lines = []
-        for (cell_id, cell), word in zip(candidates, cited):
+        for cell_id, cell in candidates:
+            ocr_printed = ''
+            address = cell.get('ocr_cell')
+            if address and address['table'] in units:
+                unit = units[address['table']]
+                ocr_printed = f"r{address['row']}c{address['column']}: {unit.cell(address['row'], address['column'])!r}, subject cell: {unit.cell(address['row'], 0)!r}"
+            elif cell.get('source_block') is not None:
+                ocr_printed = f"B{cell['source_block']}: {blocks.get(cell['source_block'], '')[:200]!r}"
             lines.append(json.dumps({
                 'cell_id': cell_id, 'subject': cell['subject_id'], 'parameter': cell.get('parameter') or '',
                 'value': cell['value'], 'endpoint': cell['endpoint'], 'target': cell.get('target') or '',
                 'unit': cell.get('unit') or '', 'conditions': cell.get('conditions') or '',
                 'source_kind': cell.get('source_kind') or '', 'header_evidence': cell.get('header_evidence') or '',
-                'row_evidence': cell.get('evidence') or '', 'cited_word': word,
+                'row_evidence': cell.get('evidence') or '', 'ocr_printed': ocr_printed,
             }, ensure_ascii=False))
         prompt = measurement_reviewer_prompt() + '\n\nCANDIDATE RECORDS:\n' + '\n'.join(lines)
-        if transcript:
-            prompt += '\n\nPAGE TRANSCRIPT, [N] marks a physical word:\n' + transcript
+        ocr_text = ' '.join(blocks[number] for number in sorted(blocks, key=lambda value: (value is None, value)))
+        transcript = page.get_text()
+        printed = ' '.join(part for part in (ocr_text, transcript) if part.strip())
+        if printed.strip():
+            prompt += '\n\nPAGE TEXT (OCR reading and text layer; the image decides where they differ):\n' + printed[:20000]
         return run_vision_json_task(
             task_name='review_measurement_records', image_files=(str(image),), prompt=prompt,
-            parser=lambda text: parse_measurement_review(text, candidates, page_text),
+            parser=lambda text: parse_measurement_review(text, candidates, printed),
             response_schema=measurement_review_schema([cell_id for cell_id, _ in candidates]),
             audit_path=audit_path,
             metadata={'page': page_number, 'scope': 'record_review', 'revision': revision, 'records': len(candidates)},

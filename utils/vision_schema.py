@@ -6,26 +6,19 @@ def _array(items):
     return {"type": "array", "items": items}
 
 
-def measurement_schema(window, *, include_page, assays, anchor_count=0):
+def measurement_schema(kind, *, assays):
     text = {"type": "string"}
-    axes = [*window.get("rows", {}), *window.get("columns", {})]
-    grid = {"enum": axes + ([""] if include_page else []), "type": "string"}
+    index = {"type": "integer", "minimum": 0}
+    address = {"ocr_column": index} if kind == "table" else {"source_block": index}
     column = _object(
-        grid=grid, endpoint=text, target=text, unit=text,
+        **address, endpoint=text, target=text, unit=text,
         source_kind={"type": "string", "enum": ["experimental", "predicted", "calculated", "unknown"]},
         conditions=text, header_evidence=text,
         **({"assay": {"type": "string", "enum": ["", *assays]}} if assays else {}),
     )
-    value = {"type": ["string", "null"]}
-    extra = {}
-    if include_page:
-        extra = {"row_evidence": text, "parameter": text}
-        address = {"type": ["integer", "null"], "minimum": 1, "maximum": anchor_count} if anchor_count else {"type": "null"}
-        value = _object(value=value, source_id=address)
-    row = _object(
-        grid=grid, compound_id=text, values=_array(value), **extra,
-        sequence_ref=text, sequence_reference_evidence=text,
-    )
+    row_address = {"ocr_row": index} if kind == "table" else {"source_block": index}
+    row = _object(**row_address, compound_id=text, values=_array({"type": ["string", "null"]}),
+                  sequence_ref=text, sequence_reference_evidence=text, parameter=text)
     table = _object(caption=text, notes=_array(text), columns=_array(column), rows=_array(row))
     return _object(tables=_array(table), gaps=_array(text), no_result_evidence=text)
 

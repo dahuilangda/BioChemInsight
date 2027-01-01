@@ -1,0 +1,136 @@
+{
+ "width": 1189,
+ "height": 1683,
+ "parsing_res_list": [
+  {
+   "block_label": "header",
+   "block_content": "WO 2024/259147",
+   "block_bbox": [
+    170,
+    80,
+    324,
+    102
+   ],
+   "block_id": 0,
+   "block_order": null,
+   "group_id": 0
+  },
+  {
+   "block_label": "header",
+   "block_content": "PCT/US2024/033877",
+   "block_bbox": [
+    842,
+    80,
+    1025,
+    102
+   ],
+   "block_id": 1,
+   "block_order": null,
+   "group_id": 1
+  },
+  {
+   "block_label": "table",
+   "block_content": "<table><tr><td>83</td><td>320</td></tr><tr><td>84</td><td>240</td></tr><tr><td>85</td><td>150</td></tr><tr><td>86</td><td>7.6</td></tr><tr><td>87</td><td>53</td></tr><tr><td>88</td><td>86</td></tr><tr><td>89</td><td>8.1</td></tr></table>",
+   "block_bbox": [
+    431,
+    191,
+    758,
+    405
+   ],
+   "block_id": 2,
+   "block_order": null,
+   "group_id": 2
+  },
+  {
+   "block_label": "text",
+   "block_content": "Additional SPR studies were performed on the compounds disclosed herein using the following protocol.",
+   "block_bbox": [
+    122,
+    444,
+    1036,
+    508
+   ],
+   "block_id": 3,
+   "block_order": 1,
+   "group_id": 3
+  },
+  {
+   "block_label": "text",
+   "block_content": "Procedure: The binding affinity and binding kinetic parameters at  $ 25\\ \\degree C $ were determined using Biacore S200 or biacore 8K instrument. Biotinylated target ligand human DLL3 was immobilized on a streptavidin sensor chip. A reference surface was set up for nonspecific binding and refractive index changes. For analysis of the kinetics of interactions, varying concentrations of samples were injected at a flow rate of  $ 100\\ \\mu L/minute $ using running buffer containing 20 mM phosphate buffer with 2.7 mM KCl, 137 mM NaCl, 0.05% Surfactant P20 and 2% DMSO. Sensorgram curves were fitted with 1:1 binding model, and affinity and kinetic parameters were obtained using Biacore Insight evaluation 4.0. software.",
+   "block_bbox": [
+    121,
+    520,
+    1062,
+    814
+   ],
+   "block_id": 4,
+   "block_order": 2,
+   "group_id": 4
+  },
+  {
+   "block_label": "text",
+   "block_content": "Table 8 below shows the  $ K_D $ values obtained by the SPR assay for a group of selected compounds. In this Table, “A” represents  $ K_D \\leq 1.0 $ nM; “B” represents  $ 1.0 $ nM <  $ K_D \\leq 10 $ nM; “C” represents  $ 10 $ nM <  $ K_D \\leq 300 $ nM; “D” represents  $ 100 $ nM <  $ K_D \\leq 500 $ nM.",
+   "block_bbox": [
+    121,
+    823,
+    1058,
+    927
+   ],
+   "block_id": 5,
+   "block_order": 3,
+   "group_id": 5
+  },
+  {
+   "block_label": "table",
+   "block_content": "<table><tr><td colspan=\"2\">Table 8: SPR  $ K_{{D}} $ Values</td></tr><tr><td>Cpd No.</td><td>SPR  $ K_{{D}} $</td></tr><tr><td>1</td><td>B</td></tr><tr><td>2</td><td>B</td></tr><tr><td>7</td><td>C</td></tr><tr><td>9</td><td>D</td></tr><tr><td>10</td><td>D</td></tr><tr><td>11</td><td>B</td></tr><tr><td>13</td><td>C</td></tr><tr><td>14</td><td>C</td></tr><tr><td>15</td><td>B</td></tr><tr><td>24</td><td>C</td></tr><tr><td>25</td><td>C</td></tr><tr><td>26</td><td>C</td></tr><tr><td>27</td><td>C</td></tr><tr><td>32</td><td>C</td></tr><tr><td>33</td><td>C</td></tr></table>",
+   "block_bbox": [
+    126,
+    936,
+    409,
+    1472
+   ],
+   "block_id": 6,
+   "block_order": null,
+   "group_id": 6
+  },
+  {
+   "block_label": "table",
+   "block_content": "<table><tr><td colspan=\"2\">Table 8: SPR  $ K_{{D}} $ Values</td></tr><tr><td>Cpd No.</td><td>SPR  $ K_{{D}} $</td></tr><tr><td>36</td><td>C</td></tr><tr><td>37</td><td>C</td></tr><tr><td>38</td><td>C</td></tr><tr><td>39</td><td>C</td></tr><tr><td>41</td><td>C</td></tr><tr><td>42</td><td>C</td></tr><tr><td>43</td><td>C</td></tr><tr><td>44</td><td>B</td></tr><tr><td>46</td><td>C</td></tr><tr><td>49</td><td>B</td></tr><tr><td>50</td><td>B</td></tr><tr><td>51</td><td>B</td></tr><tr><td>52</td><td>C</td></tr><tr><td>53</td><td>C</td></tr><tr><td>71</td><td>D</td></tr></table>",
+   "block_bbox": [
+    462,
+    937,
+    745,
+    1472
+   ],
+   "block_id": 7,
+   "block_order": null,
+   "group_id": 7
+  },
+  {
+   "block_label": "table",
+   "block_content": "<table><tr><td colspan=\"2\">Table 8: SPR  $ K_{{D}} $ Values</td></tr><tr><td>Cpd No.</td><td>SPR  $ K_{{D}} $</td></tr><tr><td>72</td><td>D</td></tr><tr><td>94</td><td>A</td></tr><tr><td>95</td><td>D</td></tr><tr><td>120</td><td>D</td></tr><tr><td>153</td><td>A</td></tr><tr><td>214</td><td>D</td></tr><tr><td>215</td><td>C</td></tr><tr><td>236</td><td>A</td></tr><tr><td>247</td><td>A</td></tr><tr><td>248</td><td>A</td></tr><tr><td>249</td><td>A</td></tr><tr><td>250</td><td>B</td></tr><tr><td>253</td><td>A</td></tr><tr><td>254</td><td>A</td></tr><tr><td>300</td><td>A</td></tr></table>",
+   "block_bbox": [
+    797,
+    936,
+    1080,
+    1470
+   ],
+   "block_id": 8,
+   "block_order": null,
+   "group_id": 8
+  },
+  {
+   "block_label": "number",
+   "block_content": "266",
+   "block_bbox": [
+    574,
+    1513,
+    616,
+    1535
+   ],
+   "block_id": 9,
+   "block_order": null,
+   "group_id": 9
+  }
+ ]
+}
