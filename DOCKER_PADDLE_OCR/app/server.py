@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -13,9 +14,10 @@ import redis
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.concurrency import run_in_threadpool
 from kombu.exceptions import OperationalError
 
-from ocr_core import SUPPORTED_IMAGE_SUFFIXES
+from ocr_core import SUPPORTED_IMAGE_SUFFIXES, OcrCore
 
 LOGGER = logging.getLogger("paddle_ocr_server")
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s - %(message)s")
@@ -24,6 +26,8 @@ PADDLEOCR_REDIS_URL = (os.getenv("PADDLEOCR_REDIS_URL", "redis://redis:6379/0") 
 PADDLEOCR_TASK_ROOT = Path(os.getenv("PADDLEOCR_TASK_ROOT", "/workspace/output") or "/workspace/output")
 PADDLEOCR_JOB_TTL_SECONDS = int(os.getenv("PADDLEOCR_JOB_TTL_SECONDS", "86400") or "86400")
 PADDLEOCR_DISPATCH_LEASE_SECONDS = 60
+
+ocr_core = OcrCore(words_only=True)
 
 app = FastAPI(
     title="PaddleOCR Queue Service",
@@ -217,6 +221,24 @@ async def pdf_to_markdown_endpoint(
         source_suffix=".pdf",
     )
     return job
+
+
+@app.post("/v1/image-words")
+async def image_words_endpoint(file: UploadFile = File(...)) -> dict:
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in SUPPORTED_IMAGE_SUFFIXES - {".pdf"}:
+        raise HTTPException(status_code=400, detail="Unsupported image format.")
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty.")
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
+        handle.write(contents)
+        temporary = Path(handle.name)
+    try:
+        result = await run_in_threadpool(ocr_core.word_boxes, temporary)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {"status": "completed", "endpoint": "image-words", **result}
 
 
 @app.post("/v1/image-to-markdown")

@@ -26,6 +26,7 @@ services:
       PADDLEOCR_TASK_ROOT: /workspace/output
       PADDLEOCR_JOB_TTL_SECONDS: ${PADDLEOCR_JOB_TTL_SECONDS:-86400}
       PYTHONUNBUFFERED: "1"
+      FLAGS_use_virtual_memory_auto_growth: "1"
       PYTHONPATH: /workspace/app
       NVIDIA_VISIBLE_DEVICES: ${PADDLEOCR_GPU:-1}
       PADDLEOCR_DEVICE: gpu
@@ -35,6 +36,7 @@ services:
       PADDLEOCR_USE_DOC_ORIENTATION: "false"
       PADDLEOCR_USE_DOC_UNWARPING: "false"
     volumes:
+      - ./app:/workspace/app
       - ./cache/paddlex:/root/.paddlex
       - task_data:/workspace/output
     networks:
@@ -88,6 +90,7 @@ services:
       PADDLEOCR_USE_DOC_ORIENTATION: "false"
       PADDLEOCR_USE_DOC_UNWARPING: "false"
     volumes:
+      - ./app:/workspace/app
       - ./cache/paddlex:/root/.paddlex
       - task_data:/workspace/output
     networks:

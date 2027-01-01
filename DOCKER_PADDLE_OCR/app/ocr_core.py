@@ -23,10 +23,37 @@ SUPPORTED_IMAGE_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".
 
 
 class OcrCore:
-    def __init__(self, default_lang: Optional[str] = None):
+    def __init__(self, default_lang: Optional[str] = None, *, words_only: bool = False):
         self.default_lang = default_lang
         self._pipelines: Dict[Optional[str], PaddleOCRVL] = {}
-        self._get_pipeline(self.default_lang)
+        self._words = None
+        if not words_only:
+            self._get_pipeline(self.default_lang)
+
+    def word_boxes(self, path: Path) -> Dict[str, Any]:
+        from paddleocr import PaddleOCR
+
+        if self._words is None:
+            LOGGER.info("Initialising PP-OCRv5 word boxes (device=%s) …", PADDLEOCR_DEVICE)
+            self._words = PaddleOCR(
+                text_detection_model_name="PP-OCRv5_server_det",
+                text_recognition_model_name="PP-OCRv5_server_rec",
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=False,
+                return_word_box=True,
+                device=PADDLEOCR_DEVICE,
+            )
+        result = list(self._words.predict(str(path)))[0]
+        texts, boxes = [], []
+        for words, regions in zip(result["text_word"], result["text_word_region"]):
+            for word, quad in zip(words, regions):
+                if not str(word).strip() or not quad:
+                    continue
+                xs, ys = [float(point[0]) for point in quad], [float(point[1]) for point in quad]
+                texts.append(str(word))
+                boxes.append([min(xs), min(ys), max(xs), max(ys)])
+        return {"texts": texts, "boxes": boxes}
 
     @staticmethod
     def _patch_generation_config() -> None:
