@@ -1378,10 +1378,10 @@ def _clean_unit(value: Any) -> str:
 
 def _split_value_unit(value: Any) -> tuple[str, str]:
     text = str(value or "").strip()
-    match = re.fullmatch(
-        r"([<>≤≥~≈]?\s*-?\d+(?:\.\d+)?(?:\s*[x×]\s*10\^?-?\d+)?)\s*([A-Za-zμµ%/][A-Za-z0-9μµ%/.\-]*)",
-        text,
-    )
+    number = r"[<>≤≥~≈]?\s*-?\d+(?:\.\d+)?(?:[eE][+-]?\d+|\s*[x×]\s*10\^?-?\d+)?"
+    if re.fullmatch(number, text):
+        return text.replace(" ", ""), ""
+    match = re.fullmatch(rf"({number})\s*([A-Za-zμµ%/][A-Za-z0-9μµ%/.\-]*)", text)
     if not match:
         return text, ""
     return match.group(1).replace(" ", ""), _clean_unit(match.group(2))
