@@ -27,7 +27,8 @@ printed transcribes, exactly as the image prints them, the two to five adjacent 
 value: the value itself together with what is printed next to it on the same line, such as the subject
 identifier before it or the unit after it. Those words together identify one place on the page; a
 value printed many times is told apart by its neighbours, not by coordinates. Copy the unit the source
-prints for the value into unit. A value given as a fold, ratio or percentage change relative to a comparator
+prints for the value into unit; a category such as a letter grade or a class is the value itself and has
+no unit, so leave unit empty for it. A value given as a fold, ratio or percentage change relative to a comparator
 is a relative measurement: keep its printed unit such as fold, name the endpoint as that relative
 change, and put the comparator in conditions. Exclude sequence strings,
 identifiers and structures from endpoints. Leave no_result_evidence empty for results.

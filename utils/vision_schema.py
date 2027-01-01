@@ -8,10 +8,11 @@ def _array(items):
 
 def measurement_schema(kind, *, assays):
     text = {"type": "string"}
+    unit = {"type": "string", "description": "Unit of measure the source prints for the values; empty when the values are categories such as letter grades"}
     index = {"type": "integer", "minimum": 0}
     address = {"ocr_column": index} if kind == "table" else {"source_block": index}
     column = _object(
-        **address, endpoint=text, target=text, unit=text,
+        **address, endpoint=text, target=text, unit=unit,
         source_kind={"type": "string", "enum": ["experimental", "predicted", "calculated", "unknown"]},
         conditions=text, header_evidence=text,
         **({"assay": {"type": "string", "enum": ["", *assays]}} if assays else {}),
