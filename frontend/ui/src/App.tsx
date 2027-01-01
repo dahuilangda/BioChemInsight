@@ -5653,37 +5653,6 @@ const App: React.FC = () => {
           {(pdfInfo || structures.length > 0 || assayRecords.length > 0 || editableTaskId) && (
             <div className={`review-layout${reviewView === 'cards' ? ' review-layout--cards' : ''}${sourcePaneVisible ? ' review-layout--with-source' : ''}${reviewDensity === 'compact' ? ' review-layout--compact' : ''}${showReviewSmiles ? ' review-layout--smiles' : ''}${showPageThumbnails ? ' review-layout--page-thumbs' : ''}`}>
               <div className="review-main">
-                {(structureTask && structureTask.status !== 'completed') && (
-                  <div className="status-banner" style={{ marginTop: 16 }}>
-                    <span>
-                      Structure task status: <strong>{structureTask.status}</strong>
-                      {structureTask.message ? ` · ${structureTask.message}` : ''}
-                      {structureTask.status === 'failed' && structureTask.error && structureTask.error !== structureTask.message && (
-                        <details className="status-banner__detail"><summary>Failure reason</summary>
-                          <pre>{structureTask.error}</pre>
-                        </details>
-                      )}
-                    </span>
-                    <div style={{ minWidth: 160 }}>
-                      <div className="progress-bar">
-                        <span style={{ width: `${Math.round(structureTask.progress * 100)}%` }} />
-          </div>
-        </div>
-      </div>
-    )}
-                {assayTask && assayTask.status !== 'completed' && (
-                  <div className="status-banner" style={{ marginTop: 12 }}>
-                    <span>
-                      Bioactivity task status: <strong>{assayTask.status}</strong>
-                      {assayTask.message ? ` · ${assayTask.message}` : ''}
-                    </span>
-                    <div style={{ minWidth: 160 }}>
-                      <div className="progress-bar">
-                        <span style={{ width: `${Math.round(assayTask.progress * 100)}%` }} />
-                      </div>
-                    </div>
-                  </div>
-                )}
                 {verificationMode && (
                   <React.Suspense fallback={<div className="annot-loading">Loading verification…</div>}>
                     <VerificationWorkspace />

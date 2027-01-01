@@ -79,7 +79,7 @@
 .container--review .review-layout--with-source .review-column--page-preview, .container--review .review-layout--with-source .review-table__cell--preview { display: none; }
 .container--review .review-column--smiles, .container--review .review-table__cell--smiles { display: none; }
 .container--review .review-layout--smiles .review-column--smiles, .container--review .review-layout--smiles .review-table__cell--smiles { display: table-cell; }
-.container--review > .error-notice, .container--review > .status-banner { position: fixed; right: 18px; bottom: 16px; z-index: 70; width: max-content; max-width: min(600px, calc(100vw - 36px)); margin: 0; box-shadow: 0 8px 24px #25375014; font-size: 12px; }
+.container--review .error-notice, .container--review .status-banner { position: fixed; right: 18px; bottom: 16px; z-index: 70; width: max-content; max-width: min(600px, calc(100vw - 36px)); margin: 0; box-shadow: 0 8px 24px #25375014; font-size: 12px; }
 .container--review .scroll-top { display: none; }
 .container--review-focus { grid-template-rows: minmax(0, 1fr); padding: 5px; }
 .container--review-focus > .app-header, .container--review-focus > .step-nav { display: none; }
@@ -243,7 +243,7 @@
 .pdf-pane--loading { overflow: hidden; }
 .container.container--review > .jobs-panel { overflow: hidden; max-height: calc(100dvh - 76px); }
 @media (max-width: 600px) { .container.container--review > .jobs-panel { max-height: calc(100dvh - 58px); } }
-.container > .status-banner { z-index: 45; }
+.container .status-banner { z-index: 45; }
 @media (max-width: 600px) {
   .jobs-panel .jobs-toolbar { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .jobs-panel .jobs-toolbar > label { grid-column: span 2; }
@@ -403,7 +403,3 @@
 }
 .capture-value:hover { background: #d1ebe1; }
 .review-table[data-picking="true"] td :is(.review-inline-value, .structure-image-btn, .page-cell__id-input) { cursor: crosshair; }
-.status-banner__detail { display: block; margin-top: 6px; font-size: 12px; }
-.status-banner__detail summary { cursor: pointer; color: #526f91; }
-.status-banner__detail pre { margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
-  background: #fff; border: 1px solid #e3e9f1; border-radius: 6px; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #3b2f2f; }

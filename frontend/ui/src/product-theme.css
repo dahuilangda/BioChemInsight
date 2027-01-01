@@ -103,7 +103,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .jobs-table th { background: #f6f8fb; color: #8290a3; font-size: 11px; }
 .jobs-table__id { color: #4f6681; font-size: 12px; }
 .job-status { border-radius: 5px; font-size: 10px; }
-.container--workspace > .error-notice, .container--workspace > .status-banner { position: fixed; right: 18px; bottom: 16px; z-index: 70; max-width: min(600px, calc(100vw - 36px)); box-shadow: 0 8px 24px #25375014; font-size: 12px; }
+.container--workspace .error-notice, .container--workspace .status-banner { position: fixed; right: 18px; bottom: 16px; z-index: 70; max-width: min(600px, calc(100vw - 36px)); box-shadow: 0 8px 24px #25375014; font-size: 12px; }
 @media (max-width: 1100px) and (min-width: 901px) {
   .container--workspace .step-nav__connector { display: none; }
 }
