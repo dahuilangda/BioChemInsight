@@ -3302,8 +3302,6 @@ const App: React.FC = () => {
   resumableTaskRef.current = resumableTask;
   const assayJobRef = React.useRef(assayTask);
   assayJobRef.current = assayTask;
-  const pipelineRef = React.useRef(fullPipelineTask);
-  pipelineRef.current = fullPipelineTask;
 
   const submitAssayTask = React.useCallback(
     async (request: AssayTaskRequest) => {

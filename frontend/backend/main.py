@@ -2945,12 +2945,12 @@ def rerun_task(task_id: str, payload: AssayTaskRequest) -> TaskStatusResponse:
     pdf_id, params, metadata = _assay_submission(payload)
     if pdf_id != task.pdf_id:
         raise HTTPException(status_code=409, detail="A job reruns on its own PDF")
-    if payload.structure_task_id is None:
-        metadata["structure_task_id"] = None
-    if get_job(task.id) is None:
+    metadata.setdefault("structure_task_id", None)
+    released = get_job(task.id) is None
+    if released:
         _clear_assay_outputs(task)
-    if not queue_rerun(task_manager, task.id, "bioactivity_extraction", _work_partition(task), params=params, metadata=metadata,
-                       kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id)):
+    if not released or not queue_rerun(task_manager, task.id, "bioactivity_extraction", _work_partition(task), params=params,
+                                       metadata=metadata, kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id)):
         raise HTTPException(status_code=409, detail="The previous execution is still being released")
     return _task_status_response(_get_task_or_404(task_id))
 
