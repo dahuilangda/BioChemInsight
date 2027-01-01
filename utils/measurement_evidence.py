@@ -9,7 +9,7 @@ from pathlib import Path
 
 from utils.assay_columns import fold_text
 from utils.ocr_tables import normalise_bbox, reading_units
-from utils.word_locator import layout_words, locate_printed, to_page
+from utils.word_locator import layout_words, to_page
 
 import constants
 from utils import perception_provider
@@ -691,7 +691,7 @@ def prints_value(word, value):
     return printed == reported
 
 
-def parse_measurement_table(text, *, schema=None, unit=None, final=False):
+def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays=()):
     from utils.model_harness import extract_json_content
     if schema:
         from jsonschema import Draft202012Validator
@@ -720,7 +720,6 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
         columns, rows = table.get('columns'), table.get('rows')
         if not isinstance(columns, list) or not columns or not isinstance(rows, list):
             raise ValueError('Invalid table shape')
-        labels = set()
         for column in columns:
             if not isinstance(column, dict):
                 raise ValueError('Invalid table column')
@@ -734,18 +733,15 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
             if 'assay' in column and not isinstance(column['assay'], str):
                 raise ValueError('Invalid endpoint assignment')
             assigned = column.get('assay')
-            assay_unit = re.search(r'\(([^()]*)\)$', assigned) if assigned else None
-            if assay_unit and normalize_unit(column.get('unit')) and normalize_unit(assay_unit[1]) != normalize_unit(column.get('unit')):
-                raise ValueError(f"Column {column.get('endpoint')!r} prints {column['unit']!r} but assay {assigned!r} is reported "
-                                 f'in {assay_unit[1]!r}; leave assay empty for a relative change or a different unit')
-            label = measurement_column(column)
-            if label in labels:
-                raise ValueError(
-                    f"Two columns both measure {label!r}. A table holds one column per distinct endpoint; the subjects are rows. "
-                    'This source prints the subjects across the columns: output ONE column for the endpoint, and one row per '
-                    'subject whose single value is that subject\'s cell, with ocr_row citing the row the value is printed in.')
-            labels.add(label)
-            column['column'] = label
+            if assigned:
+                if not re.fullmatch(r'a[1-9][0-9]*', assigned) or int(assigned[1:]) > len(assays):
+                    raise ValueError(f"Column {column.get('endpoint')!r} assay {assigned!r} does not name a detected assay ID")
+                column['assay'] = assays[int(assigned[1:]) - 1]
+                assay_unit = re.search(r'\(([^()]*)\)$', column['assay'])
+                if assay_unit and normalize_unit(column.get('unit')) and normalize_unit(assay_unit[1]) != normalize_unit(column.get('unit')):
+                    raise ValueError(f"Column {column.get('endpoint')!r} prints {column['unit']!r} but assay {column['assay']!r} is reported "
+                                     f'in {assay_unit[1]!r}; leave assay empty for a relative change or a different unit')
+            column['column'] = measurement_column(column)
         seen = set()
         for row in rows:
             if not isinstance(row, dict):
@@ -775,6 +771,10 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
                 continue
             row['values'], row['printed'] = [], []
             for cell in cells:
+                if cell is None:
+                    row['values'].append(None)
+                    row['printed'].append('')
+                    continue
                 if not isinstance(cell, dict) or set(cell) != {'value', 'printed'}:
                     raise ValueError(f"Row {subject!r} has a cell that is not {{value, printed}}")
                 value, printed = cell['value'], cell['printed']
@@ -822,15 +822,22 @@ def nearby_result_notes(document, page_number):
     return list(dict.fromkeys(notes))[:12]
 
 
+def assay_id(assay_names, name):
+    return f'a{[str(item).strip() for item in assay_names].index(str(name).strip()) + 1}'
+
+
 def _detected_endpoints_instruction(assay_names):
     names = [str(name).strip() for name in (assay_names or []) if str(name).strip()]
     if not names:
         return ''
     return (
-        '\n\nEndpoints already detected in this document. Assign each column to the one it'
-        '\nmeasures in the same quantity and unit, copied verbatim, in a string field `assay` of that column;'
-        '\nleave the field empty when none applies, including a relative change such as a fold'
-        '\nincrease over a comparator:' + '\n'.join(f'- {name}' for name in names)
+        '\n\nAssays already detected in this document, each with a stable ID:'
+        + '\n'.join(f'- {assay_id(names, name)} = {name}' for name in names)
+        + '\nAssign each result column to the detected assay it measures, in a string field `assay` of that column, '
+          'by its ID. Judge the assay by what the column measures, the quantity and the unit, not by the wording of '
+          'its header: a header printed with a subscript or an abbreviation still belongs to the assay it measures. '
+          'Leave assay empty when no detected assay applies, including a relative change such as a fold increase '
+          'over a comparator.'
     )
 
 
@@ -973,6 +980,54 @@ def page_words(image, layout, audit_path):
     return _PAGE_WORDS[key], ''
 
 
+GROUNDING_RESULTS = 40
+
+
+def ground_results(results, words, *, audit_path=None):
+    from utils.llm_utils import run_text_json_task
+    from utils.model_steps import run_item_steps
+    from utils.skill_prompt_loader import render_skill_reference
+    from utils.word_locator import numbered_lines
+
+    transcript = numbered_lines(words)
+    if not transcript:
+        return [None] * len(results)
+
+    def listed(items):
+        return json.dumps([{key: item[key] for key in ('compound_id', 'column', 'value')} for item in items], ensure_ascii=False)
+
+    def parse(text, items):
+        from utils.model_harness import ModelContractError, require_json_object
+        placed = require_json_object(text, 'ground_results').get('grounding')
+        if not isinstance(placed, list) or len(placed) != len(items):
+            raise ModelContractError('ground_results must return one word_id per result, in order')
+        boxes = []
+        for entry in placed:
+            word_id = entry.get('word_id') if isinstance(entry, dict) and set(entry) == {'word_id'} else None
+            if word_id is None and entry != {'word_id': None}:
+                raise ModelContractError('each grounding entry is {"word_id": N or null}')
+            if word_id is not None and (type(word_id) is not int or not 1 <= word_id <= len(words)):
+                raise ModelContractError(f'word_id {word_id!r} is not a numbered word on this page')
+            boxes.append(words[word_id - 1][1] if word_id is not None else None)
+        return boxes
+
+    def send(items, depth):
+        schema = {'type': 'object', 'additionalProperties': False, 'required': ['grounding'], 'properties': {
+            'grounding': {'type': 'array', 'minItems': len(items), 'maxItems': len(items), 'items': {
+                'type': 'object', 'additionalProperties': False, 'required': ['word_id'],
+                'properties': {'word_id': {'type': ['integer', 'null'], 'minimum': 1, 'maximum': len(words)}}}}}}
+        prompt = render_skill_reference(
+            'biocheminsight-text-models', 'references/ground_results_prompt.md',
+            {'TRANSCRIPT': transcript, 'RESULTS': '\n'.join(json.dumps(item, ensure_ascii=False) for item in json.loads(listed(items)))},
+        )
+        return run_text_json_task(
+            task_name='ground_results', prompt=prompt, parser=lambda text: parse(text, items),
+            response_schema=schema, audit_path=audit_path, metadata={'scope': 'result_grounding', 'results': len(items), 'split': depth},
+        )
+
+    return run_item_steps(results, listed, send, size=GROUNDING_RESULTS, reasks=1)
+
+
 def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback='', page_image=None):
     import fitz
     import tempfile
@@ -997,11 +1052,11 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
         requests = measurement_requests(layout, image, Path(temporary) / 'requests', assay_names)
         block_boxes = {block.get('block_id'): normalise_bbox(block.get('block_bbox'), layout.get('width'), layout.get('height'))
                        for block in ocr_blocks(layout)}
-        prompt = measurement_reader_prompt() + _detected_endpoints_instruction(assay_names)
-        detected_names = sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
+        detected_names = list(dict.fromkeys(str(name).strip() for name in (assay_names or []) if str(name).strip()))
+        prompt = measurement_reader_prompt() + _detected_endpoints_instruction(detected_names)
 
         def schema_for(request):
-            return measurement_schema(request['kind'], assays=detected_names)
+            return measurement_schema(request['kind'], assays=[assay_id(detected_names, name) for name in detected_names])
 
         def read(request):
             instruction = prompt + request['instruction']
@@ -1024,7 +1079,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             def parse(text):
                 nonlocal attempt
                 attempt += 1
-                return parse_measurement_table(text, schema=schema, unit=request['unit'], final=attempt >= READ_ATTEMPTS)
+                return parse_measurement_table(text, schema=schema, unit=request['unit'], final=attempt >= READ_ATTEMPTS,
+                                               assays=detected_names)
 
             try:
                 return run_vision_json_task(
@@ -1091,13 +1147,6 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                                 'source_bbox': block_boxes.get(block_id) or request['bbox'],
                                 'ocr_cell': {'table': unit.index, 'row': row['ocr_row'], 'column': column['ocr_column']} if unit else None,
                                 'source_block': block_id if not unit else None}
-                        phrase = unit.phrase(row['ocr_row'], column['ocr_column'], cell['value']) if unit else phrase
-                        cell['printed'] = phrase
-                        placed = None if word_problem else locate_printed(phrase, cell['value'], words)
-                        if placed is not None:
-                            cell['source_cell'] = {'box': to_page(placed['value'], (layout['width'], layout['height']))}
-                        elif not word_problem:
-                            all_gaps.append(f"Position not located on page {page_number}: {row['compound_id']} · {column['column']} · {cell['value']} (printed as {phrase!r})")
                         cells.append(cell)
                     if cells:
                         observations.append({
@@ -1107,6 +1156,17 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                         })
     if request_errors and len(request_errors) == len(requests):
         raise last_error
+    cells = [cell for record in observations for cell in record['observations']]
+    if cells and not word_problem:
+        page = (layout['width'], layout['height'])
+        boxes = ground_results(
+            [{'compound_id': cell['subject_id'], 'column': cell['column'], 'value': cell['value']} for cell in cells],
+            words, audit_path=audit_path)
+        for cell, box in zip(cells, boxes):
+            if box is not None:
+                cell['source_cell'] = {'box': to_page(box, page)}
+            else:
+                all_gaps.append(f"Position not located on page {page_number}: {cell['subject_id']} · {cell['column']} · {cell['value']}")
     return {
         'records': observations, 'tables': all_tables, 'gaps': all_gaps, 'excluded': all_excluded,
         'window_count': len(requests), 'window_errors': request_errors, 'no_result_evidence': no_result_evidence,
@@ -1346,7 +1406,7 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
 
     cells = [cell for record in records for cell in record['observations']]
     if not cells:
-        return [], []
+        return [], [], []
     with tempfile.TemporaryDirectory(prefix='bci-measurement-review-') as temporary, fitz.open(pdf_file) as document:
         page = document[page_number - 1]
         image = Path(page_image) if page_image else Path(temporary) / 'page.png'

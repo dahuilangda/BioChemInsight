@@ -9,14 +9,6 @@ def fold(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 
-def printed_number(text):
-    return re.sub(r'[^\w+<>≤≥.,±%-]', '', fold(text)).replace(',', '').casefold()
-
-
-def same_value(word, value):
-    return printed_number(word) == printed_number(value)
-
-
 def layout_words(words, image_size, page_size):
     sx, sy = page_size[0] / image_size[0], page_size[1] / image_size[1]
     out = []
@@ -31,27 +23,18 @@ def layout_words(words, image_size, page_size):
     return out
 
 
-def locate_printed(phrase, value, words):
-    pieces = phrase.split()
-    wanted = printed_number(value)
-    positions = [index for index, piece in enumerate(pieces) if printed_number(piece) == wanted]
-    if not wanted or len(positions) != 1:
-        return None
-    at = positions[0]
-    runs = []
-    for offset in range(len(words) - len(pieces) + 1):
-        window = [printed_number(word) for word, _ in words[offset:offset + len(pieces)]]
-        if all(window[index] == printed_number(pieces[index]) for index in range(len(pieces)) if index != at):
-            runs.append((sum(window[index] == printed_number(pieces[index]) for index in range(len(pieces))), offset))
-    if not runs:
-        return None
-    best = max(score for score, _ in runs)
-    winners = [offset for score, offset in runs if score == best]
-    if len(winners) != 1:
-        return None
-    boxes = [box for _, box in words[winners[0]:winners[0] + len(pieces)]]
-    return {'value': words[winners[0] + at][1],
-            'phrase': [min(box[0] for box in boxes), min(box[1] for box in boxes), max(box[2] for box in boxes), max(box[3] for box in boxes)]}
+def numbered_lines(words):
+    lines, current, centre = [], [], None
+    for number, (word, box) in enumerate(words, 1):
+        y = (box[1] + box[3]) / 2
+        if current and abs(y - centre) > (box[3] - box[1]) * .5:
+            lines.append(current)
+            current = []
+        centre = y
+        current.append(f'[{number}] {word}')
+    if current:
+        lines.append(current)
+    return '\n'.join('  '.join(line) for line in lines)
 
 
 def to_page(box, page_size):
