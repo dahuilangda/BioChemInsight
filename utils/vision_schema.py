@@ -20,7 +20,11 @@ def measurement_schema(kind, *, assays):
     cell = _object(value={"type": ["string", "null"]}, printed=text)
     row = _object(**row_address, compound_id=text, values=_array(cell),
                   sequence_ref=text, sequence_reference_evidence=text, parameter=text)
-    table = _object(caption=text, notes=_array(text), columns=_array(column), rows=_array(row))
+    if kind == 'table':
+        table = _object(subject_axis={'type': 'string', 'enum': ['rows', 'columns']}, caption=text, notes=_array(text),
+                        columns=_array(column), rows=_array(row))
+    else:
+        table = _object(caption=text, notes=_array(text), columns=_array(column), rows=_array(row))
     excluded = _object(header_evidence=text, reason=text)
     return _object(tables=_array(table), excluded=_array(excluded), gaps=_array(text), no_result_evidence=text)
 

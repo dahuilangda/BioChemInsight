@@ -691,7 +691,7 @@ def prints_value(word, value):
     return printed == reported
 
 
-def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays=()):
+def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays=(), table_blocks=()):
     from utils.model_harness import extract_json_content
     if schema:
         from jsonschema import Draft202012Validator
@@ -720,6 +720,10 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
         columns, rows = table.get('columns'), table.get('rows')
         if not isinstance(columns, list) or not columns or not isinstance(rows, list):
             raise ValueError('Invalid table shape')
+        if table.get('subject_axis') == 'columns':
+            rows = [{**row, 'compound_id': column['header_evidence'], 'values': [None] * index + [cell] + [None] * (len(columns) - index - 1)}
+                    for row in rows for index, (column, cell) in enumerate(zip(columns, row['values'])) if cell]
+            table['rows'] = rows
         for column in columns:
             if not isinstance(column, dict):
                 raise ValueError('Invalid table column')
@@ -746,6 +750,9 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError('Invalid table row')
+            if row.get('source_block') in table_blocks:
+                raise ValueError(f"Row {row.get('compound_id')!r} cites block B{row['source_block']}, which is a table read by its own request; "
+                                 'report only results printed outside every table block')
             subject = row.get('compound_id')
             if not isinstance(subject, str) or not subject.strip():
                 raise ValueError('Missing source-owned row identifier')
@@ -903,6 +910,19 @@ def crop(image, bbox, target, scale=2):
     return target
 
 
+def without_tables(image, units, target, page_size):
+    from PIL import Image, ImageDraw
+    with Image.open(image) as source:
+        part = source.convert('RGB').copy()
+    width, height = part.size
+    draw = ImageDraw.Draw(part)
+    for unit in units:
+        x0, y0, x1, y1 = unit.bbox
+        draw.rectangle((x0 * width - 6, y0 * height - 6, x1 * width + 6, y1 * height + 6), fill='white')
+    part.save(target)
+    return target
+
+
 def block_lines(blocks, labels):
     lines = []
     for block in blocks:
@@ -918,7 +938,8 @@ def measurement_requests(layout, image, directory, assay_names):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     requests = []
-    for unit in reading_units(layout):
+    units = reading_units(layout)
+    for unit in units:
         path = directory / f'ocr_table_{unit.index}.png'
         crop(image, unit.bbox, path)
         rows = '\n'.join(f'r{number}: ' + ' | '.join(cell['text'] for cell in row) for number, row in enumerate(unit.grid))
@@ -928,7 +949,8 @@ def measurement_requests(layout, image, directory, assay_names):
                 '\n\nOCR read the table below as a grid of cells; row and column numbers are OCR indices.\n'
                 f'TABLE T{unit.index} (OCR block {unit.block_id}), {unit.rows} rows x {unit.columns} columns:\n{rows}\n'
                 'The image is this table cropped from the page. Use it to check every OCR cell against what is printed.\n'
-                'Decide from the printed table which rows are headers, which rows are data, and what each column measures.\n'
+                'Decide from the printed table which rows are headers, which rows are data, what each column measures, '
+                'and whether the subjects run down the rows or across the columns.\n'
                 'For every result, copy the value exactly as printed and cite ocr_row and ocr_column of the cell you read it from; '
                 'the address is what places the value on the page, so it must name the cell that prints the value itself, '
                 'never the identifier cell beside it.\n'
@@ -940,15 +962,19 @@ def measurement_requests(layout, image, directory, assay_names):
         })
     blocks = ocr_blocks(layout)
     prose = block_lines(blocks, {'text', 'title', 'table_title', 'figure_title', 'footnote', 'number', 'header', 'aside_text'})
+    page_image = str(image)
+    if units:
+        page_image = without_tables(image, units, Path(directory) / 'page_without_tables.png', (layout.get('width'), layout.get('height')))
     requests.append({
-        'kind': 'page', 'unit': None, 'image': str(image), 'bbox': [0, 0, 1, 1],
+        'kind': 'page', 'unit': None, 'image': page_image, 'bbox': [0, 0, 1, 1],
         'instruction': (
-            '\n\nThis is the whole page. OCR found the text blocks below, each with a block id [B n].\n'
+            '\n\nThis is the page with its tables removed; OCR found the text blocks below, each with a block id [B n].\n'
             + ('\n'.join(prose) + '\n' if prose else 'No text blocks were read.\n')
             + 'Read compound-level results that are NOT inside a table: results stated in prose, in captions, in footnotes '
               'bound to a subject, and explicit labelled marks of plots. For each result copy the value exactly as printed and '
-              'cite source_block: the block id whose printed text carries the value. Results inside tables are read by another '
-              'request; do not repeat them. Use one table per statement or endpoint group.'
+              'cite source_block: the block id whose printed text carries the value. Every table on this page is read by its own '
+              'request; a result printed inside a table block is never reported here. Use one table per statement or endpoint group.'
+
         ),
         'context': '',
     })
@@ -1052,6 +1078,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
         requests = measurement_requests(layout, image, Path(temporary) / 'requests', assay_names)
         block_boxes = {block.get('block_id'): normalise_bbox(block.get('block_bbox'), layout.get('width'), layout.get('height'))
                        for block in ocr_blocks(layout)}
+        table_blocks = {unit.block_id for unit in reading_units(layout)}
         detected_names = list(dict.fromkeys(str(name).strip() for name in (assay_names or []) if str(name).strip()))
         prompt = measurement_reader_prompt() + _detected_endpoints_instruction(detected_names)
 
@@ -1080,7 +1107,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 nonlocal attempt
                 attempt += 1
                 return parse_measurement_table(text, schema=schema, unit=request['unit'], final=attempt >= READ_ATTEMPTS,
-                                               assays=detected_names)
+                                               assays=detected_names, table_blocks=table_blocks)
 
             try:
                 return run_vision_json_task(
