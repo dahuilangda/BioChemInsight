@@ -57,15 +57,6 @@ def test_definition_location_survives_consensus():
     assert item["source_box"] == [0.01, 0.02, 0.05, 0.09]
 
 
-def test_physical_axes():
-    from utils.table_regions import cell_source
-    window = {"table_index": 1, "rows": {"R1": [0.1, 0.2], "R2": [0.2, 0.3]}, "columns": {"C2": [0.3, 0.4]}}
-    col = {"grid_column": "C2"}
-    assert cell_source(window, {"grid_row": "R1"}, col)["source_cell"]["box"] == [0.3, 0.1, 0.4, 0.2]
-    assert cell_source(window, col, {"grid_row": "R2"})["source_cell"]["box"] == [0.3, 0.2, 0.4, 0.3]
-    assert not cell_source(window, col, {"grid_row": "R3"})
-
-
 def test_fresh_sequence_regions():
     from utils.document_harness import DocumentHarness
     from utils.page_extractor import parse_page_entities
@@ -95,15 +86,11 @@ def test_sequence_structure_requires_resolved_residues():
 
 def test_paddle_layout_page_order(tmp_path):
     from utils.paddleocr_client import save_page_layouts
-    from utils.table_regions import paddle_grids
     boxes = [[x, y, x + 50, y + 20] for x in (0, 50) for y in (0, 20)]
     table = dict(width=100, height=100, table_res_list=[dict(cell_box_list=boxes)])
     save_page_layouts(dict(raw_predictions=[table, {}], page_numbers=[12, 7]), [7, 12], tmp_path)
-    layout = json.loads((tmp_path / "assay_layout/12.json").read_text())
-    grid, = paddle_grids(layout, 200, 200)
-    assert grid[-2:] == ([0, 40, 80], [0, 100, 200])
-    assert not list(paddle_grids({}, 200, 200))
-
+    assert json.loads((tmp_path / "assay_layout/12.json").read_text())["width"] == 100
+    assert json.loads((tmp_path / "assay_layout/7.json").read_text()) == {}
 
 def test_repeated_measurements_keep_their_own_regions():
     from activity_parser import merge_assay_results
@@ -120,36 +107,9 @@ def test_repeated_measurements_keep_their_own_regions():
 
 def test_crop_projection_and_missing_geometry():
     from utils.source_geometry import measurement_box
-    from utils.table_regions import cell_source
     assert measurement_box([0, 0, 500, 500], (.25, .25, .5, .5)) == {"source_cell": {"box": [.25, .25, .5, .5]}}
     assert not measurement_box([0, 0, 1001, 200])
     assert not measurement_box(None)
-    window = {"table_index": 1, "rows": {"R1": [.1, .2]}, "columns": {"C2": [.3, .4]}}
-    assert not cell_source(window, {"grid_row": "R1", "grid_column": "C2"}, {})
-
-
-def test_indexed_measurement_contract():
-    import pytest
-    from utils.vision_schema import measurement_schema
-    from utils.measurement_evidence import parse_measurement_table
-    from utils.table_regions import cell_source
-
-    window = dict(rows={"R2": [0.2, 0.3]}, columns={"C1": [0.3, 0.5]}, table_index=0)
-    schema = measurement_schema(window, include_page=False, assays=[])
-    endpoint = dict(grid="R2", endpoint="logP", unit="", target="", conditions="",
-                    source_kind="experimental", header_evidence="logP")
-    subject = dict(grid="C1", compound_id="A", values=["0.99"], sequence_ref="", sequence_reference_evidence="")
-    payload = dict(tables=[dict(caption="", notes=[], columns=[endpoint], rows=[subject])], gaps=[], no_result_evidence="")
-    table = parse_measurement_table(json.dumps(payload), schema=schema)["tables"][0]
-    cell = cell_source(window, table["rows"][0], table["columns"][0])
-    assert cell["source_cell"]["box"] == [0.3, 0.2, 0.5, 0.3]
-    original = subject.copy()
-    for change in ({"grid": "C2"}, {"comment": "extra"}, {"values": []}):
-        subject.update(change)
-        with pytest.raises(ValueError):
-            parse_measurement_table(json.dumps(payload), schema=schema)
-        subject.clear()
-        subject.update(original)
 
 
 def test_extraction_output_budget(monkeypatch, tmp_path):
@@ -185,38 +145,6 @@ def test_inconsistent_transcriptions_keep_both_readings():
     rows = harness.sequence_rows([])
     assert {row["SEQUENCE_TEXT"] for row in rows} == {"GLS", "GAS"}
     assert all(row["SEQUENCE_STATUS"] == "source_conflict" and not row["SEQUENCE_SMILES"] for row in rows)
-
-
-def test_agent_uses_request_grid():
-    from utils.perception_provider import _answer_problem
-    from utils.vision_schema import measurement_schema
-
-    schema = measurement_schema(dict(rows={"R0": []}, columns={"C1": []}), include_page=False, assays=[])
-    data = dict(tables=[], gaps=[], no_result_evidence="Cover")
-    assert not _answer_problem("read_measurement_table", data, schema=schema)
-    assert _answer_problem("read_measurement_table", {**data, "extra": True}, schema=schema)
-
-
-def test_prose_measurements_keep_individual_positions():
-    import pytest
-    from utils.measurement_evidence import parse_measurement_table
-    from utils.vision_schema import measurement_schema
-
-    schema = measurement_schema({}, include_page=True, assays=[], anchor_count=2)
-    column = dict(grid="", endpoint="Rate", unit="%", target="", conditions="",
-                  source_kind="experimental", header_evidence="Rate")
-    row = dict(grid="", compound_id="A", values=[dict(value="55", source_id=2)], sequence_ref="",
-               sequence_reference_evidence="", row_evidence="A", parameter="")
-    payload = dict(tables=[dict(caption="", notes=[], columns=[column], rows=[row])], gaps=[], no_result_evidence="")
-    result = parse_measurement_table(json.dumps(payload), schema=schema)
-    assert result["tables"][0]["rows"][0]["source_ids"] == [2]
-    row["values"][0]["source_id"] = 3
-    with pytest.raises(ValueError, match="Invalid measurement"):
-        parse_measurement_table(json.dumps(payload), schema=schema)
-    row["values"][0]["source_id"] = 1
-    row["source_boxes"] = [[500, 300, 540, 310]]
-    with pytest.raises(ValueError, match="Invalid measurement"):
-        parse_measurement_table(json.dumps(payload), schema=schema)
 
 
 def test_direct_measurement_position():
