@@ -17,7 +17,8 @@ def measurement_schema(kind, *, assays):
         **({"assay": {"type": "string", "enum": ["", *assays]}} if assays else {}),
     )
     row_address = {"ocr_row": index} if kind == "table" else {"source_block": index}
-    row = _object(**row_address, compound_id=text, values=_array({"type": ["string", "null"]}),
+    cell = _object(value={"type": ["string", "null"]}, printed=text)
+    row = _object(**row_address, compound_id=text, values=_array(cell),
                   sequence_ref=text, sequence_reference_evidence=text, parameter=text)
     table = _object(caption=text, notes=_array(text), columns=_array(column), rows=_array(row))
     return _object(tables=_array(table), gaps=_array(text), no_result_evidence=text)

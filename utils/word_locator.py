@@ -31,37 +31,27 @@ def layout_words(words, image_size, page_size):
     return out
 
 
-def inside(box, region, slack=6):
-    return (region[0] - slack <= box[0] and region[1] - slack <= box[1]
-            and box[2] <= region[2] + slack and box[3] <= region[3] + slack)
-
-
-def centre(box):
-    return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-
-
-def same_row(a, b, tolerance=.6):
-    height = max(a[3] - a[1], b[3] - b[1], 1e-6)
-    return abs(centre(a)[1] - centre(b)[1]) <= height * tolerance
-
-
-def matching(text, region, words):
-    return [(word, box) for word, box in words if same_value(word, text) and inside(box, region)]
-
-
-def locate_cell(subject, value, region, words, *, subjects_to_left=True):
-    rows = []
-    for subject_word, subject_box in matching(subject, region, words):
-        for value_word, value_box in matching(value, region, words):
-            if not same_row(subject_box, value_box):
-                continue
-            if subjects_to_left and value_box[0] < subject_box[2]:
-                continue
-            rows.append((abs(centre(value_box)[1] - centre(subject_box)[1]), subject_box, value_box))
-    if not rows:
+def locate_printed(phrase, value, words):
+    pieces = phrase.split()
+    wanted = printed_number(value)
+    positions = [index for index, piece in enumerate(pieces) if printed_number(piece) == wanted]
+    if not wanted or len(positions) != 1:
         return None
-    rows.sort(key=lambda row: row[0])
-    return rows[0][1], rows[0][2]
+    at = positions[0]
+    runs = []
+    for offset in range(len(words) - len(pieces) + 1):
+        window = [printed_number(word) for word, _ in words[offset:offset + len(pieces)]]
+        if all(window[index] == printed_number(pieces[index]) for index in range(len(pieces)) if index != at):
+            runs.append((sum(window[index] == printed_number(pieces[index]) for index in range(len(pieces))), offset))
+    if not runs:
+        return None
+    best = max(score for score, _ in runs)
+    winners = [offset for score, offset in runs if score == best]
+    if len(winners) != 1:
+        return None
+    boxes = [box for _, box in words[winners[0]:winners[0] + len(pieces)]]
+    return {'value': words[winners[0] + at][1],
+            'phrase': [min(box[0] for box in boxes), min(box[1] for box in boxes), max(box[2] for box in boxes), max(box[3] for box in boxes)]}
 
 
 def to_page(box, page_size):

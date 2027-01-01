@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import hashlib
-import math
 import os
 import re
 import unicodedata
@@ -10,7 +9,7 @@ from pathlib import Path
 
 from utils.assay_columns import fold_text
 from utils.ocr_tables import normalise_bbox, reading_units
-from utils.word_locator import layout_words, locate_cell, to_page
+from utils.word_locator import layout_words, locate_printed, to_page
 
 import constants
 from utils import perception_provider
@@ -737,7 +736,10 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
                                  f'in {assay_unit[1]!r}; leave assay empty for a relative change or a different unit')
             label = measurement_column(column)
             if label in labels:
-                raise ValueError('Indistinguishable result columns require better header context')
+                raise ValueError(
+                    f"Two columns both measure {label!r}. A table holds one column per distinct endpoint; the subjects are rows. "
+                    'This source prints the subjects across the columns: output ONE column for the endpoint, and one row per '
+                    'subject whose single value is that subject\'s cell, with ocr_row citing the row the value is printed in.')
             labels.add(label)
             column['column'] = label
         seen = set()
@@ -758,20 +760,25 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
             if subject_key in seen:
                 raise ValueError('Duplicate subject within table; preserve replicate context explicitly')
             seen.add(subject_key)
-            values = row.get('values')
-            if not isinstance(values, list) or len(values) != len(columns):
-                problem = (f"Row {subject!r} has {len(values) if isinstance(values, list) else 'no'} values for "
+            cells = row.get('values')
+            if not isinstance(cells, list) or len(cells) != len(columns):
+                problem = (f"Row {subject!r} has {len(cells) if isinstance(cells, list) else 'no'} values for "
                            f'{len(columns)} columns; give exactly one value per column in column order, null for blanks')
                 if not final:
                     raise ValueError(problem)
                 result['gaps'].append(f'Rejected row: {problem}')
                 rows.remove(row)
                 continue
-            for value in values:
-                if value is None or type(value) in (str, int):
-                    continue
-                if not isinstance(value, float) or not math.isfinite(value):
-                    raise ValueError('Invalid measurement cell')
+            row['values'], row['printed'] = [], []
+            for cell in cells:
+                if not isinstance(cell, dict) or set(cell) != {'value', 'printed'}:
+                    raise ValueError(f"Row {subject!r} has a cell that is not {{value, printed}}")
+                value, printed = cell['value'], cell['printed']
+                if value is not None and (not isinstance(value, str) or not isinstance(printed, str)
+                                          or not any(prints_value(word, value) for word in printed.split())):
+                    raise ValueError(f"Row {subject!r} value {value!r}: printed must be the phrase the image shows around that value")
+                row['values'].append(value)
+                row['printed'].append(printed)
         if unit is not None:
             verify_against_ocr(table, unit, result['gaps'])
     return result
@@ -779,23 +786,27 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
 
 def verify_against_ocr(table, unit, gaps):
     for column in table['columns']:
-        index = column.get('ocr_column')
-        if type(index) is not int or not 0 <= index < unit.columns:
-            raise ValueError(f"Column {column.get('endpoint')!r} cites OCR column {index!r} outside the table")
+        if type(column.get('ocr_column')) is not int or column['ocr_column'] < 0:
+            raise ValueError(f"Column {column.get('endpoint')!r} cites OCR column {column.get('ocr_column')!r}; cite a non-negative integer")
     for row in table['rows']:
         index = row.get('ocr_row')
-        if type(index) is not int or not 0 <= index < unit.rows:
-            raise ValueError(f"Row {row.get('compound_id')!r} cites OCR row {index!r} outside the table")
+        if type(index) is not int or index < 0:
+            raise ValueError(f"Row {row.get('compound_id')!r} cites OCR row {index!r}; cite a non-negative integer")
+        row['ocr_confirmed'] = []
+        if index >= unit.rows:
+            gaps.append(f"OCR row {index} not in the OCR grid (OCR read {unit.rows} rows): {row['compound_id']!r}")
+            continue
         printed_subject = unit.cell(index, 0)
         if printed_subject and not (prints_value(printed_subject, row['compound_id']) or prints_value(row['compound_id'], printed_subject)):
-            gaps.append(f"Identifier not printed in OCR row {index}: {row['compound_id']!r} (OCR reads {printed_subject!r})")
+            gaps.append(f"Identifier differs from OCR row {index}: {row['compound_id']!r} (OCR reads {printed_subject!r})")
         for position, (column, value) in enumerate(zip(table['columns'], row['values'])):
             if value is None or not str(value).strip():
                 continue
-            printed = unit.cell(index, column['ocr_column'])
-            if not prints_value(printed, value):
-                gaps.append(f"Value not printed in OCR cell r{index}c{column['ocr_column']}: {value!r} (OCR reads {printed!r})")
-                row['values'][position] = None
+            printed = unit.cell(index, column['ocr_column']) if column['ocr_column'] < unit.columns else ''
+            if printed and prints_value(printed, value):
+                row['ocr_confirmed'].append(position)
+            else:
+                gaps.append(f"Value differs from OCR cell r{index}c{column['ocr_column']}: {value!r} (OCR reads {printed!r})")
 
 
 def nearby_result_notes(document, page_number):
@@ -819,11 +830,22 @@ def _detected_endpoints_instruction(assay_names):
     )
 
 
-def preceding_page_context(document, page_number: int, directory: Path) -> tuple[str, Path | None]:
+def preceding_page_context(document, page_number: int, directory: Path, audit_path=None) -> tuple[str, Path | None]:
     if page_number == 1:
         return '', None
     page = document[page_number - 2]
     text = page.get_text(sort=True).strip()
+    blocks = []
+    for block in page_layout(document.name, page_number - 1, audit_path).get('parsing_res_list') or []:
+        if isinstance(block, dict) and block.get('block_label') in {'text', 'title', 'table_title', 'table', 'figure_title'}:
+            content = re.sub(r'</tr>', '\n', str(block.get('block_content') or ''))
+            content = re.sub(r'<[^>]+>', ' | ', content)
+            content = re.sub(r'( \| )+', ' | ', re.sub(r'\s+', ' ', content)).strip(' |')
+            if content:
+                blocks.append(content)
+    ocr_text = '\n'.join(blocks).strip()
+    if ocr_text:
+        text = ocr_text if not text else text + '\n' + ocr_text
     if len(text) > 6000:
         text = text[:3000] + '\n[…]\n' + text[-3000:]
     image = directory / 'preceding.png'
@@ -920,6 +942,9 @@ def measurement_requests(layout, image, directory, assay_names):
     return requests
 
 
+_PAGE_WORDS = {}
+
+
 def page_words(image, layout, audit_path):
     import requests
     from PIL import Image
@@ -928,13 +953,18 @@ def page_words(image, layout, audit_path):
     server_url = getattr(constants, 'PADDLEOCR_SERVER_URL', '')
     if not server_url or not layout.get('width') or not layout.get('height'):
         return [], 'Word boxes are unavailable: no OCR layout or server.'
+    key = (str(image), os.path.getmtime(image), layout.get('width'), layout.get('height'))
+    if key in _PAGE_WORDS:
+        return _PAGE_WORDS[key], ''
     try:
         with Image.open(image) as source:
             size = source.size
         words = fetch_word_boxes(image, server_url)
     except (requests.RequestException, RuntimeError, OSError) as exc:
         return [], f'Word boxes are unavailable: {exc}'
-    return layout_words(words, size, (layout['width'], layout['height'])), ''
+    _PAGE_WORDS.clear()
+    _PAGE_WORDS[key] = layout_words(words, size, (layout['width'], layout['height']))
+    return _PAGE_WORDS[key], ''
 
 
 def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback='', page_image=None):
@@ -954,14 +984,13 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 page.get_pixmap(dpi=180, alpha=False).save(image)
             layout = page_layout(pdf_file, page_number, audit_path)
             source_notes = nearby_result_notes(document, page_number)
-            preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
+            preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary), audit_path)
         words, word_problem = page_words(image, layout, audit_path)
         if word_problem:
             all_gaps.append(word_problem)
         requests = measurement_requests(layout, image, Path(temporary) / 'requests', assay_names)
         block_boxes = {block.get('block_id'): normalise_bbox(block.get('block_bbox'), layout.get('width'), layout.get('height'))
                        for block in ocr_blocks(layout)}
-        block_regions = {block.get('block_id'): tuple(block.get('block_bbox')) for block in ocr_blocks(layout)}
         prompt = measurement_reader_prompt() + _detected_endpoints_instruction(assay_names)
         detected_names = sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
 
@@ -1041,27 +1070,24 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 all_tables.append(table)
                 for row in table['rows']:
                     cells = []
-                    for position, (column, value) in enumerate(zip(table['columns'], row['values'])):
+                    for position, (column, value, phrase) in enumerate(zip(table['columns'], row['values'], row['printed'])):
                         if value is None or not str(value).strip():
                             continue
+                        block_id = unit.block_id if unit else row.get('source_block')
                         cell = {**result_column(row, column), 'subject_id': row['compound_id'], 'value': str(value),
-                                'evidence': row['compound_id'], 'page': page_number, 'table_index': table_index,
+                                'printed': phrase, 'evidence': row['compound_id'], 'page': page_number, 'table_index': table_index,
                                 'table_caption': table.get('caption', ''), 'parameter': row.get('parameter') or '',
                                 'column_index': position, 'source_kind': column.get('source_kind') or '',
-                                'source_region': f"ocr:{request['kind']}:{unit.block_id if unit else 'page'}",
-                                'source_bbox': request['bbox'],
+                                'ocr_agrees': position in (row.get('ocr_confirmed') or []),
+                                'source_region': f"ocr:{request['kind']}:{block_id}",
+                                'source_bbox': block_boxes.get(block_id) or request['bbox'],
                                 'ocr_cell': {'table': unit.index, 'row': row['ocr_row'], 'column': column['ocr_column']} if unit else None,
-                                'source_block': row.get('source_block') if not unit else None}
-                        if not unit:
-                            cell['source_bbox'] = block_boxes.get(row.get('source_block')) or request['bbox']
-                        if not word_problem:
-                            block_id = unit.block_id if unit else row.get('source_block')
-                            region = block_regions.get(block_id)
-                            found = locate_cell(row['compound_id'], cell['value'], region, words) if region else None
-                            if found:
-                                cell['source_cell'] = {'box': to_page(found[1], (layout['width'], layout['height']))}
-                            else:
-                                all_gaps.append(f"Position not located on page {page_number}: {row['compound_id']} · {column['column']} · {cell['value']}")
+                                'source_block': block_id if not unit else None}
+                        placed = None if word_problem else locate_printed(phrase, cell['value'], words)
+                        if placed is not None:
+                            cell['source_cell'] = {'box': to_page(placed['value'], (layout['width'], layout['height']))}
+                        elif not word_problem:
+                            all_gaps.append(f"Position not located on page {page_number}: {row['compound_id']} · {column['column']} · {cell['value']} (printed as {phrase!r})")
                         cells.append(cell)
                     if cells:
                         observations.append({
@@ -1253,8 +1279,8 @@ REVIEW_FIELDS = ('value', 'unit', 'endpoint', 'target', 'conditions', 'subject')
 def _unprinted(quotes, printed):
     printed = fold_text(printed)
     for quote in quotes:
-        for segment in filter(None, re.split(r'\.\.\.|…', str(quote))):
-            if printed and fold_text(segment) not in printed:
+        for segment in filter(None, re.split(r'\.\.\.|…', re.sub(r'\s*[|│]\s*', ' ', str(quote)))):
+            if fold_text(segment) not in printed:
                 return quote
     return None
 
@@ -1274,7 +1300,7 @@ def parse_measurement_review(text, candidates, page_text):
     by_id = {item.get('cell_id'): item for item in items}
     if len(by_id) != len(items) or set(by_id) != {cell_id for cell_id, _ in candidates}:
         raise ValueError('Measurement review must cover every record exactly once')
-    issues = []
+    issues, unverified = [], []
     for cell_id, cell in candidates:
         item = by_id[cell_id]
         evidence = item.get('evidence')
@@ -1282,21 +1308,24 @@ def parse_measurement_review(text, candidates, page_text):
             raise ValueError(f'Measurement review requires printed evidence for {cell_id}')
         missing = _unprinted(evidence, page_text)
         if missing is not None:
-            raise ValueError(f'Measurement review evidence for {cell_id} is not printed verbatim: {missing!r}; '
-                             'quote a shorter span exactly as the transcript prints it')
+            unverified.append(f"Review evidence not printed verbatim: {cell['subject_id']} · {cell['column']} · {cell['value']}: {missing!r}")
+            continue
         if item['supported']:
             continue
         if item['field'] not in REVIEW_FIELDS or not item['issue'].strip():
             raise ValueError(f'Measurement review issue for {cell_id} names a field and a reason')
         issues.append((cell, item))
+    kept_omissions = []
     for item in omissions:
         evidence = item.get('evidence')
         if not isinstance(evidence, list) or not evidence or not all(isinstance(quote, str) and quote.strip() for quote in evidence):
             raise ValueError('Measurement review omissions require printed evidence')
         missing = _unprinted(evidence, page_text)
         if missing is not None:
-            raise ValueError(f"Measurement review omission evidence for {item['subject']} is not printed verbatim: {missing!r}")
-    return issues, omissions
+            unverified.append(f"Review omission evidence not printed verbatim: {item['subject']} · {item['endpoint']} · {item['value']}: {missing!r}")
+            continue
+        kept_omissions.append(item)
+    return issues, kept_omissions, unverified
 
 
 def review_measurement_records(pdf_file, page_number, records, *, audit_path=None, revision=0, page_image=None):
@@ -1332,11 +1361,14 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
                 'unit': cell.get('unit') or '', 'conditions': cell.get('conditions') or '',
                 'source_kind': cell.get('source_kind') or '', 'header_evidence': cell.get('header_evidence') or '',
                 'row_evidence': cell.get('evidence') or '', 'ocr_printed': ocr_printed,
+                'ocr_agrees': bool(cell.get('ocr_agrees')), 'word_located': bool(cell.get('source_cell')),
+                'box': (cell.get('source_cell') or {}).get('box'),
             }, ensure_ascii=False))
         prompt = measurement_reviewer_prompt() + '\n\nCANDIDATE RECORDS:\n' + '\n'.join(lines)
         ocr_text = ' '.join(blocks[number] for number in sorted(blocks, key=lambda value: (value is None, value)))
         transcript = page.get_text()
-        printed = ' '.join(part for part in (ocr_text, transcript) if part.strip())
+        words, _ = page_words(image, layout, audit_path)
+        printed = ' '.join(part for part in (ocr_text, ' '.join(word for word, _ in words), transcript) if part.strip())
         if printed.strip():
             prompt += '\n\nPAGE TEXT (OCR reading and text layer; the image decides where they differ):\n' + printed[:20000]
         return run_vision_json_task(
@@ -1363,8 +1395,9 @@ def read_reviewed_measurement_page(pdf_file, page_number, *, audit_path=None, as
 def _review_page(pdf_file, page_number, page_image, *, audit_path=None, assay_names=None):
     result = read_measurement_page(pdf_file, page_number, audit_path=audit_path, assay_names=assay_names,
                                    page_image=page_image)
-    issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
-                                                   page_image=page_image)
+    issues, omissions, unverified = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
+                                                               page_image=page_image)
+    result['gaps'].extend(unverified)
     for revision in range(1, REVIEW_ROUNDS):
         if not issues and not omissions:
             return result
@@ -1374,8 +1407,9 @@ def _review_page(pdf_file, page_number, page_image, *, audit_path=None, assay_na
                                 for cell, item in issues]
                                + [f"Omitted result: {item['subject']} · {item['endpoint']} = {item['value']}" for item in omissions]),
         )
-        issues, omissions = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
-                                                       revision=revision, page_image=page_image)
+        issues, omissions, unverified = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
+                                                                   revision=revision, page_image=page_image)
+        result['gaps'].extend(unverified)
     if issues:
         rejected = {id(cell) for cell, _ in issues}
         result['gaps'].extend(f"Review rejected: {cell['subject_id']} · {cell['column']} · {cell['value']}: {item['issue']}"

@@ -112,13 +112,6 @@ class OcrTable:
     def cell(self, row, column):
         return self.grid[row][column]['text'] if 0 <= row < self.rows and 0 <= column < self.columns else ''
 
-    def renders(self, row, column, value):
-        return prints(self.text[row][column], value)
-
-    def as_dict(self):
-        return {'id': self.index, 'block_id': self.block_id, 'rows': self.rows, 'columns': self.columns,
-                'cells': [[cell['text'] for cell in row] for row in self.grid], 'bbox': self.bbox}
-
 
 def prints(cell_text, value):
     text = re.sub(r'[^\w+<>≤≥]', '', unicodedata.normalize('NFKC', str(value or '')).lower())

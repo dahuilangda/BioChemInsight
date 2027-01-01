@@ -17,7 +17,7 @@ def table(rows, column=None, caption=''):
     column = {'ocr_column': 1, 'endpoint': 'SPR KD', 'target': 'DLL3', 'unit': '', 'source_kind': 'experimental',
               'conditions': '', 'header_evidence': 'SPR KD', **(column or {})}
     return {'caption': caption, 'notes': [], 'columns': [column], 'rows': [
-        {'ocr_row': index, 'compound_id': subject, 'values': [value], 'sequence_ref': '', 'sequence_reference_evidence': '', 'parameter': ''}
+        {'ocr_row': index, 'compound_id': subject, 'values': [{'value': value, 'printed': f'{subject} {value}'}], 'sequence_ref': '', 'sequence_reference_evidence': '', 'parameter': ''}
         for index, subject, value in rows]}
 
 
@@ -54,27 +54,29 @@ def test_a_block_outside_the_page_is_skipped():
          'block_bbox': [0, 0, 150, 50]}]})
 
 
-def test_values_are_read_from_the_cited_cell_and_a_corruption_is_a_gap():
+def test_a_value_the_ocr_cell_does_not_print_is_kept_for_review_and_recorded():
     units = reading_units(LAYOUT)
     result = evidence.parse_measurement_table(answer([
         table([(2, '1', 'B'), (5, '9', 'D'), (6, '10', 'X')])]), unit=units[1])
-    assert [(row['compound_id'], row['values']) for row in result['tables'][0]['rows']] == [('1', ['B']), ('9', ['D']), ('10', [None])]
-    assert len(result['gaps']) == 1 and "OCR reads 'D'" in result['gaps'][0]
+    assert [(row['compound_id'], row['values'], row['ocr_confirmed']) for row in result['tables'][0]['rows']] == [
+        ('1', ['B'], [0]), ('9', ['D'], [0]), ('10', ['X'], [])]
+    assert result['gaps'] == ["Value differs from OCR cell r6c1: 'X' (OCR reads 'D')"]
 
 
-def test_a_cited_cell_outside_the_table_is_a_contract_error():
+def test_a_citation_outside_the_ocr_grid_is_recorded_not_refused():
     units = reading_units(LAYOUT)
-    with pytest.raises(ValueError, match='outside the table'):
-        evidence.parse_measurement_table(answer([table([(40, '1', 'B')])]), unit=units[1])
-    with pytest.raises(ValueError, match='outside the table'):
-        evidence.parse_measurement_table(answer([table([(2, '1', 'B')], column={'ocr_column': 7})]), unit=units[1])
+    result = evidence.parse_measurement_table(answer([table([(40, '322', 'B')])]), unit=units[1])
+    assert result['tables'][0]['rows'][0]['values'] == ['B']
+    assert result['gaps'] == ["OCR row 40 not in the OCR grid (OCR read 17 rows): '322'"]
 
 
-def test_a_correction_the_image_makes_is_kept_when_the_cited_cell_prints_the_value():
+@pytest.mark.parametrize('column', [{'ocr_column': -1}, {'ocr_column': '1'}])
+def test_a_non_integer_or_negative_citation_is_a_contract_error(column):
     units = reading_units(LAYOUT)
-    assert units[2].cell(2, 0) == '36'
-    result = evidence.parse_measurement_table(answer([table([(2, '36', 'C')])]), unit=units[2])
-    assert result['tables'][0]['rows'][0]['values'] == ['C'] and result['gaps'] == []
+    with pytest.raises(ValueError, match='non-negative integer'):
+        evidence.parse_measurement_table(answer([table([(2, '1', 'B')], column=column)]), unit=units[1])
+    with pytest.raises(ValueError, match='non-negative integer'):
+        evidence.parse_measurement_table(answer([table([(-3, '1', 'B')])]), unit=units[1])
 
 
 def read_page(tmp_path, monkeypatch, replies, layout=LAYOUT):
@@ -120,7 +122,7 @@ def test_a_prose_result_cites_its_block(tmp_path, monkeypatch):
         answer([]), answer([]), answer([]), answer([]),
         answer([{'caption': '', 'notes': [], 'columns': [
             {'source_block': 5, 'endpoint': 'IC50', 'target': 'DLL3', 'unit': 'nM', 'source_kind': 'experimental', 'conditions': '', 'header_evidence': 'IC50'}],
-            'rows': [{'source_block': 5, 'compound_id': '12', 'values': ['0.4'], 'sequence_ref': '', 'sequence_reference_evidence': '', 'parameter': ''}]}])])
+            'rows': [{'source_block': 5, 'compound_id': '12', 'values': [{'value': '0.4', 'printed': 'IC50 of 0.4 nM'}], 'sequence_ref': '', 'sequence_reference_evidence': '', 'parameter': ''}]}])])
     cell = result['records'][0]['observations'][0]
     block = next(block for block in LAYOUT['parsing_res_list'] if block['block_id'] == 5)
     assert cell['value'] == '0.4' and cell['source_block'] == 5 and cell['ocr_cell'] is None
@@ -178,8 +180,9 @@ def test_the_reviewer_sees_the_ocr_reading_and_the_image_decides(tmp_path, monke
     Image.new('RGB', (600, 800), 'white').save(image)
     (tmp_path / 'assay_layout').mkdir()
     (tmp_path / 'assay_layout' / '1.json').write_text(json.dumps(LAYOUT))
-    issues, omissions = evidence.review_measurement_records(str(tmp_path / 'source.pdf'), 1, [{'observations': cells}],
+    issues, omissions, unverified = evidence.review_measurement_records(str(tmp_path / 'source.pdf'), 1, [{'observations': cells}],
                                                             audit_path=str(tmp_path / 'model_calls.jsonl'), page_image=str(image))
-    assert issues == [] and omissions == []
+    assert issues == [] and omissions == [] and unverified == []
     assert '"ocr_printed": "r5c1: \'D\', subject cell: \'9\'"' in seen['prompt']
-    assert 'OCR reading is a witness, not the judge' in seen['prompt']
+    assert 'witness, not the judge' in seen['prompt']
+    assert '"ocr_agrees": false, "word_located": false' in seen['prompt']
