@@ -106,11 +106,12 @@ def _review(supported, field='', printed='', issue='', omissions=()):
 
 
 def _serve(monkeypatch, answer):
-    from utils import llm_utils
+    from utils import llm_utils, paddleocr_client
 
     def run(*, prompt, parser, **kwargs):
         return parser(answer(prompt))
     monkeypatch.setattr(llm_utils, 'run_vision_json_task', run)
+    monkeypatch.setattr(paddleocr_client, 'fetch_word_boxes', lambda *args, **kwargs: {'texts': [], 'boxes': []})
     monkeypatch.setattr(llm_utils, 'get_retry_delays', lambda *args, **kwargs: [0, 0, 0])
 
 
@@ -130,7 +131,8 @@ def test_reviewed_reader_revises_a_record_the_review_rejects(tmp_path, monkeypat
     _serve(monkeypatch, answer)
     result = read_reviewed_measurement_page(str(pdf), 1, audit_path=str(tmp_path / 'model_calls.jsonl'))
     cell = result['records'][0]['observations'][0]
-    assert cell['unit'] == '%' and cell['source_bbox'] == pytest.approx(box) and result['gaps'] == []
+    assert cell['unit'] == '%' and cell['source_bbox'] == pytest.approx(box)
+    assert result['gaps'] == ['Position not located on page 1: Tat · Uptake (%) · 2.0']
     assert len(reads) == 2 and len(reviews) == 2
     assert 'Tat · Uptake (fold) = 2.0: the page prints a percentage (the page prints: %)' in reads[1]
     assert '"unit": "fold"' in reviews[0] and '"ocr_printed": "B0: \'2.0% for\'"' in reviews[0]
@@ -151,7 +153,7 @@ def test_reviewed_reader_rereads_for_an_omission_and_records_a_persistent_one(tm
     _serve(monkeypatch, answer)
     result = read_reviewed_measurement_page(str(pdf), 1, audit_path=str(tmp_path / 'model_calls.jsonl'))
     assert [cell['value'] for record in result['records'] for cell in record['observations']] == ['2.0']
-    assert result['gaps'] == ['Review omitted: R9 · Uptake · 4.5']
+    assert result['gaps'] == ['Position not located on page 1: Tat · Uptake (%) · 2.0', 'Review omitted: R9 · Uptake · 4.5']
     reads = [prompt for prompt in prompts if 'CANDIDATE RECORDS' not in prompt]
     assert len(reads) == 2 and 'Omitted result: R9 · Uptake = 4.5' in reads[1]
 
@@ -168,7 +170,8 @@ def test_reviewed_reader_drops_a_record_the_review_keeps_rejecting(tmp_path, mon
 
     _serve(monkeypatch, answer)
     result = read_reviewed_measurement_page(str(pdf), 1, audit_path=str(tmp_path / 'model_calls.jsonl'))
-    assert result['records'] == [] and result['gaps'] == ['Review rejected: Tat · Uptake (fold) · 2.0: the page prints a percentage']
+    assert result['records'] == [] and result['gaps'] == ['Position not located on page 1: Tat · Uptake (fold) · 2.0',
+                                                         'Review rejected: Tat · Uptake (fold) · 2.0: the page prints a percentage']
     assert sum('CANDIDATE RECORDS' in prompt for prompt in prompts) == 2
 
 

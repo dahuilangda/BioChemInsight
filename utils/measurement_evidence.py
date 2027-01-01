@@ -10,6 +10,7 @@ from pathlib import Path
 
 from utils.assay_columns import fold_text
 from utils.ocr_tables import normalise_bbox, reading_units
+from utils.word_locator import layout_words, locate_cell, to_page
 
 import constants
 from utils import perception_provider
@@ -919,6 +920,23 @@ def measurement_requests(layout, image, directory, assay_names):
     return requests
 
 
+def page_words(image, layout, audit_path):
+    import requests
+    from PIL import Image
+    from utils.paddleocr_client import fetch_word_boxes
+    import constants
+    server_url = getattr(constants, 'PADDLEOCR_SERVER_URL', '')
+    if not server_url or not layout.get('width') or not layout.get('height'):
+        return [], 'Word boxes are unavailable: no OCR layout or server.'
+    try:
+        with Image.open(image) as source:
+            size = source.size
+        words = fetch_word_boxes(image, server_url)
+    except (requests.RequestException, RuntimeError, OSError) as exc:
+        return [], f'Word boxes are unavailable: {exc}'
+    return layout_words(words, size, (layout['width'], layout['height'])), ''
+
+
 def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names=None, feedback='', page_image=None):
     import fitz
     import tempfile
@@ -937,9 +955,13 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             layout = page_layout(pdf_file, page_number, audit_path)
             source_notes = nearby_result_notes(document, page_number)
             preceding_text, preceding_image = preceding_page_context(document, page_number, Path(temporary))
+        words, word_problem = page_words(image, layout, audit_path)
+        if word_problem:
+            all_gaps.append(word_problem)
         requests = measurement_requests(layout, image, Path(temporary) / 'requests', assay_names)
         block_boxes = {block.get('block_id'): normalise_bbox(block.get('block_bbox'), layout.get('width'), layout.get('height'))
                        for block in ocr_blocks(layout)}
+        block_regions = {block.get('block_id'): tuple(block.get('block_bbox')) for block in ocr_blocks(layout)}
         prompt = measurement_reader_prompt() + _detected_endpoints_instruction(assay_names)
         detected_names = sorted({str(name).strip() for name in (assay_names or []) if str(name).strip()})
 
@@ -1032,6 +1054,14 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                                 'source_block': row.get('source_block') if not unit else None}
                         if not unit:
                             cell['source_bbox'] = block_boxes.get(row.get('source_block')) or request['bbox']
+                        if not word_problem:
+                            block_id = unit.block_id if unit else row.get('source_block')
+                            region = block_regions.get(block_id)
+                            found = locate_cell(row['compound_id'], cell['value'], region, words) if region else None
+                            if found:
+                                cell['source_cell'] = {'box': to_page(found[1], (layout['width'], layout['height']))}
+                            else:
+                                all_gaps.append(f"Position not located on page {page_number}: {row['compound_id']} · {column['column']} · {cell['value']}")
                         cells.append(cell)
                     if cells:
                         observations.append({

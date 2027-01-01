@@ -132,7 +132,7 @@ def test_a_page_without_ocr_tables_is_read_as_one_request(tmp_path, monkeypatch)
         {'block_id': 0, 'block_label': 'text', 'block_content': 'Compound 4 had an IC50 of 3 nM.', 'block_bbox': [0, 0, 100, 20]}]}
     result, asked = read_page(tmp_path, monkeypatch, [answer([], ['Nothing located'])], layout)
     assert len(asked) == 1 and '[B0] Compound 4 had an IC50 of 3 nM.' in asked[0][0]
-    assert result['records'] == [] and result['gaps'] == ['Nothing located']
+    assert result['records'] == [] and 'Nothing located' in result['gaps']
 
 
 def test_a_failed_table_request_is_reported_and_the_rest_of_the_page_is_kept(tmp_path, monkeypatch):

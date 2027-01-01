@@ -111,6 +111,21 @@ def extract_page_markdowns(payload, expected_pages):
         f'OCR response pages {numbers} do not match requested pages {expected_pages}')
 
 
+def fetch_word_boxes(image_path, server_url, *, timeout_seconds=120):
+    with open(image_path, "rb") as stream:
+        response = requests.post(
+            f"{server_url.rstrip('/')}/v1/image-words",
+            files={"file": (Path(image_path).name or "page.png", stream, "application/octet-stream")},
+            timeout=timeout_seconds,
+        )
+    response.raise_for_status()
+    payload = response.json()
+    texts, boxes = payload.get("texts"), payload.get("boxes")
+    if not isinstance(texts, list) or not isinstance(boxes, list) or len(texts) != len(boxes):
+        raise RuntimeError("PaddleOCR word boxes returned an invalid payload.")
+    return {"texts": texts, "boxes": boxes}
+
+
 def save_page_layouts(payload, expected_pages, output_dir):
     import json
     from pathlib import Path
