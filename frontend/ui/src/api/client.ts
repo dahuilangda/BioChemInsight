@@ -188,6 +188,12 @@ export async function resumeTask(taskId: string): Promise<TaskStatus> {
   return response.data;
 }
 
+export async function rerunTask(taskId: string, payload: AssayTaskRequest): Promise<TaskStatus> {
+  assertUsableId(taskId, 'Task ID');
+  const response = await api.post<TaskStatus>(`/tasks/${taskId}/rerun`, payload);
+  return response.data;
+}
+
 export async function fetchTask(taskId: string, signal?: AbortSignal, includeExecution = true): Promise<TaskStatus> {
   assertUsableId(taskId, 'Task ID');
   const response = await api.get<TaskStatus>(`/tasks/${taskId}`, { signal, params: includeExecution ? undefined : { include_execution: false } });

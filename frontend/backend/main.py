@@ -121,7 +121,7 @@ from .schemas import (
     UploadPDFResponse,
 )
 from .render_utils import get_atom_render_label, over_valent_labels
-from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume
+from .work_queue import has_execution_lock, cancel_queued_task, enqueue_task, get_queue_positions, get_job, inflight_jobs, queue_perception_resume, queue_rerun
 from .task_manager import TERMINAL_STATUSES, Task, create_task_manager
 from .task_execution import execution_status
 from .workspace_archive import WorkspaceView
@@ -2875,8 +2875,7 @@ def queue_structure_task(payload: StructureTaskRequest) -> TaskStatusResponse:
     return _task_status_response(_get_task_or_404(task.id))
 
 
-@app.post("/api/tasks/assays", response_model=TaskStatusResponse, status_code=202)
-def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
+def _assay_submission(payload: AssayTaskRequest, *, provider: str | None = None) -> tuple[str, dict, dict]:
     if payload.auto_detect_pages:
         pages = []
     else:
@@ -2888,7 +2887,7 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
     pdf_id = _ensure_usable_identifier(payload.pdf_id, "PDF ID")
     _ensure_pdf_or_404(pdf_id)
 
-    provider = payload.perception_provider or "deployment"
+    provider = provider or payload.perception_provider or "deployment"
     connection = require_connection(task_manager) if provider == "agent" else None
     metadata = {"connection": connection} if connection else {}
     if payload.structure_task_id:
@@ -2898,27 +2897,62 @@ def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
                 raise HTTPException(status_code=409, detail="This task requires agent perception")
             metadata["connection"] = owner
         metadata["structure_task_id"] = source.id
-    task = _create_task(
-        "bioactivity_extraction",
-        pdf_id=pdf_id,
-        params={
-            "pages": pages,
-            "assay_names": payload.assay_names,
-            "auto_detect_pages": payload.auto_detect_pages,
-            "auto_detect_assay_names": payload.auto_detect_assay_names,
-            "lang": payload.lang,
-            "structure_task_id": payload.structure_task_id,
-            "perception_provider": provider,
-        },
-        metadata=metadata,
-    )
-    _enqueue_work_item(
-        task,
-        "bioactivity_extraction",
-        args=[],
-        kwargs=TASK_KWARGS_BUILDERS[task.type](task.params, pdf_id),
-    )
+    params = {
+        "pages": pages,
+        "assay_names": payload.assay_names,
+        "auto_detect_pages": payload.auto_detect_pages,
+        "auto_detect_assay_names": payload.auto_detect_assay_names,
+        "lang": payload.lang,
+        "structure_task_id": payload.structure_task_id,
+        "perception_provider": provider,
+    }
+    return pdf_id, params, metadata
+
+
+@app.post("/api/tasks/assays", response_model=TaskStatusResponse, status_code=202)
+def queue_assay_task(payload: AssayTaskRequest) -> TaskStatusResponse:
+    pdf_id, params, metadata = _assay_submission(payload)
+    task = _create_task("bioactivity_extraction", pdf_id=pdf_id, params=params, metadata=metadata)
+    _enqueue_work_item(task, "bioactivity_extraction", args=[], kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id))
     return _task_status_response(_get_task_or_404(task.id))
+
+
+ASSAY_OUTPUTS = ("*_assay_data.json", "assay_results.json", "assay_columns.json", "assays.csv", "assay_metadata.txt",
+                 "assay_extraction_warnings.json", "assay_page_contents.json")
+
+
+def _clear_assay_outputs(task: Task) -> None:
+    output_dir = _task_output_dir(task)
+    with _write_lock(output_dir):
+        for pattern in ASSAY_OUTPUTS:
+            for path in output_dir.glob(pattern):
+                path.unlink()
+        shutil.rmtree(output_dir / "imgs", ignore_errors=True)
+
+
+@app.post("/api/tasks/{task_id}/rerun", response_model=TaskStatusResponse, status_code=202)
+def rerun_task(task_id: str, payload: AssayTaskRequest) -> TaskStatusResponse:
+    task = _get_task_or_404(task_id)
+    if task.type != "bioactivity_extraction":
+        raise HTTPException(status_code=409, detail="Only bioactivity jobs rerun in place")
+    if task.status in _ACTIVE_EXTRACTION:
+        return _task_status_response(task)
+    if (task.params or {}).get("perception_provider") == "agent":
+        if not task.metadata.get("connection"):
+            raise HTTPException(status_code=409, detail="Resume requires a private agent task")
+    else:
+        _require_editable_task(task_id)
+    pdf_id, params, metadata = _assay_submission(payload)
+    if pdf_id != task.pdf_id:
+        raise HTTPException(status_code=409, detail="A job reruns on its own PDF")
+    if payload.structure_task_id is None:
+        metadata["structure_task_id"] = None
+    if get_job(task.id) is None:
+        _clear_assay_outputs(task)
+    if not queue_rerun(task_manager, task.id, "bioactivity_extraction", _work_partition(task), params=params, metadata=metadata,
+                       kwargs=TASK_KWARGS_BUILDERS[task.type](params, pdf_id)):
+        raise HTTPException(status_code=409, detail="The previous execution is still being released")
+    return _task_status_response(_get_task_or_404(task_id))
 
 
 @app.post("/api/tasks/merge", response_model=TaskStatusResponse, status_code=202)

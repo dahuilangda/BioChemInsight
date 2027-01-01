@@ -73,6 +73,30 @@ def queue_perception_resume(manager, task_id, task_name, partition_id, *, args, 
         return True
 
 
+def queue_rerun(manager, task_id, task_name, partition_id, *, params, kwargs=None, metadata=None):
+    with manager.database.transaction() as db:
+        task = manager.get(task_id, transaction=db)
+        if not task or task.status not in {"completed", "failed", "canceled"}:
+            return False
+        if db.execute("SELECT 1 FROM queue_jobs WHERE task_id = ?", (task_id,)).fetchone():
+            return False
+        task.status = "pending"
+        task.archived_at = None
+        task.message = "Rerun queued"
+        task.error = None
+        task.params = params
+        task.data = None
+        task.result_path = None
+        task.work_progress = None
+        task.progress = 0.0
+        task.updated_at = datetime.utcnow()
+        task.metadata.update(metadata or {})
+        task.metadata["queue_partition"] = partition_id
+        enqueue_task(task_id, task_name, partition_id, [], kwargs, transaction=db)
+        manager.save(task, db, data=True)
+        return True
+
+
 def _rows(sql, args=()):
     with task_database().connect() as db:
         return db.execute(sql, args).fetchall()

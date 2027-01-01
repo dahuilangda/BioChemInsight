@@ -54,6 +54,7 @@ import {
   queueAssayTask,
   queueFullPipelineTask,
   resumeTask,
+  rerunTask,
   queueStructureTask,
   renderSmilesBatch,
   updateTaskStructures,
@@ -3299,19 +3300,27 @@ const App: React.FC = () => {
 
   const resumableTaskRef = React.useRef(resumableTask);
   resumableTaskRef.current = resumableTask;
+  const assayJobRef = React.useRef(assayTask);
+  assayJobRef.current = assayTask;
+  const pipelineRef = React.useRef(fullPipelineTask);
+  pipelineRef.current = fullPipelineTask;
 
   const submitAssayTask = React.useCallback(
     async (request: AssayTaskRequest) => {
-      const resumable = resumableTaskRef.current('assay', request);
+      const openJob = assayJobRef.current;
+      const assayJob = openJob && openJob.type === 'bioactivity_extraction' && openJob.pdf_id === request.pdf_id ? openJob : null;
+      const stoppedPipeline = !assayJob && resumableTaskRef.current('assay', request);
       try {
         setIsAssaySubmitting(true);
-        const taskStatus = resumable ? await resumeTask(resumable.task_id) : await queueAssayTask(request);
+        const taskStatus = assayJob ? await rerunTask(assayJob.task_id, request)
+          : stoppedPipeline ? await resumeTask(stoppedPipeline.task_id)
+          : await queueAssayTask(request);
         setSelectedJobId(taskStatus.task_id);
         if (taskStatus.type === 'full_pipeline') setFullPipelineTask(taskStatus);
         else setAssayTask(taskStatus);
         setAssaySelectionFeedback(null);
         setAssayRecords([]);
-        showToast(resumable ? 'Resuming the job.' : 'Bioactivity extraction submitted.');
+        showToast(assayJob ? 'Rerunning the open job.' : stoppedPipeline ? 'Resuming the job.' : 'Bioactivity extraction submitted.');
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to submit bioactivity extraction task');
       } finally {
