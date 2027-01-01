@@ -17,7 +17,7 @@ import threading
 import time
 import zipfile
 from collections import OrderedDict
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import datetime, timezone
 from copy import deepcopy
 from functools import lru_cache, partial, wraps
@@ -965,19 +965,26 @@ def _load_csv_records(csv_path: Path, base_dir: Path) -> List[dict]:
     return _normalize_records(records, base_dir)
 
 
-def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], output_dir: Path, *, locked: bool = False) -> None:
+def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], output_dir: Path, *, locked: bool = False,
+                   persist_structures: Optional[bool] = None) -> None:
     from utils.subject_identity import assign_subjects
 
     if task.type != "full_pipeline":
         return
+    write_structures = not locked if persist_structures is None else persist_structures
+
+    def bind():
+        if not assign_subjects(structures, assays):
+            return
+        if write_structures:
+            _write_subject_column(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")
+        _write_subject_column(assays, output_dir / "assays.csv")
+
     if locked:
-        if assign_subjects(structures, assays):
-            _write_subject_column(assays, output_dir / "assays.csv")
+        bind()
         return
     with _write_lock(output_dir):
-        if assign_subjects(structures, assays):
-            _write_subject_column(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")
-            _write_subject_column(assays, output_dir / "assays.csv")
+        bind()
 
 
 def _write_subject_column(records: List[dict], csv_path: Path) -> None:
@@ -3290,6 +3297,10 @@ async def launch_full_pipeline_task(
                 message += f". {incomplete_sequences} sequence records could not be verified in full"
             if sequence_listing.get("count_mismatch"):
                 message += ". The observed sequence count differs from the source listing count"
+            _bind_subjects(
+                _get_task_or_404(task_id), _load_csv_records(output_dir / "structures.csv", output_dir),
+                _load_csv_records(output_dir / "assays.csv", output_dir), output_dir,
+            )
             task_manager.update(
                 task_id,
                 status="completed",
@@ -3985,18 +3996,19 @@ def _task_structures(task_id: str, *, locked: bool = False) -> StructuresResultR
     output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
     if task.type == "full_pipeline":
         csv_path = Path(task.result_path) if task.result_path else (output_dir / "structures.csv")
-        records = _load_csv_records(csv_path, output_dir)
-        if not csv_path.exists():
-            raw_records = task.params.get("structure_records") if isinstance(task.params, dict) else []
-            records = _normalize_records(list(raw_records or []), output_dir)
+        with (nullcontext() if locked else _write_lock(output_dir)):
+            records = _load_csv_records(csv_path, output_dir)
+            if not csv_path.exists():
+                raw_records = task.params.get("structure_records") if isinstance(task.params, dict) else []
+                records = _normalize_records(list(raw_records or []), output_dir)
+            _bind_subjects(task, records, _load_csv_records(output_dir / "assays.csv", output_dir), output_dir, locked=True,
+                           persist_structures=True)
         filtered_records = _load_csv_records(output_dir / "filtered_structures.csv", output_dir)
     else:
         records = _normalize_records(task_manager.records(task), output_dir)
         filtered_records = _load_csv_records(_get_filtered_structures_csv_path(task), output_dir)
     from utils.measurement_evidence import structure_result_fields
 
-    if task.type == "full_pipeline":
-        _bind_subjects(task, records, _load_csv_records(output_dir / "assays.csv", output_dir), output_dir, locked=locked)
     records = _normalize_records([structure_result_fields(row) for row in records], output_dir, with_record_ids=True)
     restore_sequences(records, output_dir)
     _normalize_fragment_paths(records, output_dir)
@@ -4102,10 +4114,12 @@ def _task_assays(task_id: str, *, locked: bool = False) -> AssayResultResponse:
         raise HTTPException(status_code=409, detail="Task has not completed")
     if task.type == "full_pipeline":
         output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
-        records = _load_csv_records(output_dir / "assays.csv", output_dir)
-        if not records:
-            records = task.params.get("assay_records") if isinstance(task.params, dict) else []
-        _bind_subjects(task, _load_csv_records(Path(task.result_path), output_dir) if task.result_path else [], records, output_dir, locked=locked)
+        with (nullcontext() if locked else _write_lock(output_dir)):
+            records = _load_csv_records(output_dir / "assays.csv", output_dir)
+            if not records:
+                records = task.params.get("assay_records") if isinstance(task.params, dict) else []
+            _bind_subjects(task, _load_csv_records(Path(task.result_path), output_dir) if task.result_path else [], records, output_dir,
+                           locked=True, persist_structures=True)
     else:
         records = task_manager.records(task)
     from utils.measurement_evidence import result_fields

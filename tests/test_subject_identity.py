@@ -1,8 +1,107 @@
 import csv
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pandas as pd
+import pytest
 
 from utils.subject_identity import SUBJECT, assign_subjects, rename_subject
+
+
+def completed_task(tmp_path):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id="task-1", type="full_pipeline", status="completed", result_path=str(tmp_path / "structures.csv"),
+                           params={}, created_at="", pdf_id="pdf-1", metadata={})
+
+
+def write(name, rows):
+    with (name.parent / name).open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def unbound_files(tmp_path):
+    write(tmp_path / "structures.csv", [{"COMPOUND_ID": "9", "SMILES": "CCO"}, {"COMPOUND_ID": "10", "SMILES": "CCC"}])
+    write(tmp_path / "assays.csv", [{"COMPOUND_ID": "9", "SPR K_D": "D"}, {"COMPOUND_ID": "10", "SPR K_D": "D"},
+                                    {"COMPOUND_ID": "12", "SPR K_D": "C"}])
+
+
+def result_handlers(monkeypatch, task):
+    from frontend.backend import main as backend
+    from frontend.backend.schemas import TaskStatusResponse
+
+    status = TaskStatusResponse(task_id=task.id, type="full_pipeline", status="completed", progress=1.0, message="", pdf_id="",
+                                result_path=task.result_path, error=None, params={}, created_at="", updated_at="")
+    monkeypatch.setattr(backend, "_get_task_or_404", lambda task_id: task)
+    monkeypatch.setattr(backend, "_task_status_response", lambda current, **kwargs: status)
+    monkeypatch.setattr(backend, "restore_sequences", lambda *args, **kwargs: None)
+    monkeypatch.setattr(backend, "_complete_measurement_boxes", lambda *args, **kwargs: None)
+    return backend
+
+
+def test_result_files_are_bound_before_the_pipeline_reports_completion(tmp_path, monkeypatch):
+    task = completed_task(tmp_path)
+    unbound_files(tmp_path)
+    backend = result_handlers(monkeypatch, task)
+
+    backend._bind_subjects(task, backend._load_csv_records(tmp_path / "structures.csv", tmp_path),
+                           backend._load_csv_records(tmp_path / "assays.csv", tmp_path), tmp_path)
+    monkeypatch.setattr(backend, "_write_subject_column", lambda *args: pytest.fail("bound result files were rewritten"))
+    structures, assays = backend._task_structures(task.id), backend._task_assays(task.id)
+
+    subjects = {row["COMPOUND_ID"]: row[SUBJECT] for row in structures.records}
+    assert subjects == {"9": subjects["9"], "10": subjects["10"]} and subjects["9"] != subjects["10"]
+    assert [(row["COMPOUND_ID"], row[SUBJECT]) for row in assays.records] == [
+        ("9", subjects["9"]), ("10", subjects["10"]), ("12", assays.records[2][SUBJECT])]
+    assert assays.records[2][SUBJECT] not in subjects.values()
+
+
+def test_result_files_are_loaded_while_the_write_lock_is_held(tmp_path, monkeypatch):
+    task = completed_task(tmp_path)
+    unbound_files(tmp_path)
+    backend = result_handlers(monkeypatch, task)
+    holders, loads = set(), []
+    lock, load = backend._write_lock, backend._load_csv_records
+
+    @contextmanager
+    def tracked_lock(folder):
+        holders.add(threading.get_ident())
+        try:
+            with lock(folder):
+                yield
+        finally:
+            holders.discard(threading.get_ident())
+
+    def tracked_load(path, base):
+        if path.name in {"structures.csv", "assays.csv"}:
+            loads.append((path.name, threading.get_ident() in holders))
+        return load(path, base)
+
+    monkeypatch.setattr(backend, "_write_lock", tracked_lock)
+    monkeypatch.setattr(backend, "_load_csv_records", tracked_load)
+    backend._task_structures(task.id)
+    backend._task_assays(task.id)
+
+    assert sorted(name for name, _ in loads) == ["assays.csv", "assays.csv", "structures.csv", "structures.csv"]
+    assert all(held for _, held in loads)
+
+
+def test_simultaneous_first_loads_agree_on_the_subjects(tmp_path, monkeypatch):
+    backend = result_handlers(monkeypatch, completed_task(tmp_path))
+    for attempt in range(12):
+        folder = tmp_path / str(attempt)
+        folder.mkdir()
+        unbound_files(folder)
+        task = completed_task(folder)
+        monkeypatch.setattr(backend, "_get_task_or_404", lambda task_id, task=task: task)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            structures, assays = list(pool.map(lambda call: call(task.id), [backend._task_structures, backend._task_assays]))
+
+        subjects = {row["COMPOUND_ID"]: row[SUBJECT] for row in structures.records}
+        assert [(row["COMPOUND_ID"], row[SUBJECT]) for row in assays.records][:2] == [("9", subjects["9"]), ("10", subjects["10"])]
 
 
 def test_assays_bind_to_the_structure_with_the_same_identifier():
