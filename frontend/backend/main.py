@@ -998,6 +998,23 @@ def _write_subject_column(records: List[dict], csv_path: Path) -> None:
     _write_csv(frame, csv_path)
 
 
+def _bind_linked_subjects(task: Task, records: List[dict], *, locked: bool = False) -> None:
+    from utils.subject_identity import assign_subjects, has_subject
+
+    source_id = _linked_structure_task_id(task)
+    source = task_manager.get(source_id) if source_id else None
+    if not records or source is None or source.status != "completed" or not source.result_path:
+        return
+    structures = _load_csv_records(Path(source.result_path), Path(source.result_path).parent)
+    if not any(has_subject(row) for row in structures):
+        return
+    output_dir = _task_output_dir(task)
+    with (nullcontext() if locked else _write_lock(output_dir)):
+        if assign_subjects(structures, records):
+            task_manager.update(task.id, data=records)
+            _write_subject_column(records, output_dir / "assays.csv")
+
+
 def _write_records_csv(records: List[dict], csv_path: Path) -> None:
     frame = pd.DataFrame(records) if records else pd.DataFrame(columns=["COMPOUND_ID"])
     csv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4122,6 +4139,7 @@ def _task_assays(task_id: str, *, locked: bool = False) -> AssayResultResponse:
                            locked=True, persist_structures=True)
     else:
         records = task_manager.records(task)
+        _bind_linked_subjects(task, records, locked=locked)
     from utils.measurement_evidence import result_fields
 
     results = [result_fields(row) for row in records or []]
