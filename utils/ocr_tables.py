@@ -112,6 +112,13 @@ class OcrTable:
     def cell(self, row, column):
         return self.grid[row][column]['text'] if 0 <= row < self.rows and 0 <= column < self.columns else ''
 
+    def phrase(self, row, column, value):
+        cells = [cell['text'] for cell in self.grid[row]] if 0 <= row < self.rows else []
+        if column + 1 < len(cells) and cells[column + 1]:
+            return f'{value} {cells[column + 1]}'
+        left = [text for text in cells[:column] if text and text != value]
+        return f'{left[-1]} {value}' if left else value
+
 
 def prints(cell_text, value):
     text = re.sub(r'[^\w+<>≤≥]', '', unicodedata.normalize('NFKC', str(value or '')).lower())

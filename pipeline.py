@@ -144,16 +144,6 @@ def reconcile_assay_names(
     )
 
 
-def reconcile_assay_names_lenient(assay_names, **kwargs):
-    from utils.model_harness import ModelHarnessError
-
-    try:
-        return reconcile_assay_names(assay_names, **kwargs)
-    except ModelHarnessError as exc:
-        print(f"Assay-name reconciliation kept all candidates: {exc}")
-        return list(assay_names)
-
-
 def get_total_pages(pdf_file):
     with open(pdf_file, 'rb') as f:
         pdf_reader = PyPDF2.PdfReader(f)
@@ -1158,7 +1148,7 @@ def verify_assay_names_for_pages(
         }
         for page in page_list
     }
-    verified = reconcile_assay_names_lenient(
+    verified = reconcile_assay_names(
         assay_names,
         decisions_by_page=page_decisions,
         page_markdowns=page_markdowns,

@@ -13,7 +13,8 @@ RESOLUTION_FILE = 'assay_columns.json'
 KINDS = ('experimental', 'predicted', 'calculated', 'unknown')
 CONFIDENCE = ('high', 'medium', 'low')
 READINGS = ('endpoint', 'target', 'unit', 'conditions')
-COLUMN_KEYS = {'column_id', 'assay_id', 'confidence', 'evidence', 'reason'}
+ROLES = ('result', 'subject', 'condition', 'other')
+COLUMN_KEYS = {'column_id', 'role', 'assay_id', 'confidence', 'evidence', 'reason'}
 ASSAY_KEYS = {'assay_id', 'requested_id', 'target', 'endpoint', 'unit', 'conditions', 'source_kind',
               'assay_class', 'result_type', 'evidence', 'reason'}
 TEXT_FIELDS = ('target', 'unit', 'conditions', 'result_type')
@@ -200,7 +201,8 @@ def response_schema(column_ids: list[str], requested_ids: set[str], classes: tup
         'required': sorted(COLUMN_KEYS),
         'properties': {
             'column_id': {'type': 'string', 'enum': column_ids},
-            'assay_id': positive,
+            'role': {'type': 'string', 'enum': list(ROLES)},
+            'assay_id': {'anyOf': [positive, {'type': 'null'}]},
             'confidence': {'type': 'string', 'enum': list(CONFIDENCE)},
             'evidence': evidence,
             'reason': {'type': 'string', 'minLength': 1},
@@ -321,8 +323,13 @@ def parse_response(text: str, request: dict) -> dict:
             column_evidence[cid] = verified(decision.get('evidence'), f'{at}.evidence')
         if decision.get('confidence') not in CONFIDENCE:
             errors.append(f'{at}.confidence: must be high, medium or low')
-        if type(decision.get('assay_id')) is not int or decision['assay_id'] < 1:
-            errors.append(f'{at}.assay_id: must be a positive integer')
+        role, aid = decision.get('role'), decision.get('assay_id')
+        if role not in ROLES:
+            errors.append(f'{at}.role: must be result, subject, condition or other')
+        if role == 'result' and (type(aid) is not int or aid < 1):
+            errors.append(f'{at}.assay_id: a result column must name the positive integer ID of the assay it measures')
+        if role != 'result' and aid is not None:
+            errors.append(f'{at}.assay_id: a {role} column measures no assay; assay_id must be null')
         if not isinstance(decision.get('reason'), str) or not decision['reason'].strip():
             errors.append(f'{at}.reason: must be a non-empty source-based explanation')
     if missing := expected - decided.keys():
@@ -364,6 +371,8 @@ def parse_response(text: str, request: dict) -> dict:
             errors.append(f'{at}.requested_id: must reference a supplied requested ID or be null')
     for cid, decision in decided.items():
         aid = decision.get('assay_id')
+        if aid is None:
+            continue
         if aid in assays:
             members[aid].append(cid)
         else:
@@ -393,7 +402,11 @@ def parse_response(text: str, request: dict) -> dict:
                 'confidence': decided[cid]['confidence'], 'evidence': column_evidence[cid],
                 'reason': decided[cid]['reason'].strip(),
             })
-    return {'status': 'completed', 'reason': reason.strip(), 'requested': request['requested'], 'groups': list(groups.values())}
+    non_results = [{'column_id': cid, 'key': request['keys'][cid], 'role': decided[cid]['role'],
+                    'evidence': column_evidence[cid], 'reason': decided[cid]['reason'].strip()}
+                   for cid in sorted(decided) if decided[cid]['role'] != 'result']
+    return {'status': 'completed', 'reason': reason.strip(), 'requested': request['requested'], 'groups': list(groups.values()),
+            'non_results': non_results}
 
 
 def _record_from_observation(observation: dict, name: str, previous: dict) -> dict:

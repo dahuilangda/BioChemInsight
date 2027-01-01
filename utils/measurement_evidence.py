@@ -35,7 +35,6 @@ _TRAILING_PARENTHETICAL = re.compile(r'\s*\([^()]*\)\s*$')
 _NUMERIC_OR_UNIT = re.compile(r'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*(?:[pnmuµμ]?M|[µμmunp]?g/mL))?')
 _UNIT_ONLY = re.compile(r'(?:(?i:s\.?[de]\.?m?\.?)|[pnmuµμ]?M|[µμmunp]?g/mL)')
 READ_ATTEMPTS = 3
-_CHARACTERIZATION = re.compile(r'\b(?:chemical shifts?|elemental analysis)\b|^(?:[\d ]*[a-z]\s+)?n\s*m\s*r$', re.IGNORECASE)
 
 
 def measurement_reader_prompt():
@@ -75,8 +74,6 @@ def is_result_label(value: object) -> bool:
         if not endpoint or _NUMERIC_OR_UNIT.fullmatch(endpoint):
             return False
         if _UNIT_ONLY.fullmatch(endpoint):
-            return False
-        if _CHARACTERIZATION.search(endpoint):
             return False
     return True
 
@@ -707,6 +704,13 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False):
         result = json.loads(extract_json_content(text))
     if not isinstance(result, dict) or not isinstance(result.get('tables'), list) or not isinstance(result.get('gaps'), list):
         raise ValueError('Missing table coverage contract')
+    excluded = result.get('excluded')
+    if not isinstance(excluded, list) or any(
+        not isinstance(item, dict) or set(item) != {'header_evidence', 'reason'}
+        or not str(item['header_evidence']).strip() or not str(item['reason']).strip()
+        for item in excluded
+    ):
+        raise ValueError('excluded must list {header_evidence, reason} for every column left out as not a result')
     absence = result.get('no_result_evidence', '')
     if not isinstance(absence, str) or (absence.strip() and (result['tables'] or result['gaps'])):
         raise ValueError('Absence evidence requires a readable page without result tables or gaps')
@@ -918,7 +922,9 @@ def measurement_requests(layout, image, directory, assay_names):
                 f'TABLE T{unit.index} (OCR block {unit.block_id}), {unit.rows} rows x {unit.columns} columns:\n{rows}\n'
                 'The image is this table cropped from the page. Use it to check every OCR cell against what is printed.\n'
                 'Decide from the printed table which rows are headers, which rows are data, and what each column measures.\n'
-                'For every result, copy the value exactly as printed and cite ocr_row and ocr_column of the cell you read it from.\n'
+                'For every result, copy the value exactly as printed and cite ocr_row and ocr_column of the cell you read it from; '
+                'the address is what places the value on the page, so it must name the cell that prints the value itself, '
+                'never the identifier cell beside it.\n'
                 'A cell OCR misread is corrected from the image; the cited cell is still the one printed there.\n'
                 'A headerless block that continues a table from the preceding page is read with the preceding page context.\n'
                 'Rows and columns that hold no result are not emitted.'
@@ -973,7 +979,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
     from utils.llm_utils import VISION_MODEL_CONCURRENCY, run_vision_json_task
     from utils.model_harness import ModelCapacityError, classify_exception, contract_correction
-    observations, all_tables, all_gaps, request_errors = [], [], [], []
+    observations, all_tables, all_gaps, all_excluded, request_errors = [], [], [], [], []
     no_result_evidence = ''
     last_error = None
     with tempfile.TemporaryDirectory(prefix='bci-result-table-') as temporary:
@@ -1063,6 +1069,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                 })
                 continue
             all_gaps.extend(payload['gaps'])
+            all_excluded.extend({'source_region': f"ocr:{request['kind']}:{request['unit'].block_id if request['unit'] else 'page'}", **item}
+                                for item in payload['excluded'])
             if request['kind'] == 'page':
                 no_result_evidence = payload.get('no_result_evidence', '').strip()
             unit, table_index = request['unit'], request['unit'].index if request['unit'] else None
@@ -1083,6 +1091,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                                 'source_bbox': block_boxes.get(block_id) or request['bbox'],
                                 'ocr_cell': {'table': unit.index, 'row': row['ocr_row'], 'column': column['ocr_column']} if unit else None,
                                 'source_block': block_id if not unit else None}
+                        phrase = unit.phrase(row['ocr_row'], column['ocr_column'], cell['value']) if unit else phrase
+                        cell['printed'] = phrase
                         placed = None if word_problem else locate_printed(phrase, cell['value'], words)
                         if placed is not None:
                             cell['source_cell'] = {'box': to_page(placed['value'], (layout['width'], layout['height']))}
@@ -1098,7 +1108,7 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
     if request_errors and len(request_errors) == len(requests):
         raise last_error
     return {
-        'records': observations, 'tables': all_tables, 'gaps': all_gaps,
+        'records': observations, 'tables': all_tables, 'gaps': all_gaps, 'excluded': all_excluded,
         'window_count': len(requests), 'window_errors': request_errors, 'no_result_evidence': no_result_evidence,
     }
 

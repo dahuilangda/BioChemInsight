@@ -12,7 +12,12 @@ and reference limits in contextual evidence, separate from observed values. Excl
 analytical records used solely to confirm identity, and unassigned general discussion.
 
 Return one JSON object only. No Markdown, analysis, summaries or extra keys.
-tables contains {caption,notes,columns,rows}. Copy only a short printed title and
+tables contains {caption,notes,columns,rows}. excluded lists every printed column you read and left out
+because it holds no compound-level result: {header_evidence, reason}, the header as printed and why it
+is not a result. A compound or sequence identifier, a cell line, a dose, a time point, an exact mass, an
+observed mass, a retention time or any other analytical record that only confirms identity or states a
+condition is excluded, never emitted as a column of values. Decide this from what the page prints the
+column for, not from its wording. Copy only a short printed title and
 essential category definitions. Use [] for absent notes and gaps, "" for absent text.
 Each column has the address named by the request, then endpoint,target,unit,source_kind,conditions,header_evidence.
 Copy the shortest exact header. source_kind is experimental, predicted, calculated or unknown.

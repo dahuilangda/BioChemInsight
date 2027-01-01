@@ -14,8 +14,14 @@ image alone: read that cell yourself and mark the record unsupported unless the 
 exactly the value, unit and subject the record states. A transcript of the page text follows when
 the page has a text layer or an OCR reading.
 
-A record is supported only when the page prints, for that subject, that value as that endpoint
-in that unit. Check each field against the page:
+A record is supported only when it is a compound-level result and the page prints, for that
+subject, that value as that endpoint in that unit. First ask what the page uses the cited place
+for: a value that only names the row, such as a compound number or a sequence identifier, a value
+that states an experimental condition, such as a cell line, a dose or a time point, and an
+analytical record that only confirms identity, such as an exact mass, an observed mass or a
+chemical shift, is not a result. Judge that from the column header, the caption and the
+surrounding text, never from the wording of the value. A record that is not a result is
+unsupported with field "endpoint". Then check each field of a result against the page:
 - value: the printed value with its operator, range or uncertainty, as printed.
 - unit: the unit printed for this value. A fold, ratio or percentage change relative to a
   comparator is a relative measurement; its unit is the printed one, such as fold, x or % of
