@@ -720,7 +720,7 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
         warnings.extend({'scope': 'assay_table_review', 'page': page_number, **error} for error in errors)
         failed_regions = {f"Table region {item['source_region']}: {item['error']}" for item in errors}
         warnings.extend(
-            {'scope': 'assay_table_review', 'page': page_number, 'error_type': 'source_gap', 'error': gap}
+            {'scope': 'assay_source_gap', 'page': page_number, 'error': gap}
             for gap in report.get('gaps', ()) if gap not in failed_regions
         )
     results = {}
