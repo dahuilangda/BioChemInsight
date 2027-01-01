@@ -36,6 +36,13 @@
         2
       ]
     },
+    "merge_assays": {
+      "temperature": 0.0,
+      "retry_delays_seconds": [
+        1,
+        2
+      ]
+    },
     "identify_assay_visual_review_requests": {
       "temperature": 0.0,
       "retry_delays_seconds": [

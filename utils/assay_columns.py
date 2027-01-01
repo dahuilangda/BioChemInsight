@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 TASK = 'resolve_assay_columns'
+MERGE_TASK = 'merge_assays'
 RESOLUTION_FILE = 'assay_columns.json'
 KINDS = ('experimental', 'predicted', 'calculated', 'unknown')
 CONFIDENCE = ('high', 'medium', 'low')
@@ -17,6 +18,7 @@ ROLES = ('result', 'subject', 'condition', 'other')
 COLUMN_KEYS = {'column_id', 'role', 'assay_id', 'confidence', 'evidence', 'reason'}
 ASSAY_KEYS = {'assay_id', 'requested_id', 'target', 'endpoint', 'unit', 'conditions', 'source_kind',
               'assay_class', 'result_type', 'evidence', 'reason'}
+MERGE_KEYS = {'keys', 'target', 'endpoint', 'unit', 'conditions', 'source_kind', 'assay_class', 'result_type', 'reason'}
 TEXT_FIELDS = ('target', 'unit', 'conditions', 'result_type')
 MAX_EVIDENCE = 4
 PASSAGE_CHARS = 700
@@ -528,13 +530,17 @@ STEP_COLUMNS = 6
 STEP_CHARS = 60000
 
 
-def _column_parts(request: dict, send, concurrency=1) -> list[dict]:
+def _column_parts(request: dict, send, concurrency=1) -> list[tuple[dict, dict]]:
     from utils.model_harness import ModelContractError
     from utils.model_steps import run_item_steps
 
     def part_of(columns):
         cited = {source for column in columns for source in column['sources']}
         return {**request, 'columns': columns, 'sources': [item for item in request['sources'] if item['source_id'] in cited]}
+
+    def decide(columns, depth):
+        part = part_of(columns)
+        return [(send(part, depth), part)]
 
     def salvage(columns, exc):
         complete = exc.complete[0] if exc.complete else {}
@@ -548,29 +554,141 @@ def _column_parts(request: dict, send, concurrency=1) -> list[dict]:
             kept.append(column)
         if not kept:
             return ()
-        cited = {source for column in kept for source in column['sources']}
-        part = {**part_of(kept), 'sources': [item for item in request['sources'] if item['source_id'] in cited]}
+        part = part_of(kept)
         answer = json.dumps({'status': 'completed', 'reason': 'decided before the output limit',
                              'columns': decided[:len(kept)], 'assays': complete['assays']})
         try:
-            return kept, [parse_response(answer, part)]
+            return kept, [(parse_response(answer, part), part)]
         except ModelContractError:
             return ()
 
-    return run_item_steps(request['columns'], lambda columns: len(prompt(part_of(columns))),
-                          lambda columns, depth: [send(part_of(columns), depth)],
+    return run_item_steps(request['columns'], lambda columns: len(prompt(part_of(columns))), decide,
                           size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=concurrency, splits=2, salvage=salvage, reasks=1)
 
 
-def _merge(request: dict, parts: list[dict]) -> dict:
+def assay_descriptions(request: dict, parts: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
+    columns = {column['column_id']: column for column in request['columns']}
+    requested = {item['requested_id']: item['name'] for item in request['requested']}
+    descriptions = []
+    for number, (resolution, part) in enumerate(parts, 1):
+        sources = {source['source_id']: source for source in part['sources']}
+        for group in resolution['groups']:
+            descriptions.append(({
+                'key': f'{number}:{group["assay_ids"][0]}',
+                **{field: group[field] for field in (*TEXT_FIELDS, 'endpoint', 'source_kind', 'assay_class', 'reason')},
+                'requested': [requested[rid] for rid in group['requested']],
+                'evidence': [{'kind': sources[item['source_id']]['kind'], 'page': sources[item['source_id']]['page'],
+                              'quote': item['quote']} for item in group['evidence']],
+                'columns': [{'page': columns[item['column_id']]['page'], 'header': columns[item['column_id']]['header'],
+                             'caption': columns[item['column_id']]['caption'], 'symbols': columns[item['column_id']]['symbols'],
+                             'reason': item['reason']} for item in group['columns']],
+            }, group))
+    return descriptions
+
+
+def merge_prompt(descriptions: list[tuple[dict, dict]]) -> str:
+    from utils.assay_context import standard_summary
+    from utils.skill_prompt_loader import render_skill_reference
+
+    text = render_skill_reference('biocheminsight-text-models', f'references/{MERGE_TASK}_prompt.md', {
+        'ASSAYS_JSON': json.dumps([item for item, _ in descriptions], ensure_ascii=False, indent=1),
+    })
+    return text + '\n\nStandard assay classes for assay_class:\n' + standard_summary() + '\n'
+
+
+def merge_schema(keys: list[str], classes: tuple[str, ...]) -> dict[str, Any]:
+    text = {'type': 'string'}
+    return {
+        'type': 'object',
+        'additionalProperties': False,
+        'required': ['assays', 'reason'],
+        'properties': {
+            'assays': {'type': 'array', 'minItems': 1, 'items': {
+                'type': 'object',
+                'additionalProperties': False,
+                'required': sorted(MERGE_KEYS),
+                'properties': {
+                    'keys': {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'enum': keys}},
+                    'target': text,
+                    'endpoint': {'type': 'string', 'minLength': 1},
+                    'unit': text,
+                    'conditions': text,
+                    'source_kind': {'type': 'string', 'enum': list(KINDS)},
+                    'assay_class': {'type': 'string', 'enum': list(classes)},
+                    'result_type': text,
+                    'reason': {'type': 'string', 'minLength': 1},
+                },
+            }},
+            'reason': text,
+        },
+    }
+
+
+def parse_merge(text: str, descriptions: list[tuple[dict, dict]], request: dict) -> dict:
+    from utils.model_harness import ModelContractError, require_json_object
+
+    payload = require_json_object(text, MERGE_TASK, allow_wrapped=False)
+    errors = []
+    if set(payload) != {'assays', 'reason'}:
+        errors.append('$: expected exactly assays, reason')
+    if not isinstance(payload.get('reason'), str):
+        errors.append('$.reason: must be a string')
+    raw = payload.get('assays')
+    if not isinstance(raw, list):
+        errors.append('$.assays: must be a list of assays')
+        raw = []
+    members = {item['key']: group for item, group in descriptions}
+    assays, united = [], []
+    for number, assay in enumerate(raw):
+        at = f'$.assays[{number}]'
+        if not isinstance(assay, dict):
+            errors.append(f'{at}: must be an object')
+            continue
+        if set(assay) != MERGE_KEYS:
+            errors.append(f'{at}: expected exactly ' + ', '.join(sorted(MERGE_KEYS)))
+        keys = assay.get('keys')
+        if not isinstance(keys, list) or not keys or any(key not in members for key in keys):
+            errors.append(f'{at}.keys: must name keys of the supplied descriptions')
+            continue
+        united.extend(keys)
+        for key in (*TEXT_FIELDS, 'endpoint', 'reason'):
+            if not isinstance(assay.get(key), str):
+                errors.append(f'{at}.{key}: must be a string')
+        for key in ('endpoint', 'reason'):
+            if isinstance(assay.get(key), str) and not assay[key].strip():
+                errors.append(f'{at}.{key}: must be a non-empty string')
+        if assay.get('source_kind') not in KINDS:
+            errors.append(f'{at}.source_kind: must be experimental, predicted, calculated or unknown')
+        if assay.get('assay_class') not in request['classes']:
+            errors.append(f'{at}.assay_class: must be a standard assay class or Other')
+        assays.append(assay)
+    if sorted(united) != sorted(members):
+        errors.append('$.assays: must unite every description key exactly once')
+    if not assays:
+        errors.append('$.assays: must describe every assay')
+    names = []
+    for number, assay in enumerate(assays):
+        try:
+            names.append(canonical_name(assay))
+        except ValueError as exc:
+            errors.append(f'$.assays[{number}]: {exc}')
+    if errors:
+        raise ModelContractError(f'{MERGE_TASK} invalid response ({len(errors)} violations):\n' + '\n'.join(errors[:40]))
+
     groups: "OrderedDict[str, dict]" = OrderedDict()
-    for part in parts:
-        for group in part['groups']:
-            merged = groups.setdefault(group['name'], {**group, 'assay_ids': [], 'requested': [], 'evidence': [], 'columns': []})
-            for key in ('assay_ids', 'requested', 'evidence', 'columns'):
-                merged[key].extend(item for item in group[key] if item not in merged[key])
-    resolution = {'status': 'completed', 'reason': ' '.join(part['reason'] for part in parts if part['reason']).strip(),
-                  'requested': request['requested'], 'groups': list(groups.values())}
+    for name, assay in zip(names, assays):
+        group = groups.setdefault(name, {**_group(name, assay), 'assay_ids': [], 'requested': [], 'evidence': [], 'columns': []})
+        for key in assay['keys']:
+            member = members[key]
+            for field in ('assay_ids', 'requested', 'evidence'):
+                group[field].extend(item for item in member[field] if item not in group[field])
+            group['columns'].extend({**column, 'assay': name} for column in member['columns'])
+    return {'status': 'completed', 'reason': payload['reason'].strip(), 'groups': list(groups.values())}
+
+
+def _merge(request: dict, parts: list[tuple[dict, dict]], send) -> dict:
+    resolution = parts[0][0] if len(parts) == 1 else send(assay_descriptions(request, parts))
+    resolution = {**resolution, 'requested': request['requested']}
     _order(resolution)
     return resolution
 
@@ -615,7 +733,21 @@ def resolve_assay_columns(assay_dicts, requested, output_dir, *, audit_path=None
         )
 
     parts = _column_parts(request, send, LLM_TEXT_MODEL_CONCURRENCY)
-    resolution = _merge(request, parts)
+
+    def merge(descriptions):
+        if check_cancel:
+            check_cancel()
+        return run_text_json_task(
+            task_name=MERGE_TASK,
+            prompt=merge_prompt(descriptions),
+            parser=lambda text: parse_merge(text, descriptions, request),
+            response_schema=merge_schema([item['key'] for item, _ in descriptions], request['classes']),
+            audit_path=audit_path,
+            timeout_seconds=150,
+            metadata={'scope': 'assay_identity', 'parts': len(parts), 'assays': len(descriptions), 'requested': requested},
+        )
+
+    resolution = _merge(request, parts, merge)
     resolved = apply_resolution(assay_dicts, resolution)
     resolution['names'] = list(resolved)
     save_resolution(output_dir, resolution)
