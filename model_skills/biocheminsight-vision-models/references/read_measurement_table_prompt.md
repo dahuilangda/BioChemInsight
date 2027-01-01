@@ -17,8 +17,12 @@ essential category definitions. Use [] for absent notes and gaps, "" for absent 
 Each column has the address named by the request, then endpoint,target,unit,source_kind,conditions,header_evidence.
 Copy the shortest exact header. source_kind is experimental, predicted, calculated or unknown.
 Each row has the address named by the request, then compound_id,values,sequence_ref,sequence_reference_evidence,parameter.
-Use strings for printed values without units, null for blanks. Copy into unit the unit the source
-prints for the value. A value given as a fold, ratio or percentage change relative to a comparator
+Each element of values is {"value": "printed result", "printed": "the words printed around it"} or null for a blank.
+printed transcribes, exactly as the image prints them, the two to five adjacent words that contain this
+value: the value itself together with what is printed next to it on the same line, such as the subject
+identifier before it or the unit after it. Those words together identify one place on the page; a
+value printed many times is told apart by its neighbours, not by coordinates. Copy the unit the source
+prints for the value into unit. A value given as a fold, ratio or percentage change relative to a comparator
 is a relative measurement: keep its printed unit such as fold, name the endpoint as that relative
 change, and put the comparator in conditions. Exclude sequence strings,
 identifiers and structures from endpoints. Leave no_result_evidence empty for results.
@@ -28,7 +32,8 @@ ocr_row and the address of a column is its ocr_column, the OCR grid indices supp
 request; cite the cell the value is printed in. For a page request the address is source_block,
 the id of the OCR block whose printed text carries the result. Addresses name where the result is
 printed; they are never result values. Cite the cell or block the result is printed in, not a
-neighbouring one.
+neighbouring one. The printed phrase is what places a value on the page; an address and a phrase
+that disagree mean the value was read from the wrong cell.
 
 OCR is a reading of the page, not the page itself. The image decides: where the image prints a
 cell differently from the OCR grid, transcribe the image and cite the cell as printed. Report in

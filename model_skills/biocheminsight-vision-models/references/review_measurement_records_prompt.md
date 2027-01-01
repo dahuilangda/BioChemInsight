@@ -1,9 +1,18 @@
 Verify candidate measurement records against this page. Another pass read them from the page;
 judge each one only from what the page prints. Each record carries ocr_printed: what an OCR pass
-read in the cell or block the record cites. The OCR reading is a witness, not the judge: when the
-image prints the value the record states and the OCR misread it, the record is supported; when
-the record repeats an OCR misreading that the image does not print, the record is contradicted.
-A transcript of the page text follows when the page has a text layer or an OCR reading.
+read in the cell or block the record cites, plus two facts about the record: ocr_agrees is true
+when the OCR grid prints the record's value in the cited cell, and word_located is true when the
+words printed around the value were found on the page. box is where those words place the value on
+this image, as left, top, right, bottom in fractions of the image width and height; it is null when
+the value could not be placed. Read each record where its box points and judge it from what the page
+prints there together with its row, column and caption; a box names the place to look, never what is
+printed, so read the image and not the box. The OCR reading is a
+witness, not the judge: when the image prints the value the record states and the OCR misread it,
+the record is supported; when the record repeats an OCR misreading that the image does not print,
+the record is contradicted. A record with ocr_agrees false or word_located false rests on the
+image alone: read that cell yourself and mark the record unsupported unless the image prints
+exactly the value, unit and subject the record states. A transcript of the page text follows when
+the page has a text layer or an OCR reading.
 
 A record is supported only when the page prints, for that subject, that value as that endpoint
 in that unit. Check each field against the page:
