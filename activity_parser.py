@@ -486,7 +486,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
                     'verified_by', 'verification_confidence', 'verification_reason',
                     'value_verified_by', 'value_verification_confidence', 'value_verification_reason',
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
-                    'visual_table_index', 'visual_source_region', 'visual_source_bbox', 'visual_source_cell',
+                    'visual_table_index', 'visual_source_region', 'visual_source_bbox', 'visual_source_cell', 'visual_ocr_cell',
                     'visual_table_caption', 'visual_conditions', 'visual_parameter', 'visual_column_index',
                 ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
