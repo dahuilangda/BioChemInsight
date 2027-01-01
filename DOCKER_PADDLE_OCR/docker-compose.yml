@@ -2,6 +2,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: paddle-ocr-redis
+    restart: unless-stopped
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
@@ -13,6 +14,7 @@ services:
     build: .
     image: paddle-ocr
     container_name: paddle-ocr-api
+    restart: unless-stopped
     depends_on:
       - redis
     working_dir: /workspace/app
@@ -50,6 +52,7 @@ services:
     build: .
     image: paddle-ocr
     container_name: paddle-ocr-worker
+    restart: unless-stopped
     depends_on:
       - redis
     working_dir: /workspace/app
