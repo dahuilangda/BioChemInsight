@@ -263,6 +263,7 @@ class NotationRow:
 def parse_notation(notation: str) -> dict:
     body = _SEQ_ID_SUFFIX_RE.sub("", notation.strip())
     body = re.sub(r"(?<=[A-Za-z0-9)\]])\s+(?=[A-Za-z0-9\[(])", "-", body)
+    body = re.sub(r"^\s*H\s*-\s*(?=[A-Za-z(\[])", "", body)
     linear = not re.match(r"^\s*cyclo\s*\(", body, re.IGNORECASE)
     terminal = ""
     match = _C_TERMINAL_RE.search(body)

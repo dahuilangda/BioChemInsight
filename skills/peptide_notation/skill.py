@@ -225,7 +225,7 @@ def _assemble(units: list[dict], parsed: dict,
         if (tail or linear_chain) and terminal == "NH2":
             n = em.AddAtom(Chem.Atom("N"))
             em.AddBond(carboxyls[-1], n, Chem.BondType.SINGLE)
-        elif (tail or linear_chain) and terminal == "OH":
+        elif (tail or linear_chain) and terminal in {"", "OH"}:
             o = em.AddAtom(Chem.Atom("O"))
             em.AddBond(carboxyls[-1], o, Chem.BondType.SINGLE)
 

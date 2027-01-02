@@ -230,7 +230,7 @@ def split_notation(sequence: str,
         inner = seq
         tail_text = ""
     else:
-        m = re.match(r"^cyclo\(", seq)
+        m = re.match(r"^cyclo\s*\(", seq, re.IGNORECASE)
         if not m:
             inner = seq
             tail_text = ""
@@ -252,6 +252,7 @@ def split_notation(sequence: str,
             inner = seq[m.end():close]
             tail_text = seq[close + 1:]
 
+    inner = re.sub(r"(?<![A-Za-z])[DdLl]\s*-\s*(?=[A-Z][a-z]{2}(?![a-z]))", lambda m: m.group(0)[0].upper() if m.group(0)[0] in 'Dd' else '', inner)
     tokens: list[str] = []
     buf = ""
     depth = 0
@@ -291,10 +292,41 @@ def split_notation(sequence: str,
     return tokens, tail
 
 
+THREE_LETTER = {
+    'Ala': 'A', 'Arg': 'R', 'Asn': 'N', 'Asp': 'D', 'Cys': 'C', 'Gln': 'Q', 'Glu': 'E', 'Gly': 'G',
+    'His': 'H', 'Ile': 'I', 'Leu': 'L', 'Lys': 'K', 'Met': 'M', 'Phe': 'F', 'Pro': 'P', 'Ser': 'S',
+    'Thr': 'T', 'Trp': 'W', 'Tyr': 'Y', 'Val': 'V',
+}
+_D_FORM = re.compile(r"^D-?[A-Z][a-z]{2}$")
+
+
+def d_form(text: str) -> bool:
+    text = text.strip()
+    return bool(_D_FORM.match(text)) and text.casefold().lstrip('d').lstrip('-').capitalize() in THREE_LETTER
+
+
+def standard_code(text: str) -> str | None:
+    text = text.strip()
+    code = THREE_LETTER.get(text.capitalize())
+    if code:
+        return code
+    body = re.sub(r"^[Ll]-?", "", text)
+    return THREE_LETTER.get(body.capitalize()) if body else None
+
+
 def split_merged(token: str) -> list[str]:
     alias = SPLIT_ALIASES.get(token.casefold())
     if alias:
         return list(alias)
+    token = token.strip()
+    if d_form(token):
+        return [token]
+    whole = standard_code(token)
+    if whole:
+        return [whole]
+
+    def known(segment: str) -> bool:
+        return segment in STD_SET or segment.casefold() in MULTI_KEYS or bool(standard_code(segment))
 
     def cover(tok: str) -> list[str] | None:
         parts: list[str] = []
@@ -302,13 +334,8 @@ def split_merged(token: str) -> list[str]:
         while i < n:
             for j in range(min(n, i + 25), i, -1):
                 seg = tok[i:j]
-                if j - i == 1:
-                    if seg in STD_SET:
-                        parts.append(seg)
-                        i = j
-                        break
-                elif seg.casefold() in MULTI_KEYS:
-                    parts.append(seg)
+                if d_form(seg) or known(seg):
+                    parts.append(standard_code(seg) or seg)
                     i = j
                     break
             else:
