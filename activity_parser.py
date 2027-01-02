@@ -488,6 +488,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
                     'visual_table_index', 'visual_source_region', 'visual_source_bbox', 'visual_source_cell', 'visual_ocr_cell',
                     'visual_table_caption', 'visual_conditions', 'visual_parameter', 'visual_column_index',
+                    'visual_source_block', 'visual_identifier_header',
                 ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
                 'candidate': str(raw_match.get('candidate') or raw_match.get('CANDIDATE') or '').strip(),
@@ -752,13 +753,10 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                 'visual_subject': subject,
                 'visual_page': page_number,
             }
-            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell', 'column_index', 'ocr_cell'):
+            for field in ('table_index', 'source_region', 'source_bbox', 'source_cell', 'column_index', 'ocr_cell',
+                          'source_block', 'identifier_header', 'table_caption'):
                 if cell.get(field) is not None:
                     match[f'visual_{field}'] = cell[field]
-            if cell.get('table_caption'):
-                match['visual_table_caption'] = cell['table_caption']
-            if cell.get('identifier_header'):
-                match['visual_identifier_header'] = cell['identifier_header']
             current = _ensure_rich_assay_value({
                 'endpoint': cell.get('endpoint') or '',
                 'target': cell.get('target') or '',
@@ -1077,6 +1075,7 @@ def _table_observation(assay_name, value, caption=''):
         'source_kind': value.get('source_kind', ''),
         'page': match.get('visual_page'),
         'table_index': match.get('visual_table_index'),
+        'source_block': match.get('visual_source_block'),
         'table_caption': match.get('visual_table_caption') or '',
         'source_cell': match.get('visual_source_cell'),
         'ocr_cell': match.get('visual_ocr_cell'),

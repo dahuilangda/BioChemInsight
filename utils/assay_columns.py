@@ -51,7 +51,11 @@ def source_location(item: dict) -> str | None:
     match = _match(item)
     page = match.get('visual_page', match.get('page'))
     table = match.get('visual_table_index', match.get('table_index'))
+    if table is None:
+        table = f'b{block}' if (block := match.get('visual_source_block', match.get('source_block'))) is not None else None
     position = (match.get('visual_ocr_cell') or match.get('ocr_cell') or {}).get('column')
+    if position is None:
+        position = match.get('visual_column_index')
     if page is None or table is None or position is None or isinstance(position, bool):
         return None
     return f'{page}:{table}:{position}'
@@ -430,6 +434,7 @@ def _record_from_observation(observation: dict, name: str, previous: dict) -> di
             'visual_row': str(observation.get('evidence') or ''), 'visual_page': page,
             'visual_table_index': observation.get('table_index'), 'visual_source_cell': observation.get('source_cell'),
             'visual_ocr_cell': observation.get('ocr_cell'),
+            'visual_source_block': observation.get('source_block'),
             'visual_table_caption': str(observation.get('table_caption') or ''),
             **({'structure_id_supported': False} if before.get('structure_id_supported') is False else {}),
         },
