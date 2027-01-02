@@ -757,6 +757,8 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                     match[f'visual_{field}'] = cell[field]
             if cell.get('table_caption'):
                 match['visual_table_caption'] = cell['table_caption']
+            if cell.get('identifier_header'):
+                match['visual_identifier_header'] = cell['identifier_header']
             current = _ensure_rich_assay_value({
                 'endpoint': cell.get('endpoint') or '',
                 'target': cell.get('target') or '',

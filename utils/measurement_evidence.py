@@ -795,7 +795,20 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
     return result
 
 
+def printed_identifier_header(table, unit) -> str:
+    if table.get('subject_axis') == 'columns':
+        return ''
+    caption = ''.join(str(table.get('caption') or '').split()).casefold()
+    first = min((row['ocr_row'] for row in table['rows'] if type(row.get('ocr_row')) is int), default=unit.rows)
+    for index in range(first - 1, -1, -1):
+        text = unit.cell(index, 0).strip()
+        if text and ''.join(text.split()).casefold() != caption:
+            return text
+    return ''
+
+
 def verify_against_ocr(table, unit, gaps):
+    table['identifier_header'] = printed_identifier_header(table, unit)
     for column in table['columns']:
         if type(column.get('ocr_column')) is not int or column['ocr_column'] < 0:
             raise ValueError(f"Column {column.get('endpoint')!r} cites OCR column {column.get('ocr_column')!r}; cite a non-negative integer")
@@ -1167,7 +1180,8 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
                         block_id = unit.block_id if unit else row.get('source_block')
                         cell = {**result_column(row, column), 'subject_id': row['compound_id'], 'value': str(value),
                                 'printed': phrase, 'evidence': row['compound_id'], 'page': page_number, 'table_index': table_index,
-                                'table_caption': table.get('caption', ''), 'parameter': row.get('parameter') or '',
+                                'table_caption': table.get('caption', ''), 'identifier_header': table.get('identifier_header') or '',
+                                'parameter': row.get('parameter') or '',
                                 'column_index': position, 'source_kind': column.get('source_kind') or '',
                                 'ocr_agrees': position in (row.get('ocr_confirmed') or []),
                                 'source_region': f"ocr:{request['kind']}:{block_id}",

@@ -86,7 +86,8 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
                     continue
                 entry = physical.setdefault(key, {
                     'filed': Counter(), 'headers': Counter(), 'captions': Counter(), 'assigned': Counter(),
-                    'readings': {field: Counter() for field in READINGS}, 'values': set(), 'records': 0,
+                    'identifier_headers': Counter(), 'readings': {field: Counter() for field in READINGS},
+                    'values': set(), 'records': 0,
                 })
                 match = _match(item)
                 entry['filed'][str(name)] += 1
@@ -96,6 +97,8 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
                 caption = _text(match.get('visual_table_caption') if _is_record(item) else item.get('table_caption', item.get('conditions')))
                 if caption:
                     entry['captions'][caption] += 1
+                if header := _text(match.get('visual_identifier_header')):
+                    entry['identifier_headers'][header] += 1
                 assigned = _text(match.get('best_requested_assay'))
                 if assigned in requested_ids:
                     entry['assigned'][assigned] += 1
@@ -116,6 +119,7 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
             'header': _most(entry['headers']),
             'other_header_readings': [header for header, _ in entry['headers'].most_common()[1:]],
             'caption': _most(entry['captions']),
+            'identifier_header': _most(entry['identifier_headers']),
             'requested_id': requested_ids.get(_most(entry['assigned'])),
             'reader': {field: [value for value, _ in counter.most_common(3)] for field, counter in entry['readings'].items() if counter},
             'symbols': column_symbols(sorted(entry['values'])),
