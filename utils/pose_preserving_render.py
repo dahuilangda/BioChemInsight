@@ -101,7 +101,7 @@ def render_mol_own_coords(mol, width=None, height=None):
         from rdkit import Chem
         if any(group.GetProp('TYPE') == 'SUP' for group in Chem.GetMolSubstanceGroups(mol)):
             import numpy as np
-            from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
+            from cyclopeptide2d import render_small_molecule
 
             drawing = render_small_molecule(mol, width=int(width), height=canvas_height)
             return cv2.imdecode(np.frombuffer(drawing, dtype=np.uint8), cv2.IMREAD_COLOR)

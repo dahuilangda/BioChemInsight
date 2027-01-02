@@ -633,15 +633,13 @@ def _remember_render(cache_key: str, image: str) -> str:
 def _render_peptide(
     mol: Chem.Mol, width: int, height: int, image_format: str, *, has_source_pose: bool, preserve_source_pose: bool,
 ) -> str | None:
-    from packages.cyclopeptide2d.src.cyclopeptide2d import depict, depict_source_pose, render_png, render_svg
-    from packages.cyclopeptide2d.src.cyclopeptide2d.chemistry import peptide_macroring
+    from cyclopeptide2d import (
+        depict, depict_source_pose, linear_backbone_order, peptide_macroring, render_linear_peptide, render_png, render_svg,
+    )
 
     if not peptide_macroring(mol):
         if has_source_pose:
             return None
-        from packages.cyclopeptide2d.src.cyclopeptide2d.api import render_linear_peptide
-        from packages.cyclopeptide2d.src.cyclopeptide2d.chemistry import linear_backbone_order
-
         backbone = linear_backbone_order(mol)
         if not backbone or len(backbone) < 12:
             return None
@@ -690,7 +688,7 @@ def render_smiles_to_image(
             return cached
 
     if structure_type == "draft":
-        from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
+        from cyclopeptide2d import render_small_molecule
 
         mol = read_draft(molblock)
         if mol is None or normalized_smiles:
@@ -752,7 +750,7 @@ def render_smiles_to_image(
             has_source_pose=has_source_pose, preserve_source_pose=preserve_source_pose,
         )
     if image is None:
-        from packages.cyclopeptide2d.src.cyclopeptide2d import render_small_molecule
+        from cyclopeptide2d import render_small_molecule
 
         if preserve_source_pose and (not mol.GetNumConformers() or mol.GetConformer().Is3D()):
             raise HTTPException(status_code=422, detail="source_pose_unavailable")

@@ -24,7 +24,7 @@ def sequence_structure(sequence: str, cyclic: bool) -> str:
         return ""
     if cyclic and len(codes) < SEQUENCE_STRUCTURE_MIN_CYCLIC:
         return ""
-    from packages.peptidecore.src.peptidecore import from_helm, from_sequence
+    from peptidecore import from_helm, from_sequence
 
     if cyclic:
         helm = f"PEPTIDE1{{{'.'.join(codes)}}}$PEPTIDE1,PEPTIDE1,{len(codes)}:R2-1:R1$$$V2.0"
