@@ -1227,6 +1227,9 @@ def extract_activity_data_multi(
             read_pages.append((page_number, page_content, _read_page_tables(
                 pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)))
             report_progress(offset + 1, total_pages, f"Read measurements on page {page_number}")
+        from utils.measurement_evidence import associate_unidentified_values
+
+        associate_unidentified_values(read_pages, structure_records, pdf_file, base_dir=output_dir, audit_path=model_audit_path, check_cancel=check_cancel)
         namespaces = resolve_subjects(
             page_layouts(output_dir, pages), structure_records, subjects, read_pages,
             audit_path=model_audit_path, check_cancel=check_cancel)
@@ -1243,7 +1246,7 @@ def extract_activity_data_multi(
                 )
                 for subject, value in records.items():
                     value['source_page'] = page_number
-                    if normalize_compound_id_text(subject) not in official:
+                    if normalize_compound_id_text(subject) not in official and not value['assay_match'].get('visual_structure_box'):
                         value['assay_match']['structure_id_supported'] = False
                 merge_assay_results(assay_dicts.setdefault(name, {}), records)
 

@@ -846,6 +846,124 @@ def nearby_result_notes(document, page_number):
     return list(dict.fromkeys(notes))[:12]
 
 
+def page_box(row, base_dir=None):
+    path = row.get('BOX_COORDS_FILE') if isinstance(row, dict) else None
+    if not path:
+        return None
+    path = Path(path)
+    if not path.is_absolute() and base_dir:
+        path = Path(base_dir) / path
+    try:
+        box = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
+    except (OSError, ValueError):
+        box = None
+    if not isinstance(box, dict) or len(box.get("box") or []) != 4 or not box.get("page_width") or not box.get("page_height"):
+        return None
+    x1, y1, x2, y2 = box['box']
+    return [round(x1 / box['page_width'], 4), round(y1 / box['page_height'], 4), round(x2 / box['page_width'], 4), round(y2 / box['page_height'], 4)]
+
+
+def structure_boxes_at(structure_records, page, base_dir=None) -> list[dict]:
+    boxes = []
+    for row in structure_records or []:
+        if not isinstance(row, dict) or str(row.get('PAGE_NUM') or '') != str(page) or row.get('STRUCTURE_TYPE') == 'sequence_only':
+            continue
+        box = page_box(row, base_dir)
+        if box:
+            boxes.append({'index': len(boxes) + 1, 'page': page, 'compound_id': str(row.get('COMPOUND_ID') or '').strip(), 'box': box})
+    return boxes
+
+
+def _badged_page(pdf_file, page_number, rows, structures, temporary) -> str:
+    import fitz
+    from PIL import Image, ImageDraw, ImageFont
+
+    with fitz.open(pdf_file) as document:
+        pixmap = document[page_number - 1].get_pixmap(dpi=150, alpha=False)
+    image = Image.frombytes('RGB', (pixmap.width, pixmap.height), pixmap.samples)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=22)
+    for items, colour in ((structures, '#1d4ed8'), (rows, '#b91c1c')):
+        for item in items:
+            x1, y1, x2, y2 = item['box']
+            x, y = x1 * image.width, y1 * image.height
+            draw.rectangle((x, y, x2 * image.width, y2 * image.height), outline=colour, width=2)
+            badge = str(item['index'])
+            draw.rounded_rectangle((x - 1, y - 26, x + 8 + 14 * len(badge), y - 2), radius=4, fill=colour)
+            draw.text((x + 4, y - 24), badge, fill='white', font=font)
+    path = Path(temporary) / f'association_p{page_number}.png'
+    image.save(path)
+    return str(path)
+
+
+def associate_unidentified_values(read_pages, structure_records, pdf_file, *, base_dir=None, audit_path=None, check_cancel=None) -> int:
+    import tempfile
+    from utils.llm_utils import run_vision_json_task
+    from utils.model_harness import ModelContractError, require_json_object
+    from utils.skill_prompt_loader import render_skill_reference
+
+    pages = {}
+    for page, _, tables in read_pages or []:
+        for values in (tables or {}).values():
+            for value in values.values():
+                match = value.get('assay_match') or {}
+                if match.get('visual_row_address'):
+                    pages.setdefault(page, {}).setdefault(match['visual_row_address'], []).append(value)
+    associated = 0
+    for page, rows in sorted(pages.items()):
+        if check_cancel:
+            check_cancel()
+        structures = structure_boxes_at(structure_records, page, base_dir)
+        if not structures:
+            continue
+        items = []
+        for address, values in sorted(rows.items()):
+            cells = [{'column': value['assay_match'].get('visual_header') or '', 'value': str(value.get('value') or ''),
+                      'box': (value['assay_match'].get('visual_source_cell') or {}).get('box')} for value in values]
+            boxes = [cell['box'] for cell in cells if cell['box']]
+            if boxes:
+                items.append({'index': len(items) + 1, 'row': address, 'values': cells,
+                              'box': [min(box[0] for box in boxes), min(box[1] for box in boxes),
+                                      max(box[2] for box in boxes), max(box[3] for box in boxes)]})
+        with tempfile.TemporaryDirectory(prefix='bci-association-') as temporary:
+            image = _badged_page(pdf_file, page, items, structures, Path(temporary))
+
+            def parse(text, items=items, structures=structures):
+                payload = require_json_object(text, 'associate_values')
+                placed = payload.get('rows') if set(payload) == {'rows'} else None
+                if not isinstance(placed, list) or len(placed) != len(items):
+                    raise ModelContractError('associate_values must return one entry per row')
+                chosen = {}
+                for number, entry in enumerate(placed):
+                    if not isinstance(entry, dict) or set(entry) != {'row', 'structure'} or entry['row'] != number + 1:
+                        raise ModelContractError(f'$.rows[{number}]: expected {{row, structure}} for row {number + 1}')
+                    structure = entry['structure']
+                    if structure is not None and (type(structure) is not int or not 1 <= structure <= len(structures)):
+                        raise ModelContractError(f'$.rows[{number}].structure: must be a numbered structure or null')
+                    chosen[number + 1] = structure
+                return chosen
+
+            schema = {'type': 'object', 'additionalProperties': False, 'required': ['rows'], 'properties': {'rows': {
+                'type': 'array', 'minItems': len(items), 'maxItems': len(items), 'items': {
+                    'type': 'object', 'additionalProperties': False, 'required': ['row', 'structure'],
+                    'properties': {'row': {'type': 'integer', 'enum': list(range(1, len(items) + 1))},
+                                   'structure': {'type': ['integer', 'null'], 'minimum': 1, 'maximum': len(structures)}}}}}}
+            chosen = run_vision_json_task(
+                task_name='associate_values', image_file=image, audit_path=audit_path, response_schema=schema,
+                prompt=render_skill_reference('biocheminsight-vision-models', 'references/associate_values_prompt.md', {
+                    'ROWS_JSON': json.dumps([{key: value for key, value in item.items() if key != 'index'} | {'row': item['index']} for item in items], ensure_ascii=False),
+                    'STRUCTURES_JSON': json.dumps(structures, ensure_ascii=False)}),
+                parser=parse, metadata={'scope': 'value_structure_association', 'page': page, 'rows': len(items), 'structures': len(structures)})
+        for item in items:
+            if chosen.get(item['index']):
+                box = structures[chosen[item['index']] - 1]
+                for value in rows[item['row']]:
+                    value['assay_match']['visual_structure_box'] = {'page': page, 'box': box['box']}
+                    value['assay_match'].pop('structure_id_supported', None)
+                associated += 1
+    return associated
+
+
 def assay_id(assay_names, name):
     return f'a{[str(item).strip() for item in assay_names].index(str(name).strip()) + 1}'
 
@@ -1293,6 +1411,8 @@ def assay_source_columns(column, item):
             values[f'{column}__source_cell'] = cell if isinstance(cell, str) else json.dumps(cell, separators=(',', ':'))
     if match.get('structure_id_supported') is False:
         values[f'{column}__structure_id_supported'] = 'false'
+    if match.get('visual_structure_box'):
+        values[f'{column}__structure_box'] = json.dumps(match['visual_structure_box'], separators=(',', ':'))
     return values
 
 

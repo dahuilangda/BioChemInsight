@@ -974,7 +974,7 @@ def _bind_subjects(task: Task, structures: List[dict], assays: List[dict], outpu
     write_structures = not locked if persist_structures is None else persist_structures
 
     def bind():
-        if not assign_subjects(structures, assays):
+        if not assign_subjects(structures, assays, output_dir):
             return
         if write_structures:
             _write_subject_column(structures, Path(task.result_path) if task.result_path else output_dir / "structures.csv")

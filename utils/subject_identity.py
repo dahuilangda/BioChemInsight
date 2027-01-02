@@ -45,8 +45,33 @@ def new_subject() -> str:
     return uuid.uuid4().hex
 
 
-def assign_subjects(structures: list[dict], assays: list[dict]) -> bool:
+def _place(box) -> tuple | None:
+    box = box if isinstance(box, dict) else {}
+    if box.get("page") is None or len(box.get("box") or []) != 4:
+        return None
+    return (str(box.get("page")), tuple(box["box"]))
+
+
+def _placed_at(row: dict) -> tuple | None:
+    import json
+
+    places = []
+    match = row.get("assay_match") or {}
+    if isinstance(match, dict) and _place(match.get("visual_structure_box")):
+        places.append(_place(match.get("visual_structure_box")))
+    for key, value in row.items():
+        if isinstance(value, str) and key.endswith("__structure_box"):
+            try:
+                if place := _place(json.loads(value)):
+                    places.append(place)
+            except ValueError:
+                continue
+    return places[0] if places and len(set(places)) == 1 else None
+
+
+def assign_subjects(structures: list[dict], assays: list[dict], base_dir=None) -> bool:
     from utils.compound_id_utils import resolve_compound_id_with_trace
+    from utils.measurement_evidence import page_box
 
     changed = False
     owners: dict[str, list[str]] = defaultdict(list)
@@ -62,9 +87,16 @@ def assign_subjects(structures: list[dict], assays: list[dict]) -> bool:
         trace = resolve_compound_id_with_trace(label, official)
         return _key(trace["canonical"] if trace["source"] != "unresolved" else label)
 
+    places: dict[tuple, list[str]] = defaultdict(list)
+    placed = [_placed_at(row) for row in assays]
+    pages = {place[0] for place in placed if place}
+    for row in structures:
+        page = str(row.get("PAGE_NUM") or "")
+        if page in pages and (box := page_box(row, base_dir)):
+            places[(page, tuple(box))].append(row[SUBJECT])
     bound = {row[SUBJECT] for row in structures}
-    for row in assays:
-        candidates = owners.get(canonical(_label(row)), [])
+    for row, place in zip(assays, placed):
+        candidates = places.get(place, []) if place else owners.get(canonical(_label(row)), [])
         if row.get(SUBJECT) not in bound and len(candidates) == 1:
             row[SUBJECT] = candidates[0]
             changed = True
