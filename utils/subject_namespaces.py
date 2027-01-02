@@ -27,7 +27,7 @@ def page_layouts(output_dir, pages) -> dict[int, dict]:
     return layouts
 
 
-def table_namespaces(layouts) -> list[dict]:
+def table_namespaces(layouts, passages=None) -> list[dict]:
     from utils.ocr_tables import reading_units
 
     tables, previous = [], None
@@ -41,6 +41,15 @@ def table_namespaces(layouts) -> list[dict]:
                 'context': unit.context[-400:], 'after': previous,
             })
             previous = tables[-1]['key']
+    if passages:
+        from utils.evidence_routing import routed_passages
+
+        items = [{'page': table['page'], 'column': ' '.join(table['first_rows'][0]).strip() or (table['row_ids'][:1] or [''])[0], 'endpoint': '',
+                  'unit': '', 'conditions': '', 'target': '', 'identifier_header': '', 'caption': table['context'][-200:], 'values': [],
+                  'missing': ['what the table is: its title, the method or listing it belongs to and the heading its identifiers are printed under']}
+                 for table in tables]
+        for table, found in zip(tables, routed_passages(items, passages) if items else []):
+            table['context'] = '\n'.join(dict.fromkeys([table['context'], *[text for kind, page, text in found]]))[-2400:]
     return tables
 
 
@@ -96,10 +105,10 @@ def readings(read_pages, official) -> tuple[dict, dict, dict]:
     return printed, prose, unresolved
 
 
-def build_request(layouts, structure_records, official_ids, read_pages=()) -> dict:
+def build_request(layouts, structure_records, official_ids, read_pages=(), page_text=None) -> dict:
     from utils.compound_id_utils import normalize_compound_id_text
 
-    tables = table_namespaces(layouts)
+    tables = table_namespaces(layouts, page_text)
     by_ref, by_label, structure_pages = sequence_evidence(structure_records)
     official = {normalize_compound_id_text(name) for name in (official_ids or []) if normalize_compound_id_text(name)}
     official |= set(structure_pages)
@@ -274,7 +283,9 @@ class SubjectNamespaces:
 def resolve_subjects(layouts, structure_records, official_ids, read_pages=(), *, audit_path=None, check_cancel=None) -> SubjectNamespaces:
     from utils.llm_utils import run_text_json_task
 
-    request = build_request(layouts, structure_records, official_ids, read_pages)
+    from utils.assay_context import load_page_text
+
+    request = build_request(layouts, structure_records, official_ids, read_pages, load_page_text(Path(audit_path).parent) if audit_path else None)
     if not request['tables'] and not request['prose']:
         return SubjectNamespaces.uniform()
     if check_cancel:

@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
-from utils.assay_context import NUMERIC_VALUE, PROTOCOL_CUES, TERMS, fold_text, page_passages
+from utils.assay_context import GENERIC_TERMS, LEGEND_CUES, NUMERIC_VALUE, PROTOCOL_CUES, column_terms, fold_text, is_heading, page_passages
 
 
 PASSAGE_LIMIT = 4000
 PASSAGE_CHARS = 600
 MAX_PASSAGES = 40
-ROUTING_STOPWORDS = frozenset({'the', 'of', 'values', 'value', 'under', 'which', 'were', 'measured', 'does', 'not', 'print', 'column', 'heading'})
+PASSAGES_PER_ITEM = 3
 TASK = 'select_evidence'
 SOURCES = ('header', 'caption', 'notes', 'preceding_page', 'following_page', 'protocol', 'sequence_listing', 'none')
 
@@ -43,7 +44,7 @@ def lacks(item: dict) -> list[str]:
 
 
 def build_request(items, passages) -> dict:
-    listed = [{**item, 'item': number, 'missing': lacks(item)} for number, item in enumerate(items, 1)]
+    listed = [{**item, 'item': number, 'missing': item.get('missing') or lacks(item)} for number, item in enumerate(items, 1)]
     blocks = {int(page): page_passages(text) for page, text in (passages or {}).items() if str(page).isdigit() and str(text).strip()}
     passages = [{'page': page, 'text': block[:PASSAGE_CHARS]} for page, texts in sorted(blocks.items()) for block in texts]
     return {'items': listed, 'document_passages': passages[:MAX_PASSAGES], 'pages': sorted(blocks)}
@@ -96,14 +97,14 @@ def parse_response(text: str, request: dict) -> dict:
     return chosen
 
 
-def select_evidence(items, *, audit_path=None, check_cancel=None) -> dict:
+def select_evidence(items, *, audit_path=None, check_cancel=None, passages=None) -> dict:
     from utils.llm_utils import run_text_json_task
     from utils.assay_context import load_page_text
 
-    passages = {str(page): text for page, text in (load_page_text(Path(audit_path).parent) if audit_path else {}).items()
-                if isinstance(text, str) and text.strip()}
+    passages = passages if passages is not None else {str(page): text for page, text in (load_page_text(Path(audit_path).parent) if audit_path else {}).items()
+                                                       if isinstance(text, str) and text.strip()}
     request = build_request(items, passages)
-    if not any(item['missing'] for item in request['items']):
+    if not any(item['missing'] for item in request['items']) or not request['document_passages']:
         return {}
     if check_cancel:
         check_cancel()
@@ -114,35 +115,96 @@ def select_evidence(items, *, audit_path=None, check_cancel=None) -> dict:
     )
 
 
-def source_passages(items, choices, pdf_file, page_number, *, audit_path=None) -> str:
-    import fitz
+def source_passages(items, choices, pdf_file, page_number, *, audit_path=None, passages=None) -> list[dict]:
     from utils.assay_context import load_page_text
-    from utils.measurement_evidence import page_context
 
-    lines = []
+    pages = passages if passages is not None else (load_page_text(Path(audit_path).parent) if audit_path else {})
+    blocks = {int(page): page_passages(text) for page, text in (pages or {}).items() if str(page).isdigit() and str(text).strip()}
+    found = []
+    for number, (item, choice) in enumerate(zip(items, [choices[key] for key in sorted(choices)])):
+        near = item.get('page') or page_number or 0
+        for source in choice['sources']:
+            if source in {'preceding_page', 'following_page'}:
+                page = page_number + (1 if source == 'following_page' else -1)
+                text = page_context(pdf_file, page, audit_path) if pdf_file else ''
+                if text:
+                    found.append({'item': number + 1, 'kind': source, 'page': page, 'text': text})
+            elif source in {'caption', 'header'}:
+                text = item.get('caption') if source == 'caption' else choice['for']
+                if text:
+                    found.append({'item': number + 1, 'kind': source, 'page': item.get('page'), 'text': text})
+            elif source == 'protocol':
+                found.extend({'item': number + 1, 'kind': source, 'page': entry['page'], 'text': entry['text']} for entry in protocol_blocks(blocks, item, choice['for']))
+            elif source == 'notes':
+                found.extend({'item': number + 1, 'kind': source, 'page': entry['page'], 'text': entry['text']} for entry in legend_blocks(blocks, item))
+    return found
+
+
+def protocol_blocks(blocks, item, wanted_text) -> list[dict]:
+    terms = column_terms(str(item.get('column') or ''))
+    named = [term for term, _ in terms if term not in GENERIC_TERMS] or [term for term, _ in terms if len(term) > 1]
+    wanted = column_terms(' · '.join([str(item.get('column') or ''), wanted_text]))
+    symbols = [str(symbol) for symbol in item.get('values') or [] if str(symbol).strip() and not NUMERIC_VALUE.fullmatch(str(symbol).strip())]
+    near = item.get('page') or 0
+    scored = []
+    for page, texts in blocks.items():
+        for index, block in enumerate(texts):
+            text = fold_text(block)
+            legend = bool(LEGEND_CUES.search(block)) and all(re.search(rf'(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])', block) for symbol in symbols)
+            if named and not any(term in text for term in named) and not legend:
+                continue
+            score = sum(weight for term, weight in wanted if term in text) + (2 if legend else 0)
+            if index and is_heading(texts[index - 1]) and any(term in fold_text(texts[index - 1]) for term, _ in wanted):
+                block = f'{texts[index - 1]} {block}'
+            scored.append((score + (1 if PROTOCOL_CUES.search(block) else 0), page, block))
+    ranked = sorted(scored, key=lambda entry: (-entry[0], abs(entry[1] - near), entry[1]))
+    return [{'page': page, 'text': text} for score, page, text in [entry for entry in ranked if entry[0] >= 2][:PASSAGES_PER_ITEM]]
+
+
+def legend_blocks(blocks, item) -> list[dict]:
+    symbols = [str(symbol) for symbol in item.get('values') or [] if str(symbol).strip() and not NUMERIC_VALUE.fullmatch(str(symbol).strip())]
+    if not symbols:
+        return []
+    scored = []
+    for page, texts in blocks.items():
+        for block in texts:
+            if LEGEND_CUES.search(block) and sum(bool(re.search(rf'(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])', block)) for symbol in symbols):
+                scored.append({'page': page, 'text': block, 'score': sum(symbol in block for symbol in symbols)})
+    ranked = sorted(scored, key=lambda entry: (-entry['score'], abs(entry['page'] - (item.get('page') or 0)), entry['page']))
+    return ranked[:1]
+
+
+def column_items(columns) -> list[dict]:
+    return [{'page': column['page'], 'column': column['header'] or column.get('filed') or '', 'endpoint': column['header'],
+             'unit': '', 'conditions': column['caption'], 'target': '', 'identifier_header': column['identifier_header'],
+             'caption': column['caption'], 'values': column['symbols'],
+             'missing': ['what the column measures: its endpoint, target, unit and the method or scale that defines its values']}
+            for column in columns]
+
+
+def routed_passages(columns, passages) -> list[list[tuple]]:
+    items = column_items(columns)
+    choices = select_evidence(items, passages=passages)
+    found = source_passages(items, choices, None, 0, passages=passages)
+    return [[(item['kind'], item['page'], item['text']) for item in found if item['item'] == number] for number in range(1, len(items) + 1)]
+
+
+def evidence_text(found) -> str:
+    return '\n\n'.join(f"PDF page {item['page']} ({item['kind']}): {item['text']}" for item in found)
+
+
+def _page_count(pdf_file) -> int:
+    import fitz
+
     with fitz.open(pdf_file) as document:
-        for choice in choices.values():
-            for source in choice['sources']:
-                if source == 'preceding_page' and page_number > 1:
-                    lines.append(f"PDF page {page_number - 1}:\n{page_context(document, page_number - 1, audit_path)}")
-                elif source == 'following_page' and page_number < len(document):
-                    lines.append(f"PDF page {page_number + 1}:\n{page_context(document, page_number + 1, audit_path)}")
-    pages = load_page_text(Path(audit_path).parent) if audit_path else {}
-    blocks = {int(page): page_passages(text) for page, text in pages.items() if str(page).isdigit() and str(text).strip()}
-    cues = [(item['column'], choice['for']) for item, choice in zip(items, choices.values()) if 'protocol' in choice['sources']]
-    terms = {}
-    for column, wanted in cues:
-        for token in TERMS.findall(f'{column} {wanted}'):
-            key = fold_text(token)
-            if len(key) > 1 and key not in ROUTING_STOPWORDS:
-                terms[key] = max(terms.get(key, 0), 1)
-    pages = sorted(blocks)
-    wanted_pages = {item.get('page') for item in items if item.get('page') is not None} or {page_number}
-    scored = sorted((dict(page=page, text=block, score=sum(weight for term, weight in terms.items() if term in fold_text(block))
-                          + (1 if PROTOCOL_CUES.search(block) else 0)) for page, texts in blocks.items() for block in texts),
-                    key=lambda item: (-item['score'], min(abs(item['page'] - page) for page in wanted_pages), item['page']))
-    for passage in [item for item in scored if item['score'] >= 2][:3]:
-        lines.append(f"PDF page {passage['page']} (protocol): {passage['text']}")
-    return '\n\n'.join(line[:PASSAGE_LIMIT] for line in lines)
+        return len(document)
 
 
+def page_context(pdf_file, number, audit_path=None) -> str:
+    import fitz
+    from utils.measurement_evidence import page_context as read_page
+
+    if number < 1 or number > _page_count(pdf_file):
+        return ''
+    with fitz.open(pdf_file) as document:
+        return read_page(document, number, audit_path)

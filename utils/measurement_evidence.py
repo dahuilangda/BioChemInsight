@@ -1670,10 +1670,11 @@ def read_reviewed_measurement_page(pdf_file, page_number, *, audit_path=None, as
 
 
 def routed_sources(cells, pdf_file, page_number, *, audit_path=None) -> str:
-    from utils.evidence_routing import missing_items, select_evidence, source_passages
+    from utils.evidence_routing import evidence_text, missing_items, select_evidence, source_passages
 
     items = missing_items(cells)
-    return source_passages(items, select_evidence(items, audit_path=audit_path), pdf_file, page_number, audit_path=audit_path)
+    found = source_passages(items, select_evidence(items, audit_path=audit_path), pdf_file, page_number, audit_path=audit_path)
+    return evidence_text(found)
 
 
 def _review_page(pdf_file, page_number, page_image, *, audit_path=None, assay_names=None):

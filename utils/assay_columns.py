@@ -23,7 +23,6 @@ TEXT_FIELDS = ('target', 'unit', 'conditions', 'result_type')
 MAX_EVIDENCE = 4
 PASSAGE_CHARS = 700
 PASSAGES_PER_COLUMN = 3
-MAX_PASSAGES = 16
 QUOTE_CHARS = 240
 
 
@@ -73,9 +72,8 @@ def _reading(item: dict, field: str) -> str:
 
 
 def build_request(assay_dicts, requested, page_text=None) -> dict:
-    from utils.assay_context import (
-        OTHER_CLASS, STANDARD, column_symbols, column_terms, legend_passages, page_passages, protocol_passages,
-    )
+    from utils.assay_context import OTHER_CLASS, STANDARD, column_symbols
+    from utils.evidence_routing import routed_passages
 
     requested = [str(name).strip() for name in (requested or []) if str(name).strip()]
     requested_ids = {name: f'a{number}' for number, name in enumerate(requested, 1)}
@@ -133,7 +131,7 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
         keys[f'c{number}'] = key
         filed[f'c{number}'] = _most(entry['filed'])
 
-    sources, index, passage_count = [], {}, 0
+    sources, index = [], {}
 
     def cite(kind, page, text):
         text = _text(text)[:PASSAGE_CHARS]
@@ -151,21 +149,13 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
                 column['sources'].append(source_id)
         if source_id := cite('caption', column['page'], column['caption']):
             column['sources'].append(source_id)
-    passages = {int(page): page_passages(text) for page, text in (page_text or {}).items()
-                if str(page).isdigit() and str(text or '').strip()}
-    if passages:
-        for column in columns:
-            if passage_count >= MAX_PASSAGES:
-                break
-            terms = column_terms(' · '.join(part for part in (column['header'], column['caption'], filed[column['column_id']]) if part))
-            found = protocol_passages(passages, terms) + legend_passages(passages, column_symbols(column['symbols']))
-            for item in found[:PASSAGES_PER_COLUMN]:
-                if passage_count >= MAX_PASSAGES:
-                    break
-                if source_id := cite('passage', item['page'], item['text']):
-                    passage_count += 1
-                    if source_id not in column['sources']:
-                        column['sources'].append(source_id)
+    routed = routed_passages(columns, {int(page): text for page, text in (page_text or {}).items()
+                                       if str(page).isdigit() and str(text or '').strip()}) if page_text else []
+    for column, found in zip(columns, routed + [[]] * (len(columns) - len(routed))):
+        for kind, page, text in found[:PASSAGES_PER_COLUMN]:
+            if source_id := cite(kind, page, text):
+                if source_id not in column['sources']:
+                    column['sources'].append(source_id)
     return {
         'requested': [{'requested_id': rid, 'name': name} for name, rid in requested_ids.items()],
         'requested_ids': set(requested_ids.values()),
