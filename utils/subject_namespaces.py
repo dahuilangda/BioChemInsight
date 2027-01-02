@@ -135,6 +135,7 @@ def build_request(layouts, structure_records, official_ids, read_pages=()) -> di
         'prose': [{'key': key, 'identifiers': sorted(identifiers.values(), key=lambda item: item['id'])[:25]} for key, identifiers in sorted(prose.items())],
         'unresolved': sorted(unresolved, key=lambda printed: (len(printed), printed))[:150],
         'overlaps': overlaps,
+        'sequences': bool(by_ref or by_label),
         'counts': {f't{page}.{table}': len(identifiers) for (page, table), identifiers in printed.items() if f't{page}.{table}' in {table['key'] for table in tables}}
                   | {key: len(identifiers) for key, identifiers in prose.items()},
     }
@@ -143,7 +144,7 @@ def build_request(layouts, structure_records, official_ids, read_pages=()) -> di
 def prompt(request: dict) -> str:
     from utils.skill_prompt_loader import render_skill_reference
 
-    shown = {key: value for key, value in request.items() if key != 'counts'}
+    shown = {key: value for key, value in request.items() if key not in {'counts', 'sequences'}}
     shown['structures'] = {key: value for key, value in request['structures'].items() if key != 'labels'}
     return render_skill_reference(
         'biocheminsight-text-models', f'references/{TASK}_prompt.md',
@@ -152,7 +153,9 @@ def prompt(request: dict) -> str:
 
 
 def expected_keys(request: dict) -> set[str]:
-    keys = {table['key'] for table in request['tables']} | {item['key'] for item in request['prose']} | {SEQUENCE_ID, SEQUENCE_LABEL}
+    keys = {table['key'] for table in request['tables']} | {item['key'] for item in request['prose']}
+    if request['sequences']:
+        keys |= {SEQUENCE_ID, SEQUENCE_LABEL}
     return keys | {STRUCTURE} if request['structures']['count'] else keys
 
 
