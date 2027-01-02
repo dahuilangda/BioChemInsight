@@ -224,11 +224,13 @@ class TaskManager:
             task.last_progress_at = task.updated_at.isoformat()
         return True
 
-    def update(self, task_id: str, *, transaction=None, **fields) -> Optional[Task]:
+    def update(self, task_id: str, *, transaction=None, params_merge: Dict[str, Any] | None = None, **fields) -> Optional[Task]:
         if transaction is None:
             with self.database.transaction() as db:
-                return self.update(task_id, transaction=db, **fields)
+                return self.update(task_id, transaction=db, params_merge=params_merge, **fields)
         task = self.get(task_id, transaction=transaction)
+        if task is not None and params_merge:
+            fields = {"params": {**(task.params or {}), **params_merge}, **fields}
         if task is not None and self._apply_update(task, fields):
             self.save(task, transaction, data="data" in fields)
         return task

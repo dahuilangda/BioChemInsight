@@ -1810,18 +1810,13 @@ async def launch_auto_detect_task(
                     ),
                 )
                 _raise_if_task_canceled(task_id)
-                task = _get_task_or_404(task_id)
-                params = dict(task.params or {})
-                params.update(
-                    {
+                task_manager.update(
+                    task_id,
+                    params_merge={
                         "detected_structure_pages": detected_structure_pages,
                         "structure_detection_diagnostics_preview": structure_diagnostics[:20],
                         "unreviewed_structure_pages": _unreviewed_structure_pages(structure_diagnostics),
-                    }
-                )
-                task_manager.update(
-                    task_id,
-                    params=params,
+                    },
                     progress=0.45,
                     message=f"Detected {len(detected_structure_pages)} structure page{'s' if len(detected_structure_pages) != 1 else ''}",
                 )
@@ -1849,19 +1844,13 @@ async def launch_auto_detect_task(
                 )
                 _raise_if_task_canceled(task_id)
                 detected_assay_names = _assay_names_from_detection_diagnostics(assay_diagnostics)
-                task = _get_task_or_404(task_id)
-                params = dict(task.params or {})
-                params.update(
-                    {
-                        "detected_assay_pages": detected_assay_pages,
-                        "assay_detection_diagnostics_preview": assay_diagnostics[:20],
-                    }
-                )
-                if detected_assay_names:
-                    params["detected_assay_names"] = detected_assay_names
                 task_manager.update(
                     task_id,
-                    params=params,
+                    params_merge={
+                        "detected_assay_pages": detected_assay_pages,
+                        "assay_detection_diagnostics_preview": assay_diagnostics[:20],
+                        **({"detected_assay_names": detected_assay_names} if detected_assay_names else {}),
+                    },
                     progress=0.78,
                     message=f"Detected {len(detected_assay_pages)} bioactivity page{'s' if len(detected_assay_pages) != 1 else ''}",
                 )
@@ -1897,13 +1886,9 @@ async def launch_auto_detect_task(
                 else:
                     raw_detected_assay_names = list(detected_assay_names)
                 _raise_if_task_canceled(task_id)
-                task = _get_task_or_404(task_id)
-                params = dict(task.params or {})
-                params["raw_detected_assay_names"] = raw_detected_assay_names
-                params["detected_assay_names"] = detected_assay_names
                 task_manager.update(
                     task_id,
-                    params=params,
+                    params_merge={"raw_detected_assay_names": raw_detected_assay_names, "detected_assay_names": detected_assay_names},
                     progress=0.92,
                     message=(
                         f"Detected {len(detected_assay_names)} assay name{'s' if len(detected_assay_names) != 1 else ''}"
@@ -1913,16 +1898,7 @@ async def launch_auto_detect_task(
                 )
 
             _raise_if_task_canceled(task_id)
-            task = _get_task_or_404(task_id)
-            params = dict(task.params or {})
-            task_manager.update(
-                task_id,
-                status="completed",
-                progress=1.0,
-                message="Automatic detection plan is ready",
-                params=params,
-                data=[],
-            )
+            task_manager.update(task_id, status="completed", progress=1.0, message="Automatic detection plan is ready", data=[])
         except (PerceptionPromptNeeded, Exception) as exc:
             if _fail_task(task_id, exc, "Automatic detection"):
                 return
@@ -1958,12 +1934,11 @@ async def launch_structure_task(
                     ),
                 )
                 _raise_if_task_canceled(task_id)
-                task = _get_task_or_404(task_id)
-                next_params = dict(task.params or {})
-                next_params["detected_pages"] = selected_pages
-                next_params["structure_detection_diagnostics_preview"] = detection_diagnostics[:20]
-                next_params["unreviewed_structure_pages"] = _unreviewed_structure_pages(detection_diagnostics)
-                task_manager.update(task_id, params=next_params, message=f"Auto-detected {len(selected_pages)} structure pages")
+                task_manager.update(task_id, message=f"Auto-detected {len(selected_pages)} structure pages", params_merge={
+                    "detected_pages": selected_pages,
+                    "structure_detection_diagnostics_preview": detection_diagnostics[:20],
+                    "unreviewed_structure_pages": _unreviewed_structure_pages(detection_diagnostics),
+                })
 
             def progress_callback(current_page, total_pages, message):
                 _raise_if_task_canceled(task_id)
@@ -2123,11 +2098,10 @@ async def launch_assay_task(
                 if not selected_pages:
                     total_pages = get_total_pages(str(pdf_doc.stored_path))
                     selected_pages = list(range(1, total_pages + 1))
-                task = _get_task_or_404(task_id)
-                next_params = dict(task.params or {})
-                next_params["detected_pages"] = selected_pages
-                next_params["assay_detection_diagnostics_preview"] = detection_diagnostics[:20]
-                task_manager.update(task_id, params=next_params, message=f"Auto-detected {len(selected_pages)} assay pages")
+                task_manager.update(task_id, message=f"Auto-detected {len(selected_pages)} assay pages", params_merge={
+                    "detected_pages": selected_pages,
+                    "assay_detection_diagnostics_preview": detection_diagnostics[:20],
+                })
 
             if auto_detect_assay_names_flag and not selected_assay_names:
                 _raise_if_task_canceled(task_id)
@@ -2141,12 +2115,9 @@ async def launch_assay_task(
                         lambda: auto_detect_assay_names(str(pdf_doc.stored_path), assay_pages=selected_pages),
                     )
                 _raise_if_task_canceled(task_id)
-                task = _get_task_or_404(task_id)
-                next_params = dict(task.params or {})
-                next_params["detected_assay_names"] = selected_assay_names
                 task_manager.update(
                     task_id,
-                    params=next_params,
+                    params_merge={"detected_assay_names": selected_assay_names},
                     message=(
                         f"Auto-detected {len(selected_assay_names)} assay name{'s' if len(selected_assay_names) != 1 else ''}"
                         if selected_assay_names
@@ -2172,14 +2143,10 @@ async def launch_assay_task(
                         ),
                     )
                     _raise_if_task_canceled(task_id)
-                    task = _get_task_or_404(task_id)
-                    next_params = dict(task.params or {})
-                    next_params["raw_assay_names"] = raw_assay_names
-                    next_params["assay_names"] = selected_assay_names
-                    next_params["verified_assay_names"] = selected_assay_names
                     task_manager.update(
                         task_id,
-                        params=next_params,
+                        params_merge={"raw_assay_names": raw_assay_names, "assay_names": selected_assay_names,
+                                      "verified_assay_names": selected_assay_names},
                         message=(
                             f"Verified {len(raw_assay_names)} assay name candidate"
                             f"{'s' if len(raw_assay_names) != 1 else ''} to {len(selected_assay_names)}"
@@ -3123,15 +3090,12 @@ async def launch_full_pipeline_task(
                 ),
             )
             _raise_if_task_canceled(task_id)
-
-            params = dict(_get_task_or_404(task_id).params or {})
-            params.update(
+            task_manager.update(task_id, params_merge=dict(
                 detected_structure_pages=detected_structure_pages,
                 detected_sequence_pages=sequence_pages,
                 detected_assay_pages=detected_assay_pages,
                 unreviewed_structure_pages=_unreviewed_structure_pages(structure_diagnostics),
-            )
-            task_manager.update(task_id, params=params)
+            ))
             selected_assay_names = [name.strip() for name in (assay_names or []) if name and name.strip()]
 
             async def resolve_assay_names():
@@ -3198,15 +3162,8 @@ async def launch_full_pipeline_task(
                 _run_interruptible_step(task_id, "Extracting structures", structure_runner),
             )
             _raise_if_task_canceled(task_id)
-            params = dict(_get_task_or_404(task_id).params or {})
-            params.update(
-                raw_detected_assay_names=raw_detected_assay_names,
-                detected_assay_names=detected_assay_names,
-            )
-            task_manager.update(
-                task_id,
-                params=params,
-            )
+            task_manager.update(task_id, params_merge=dict(
+                raw_detected_assay_names=raw_detected_assay_names, detected_assay_names=detected_assay_names))
 
             structure_records = []
             compound_id_list = []
@@ -3227,18 +3184,17 @@ async def launch_full_pipeline_task(
                 )
 
             _raise_if_task_canceled(task_id)
-            task = _get_task_or_404(task_id)
-            params = dict(task.params or {})
-            params["structure_task_id"] = task_id
-            params["structure_records_count"] = sum(record.get("STRUCTURE_TYPE") != "sequence_only" for record in structure_records)
-            params["sequence_records_count"] = len(structure_records) - params["structure_records_count"]
-            params["unresolved_structure_count"] = sum(
-                record.get("STRUCTURE_TYPE") == "source_only" for record in structure_records)
+            molecular = sum(record.get("STRUCTURE_TYPE") != "sequence_only" for record in structure_records)
             task_manager.update(
                 task_id,
                 progress=0.55,
                 message=f"Extracted {len(structure_records)} structures",
-                params=params,
+                params_merge={
+                    "structure_task_id": task_id,
+                    "structure_records_count": molecular,
+                    "sequence_records_count": len(structure_records) - molecular,
+                    "unresolved_structure_count": sum(record.get("STRUCTURE_TYPE") == "source_only" for record in structure_records),
+                },
             )
 
             _raise_if_task_canceled(task_id)
