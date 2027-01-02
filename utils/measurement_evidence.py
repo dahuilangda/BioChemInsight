@@ -1161,6 +1161,7 @@ def page_words(image, layout, audit_path):
     return _PAGE_WORDS[key], ''
 
 
+DRAWN_SUBJECT = '(the row prints a structure drawing and no identifier)'
 GROUNDING_RESULTS = 40
 
 
@@ -1614,7 +1615,7 @@ def review_measurement_records(pdf_file, page_number, records, *, audit_path=Non
             elif cell.get('source_block') is not None:
                 ocr_printed = f"B{cell['source_block']}: {blocks.get(cell['source_block'], '')[:200]!r}"
             lines.append(json.dumps({
-                'cell_id': cell_id, 'subject': cell['subject_id'], 'parameter': cell.get('parameter') or '',
+                'cell_id': cell_id, 'subject': cell['subject_id'] or DRAWN_SUBJECT, 'parameter': cell.get('parameter') or '',
                 'value': cell['value'], 'endpoint': cell['endpoint'], 'target': cell.get('target') or '',
                 'unit': cell.get('unit') or '', 'conditions': cell.get('conditions') or '',
                 'source_kind': cell.get('source_kind') or '', 'header_evidence': cell.get('header_evidence') or '',

@@ -15,7 +15,11 @@ exactly the value, unit and subject the record states. A transcript of the page 
 the page has a text layer or an OCR reading.
 
 A record is supported only when it is a compound-level result and the page prints, for that
-subject, that value as that endpoint in that unit. First ask what the page uses the cited place
+subject, that value as that endpoint in that unit. A field the record leaves empty is not a
+contradiction when the page could fill it: a title or caption that names the target of every
+value in the table supplies the target for all of them, and a record that leaves target,
+conditions or source_kind empty is supported once its value, unit, endpoint and subject agree
+with the page; do not report a missing field as an issue. First ask what the page uses the cited place
 for: a value that only names the row, such as a compound number or a sequence identifier, a value
 that states an experimental condition, such as a cell line, a dose or a time point, and an
 analytical record that only confirms identity, such as an exact mass, an observed mass or a
