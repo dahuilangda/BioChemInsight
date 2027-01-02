@@ -1657,6 +1657,7 @@ def extract_structures_from_pdf(
     structure_filter_strictness=DEFAULT_STRUCTURE_FILTER_STRICTNESS,
     audit_path=None,
     detection_confidence=None,
+    rows_callback=None,
 ):
     images_dir = os.path.join(output, 'structure_images')
     segmented_dir = os.path.join(output, 'segment')
@@ -1872,6 +1873,8 @@ def extract_structures_from_pdf(
                     merge_page_result._last_page_hint = flush_page
                     data_list_offset = merge_page_result(page_results.pop(flush_index), data_list_offset)
                     next_flush_page_idx += 1
+                    if rows_callback:
+                        rows_callback(data_list)
 
                 if submit_cursor < len(pages_to_process):
                     next_page_num, next_page_idx, scanned_page_file_path = pages_to_process[submit_cursor]

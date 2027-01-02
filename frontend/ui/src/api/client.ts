@@ -6,6 +6,7 @@ import type {
   AssayContext,
   AssayContextResult,
   AssayResult,
+  PartialResults,
   AssayTaskRequest,
   FullPipelineRequest,
   StructureTaskRequest,
@@ -272,6 +273,12 @@ export async function fetchTaskAssays(taskId: string): Promise<AssayResult> {
   return response.data;
 }
 
+export async function fetchTaskPartial(taskId: string, signal?: AbortSignal): Promise<PartialResults> {
+  assertUsableId(taskId, 'Task ID');
+  const response = await api.get<PartialResults>(`/tasks/${taskId}/partial`, { signal });
+  return response.data;
+}
+
 export interface CompoundMatchResult { pending: boolean; matched: string[]; unmatched: string[]; structures_without_assay: string[] }
 
 export async function matchUnlinkedCompounds(taskId: string): Promise<CompoundMatchResult> {
@@ -337,14 +344,26 @@ export function getAnnotationsExportUrl(taskId: string): string {
 }
 
 const artifactRequests = new Map<string, Promise<ArtifactResponse>>();
+const artifactCache = new Map<string, Promise<ArtifactResponse>>();
+const ARTIFACT_CACHE_SIZE = 600;
 const boxArtifacts = new Map<string, Promise<ArtifactResponse>>();
 export function fetchArtifact(path: string): Promise<ArtifactResponse> {
   const pending = artifactRequests.get(path);
   if (pending) return pending;
+  const cached = artifactCache.get(path);
+  if (cached) return cached;
   const request = api.get<ArtifactResponse>('/artifacts', { params: { path } })
-    .then((response) => response.data).finally(() => artifactRequests.delete(path));
+    .then((response) => response.data)
+    .catch((error: unknown) => { artifactCache.delete(path); throw error; })
+    .finally(() => artifactRequests.delete(path));
   artifactRequests.set(path, request);
+  artifactCache.set(path, request);
+  if (artifactCache.size > ARTIFACT_CACHE_SIZE) artifactCache.delete(artifactCache.keys().next().value as string);
   return request;
+}
+
+export function forgetArtifacts(): void {
+  artifactCache.clear();
 }
 
 export function fetchBoxArtifact(path: string): Promise<ArtifactResponse> {

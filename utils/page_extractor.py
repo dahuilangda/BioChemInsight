@@ -631,7 +631,7 @@ class PageEntityExtractor:
             except OSError as exc:
                 logger.warning("Cannot remove page image %s: %s", image, exc)
 
-    def extract_pages(self, pdf_file: str, pages: list[int]) -> list[dict]:
+    def extract_pages(self, pdf_file: str, pages: list[int], page_callback=None) -> list[dict]:
         records = []
         entities: list[str] = []
         self.failed_pages = []
@@ -654,6 +654,8 @@ class PageEntityExtractor:
                 continue
             streak.clear()
             records.append(record)
+            if page_callback:
+                page_callback(list(records))
             if str(record.get("page_summary") or "").strip():
                 entities.append(f"page {page_num}: {str(record['page_summary']).strip()}")
             for compound in record["compounds"]:

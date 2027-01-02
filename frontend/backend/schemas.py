@@ -91,6 +91,7 @@ class TaskStatusResponse(BaseModel):
     can_view_details: bool = True
     can_manage: bool = True
     email_recovery: bool = False
+    partial_revision: Optional[int] = None
 
     @field_validator("created_at", "updated_at", "last_progress_at")
     @classmethod
@@ -101,6 +102,12 @@ class TaskStatusResponse(BaseModel):
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
         return timestamp.astimezone(timezone.utc).isoformat()
+
+
+class PartialResultsResponse(BaseModel):
+    revision: int
+    structures: Optional[List[dict]] = None
+    assays: Optional[List[dict]] = None
 
 
 class TaskListResponse(BaseModel):

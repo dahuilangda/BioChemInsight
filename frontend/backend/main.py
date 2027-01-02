@@ -113,6 +113,7 @@ from .schemas import (
     PerceptionProvider,
     MergeResultResponse,
     MergeTaskRequest,
+    PartialResultsResponse,
     StructureTaskRequest,
     StructuresResultResponse,
     TaskListResponse,
@@ -1193,6 +1194,11 @@ def _task_status_response(task: Task, *, compact_params: bool = False, include_e
     item["retry_pages"] = _measurement_retry_pages(task) or None
     if include_execution:
         item["execution"] = execution_status(task, task_directory(task.id, task.created_at))
+    if task.status in {"running", "awaiting_perception"}:
+        from utils.partial_results import revision_of
+
+        directory = task_directory(task.id, task.created_at)
+        item["partial_revision"] = revision_of(directory, since=(task.metadata or {}).get("child_started_at")) or None
     item.update(_task_access_fields(task))
     return TaskStatusResponse(**item)
 
@@ -4039,6 +4045,25 @@ def get_task_structures(task_id: str) -> StructuresResultResponse:
 @app.get("/api/tasks/{task_id}/assays", response_model=AssayResultResponse)
 def get_task_assays(task_id: str) -> AssayResultResponse:
     return _task_assays(task_id)
+
+
+@app.get("/api/tasks/{task_id}/partial", response_model=PartialResultsResponse)
+def get_task_partial_results(task_id: str) -> PartialResultsResponse:
+    from utils import partial_results
+    from utils.measurement_evidence import structure_result_fields
+
+    task = _get_task_or_404(task_id)
+    if task.status not in {"running", "awaiting_perception"}:
+        raise HTTPException(status_code=409, detail="Task is not running")
+    output_dir = task_directory(task_id, task.created_at)
+    raw_structures = partial_results.load(output_dir, partial_results.STRUCTURES)
+    raw_assays = partial_results.load(output_dir, partial_results.ASSAYS)
+    return PartialResultsResponse(
+        revision=partial_results.revision_of(output_dir),
+        structures=None if raw_structures is None else _normalize_records(
+            [structure_result_fields(row) for row in partial_results.slim(raw_structures)], output_dir, with_record_ids=True),
+        assays=None if raw_assays is None else _records_from_assay_results(raw_assays)[0],
+    )
 
 
 @app.post("/api/tasks/{task_id}/cancel", response_model=TaskStatusResponse)

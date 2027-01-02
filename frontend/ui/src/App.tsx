@@ -43,6 +43,7 @@ import {
   extractPdfRegion,
   fetchTask,
   fetchTaskAssays,
+  fetchTaskPartial,
   matchUnlinkedCompounds,
   fetchTaskDownload,
   exportExtraction,
@@ -51,6 +52,7 @@ import {
   type WorkspaceView,
   fetchTaskStructures,
   fetchTasks,
+  forgetArtifacts,
   queueAssayTask,
   queueFullPipelineTask,
   resumeTask,
@@ -255,7 +257,7 @@ const StepGlyph: React.FC<{ type: StepKey; className?: string }> = ({ type, clas
 };
 
 const Icon: React.FC<{
-  name: 'first' | 'previous' | 'next' | 'last' | 'open' | 'close' | 'cancel' | 'download' | 'play' | 'go' | 'search' | 'table' | 'cards' | 'filter' | 'check';
+  name: 'first' | 'previous' | 'next' | 'last' | 'open' | 'close' | 'cancel' | 'download' | 'play' | 'retry' | 'search' | 'table' | 'cards' | 'filter' | 'check';
   className?: string;
 }> = ({ name, className }) => {
   if (name === 'close' || name === 'table' || name === 'cards' || name === 'filter' || name === 'check') {
@@ -789,13 +791,17 @@ const App: React.FC = () => {
     autoDetect: autoDetectTask?.task_id, fullPipeline: fullPipelineTask?.task_id,
   };
   const [loadedStructureTaskId, setLoadedStructureTaskId] = React.useState<string>();
+  const [liveResults, setLiveResults] = React.useState<{ taskId: string; structures: boolean } | null>(null);
+  const liveResultsRef = React.useRef(liveResults);
+  const liveRevisionRef = React.useRef<{ taskId: string; revision: number } | null>(null);
+  const liveTask = [structureTask, fullPipelineTask, assayTask].find((task) => task?.task_id === liveResults?.taskId);
   const reviewTask = [structureTask, fullPipelineTask].find(
     task => task?.status === 'completed' && task.task_id === loadedStructureTaskId,
   );
   const reviewTaskId = reviewTask?.task_id;
   const publicExample = isPublicExampleTask(loadedStructureTaskId);
   const featuredId = featuredRecordId(loadedStructureTaskId);
-  const readOnlyReview = publicExample || reviewTask?.can_manage !== true;
+  const readOnlyReview = publicExample || Boolean(liveResults) || reviewTask?.can_manage !== true;
   const editableTaskId = readOnlyReview ? undefined : reviewTask?.task_id;
   const activeSaveTaskRef = React.useRef(editableTaskId);
   activeSaveTaskRef.current = editableTaskId;
@@ -1891,6 +1897,7 @@ const App: React.FC = () => {
 
   React.useEffect(() => {
     if (currentStep !== 4) return () => undefined;
+    if (liveResults?.structures) return () => undefined;
     const cacheSnapshot = structurePreviewCacheRef.current;
     if (loadingStructurePreviewsRef.current.size > 0) return () => undefined;
     const pending = new Map<string, { smiles: string; molblock: string; previewKey: string; structureType: string; preserveSourcePose: boolean }>();
@@ -1972,7 +1979,7 @@ const App: React.FC = () => {
       });
 
     return () => undefined;
-  }, [currentStep, editedStructures, getMolblockValue, getStructurePreviewKey, loadingStructurePreviews, structurePreviewCache, visibleRowIndices]);
+  }, [currentStep, editedStructures, getMolblockValue, getStructurePreviewKey, liveResults, loadingStructurePreviews, structurePreviewCache, visibleRowIndices]);
   const canViewResults = React.useMemo(
     () =>
       Boolean(
@@ -2291,6 +2298,9 @@ const App: React.FC = () => {
     setAutoDetectTask(null);
     setFullPipelineTask(null);
     setIsFullPipelineSubmitting(false);
+    liveResultsRef.current = null;
+    setLiveResults(null);
+    liveRevisionRef.current = null;
 
     pdfLocateSequenceRef.current += 1;
     setPdfTarget(null);
@@ -2948,12 +2958,62 @@ const App: React.FC = () => {
     ],
   );
 
+  const loadPartialResults = React.useCallback(async (updated: TaskStatus, signal?: AbortSignal) => {
+    const revision = updated.partial_revision;
+    if (!isTaskInFlight(updated) || revision == null) return;
+    if (liveRevisionRef.current?.taskId === updated.task_id && liveRevisionRef.current.revision === revision) return;
+    const partial = await fetchTaskPartial(updated.task_id, signal).catch((err: unknown) => {
+      if ((err as { response?: { status?: number } })?.response?.status === 409) return null;
+      throw err;
+    });
+    if (!partial || signal?.aborted || !Object.values(trackedTasksRef.current).includes(updated.task_id)) return;
+    const first = liveResultsRef.current?.taskId !== updated.task_id;
+    const structures = updated.type === 'structure_extraction' || updated.type === 'full_pipeline';
+    liveRevisionRef.current = { taskId: updated.task_id, revision };
+    if (first) forgetArtifacts();
+    liveResultsRef.current = { taskId: updated.task_id, structures };
+    setLiveResults(liveResultsRef.current);
+    if (structures) {
+      const records = partial.structures ?? [];
+      const nextRecords = records.map((record) => ({ ...record }));
+      setStructures(records);
+      editedStructuresRef.current = nextRecords;
+      setEditedStructures(nextRecords);
+      setLoadedStructureTaskId(updated.task_id);
+      setFilteredStructures([]);
+      setSaveStatus(nextRecords.length ? 'saved' : 'idle');
+    }
+    if (structures || updated.type === 'bioactivity_extraction') setAssayRecords(partial.assays ?? []);
+    if (first && currentStep !== 4 && (partial.structures?.length || partial.assays?.length)) {
+      showToast('Results are arriving live. Open Review to watch the table fill in.');
+    }
+  }, [currentStep]);
+
+  const clearLiveResults = React.useCallback((updated: TaskStatus) => {
+    const live = liveResultsRef.current;
+    if (live?.taskId !== updated.task_id) return;
+    liveResultsRef.current = null;
+    setLiveResults(null);
+    if (updated.status === 'completed') return;
+    if (live.structures) {
+      setStructures([]);
+      editedStructuresRef.current = [];
+      setEditedStructures([]);
+      setLoadedStructureTaskId(undefined);
+      setFilteredStructures([]);
+      setSaveStatus('idle');
+    }
+    setAssayRecords([]);
+  }, []);
+
   const refreshStructureTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
     const updated = await fetchTask(taskId, signal, false);
     if (signal?.aborted) return;
     if (trackedTasksRef.current.structure !== taskId) return;
     setStructureTask(updated);
     applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
+    if (isTaskInFlight(updated)) await loadPartialResults(updated, signal);
+    else clearLiveResults(updated);
     if (updated.status === 'completed') {
       const results = await fetchTaskStructures(taskId);
       if (trackedTasksRef.current.structure !== taskId) return;
@@ -2977,7 +3037,7 @@ const App: React.FC = () => {
     if (updated.status === 'canceled') {
       showToast(updated.message || 'Structure extraction canceled.');
     }
-  }, [applyDetectedStructurePages]);
+  }, [applyDetectedStructurePages, loadPartialResults, clearLiveResults]);
 
   const refreshStructureAddonTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
     const updated = await fetchTask(taskId, signal, false);
@@ -3032,6 +3092,8 @@ const App: React.FC = () => {
     setAssayTask(updated);
     applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
     applyDetectedAssayNames(updated.params?.detected_assay_names);
+    if (isTaskInFlight(updated)) await loadPartialResults(updated, signal);
+    else clearLiveResults(updated);
     if (updated.status === 'completed') {
       const results = await fetchTaskAssays(taskId);
       if (trackedTasksRef.current.assay !== taskId) return;
@@ -3048,7 +3110,7 @@ const App: React.FC = () => {
     if (updated.status === 'canceled') {
       showToast(updated.message || 'Bioactivity extraction canceled.');
     }
-  }, [applyDetectedAssayNames, applyDetectedAssayPages]);
+  }, [applyDetectedAssayNames, applyDetectedAssayPages, loadPartialResults, clearLiveResults]);
 
   const refreshAssayAddonTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
     const updated = await fetchTask(taskId, signal, false);
@@ -3116,6 +3178,8 @@ const App: React.FC = () => {
     if (signal?.aborted) return;
     if (trackedTasksRef.current.fullPipeline !== taskId) return;
     if (updated.status !== 'completed') setFullPipelineTask(updated);
+    if (isTaskInFlight(updated)) await loadPartialResults(updated, signal);
+    else clearLiveResults(updated);
     const params = updated.params as Record<string, unknown>;
 
     if (Object.prototype.hasOwnProperty.call(params ?? {}, 'detected_structure_pages')) {
@@ -3169,7 +3233,7 @@ const App: React.FC = () => {
     if (updated.status === 'canceled') {
       showToast(updated.message || 'Document extraction canceled.');
     }
-  }, [applyDetectedAssayPages, applyDetectedStructurePages, applyDetectedAssayNames]);
+  }, [applyDetectedAssayPages, applyDetectedStructurePages, applyDetectedAssayNames, loadPartialResults, clearLiveResults]);
 
   const restoreWorkspaceView = React.useCallback((task: TaskStatus, scope: string) => {
     const importedView = task.params.workspace_view as Partial<WorkspaceView> | undefined;
@@ -5793,6 +5857,13 @@ const App: React.FC = () => {
                     onEdit={()=>{if(activeReviewRowIndex!==null)document.querySelector<HTMLInputElement>(`[data-row-index="${activeReviewRowIndex}"] input:not(:disabled)`)?.focus();}}/>}/>
 
                 {renamingMeasurement && <form ref={columnRenameRef} className="review-column-rename" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setRenamingMeasurement(null);}}} onSubmit={(event) => { event.preventDefault(); const name = measurementNameDraft.trim(); if (!name || name === renamingMeasurement) { setRenamingMeasurement(null); return; } if (assayColumnNames.includes(name)) { setError('A column with this name already exists.'); return; } if(isReservedMeasurementName(name)){setError('This name is reserved for structure or review data.');return;} const old = renamingMeasurement; const columnOrder = [...gridLayout.columns.filter((key) => gridColumnKeys.includes(key)), ...gridColumnKeys.filter((key) => !gridLayout.columns.includes(key))]; const widths = { ...gridLayout.widths }; if (widths[`assay:${old}`]) { widths[`assay:${name}`] = widths[`assay:${old}`]; delete widths[`assay:${old}`]; } gridLayout.update({ frozen: gridLayout.frozen.map(key => key === `assay:${old}` ? `assay:${name}` : key), columns: columnOrder.map((key) => key === `assay:${old}` ? `assay:${name}` : key), widths }); gridLayout.update({hidden:[...hiddenMeasurements].map(key=>key===old?name:key),query:{...reviewQuery,filters:reviewQuery.filters.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),sorts:reviewQuery.sorts.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule),groups:reviewQuery.groups.map(rule=>rule.column===`assay:${old}`?{...rule,column:`assay:${name}`}:rule)}}); const updated = editedStructuresRef.current.map((record) => { const value = measurementValues(record)[old] ?? record[old] ?? processedStructureRows.find((row) => row.record === record)?.assayData[old] ?? ''; let removed: string[] = []; try { removed = JSON.parse(String(record.USER_REMOVED_MEASUREMENTS || '[]')); } catch {} const edits = measurementEdits(record); delete edits[old]; return { ...record, USER_MEASUREMENT_EDITS: JSON.stringify({ ...edits, [name]: String(value) }), USER_REMOVED_MEASUREMENTS: JSON.stringify([...new Set([...removed, old])].filter((column) => column !== name)) }; }); editedStructuresRef.current = updated; setEditedStructures(updated); setRenamingMeasurement(null); scheduleAutoSave(); }}><label>Column name<input autoFocus aria-label="Column name" value={measurementNameDraft} onChange={(event) => setMeasurementNameDraft(event.target.value)} /></label><button type="submit" className="primary">Save name</button><button type="button" className="secondary" onClick={() => setRenamingMeasurement(null)}>Cancel</button></form>}
+                {liveResults && liveTask && <div className="review-live" role="status">
+                  <span className="review-live__dot" aria-hidden="true" />
+                  <strong>Live</strong>
+                  <span>{liveTask.message || 'Extracting'}{liveTask.work_progress ? ` · ${liveTask.work_progress.completed}/${liveTask.work_progress.total} ${liveTask.work_progress.unit}` : ''}</span>
+                  <span className="review-live__count">{editedStructures.length} row{editedStructures.length === 1 ? '' : 's'} so far</span>
+                  <span className="review-live__note">Editing opens when extraction completes.</span>
+                </div>}
                 {reviewView !== 'cards' && (
                 <div className="table-wrapper" style={tableStyle as React.CSSProperties} ref={tableWrapperRef}>
                   {reviewMenu && <ReviewContextMenu menu={reviewMenu} close={closeReviewMenu} />}
@@ -5844,7 +5915,9 @@ const App: React.FC = () => {
                             colSpan={displayedGridColumns.length}
                           >
                             {structures.length === 0
-                              ? (loadedStructureTaskId
+                              ? (liveResults
+                                ? 'Waiting for the first pages to be read…'
+                                : loadedStructureTaskId
                                 ? (filteredStructures.length ? `${filteredStructures.length} candidates were extracted and filtered out; see the notice in Step 2 (adjust strictness and re-run).` : 'No records in this result.')
                                 : 'Run a structure extraction to populate this table.')
                               : 'No rows match the current filters.'}
@@ -6141,6 +6214,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                       artifactErrors={artifactErrors}
                       previewUnavailable={Boolean(structureReviewIssue(row.record))
                         || Boolean(row.structurePreviewKey && Object.prototype.hasOwnProperty.call(structurePreviewCache, row.structurePreviewKey) && !row.structurePreview)}
+                      livePreview={Boolean(liveResults?.structures)}
                       onLocateMeasurement={locateMeasurement} onSaveSequence={cardSaveSequence} onLocate={cardLocate} onSelect={cardSelect} onSaveId={cardSaveId} onSaveMeasurement={cardSaveMeasurement}
                       onEdit={cardEdit} onDelete={cardDelete} onOpenArtifact={cardOpenArtifact} onRetryArtifact={cardRetryArtifact} />}</React.Fragment>
                   ))}
@@ -6148,7 +6222,9 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                     <div className="review-card">
                       <span>
                         {structures.length === 0
-                          ? (loadedStructureTaskId
+                          ? (liveResults
+                            ? 'Waiting for the first pages to be read…'
+                            : loadedStructureTaskId
                             ? (filteredStructures.length ? `${filteredStructures.length} candidates require review in Step 2.` : 'No records in this result.')
                             : 'Run a structure extraction to populate this table.')
                           : 'No rows match the current filters.'}

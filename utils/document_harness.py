@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import os
@@ -52,8 +53,8 @@ class DocumentHarness:
         doc_id = os.path.splitext(os.path.basename(pdf_file or ''))[0] or 'document'
         self._ledger = DocumentLedger(doc_id)
 
-    def ensure_sequences(self) -> list:
-        self.ensure_page_entities()
+    def ensure_sequences(self, page_callback=None) -> list:
+        self.ensure_page_entities(page_callback)
         all_seqs = []
         for records in self.by_id().values():
             all_seqs.extend(records)
@@ -99,7 +100,7 @@ class DocumentHarness:
                     (record.page_num, key, record.sequence)] = entity_id
         self._sequences_filed = True
 
-    def ensure_page_entities(self) -> list[dict]:
+    def ensure_page_entities(self, page_callback=None) -> list[dict]:
         expected = set(self.structure_pages) | set(self.sequence_pages)
         if not expected:
             return []
@@ -107,7 +108,7 @@ class DocumentHarness:
             from utils.page_extractor import PageEntityExtractor
             audit_path = os.path.join(self.output_dir, 'model_calls.jsonl') if self.output_dir else None
             extractor = PageEntityExtractor(audit_path=audit_path, check_cancel=self.check_cancel)
-            records = extractor.extract_pages(self.pdf_file, sorted(expected))
+            records = extractor.extract_pages(self.pdf_file, sorted(expected), page_callback)
             failed = list(extractor.failed_pages)
         else:
             records = self.page_entities
@@ -142,6 +143,11 @@ class DocumentHarness:
             self.page_entities = kept
         self.page_reads_failed = failed
         return self.page_entities
+
+    def preview_sequence_rows(self, records: list[dict], structure_rows: list[dict]) -> list[dict]:
+        preview = copy.copy(self)
+        preview.page_entities = [record for record in records if isinstance(record, dict) and record.get('ok') is True]
+        return preview.sequence_rows(structure_rows)
 
     def sequence_rows(self, structure_rows: list[dict]) -> list[dict]:
         linked = {

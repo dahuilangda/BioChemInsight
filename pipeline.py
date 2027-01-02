@@ -4663,6 +4663,9 @@ def extract_structures(
     page_groups = group_consecutive_pages(page_list)
     print(f"Page groups for processing: {page_groups}")
     from structure_parser import extract_structures_from_pdf, read_structure_page_warnings
+    from utils import partial_results
+
+    partial_results.publish(output_dir, partial_results.STRUCTURES, None)
 
     total_pages_in_task = len(page_list)
     pages_completed_so_far = 0
@@ -4698,6 +4701,8 @@ def extract_structures(
             id_batch_size=id_batch_size,
             progress_callback=group_progress_callback if progress_callback else None,
             audit_path=audit_path or os.path.join(output_dir, 'model_calls.jsonl'),
+            rows_callback=lambda rows: partial_results.publish(
+                output_dir, partial_results.STRUCTURES, partial_results.slim([*all_structures, *rows])),
         )
         failed_structure_pages.update(entry['page'] for entry in read_structure_page_warnings(group_output_dir))
 
@@ -4758,6 +4763,8 @@ def extract_structures(
             for structure in structures or []:
                 if str(structure.get('STRUCTURE_TYPE') or '') in {'markush', 'fragment'}:
                     structure.setdefault('ASSEMBLY_STATUS', 'pending')
+        if all_structures:
+            partial_results.publish(output_dir, partial_results.STRUCTURES, partial_results.slim(all_structures))
 
     unique_structures = []
     if all_structures or sequence_pages:
@@ -4810,7 +4817,9 @@ def extract_structures(
                 check_cancel=check_cancel,
                 failed_structure_pages=failed_structure_pages,
             )
-            harness.ensure_sequences()
+            harness.ensure_sequences(page_callback=lambda records: partial_results.publish(
+                output_dir, partial_results.STRUCTURES,
+                partial_results.slim([*unique_structures, *harness.preview_sequence_rows(records, unique_structures)])))
             unique_structures = harness.reconcile_structures(unique_structures)
             unique_structures.extend(harness.sequence_rows(unique_structures))
             from utils.sar_harness import attach_result_tables, save_sar_report
@@ -4830,6 +4839,7 @@ def extract_structures(
             structures_df = pd.DataFrame(unique_structures) if unique_structures else pd.DataFrame(
                 columns=["COMPOUND_ID", "PAGE_NUM", "SMILES"],
             )
+            partial_results.publish(output_dir, partial_results.STRUCTURES, partial_results.slim(unique_structures))
             structure_csv = os.path.join(output_dir, 'structures.csv')
             structures_df.to_csv(structure_csv, index=False, encoding='utf-8-sig')
             print(f"Chemical structures saved to {structure_csv} ({len(structures_df)} unique structures)")
@@ -4854,6 +4864,7 @@ def extract_structures(
         harness = DocumentHarness(pdf_file, output_dir, structure_pages=page_list,
                                   failed_structure_pages=failed_structure_pages)
         write_json_file(os.path.join(output_dir, 'coverage_report.json'), harness.coverage_report([]))
+    partial_results.publish(output_dir, partial_results.STRUCTURES, [])
     print("No structures were extracted")
     return None
 
@@ -4949,6 +4960,9 @@ def extract_assays(
     page_groups = group_consecutive_pages(page_list)
     print(f"Assay page groups for shared processing: {page_groups}")
     from activity_parser import assay_artifact_stems, extract_activity_data_multi, merge_assay_results, record_assay_warnings
+    from utils import partial_results
+
+    partial_results.publish(output_dir, partial_results.ASSAYS, None)
 
     warnings = []
 
@@ -4986,6 +5000,7 @@ def extract_assays(
         for assay_name, assay_dict in (group_results or {}).items():
             if assay_dict:
                 merge_assay_results(all_assay_data_dicts.setdefault(assay_name, {}), assay_dict)
+        partial_results.publish(output_dir, partial_results.ASSAYS, all_assay_data_dicts)
 
     empty_assays = [name for name in assay_names if not all_assay_data_dicts.get(name)]
     if empty_assays:

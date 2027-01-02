@@ -50,6 +50,7 @@ export interface TaskStatus {
     estimated_remaining_seconds?: number | null;
   } | null;
   execution?: TaskExecutionStatus | null;
+  partial_revision?: number | null;
 }
 
 export interface TaskListResponse {
@@ -156,6 +157,12 @@ export type AssayRecord = Record<string, string | number | string[] | null>;
 export interface AssayResult {
   task: TaskStatus;
   records: AssayRecord[];
+}
+
+export interface PartialResults {
+  revision: number;
+  structures: StructureRecord[] | null;
+  assays: AssayRecord[] | null;
 }
 
 export interface FullPipelineRequest {

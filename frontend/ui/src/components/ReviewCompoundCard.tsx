@@ -43,6 +43,7 @@ interface Props {
   canOpenStructure: boolean;
   canEditValues: boolean;
   previewUnavailable: boolean;
+  livePreview?: boolean;
   measurementColumns: readonly string[];
   assayTaskId?: string;
   artifactErrors: Readonly<Record<string, string>>;
@@ -91,7 +92,7 @@ function reviewNotice(record: StructureRecord): string | null {
 }
 
 const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
-  row, pdfId, active, canEdit, canOpenStructure, canEditValues, previewUnavailable,
+  row, pdfId, active, canEdit, canOpenStructure, canEditValues, previewUnavailable, livePreview,
   measurementColumns, assayTaskId, artifactErrors, onLocate, onSelect, onSaveId, onSaveMeasurement, onSaveSequence, onLocateMeasurement,
   onToggleSequence, onEdit, onDelete, onOpenArtifact, onRetryArtifact,
 }: Props) {
@@ -202,7 +203,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
             onClick={() => sequenceOnly ? onOpenArtifact(structurePreview, 'Sequence-derived structure') : onEdit(index)}>
             {structurePreview ? <img src={structurePreview} alt={draft ? 'Draft structure' : 'Extracted structure'} loading="lazy" decoding="async" /> : (
               <span className="review-card__empty-structure"><span aria-hidden="true">＋</span>
-                {draft ? 'Edit draft' : record.SMILES || record.SEQUENCE_SMILES ? previewUnavailable ? 'Review structure' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}
+                {draft ? 'Edit draft' : record.SMILES || record.SEQUENCE_SMILES ? previewUnavailable ? 'Review structure' : livePreview ? 'Preview after extraction' : 'Loading structure…' : record.NAME_STRUCTURE_CANDIDATE ? 'Review proposed structure' : 'Add structure'}
               </span>
             )}
           </button>
