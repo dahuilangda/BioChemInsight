@@ -1208,16 +1208,26 @@ def extract_activity_data_multi(
     model_audit_path = os.path.join(output_dir, 'model_calls.jsonl')
 
     if by_page:
+        from utils.subject_namespaces import page_layouts, resolve_subjects
+
         subjects = list(compound_id_list or [])
         official = {normalize_compound_id_text(name) for name in subjects}
+        pages = range(assay_page_start, assay_page_start + len(content_list))
+        read_pages = []
         for offset, page_content in enumerate(content_list):
             if check_cancel:
                 check_cancel()
             page_number = assay_page_start + offset
             report_progress(offset, total_pages, f"Reading measurements on page {page_number}")
-            tables = _read_page_tables(
-                pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)
+            read_pages.append((page_number, page_content, _read_page_tables(
+                pdf_file, page_number, assay_names, model_audit_path, extraction_warnings)))
+            report_progress(offset + 1, total_pages, f"Read measurements on page {page_number}")
+        namespaces = resolve_subjects(
+            page_layouts(output_dir, pages), structure_records, subjects, read_pages,
+            audit_path=model_audit_path, check_cancel=check_cancel)
+        for page_number, page_content, tables in read_pages:
             for name, values in (tables or {}).items():
+                values = namespaces.keyed(values)
                 contexts = {
                     key: build_alias_resolution_context(page_content, name, key, value)
                     for key, value in values.items()
@@ -1231,7 +1241,6 @@ def extract_activity_data_multi(
                     if normalize_compound_id_text(subject) not in official:
                         value['assay_match']['structure_id_supported'] = False
                 merge_assay_results(assay_dicts.setdefault(name, {}), records)
-            report_progress(offset + 1, total_pages, f"Read measurements on page {page_number}")
 
         record_assay_warnings(output_dir, extraction_warnings, assay_dicts, collected_warnings)
 
