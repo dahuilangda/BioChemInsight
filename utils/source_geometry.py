@@ -70,10 +70,6 @@ def page_anchors(page, clip=None):
     return anchors, '\n'.join(transcript)
 
 
-def anchor_words(transcript):
-    return {int(match.group(1)): match.group(2) for match in re.finditer(r'\[(\d+)\](\S+)', transcript)}
-
-
 def measurement_source(position, anchors):
     return {'source_cell': {'box': anchors[position]}}
 
@@ -182,42 +178,6 @@ def image_anchors(image_path, sheet_path, region=(0, 0, 1, 1)):
         y += max(b[3] - b[1] for b in band) + 22
     sheet.save(sheet_path)
     return anchors
-
-
-def validate_table_positions(table, anchors, gaps):
-    from statistics import median
-
-    rows = table['rows']
-    if len(rows) < 4 or len(table['columns']) < 2:
-        return
-    locations = []
-    for row in rows:
-        addresses = row.get('source_ids') or []
-        locations.append({
-            i: anchors[key] for i, key in enumerate(addresses)
-            if key in anchors and row['values'][i] is not None
-        })
-    lanes = {}
-    for i in range(len(table['columns'])):
-        boxes = [line[i] for line in locations if i in line]
-        if len(boxes) < 4:
-            continue
-        x = median((b[0] + b[2]) / 2 for b in boxes)
-        tolerance = median(b[2] - b[0] for b in boxes)
-        if sum(b[0] - tolerance / 2 <= x <= b[2] + tolerance / 2 for b in boxes) >= .7 * len(boxes):
-            lanes[i] = (x, tolerance)
-    if len(lanes) < 2:
-        return
-    for row, line in zip(rows, locations):
-        y = median((b[1] + b[3]) / 2 for b in line.values()) if len(line) >= 3 else None
-        for i, box in line.items():
-            if i not in lanes:
-                continue
-            x, width = lanes[i]
-            if box[0] - width / 2 <= x <= box[2] + width / 2 and (y is None or box[1] <= y <= box[3]):
-                continue
-            gaps.append(f"Inconsistent position: {row['compound_id']} · {table['columns'][i]['column']} · {row['values'][i]}")
-            row['values'][i] = None
 
 
 def indexed_regions(anchors, words):

@@ -4513,38 +4513,6 @@ def task_accuracy(task_id: str) -> dict:
 _ACCURACY_CACHE: dict[str, tuple[tuple, dict]] = {}
 
 
-@app.get("/api/accuracy")
-def accuracy_summary(type: Optional[str] = None, since: Optional[str] = None) -> dict:
-    since_ts = datetime.fromisoformat(since).timestamp() if since else None
-    documents = []
-    for task in task_manager.summaries_where(status="completed", type={"structure_extraction", "full_pipeline", "bioactivity_extraction"}):
-        record = task_manager.get(task["task_id"])
-        if record is None or (type and record.type != type):
-            continue
-        if since_ts and record.created_at.timestamp() < since_ts:
-            continue
-        accuracy = _task_accuracy(record)
-        if accuracy is not None:
-            documents.append(accuracy)
-
-    def pooled(section):
-        total = sum(d[section]["total"] for d in documents)
-        corrected = sum(d[section]["corrected"] for d in documents)
-        return {"total": total, "corrected": corrected,
-                "accuracy": round(1 - corrected / total, 4) if total else None}
-
-    reviewed = [d for d in documents if d["revisions"]]
-    return {
-        "documents": len(documents),
-        "reviewed_documents": len(reviewed),
-        "documents_with_corrections": sum(1 for d in reviewed if any(d[s]["corrected"] for s in ("structure", "identifier", "measurement"))),
-        "pooled": {section: pooled(section) for section in ("structure", "identifier", "measurement")},
-        "drafts": {"total": sum(d["structure"]["drafts"] for d in documents),
-                   "resolved": sum(d["structure"]["resolved"] for d in documents)},
-        "per_document": documents,
-    }
-
-
 @app.post("/api/tasks/{task_id}/structures/restore", response_model=StructuresResultResponse)
 def restore_structure_revision(task_id: str, payload: dict = Body(...)):
     from utils.review_audit import restore_records
