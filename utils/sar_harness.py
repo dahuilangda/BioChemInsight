@@ -7,6 +7,9 @@ import tempfile
 import unicodedata
 from collections import Counter
 from utils.compound_id_utils import resolve_compound_id_with_trace
+from utils.model_harness import require_json_object
+from utils.model_tasks import TextTask
+from utils.skill_prompt_loader import render_skill_reference
 from utils.measurement_evidence import measurement_reader_revision
 from utils.sequence_evidence import compact_notation, sequence_evidence
 from pathlib import Path
@@ -470,47 +473,43 @@ async def resolve_gap_name(report, action):
     return result
 
 
+def _parse_recovery_plan(text, request):
+    payload = require_json_object(text, 'plan_sar_recovery')
+    actions = payload.get('actions')
+    if not isinstance(actions, list) or len(actions) > request['max_actions']:
+        raise ValueError('Invalid recovery action budget')
+    selected, seen = [], set()
+    for item in actions:
+        action_id = item.get('action_id') if isinstance(item, dict) else None
+        if not isinstance(action_id, str) or action_id not in request['by_id'] or action_id in seen:
+            raise ValueError('Select each action using a distinct supplied action_id')
+        seen.add(action_id)
+        selected.append({**request['by_id'][action_id], 'planning_reason': str(item.get('reason') or '')})
+    return selected
+
+
+_PLAN_RECOVERY = TextTask(
+    'plan_sar_recovery',
+    lambda request: render_skill_reference(
+        'biocheminsight-text-models', 'references/plan_sar_recovery_prompt.md',
+        {'STATE_JSON': json.dumps(request['projection'], ensure_ascii=False), 'MAX_ACTIONS': str(request['max_actions'])},
+    ),
+    schema=lambda request: None,
+    parse=_parse_recovery_plan,
+)
+
+
 def select_recovery_actions(report, max_actions=8, audit_path=None):
     eligible = [action for action in plan_recovery(report, max_actions=64) if not action['requires_review']]
     if not eligible:
         return []
     by_id = {str(index): action for index, action in enumerate(eligible, 1)}
-    from utils import perception_provider
-    from utils.model_harness import run_json_task, extract_json_content
-    from utils.skill_prompt_loader import render_skill_reference
     projection = {'goal': report['goal'], 'coverage': report['coverage'], 'eligible_actions': [{'action_id': action_id, **action} for action_id, action in by_id.items()],
         'operations': OPERATIONS, 'measurement_inventory': report.get('measurement_discovery'), 'recent_attempts': [{key: item.get(key) for key in ('gap_id', 'operation', 'status', 'error')} for item in report.get('attempts', [])[-12:]]}
-    prompt = render_skill_reference(
-        'biocheminsight-text-models', 'references/plan_sar_recovery_prompt.md',
-        {'STATE_JSON': json.dumps(projection, ensure_ascii=False), 'MAX_ACTIONS': str(max_actions)},
+    return _PLAN_RECOVERY.run(
+        {'projection': projection, 'by_id': by_id, 'max_actions': max_actions}, audit_path=audit_path,
+        metadata={'scope': 'document_sar_recovery', 'eligible_actions': len(eligible)}, retry=3, timeout_seconds=90,
     )
-    def parse(text):
-        payload = json.loads(extract_json_content(text))
-        actions = payload.get('actions')
-        if not isinstance(actions, list) or len(actions) > max_actions:
-            raise ValueError('Invalid recovery action budget')
-        selected, seen = [], set()
-        for item in actions:
-            action_id = item.get('action_id') if isinstance(item, dict) else None
-            if not isinstance(action_id, str) or action_id not in by_id or action_id in seen:
-                raise ValueError('Select each action using a distinct supplied action_id')
-            seen.add(action_id)
-            selected.append({**by_id[action_id], 'planning_reason': str(item.get('reason') or '')})
-        return selected
-    if perception_provider.provider() == 'agent':
-        from utils.llm_utils import ask_agent
-        from utils.perception_provider import reasking_parser, text_call
-        about = {'scope': 'document_sar_recovery', 'eligible_actions': len(eligible)}
-        return ask_agent(
-            lambda: text_call(prompt, 'plan_sar_recovery', about=about),
-            reasking_parser(parse, prompt=prompt, image_path=None, task_name='plan_sar_recovery'),
-            parse)
-    from utils.llm_utils import LLM_TEXT_MODEL_KEY, LLM_TEXT_MODEL_NAME, LLM_TEXT_MODEL_URL, require_openai
-    client = require_openai()(api_key=LLM_TEXT_MODEL_KEY, base_url=LLM_TEXT_MODEL_URL, timeout=90, max_retries=0)
-    def call():
-        return client.chat.completions.create(model=LLM_TEXT_MODEL_NAME, messages=[{'role': 'user', 'content': prompt}], temperature=0).choices[0].message.content
-    return run_json_task(task_name='plan_sar_recovery', channel='text', operation=call, parser=parse,
-        retry=2, audit_path=audit_path, metadata={'scope': 'document_sar_recovery', 'eligible_actions': len(eligible)})
 
 
 def _result_subject(label):

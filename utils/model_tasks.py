@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 class TextTask:
     name: str
     prompt: Callable[[dict], str]
-    schema: Callable[[dict], dict]
+    schema: Callable[[dict], dict] | None
     parse: Callable[[str, dict], Any]
     timeout_seconds: float | None = 150
 
@@ -25,7 +25,7 @@ class TextTask:
             check_cancel()
         return run_text_json_task(
             task_name=self.name, prompt=self.prompt(request), parser=lambda text: self.parse(text, request),
-            response_schema=self.schema(request), audit_path=audit_path,
+            response_schema=self.schema(request) if self.schema else None, audit_path=audit_path,
             timeout_seconds=self.timeout_seconds, metadata=metadata, **options,
         )
 
