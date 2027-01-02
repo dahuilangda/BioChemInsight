@@ -517,6 +517,12 @@ def resolved_names(output_dir) -> list[str]:
     return [str(name) for name in load_resolution(output_dir).get('names') or [] if str(name).strip()]
 
 
+def realised_names(output_dir) -> set[str]:
+    resolution = load_resolution(output_dir)
+    requested = {item['requested_id']: item['name'] for item in resolution.get('requested', [])}
+    return {requested[rid] for group in resolution.get('groups', []) for rid in group.get('requested', []) if rid in requested}
+
+
 STEP_COLUMNS = 6
 STEP_CHARS = 60000
 

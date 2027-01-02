@@ -55,11 +55,11 @@ def measurement_reviewer_prompt():
     return load_skill_reference('biocheminsight-vision-models', 'references/review_measurement_records_prompt.md')
 
 
-def missing_result_endpoints(requested, results):
+def missing_result_endpoints(requested, results, realised=()):
     populated = [label for label, records in (results or {}).items() if records]
     return [
         label for label in requested
-        if not any(result == label or result.startswith(f'{label} · ') for result in populated)
+        if label not in realised and not any(result == label or result.startswith(f'{label} · ') for result in populated)
     ]
 
 

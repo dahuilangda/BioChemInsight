@@ -2219,8 +2219,9 @@ async def launch_assay_task(
             _raise_if_task_canceled(task_id)
             task_manager.update(task_id, progress=0.9, message="Compiling assay results")
             csv_path = output_dir / "assays.csv"
-            from utils.assay_columns import resolved_names
+            from utils.assay_columns import realised_names, resolved_names
 
+            requested_assay_names = selected_assay_names
             selected_assay_names = resolved_names(output_dir) or selected_assay_names
 
             records, assay_metadata = _records_from_assay_results(raw_results)
@@ -2232,13 +2233,13 @@ async def launch_assay_task(
 
             from utils.measurement_evidence import missing_result_endpoints
 
-            missing_assays = missing_result_endpoints(selected_assay_names, raw_results)
-            message = f"Extracted assay data for {len(records)} compounds"
-            if missing_assays:
-                message += f". No records for {len(missing_assays)} requested endpoints"
+            missing_assays = missing_result_endpoints(requested_assay_names, raw_results, realised=realised_names(output_dir))
             failed_pages = _failed_extraction_pages(output_dir, "assay", ASSAY_FAILURE_SCOPES)
+            message = f"Bioactivity extraction {'finished' if failed_pages else 'complete'}: {len(records)} compounds, {len(selected_assay_names)} assays"
+            if missing_assays:
+                message += f". No values found for {len(missing_assays)} requested {_plural(missing_assays, 'assay')}: {_names(missing_assays)}"
             if failed_pages:
-                message += f". Assay processing incomplete on {len(failed_pages)} pages"
+                message += f". Failed on {_pages(failed_pages)}"
             params = {
                 **(_get_task_or_404(task_id).params or {}),
                 "missing_assay_names": missing_assays,
