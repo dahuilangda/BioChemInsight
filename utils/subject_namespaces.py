@@ -64,21 +64,36 @@ def sequence_evidence(structure_records) -> tuple[dict, dict, dict]:
     return by_ref, by_label, structure_pages
 
 
-def readings(read_pages) -> dict:
-    from utils.compound_id_utils import normalize_compound_id_text
+def canonical_identifier(value, official) -> str:
+    from utils.compound_id_utils import normalize_compound_id_text, resolve_compound_id_with_trace
 
+    trace = resolve_compound_id_with_trace(value, tuple(official))
+    return str(trace['canonical'] if trace['source'] != 'unresolved' else normalize_compound_id_text(value))
+
+
+def readings(read_pages, official) -> tuple[dict, dict, dict]:
+    official = set(official)
     printed = defaultdict(lambda: defaultdict(list))
+    prose = defaultdict(dict)
+    unresolved = {}
     for _, _, tables in read_pages or []:
         for values in (tables or {}).values():
             for subject, value in values.items():
                 match = value.get('assay_match') or {}
-                table = (match.get('visual_ocr_cell') or {}).get('table')
-                if table is None or match.get('visual_page') is None:
+                if match.get('visual_page') is None:
                     continue
-                cells = printed[(int(match['visual_page']), int(table))][normalize_compound_id_text(subject)]
+                page = int(match['visual_page'])
+                identifier = canonical_identifier(subject, official)
+                if identifier not in official:
+                    unresolved.setdefault(str(subject), identifier)
+                table = (match.get('visual_ocr_cell') or {}).get('table')
+                if table is None:
+                    prose[f'p{page}'].setdefault(identifier, {'id': identifier, 'printed': str(subject)})
+                    continue
+                cells = printed[(page, int(table))][identifier]
                 if len(cells) < 4 and str(value.get('value') or '').strip():
                     cells.append([match.get('visual_header') or match.get('candidate') or '', str(value['value'])])
-    return printed
+    return printed, prose, unresolved
 
 
 def build_request(layouts, structure_records, official_ids, read_pages=()) -> dict:
@@ -86,13 +101,16 @@ def build_request(layouts, structure_records, official_ids, read_pages=()) -> di
 
     tables = table_namespaces(layouts)
     by_ref, by_label, structure_pages = sequence_evidence(structure_records)
-    printed = readings(read_pages)
     official = {normalize_compound_id_text(name) for name in (official_ids or []) if normalize_compound_id_text(name)}
     official |= set(structure_pages)
+    printed, prose, unresolved = readings(read_pages, sorted(official))
     where = defaultdict(set)
     for table in tables:
         for identifier in printed.get((table['page'], int(table['key'].split('.')[1])), {}):
             where[identifier].add(table['key'])
+    for key, identifiers in prose.items():
+        for identifier in identifiers:
+            where[identifier].add(key)
     for identifier in official:
         where[identifier].add(STRUCTURE)
     for identifier in by_ref:
@@ -112,23 +130,29 @@ def build_request(layouts, structure_records, official_ids, read_pages=()) -> di
         overlaps.append({'id': identifier, 'where': sorted(namespaces), 'evidence': evidence})
     overlaps = overlaps[:MAX_OVERLAPS]
     return {
-        'structures': {'count': len(official), 'label_examples': sorted(official)[:40]},
+        'structures': {'count': len(official), 'label_examples': sorted(official)[:40], 'labels': sorted(official)},
         'tables': tables,
+        'prose': [{'key': key, 'identifiers': sorted(identifiers.values(), key=lambda item: item['id'])[:25]} for key, identifiers in sorted(prose.items())],
+        'unresolved': sorted(unresolved, key=lambda printed: (len(printed), printed))[:150],
         'overlaps': overlaps,
+        'counts': {f't{page}.{table}': len(identifiers) for (page, table), identifiers in printed.items() if f't{page}.{table}' in {table['key'] for table in tables}}
+                  | {key: len(identifiers) for key, identifiers in prose.items()},
     }
 
 
 def prompt(request: dict) -> str:
     from utils.skill_prompt_loader import render_skill_reference
 
+    shown = {key: value for key, value in request.items() if key != 'counts'}
+    shown['structures'] = {key: value for key, value in request['structures'].items() if key != 'labels'}
     return render_skill_reference(
         'biocheminsight-text-models', f'references/{TASK}_prompt.md',
-        {'REQUEST_JSON': json.dumps(request, ensure_ascii=False)},
+        {'REQUEST_JSON': json.dumps(shown, ensure_ascii=False)},
     )
 
 
 def expected_keys(request: dict) -> set[str]:
-    keys = {table['key'] for table in request['tables']} | {SEQUENCE_ID, SEQUENCE_LABEL}
+    keys = {table['key'] for table in request['tables']} | {item['key'] for item in request['prose']} | {SEQUENCE_ID, SEQUENCE_LABEL}
     return keys | {STRUCTURE} if request['structures']['count'] else keys
 
 
@@ -141,14 +165,23 @@ def response_schema(request: dict) -> dict:
             'properties': {'id': {'type': 'string', 'enum': [item['id'] for item in request['overlaps']]},
                            'same_substance': {'type': 'boolean'}},
         }}
+    targets = sorted(set(request['structures']['labels']) | set(request['unresolved']) | {item['id'] for page in request['prose'] for item in page['identifiers']})
+    aliases = {'type': 'array', 'maxItems': 0, 'items': {'type': 'object'}}
+    if request['unresolved']:
+        aliases = {'type': 'array', 'items': {
+            'type': 'object', 'additionalProperties': False, 'required': ['printed', 'identifier'],
+            'properties': {'printed': {'type': 'string', 'enum': request['unresolved']},
+                           'identifier': {'type': 'string', 'enum': targets}},
+        }}
     return {
-        'type': 'object', 'additionalProperties': False, 'required': ['groups', 'overlaps', 'reason'],
+        'type': 'object', 'additionalProperties': False, 'required': ['groups', 'overlaps', 'aliases', 'reason'],
         'properties': {
             'groups': {'type': 'array', 'minItems': 1, 'items': {
                 'type': 'object', 'additionalProperties': False, 'required': ['name', 'members'],
                 'properties': {'name': {'type': 'string', 'minLength': 1}, 'members': members},
             }},
             'overlaps': verdicts,
+            'aliases': aliases,
             'reason': {'type': 'string', 'minLength': 1},
         },
     }
@@ -158,8 +191,8 @@ def parse_response(text: str, request: dict) -> 'SubjectNamespaces':
     from utils.model_harness import ModelContractError, require_json_object
 
     payload = require_json_object(text, TASK)
-    if set(payload) != {'groups', 'overlaps', 'reason'} or not all(isinstance(payload[key], list) for key in ('groups', 'overlaps')):
-        raise ModelContractError(f'{TASK}: expected exactly groups, overlaps and reason')
+    if set(payload) != {'groups', 'overlaps', 'aliases', 'reason'} or not all(isinstance(payload[key], list) for key in ('groups', 'overlaps', 'aliases')):
+        raise ModelContractError(f'{TASK}: expected exactly groups, overlaps, aliases and reason')
     placement = {}
     for number, group in enumerate(payload['groups']):
         at = f'$.groups[{number}]'
@@ -183,36 +216,54 @@ def parse_response(text: str, request: dict) -> 'SubjectNamespaces':
         verdicts[verdict['id']] = verdict['same_substance']
     if len(verdicts) != len(expected):
         raise ModelContractError(f'$.overlaps: decide every overlap; {len(expected) - len(verdicts)} are missing')
-    return SubjectNamespaces(placement, {identifier for identifier, same in verdicts.items() if same})
+    targets = set(request['structures']['labels']) | set(request['unresolved']) | {item['id'] for page in request['prose'] for item in page['identifiers']}
+    aliases = {}
+    for number, alias in enumerate(payload['aliases']):
+        if not isinstance(alias, dict) or set(alias) != {'printed', 'identifier'} or alias['printed'] not in request['unresolved'] or alias['identifier'] not in targets:
+            raise ModelContractError(f'$.aliases[{number}]: expected an unresolved printed identifier and a structure label or another printed identifier')
+        if alias['printed'] in aliases:
+            raise ModelContractError(f'$.aliases[{number}]: {alias["printed"]!r} is aliased twice')
+        aliases[alias['printed']] = alias['identifier']
+    aliases = {printed: identifier for printed, identifier in aliases.items() if printed != identifier}
+    weights = defaultdict(int)
+    for key, count in request['counts'].items():
+        weights[placement[key]] += count
+    return SubjectNamespaces(placement, {identifier for identifier, same in verdicts.items() if same}, request['structures']['labels'], aliases, weights)
 
 
 class SubjectNamespaces:
-    def __init__(self, placement: dict, shared: set):
+    def __init__(self, placement: dict, shared: set, official=(), aliases=None, weights=None):
         self.placement = placement
         self.shared = set(shared)
+        self.official = tuple(official)
+        self.aliases = dict(aliases or {})
         self.structure_group = placement.get(STRUCTURE)
+        self.reference = self.structure_group or max(weights or placement, key=lambda group: (weights or {}).get(group, 0)) if placement else None
 
     @classmethod
     def uniform(cls):
-        return cls({STRUCTURE: 'compound'}, set())
+        return cls({}, set())
 
     def keyed(self, values: dict) -> dict:
+        from activity_parser import merge_assay_results
+
         keyed = {}
         for identifier, value in values.items():
             match = value.get('assay_match') or {}
             table = (match.get('visual_ocr_cell') or {}).get('table')
-            key, separate = self.separate(match.get('visual_page'), table, match.get('visual_identifier_header'), identifier)
+            page = match.get('visual_page')
+            key, separate = self.separate(page, table, match.get('visual_identifier_header'), identifier)
             if separate:
                 match['structure_id_supported'] = False
-                match['subject_namespace'] = self.placement.get(f't{match.get("visual_page")}.{table}')
-            keyed.setdefault(key, value)
+                match['subject_namespace'] = self.placement.get(f't{page}.{table}' if table is not None else f'p{page}')
+            merge_assay_results(keyed, {key: value})
         return keyed
 
     def separate(self, page, table, header, identifier) -> tuple[str, bool]:
-        from utils.compound_id_utils import normalize_compound_id_text
-
-        group = self.placement.get(f't{page}.{table}')
-        if group is None or group == self.structure_group or normalize_compound_id_text(identifier) in self.shared:
+        if identifier in self.aliases:
+            return self.aliases[identifier], False
+        group = self.placement.get(f't{page}.{table}' if table is not None else f'p{page}')
+        if group is None or group == self.reference or canonical_identifier(identifier, self.official) in self.shared:
             return identifier, False
         return f'{header} {identifier}' if header else f'{group} {identifier}', True
 
@@ -221,7 +272,7 @@ def resolve_subjects(layouts, structure_records, official_ids, read_pages=(), *,
     from utils.llm_utils import run_text_json_task
 
     request = build_request(layouts, structure_records, official_ids, read_pages)
-    if not request['tables']:
+    if not request['tables'] and not request['prose']:
         return SubjectNamespaces.uniform()
     if check_cancel:
         check_cancel()
