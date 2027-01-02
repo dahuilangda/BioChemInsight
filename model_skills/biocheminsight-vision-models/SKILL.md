@@ -63,7 +63,7 @@ Pages and candidates
 - `detect_structure_pages_prompt.md`: pages that show structure drawings, from a contact sheet.
 - `review_structure_pages_prompt.md`: second reading of candidate structure pages.
 - `detect_sequence_pages_prompt.md`: pages that show printed residue sequences.
-- `extract_page_entities_prompt.md`, `sequence_page_text_context.md`: structures, their identifiers and names, variable sites and sequences of one page, for the SAR harness, with the text layer of that page as a second view.
+- `extract_page_entities_prompt.md`, `sequence_page_text_context.md`, `sequence_print_witness.md`: structures, their identifiers and names, variable sites and sequences of one page, for the SAR harness, with the text layer and the OCR reading of that page as second views.
 - `classify_structure_candidate_prompt.md`: type of a candidate image.
 - `classify_structure_crop_check_prompt.md`, `classify_structure_border_review_prompt.md`: whether a candidate is cut by its boundary.
 - `review_structure_box_completeness_prompt.md`: whether a box holds exactly one complete structure for recognition.
@@ -86,6 +86,7 @@ Markush structures
 
 Sequences
 - `extract_sequence_table_prompt.md`: sequence table of a page.
+- `reread_sequence_cell_prompt.md`: one sequence cell at high resolution when its readings disagree.
 
 Measured results
 - `discover_measurement_page_prompt.md`, `review_measurement_scope.md`: whether a page holds measured results and which endpoints.

@@ -22,6 +22,18 @@ def sequence_listing_coverage(page_entities):
     }
 
 
+def _residue_letters(notation) -> str:
+    return "".join(letter for letter in str(notation or "") if "A" <= letter <= "Z")
+
+
+def matches_printed(entry, printed) -> bool:
+    text = compact_notation(entry.get("sequence_text"))
+    codes = compact_notation(entry.get("sequence_one_letter"))
+    if text:
+        return text == printed
+    return codes == printed or bool(codes) and codes in _residue_letters(printed)
+
+
 def _page_readings(page):
     cells = defaultdict(set)
     for entry in page.get("sequence_entries", ()):
@@ -29,14 +41,29 @@ def _page_readings(page):
         if address and entry.get("sequence_text"):
             cells[address].add(compact_notation(entry["sequence_text"]))
     for entry in page["sequences"]:
-        codes = compact_notation(entry.get("sequence_one_letter"))
         address = entry.get("source_id")
-        if not codes or not address or entry.get("sequence_text") or entry.get("first_residue"):
+        if entry.get("reading_settled"):
             yield entry
             continue
-        alternatives = cells.get(address, set()) - {codes}
+        if not address or entry.get("first_residue") or not (
+            compact_notation(entry.get("sequence_one_letter")) or compact_notation(entry.get("sequence_text"))
+        ):
+            yield entry
+            continue
+        alternatives = cells.get(address, set()) - {
+            compact_notation(entry.get("sequence_text")) or compact_notation(entry.get("sequence_one_letter"))}
         if not alternatives:
             yield entry
+            continue
+        printed = compact_notation(entry.get("printed"))
+        if matches_printed(entry, printed):
+            yield entry
+            continue
+        confirmed = [text for text in sorted(alternatives) if text == printed]
+        if len(confirmed) == 1:
+            plain = printed == _residue_letters(printed)
+            yield {**entry, "sequence_one_letter": printed if plain else "", "sequence_text": "" if plain else printed,
+                   "reading_source": "sequence_table"}
             continue
         yield {**entry, "notation_unverified": True}
         for text in sorted(alternatives):

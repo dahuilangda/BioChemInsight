@@ -6,6 +6,7 @@ import math
 import os
 import re
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 from utils.model_harness import (
@@ -123,7 +124,117 @@ _LEDGER_HEADER = """ENTITIES ALREADY KNOWN IN THIS DOCUMENT (resolve references 
 """
 
 
-def _render_page(pdf_file: str, page_num: int, dpi: int = 150) -> str:
+def _printed_words(image: str) -> list[tuple[str, list[float]]]:
+    import requests
+    import constants
+    from PIL import Image
+    from utils.paddleocr_client import fetch_word_boxes
+
+    server_url = getattr(constants, 'PADDLEOCR_SERVER_URL', '')
+    if not server_url:
+        return []
+    try:
+        with Image.open(image) as source:
+            size = source.size
+        words = fetch_word_boxes(image, server_url)
+    except (requests.RequestException, RuntimeError, OSError) as exc:
+        logger.warning("Page words unavailable for %s: %s", image, exc)
+        return []
+    placed = []
+    for word, box in zip(words.get('texts') or [], words.get('boxes') or []):
+        try:
+            left, top, right, bottom = (float(value) for value in box)
+        except (TypeError, ValueError):
+            continue
+        placed.append((str(word), [left / size[0], top / size[1], right / size[0], bottom / size[1]]))
+    return placed
+
+
+def _print_witness(regions, words, prefix="") -> str:
+    cells = [(address, _cell_text(words, box)) for address, box in sorted(regions.items()) if address.startswith(prefix)]
+    return "\n".join(f"{address} {text}" for address, text in cells if text)
+
+
+def _locate_reading(reading, address, regions, words) -> str:
+    from difflib import SequenceMatcher
+    from utils.sequence_evidence import compact_notation
+
+    row = address.split("C")[0] if "C" in address else ""
+    if not row.startswith("R"):
+        return address
+    printed = {candidate: compact_notation(_cell_text(words, regions[candidate]))
+               for candidate in regions if candidate.startswith(f"{row}C")}
+    best = max(printed, key=lambda candidate: SequenceMatcher(None, reading, printed[candidate]).ratio())
+    return best if printed[best] and SequenceMatcher(None, reading, printed[best]).ratio() >= 0.5 else address
+
+
+def _cell_crop(pdf_file: str, page_num: int, box, dpi: int = 400) -> str:
+    import fitz
+
+    with fitz.open(pdf_file) as document:
+        page = document[page_num - 1]
+        width, height = page.rect.width, page.rect.height
+        margin = 0.004
+        clip = fitz.Rect(max(0, box[0] - margin) * width, max(0, box[1] - margin) * height,
+                         min(1, box[2] + margin) * width, min(1, box[3] + margin) * height)
+        pixmap = page.get_pixmap(dpi=dpi, clip=clip)
+    descriptor, path = tempfile.mkstemp(prefix="sequence_cell_", suffix=".png")
+    os.close(descriptor)
+    pixmap.save(path)
+    return path
+
+
+def _parse_cell_reread(text: str) -> dict:
+    from utils.model_harness import ModelContractError, require_json_object
+
+    payload = require_json_object(text, "reread_sequence_cell")
+    codes = "".join(str(payload.get("sequence_one_letter") or "").split())
+    notation = str(payload.get("sequence_text") or "").strip()
+    if set(payload) != {"sequence_one_letter", "sequence_text"} or bool(codes) == bool(notation):
+        raise ModelContractError("reread_sequence_cell must return exactly one of sequence_one_letter or sequence_text")
+    if codes and any(not "A" <= letter <= "Z" for letter in codes):
+        raise ModelContractError("reread_sequence_cell sequence_one_letter must be uppercase residue codes")
+    return {"sequence_one_letter": codes, "sequence_text": notation}
+
+
+def _reread_cell(image, candidates, page_num, address, audit_path=None) -> dict:
+    import json
+    from utils.llm_utils import run_vision_json_task
+    from utils.skill_prompt_loader import render_skill_reference
+
+    prompt = render_skill_reference(
+        "biocheminsight-vision-models", "references/reread_sequence_cell_prompt.md",
+        {"CANDIDATES": json.dumps(sorted(candidates), ensure_ascii=False)},
+    )
+    schema = {"type": "object", "additionalProperties": False, "required": ["sequence_one_letter", "sequence_text"],
+              "properties": {"sequence_one_letter": {"type": "string"}, "sequence_text": {"type": "string"}}}
+    return run_vision_json_task(
+        task_name="reread_sequence_cell", image_file=image, prompt=prompt, parser=_parse_cell_reread,
+        response_schema=schema, retry=2, audit_path=audit_path,
+        metadata={"page": page_num, "source_id": address, "scope": "sequence_cell_reread"},
+    )
+
+
+def _printed_identifier(address, regions, words) -> str:
+    row, _, column = (address or "").partition("C")
+    if not column or not row.startswith("R"):
+        return ""
+    right = [int(name.split("C")[1]) for name in regions if name.startswith(f"{row}C") and int(name.split("C")[1]) > int(column)]
+    printed = [_cell_text(words, regions[f"{row}C{index}"]) for index in sorted(right)]
+    numbers = [text for text in printed if text.isdigit()]
+    return numbers[0] if len(numbers) == 1 else ""
+
+
+def _cell_text(words, box) -> str:
+    if not box:
+        return ''
+    left, top, right, bottom = box
+    inside = [(word, place) for word, place in words
+              if left <= (place[0] + place[2]) / 2 <= right and top <= (place[1] + place[3]) / 2 <= bottom]
+    return ''.join(word for word, _ in sorted(inside, key=lambda item: (round(item[1][1], 3), item[1][0])))
+
+
+def _render_page(pdf_file: str, page_num: int, dpi: int = 200) -> str:
     import fitz
 
     with fitz.open(pdf_file) as document:
@@ -394,10 +505,12 @@ class PageEntityExtractor:
             if ledger_digest:
                 prompt += "\n\n" + _LEDGER_HEADER.format(ledger=ledger_digest)
             regions = {}
+            words = []
             if Path(pdf_file).is_file():
                 import fitz
                 from utils.table_regions import index_sequence_regions
 
+                words = _printed_words(image)
                 regions = index_sequence_regions(image)
 
                 with fitz.open(pdf_file) as document:
@@ -406,6 +519,11 @@ class PageEntityExtractor:
                     prompt += "\n\n" + render_skill_reference(
                         "biocheminsight-vision-models", "references/sequence_page_text_context.md",
                         {"PAGE_TEXT": page_text},
+                    )
+                witness = _print_witness(regions, words)
+                if witness:
+                    prompt += "\n\n" + render_skill_reference(
+                        "biocheminsight-vision-models", "references/sequence_print_witness.md", {"WITNESS": witness},
                     )
             schema = _indexed_schema(_PAGE_SCHEMA, "sequences", regions)
             payload = run_vision_json_task(
@@ -439,6 +557,11 @@ class PageEntityExtractor:
                     table_prompt = load_skill_reference("biocheminsight-vision-models", "references/extract_sequence_table_prompt.md")
                     if cells:
                         table_prompt += "\nResidue cell addresses: " + ", ".join(cells)
+                        witness = _print_witness(regions, words, prefix="R")
+                        if witness:
+                            table_prompt += "\n\n" + render_skill_reference(
+                                "biocheminsight-vision-models", "references/sequence_print_witness.md", {"WITNESS": witness},
+                            )
                     table = run_vision_json_task(
                         task_name="extract_sequence_table",
                         image_file=image,
@@ -458,6 +581,36 @@ class PageEntityExtractor:
                 else:
                     entries = table["sequence_entries"]
                     table_empty = not entries
+            from utils.sequence_evidence import compact_notation, matches_printed
+
+            def reading_of(entry):
+                return compact_notation(entry.get("sequence_text")) or compact_notation(entry.get("sequence_one_letter"))
+
+            for entry in (*payload["sequences"], *entries):
+                if entry.get("source_id") in regions:
+                    entry["source_id"] = _locate_reading(reading_of(entry), entry["source_id"], regions, words)
+                    entry["source_box"] = regions[entry["source_id"]]
+                    entry["printed"] = _cell_text(words, regions[entry["source_id"]])
+            table_cells = defaultdict(set)
+            for entry in entries:
+                table_cells[entry.get("source_id")].add(reading_of(entry))
+            for entry in payload["sequences"]:
+                address = entry.get("source_id")
+                if address in regions and not entry.get("first_residue") and reading_of(entry):
+                    printed = compact_notation(entry["printed"])
+                    others = table_cells.get(address, set()) - {reading_of(entry), ""}
+                    if others or printed and not matches_printed(entry, printed):
+                        crop = _cell_crop(pdf_file, page_num, regions[address])
+                        try:
+                            entry.update(_reread_cell(crop, {reading_of(entry), *others, printed} - {""}, page_num, address, self.audit_path))
+                        finally:
+                            Path(crop).unlink(missing_ok=True)
+                        entry["reading_source"] = "cell_reread"
+                        entry["reading_settled"] = True
+                printed_id = _printed_identifier(address, regions, words)
+                if printed_id and entry["seq_id"].strip() and entry["seq_id"].strip() != printed_id:
+                    entry["seq_id"] = printed_id
+                    entry["identifier_source"] = "print"
             return {
                 "page_num": page_num,
                 "compounds": payload["compounds"],
