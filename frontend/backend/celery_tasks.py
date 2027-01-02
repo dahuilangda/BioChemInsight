@@ -65,6 +65,14 @@ class ExecutionLeaseLostError(Exception):
     pass
 
 
+def _child_running(task_id: str, pid) -> bool:
+    try:
+        cmdline = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError, TypeError):
+        return False
+    return f"biocheminsight_job_{task_id}_".encode() in cmdline
+
+
 TASK_RUN_LOCK_ROOT = Path(__file__).resolve().parent / "data" / "state" / ".run_locks"
 
 
@@ -234,6 +242,8 @@ def _execute_claim(task_id: str, claim_id: str) -> None:
         task_record = main.task_manager.get(task_id)
         if task_record is None or task_record.status in TERMINAL_STATUSES or task_record.status == "awaiting_perception":
             return
+        if _child_running(task_id, (task_record.metadata or {}).get("child_pid")):
+            raise RuntimeError(f"Task {task_id} still has a child from an earlier delivery")
 
         started = time.monotonic()
         record_queue_event(task_id, "worker_started", claim_id=claim_id)

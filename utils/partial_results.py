@@ -17,7 +17,9 @@ def publish(output_dir, kind: str, payload) -> int:
     staging.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding='utf-8')
     os.replace(staging, folder / f'{kind}.json')
     revision = revision_of(output_dir) + 1
-    (folder / 'revision').write_text(str(revision), encoding='utf-8')
+    marker = folder / 'revision.tmp'
+    marker.write_text(str(revision), encoding='utf-8')
+    os.replace(marker, folder / 'revision')
     return revision
 
 
@@ -32,7 +34,7 @@ def slim(rows) -> list[dict]:
 def load(output_dir, kind: str):
     try:
         return json.loads((Path(output_dir) / 'partial' / f'{kind}.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
 
 

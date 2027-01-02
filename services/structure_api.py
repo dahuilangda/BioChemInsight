@@ -461,9 +461,16 @@ def harness_store_rows(payload: dict = Body(...)):
     return {"session_id": session_id, "rows": len(rows)}
 
 
+def _require_session_id(value: object) -> str:
+    session_id = str(value or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session_id):
+        raise HTTPException(400, "session_id must be a short identifier")
+    return session_id
+
+
 @app.post("/v1/harness/evidence-ladder")
 def harness_evidence_ladder(payload: dict = Body(...)):
-    session_id = str(payload.get("session_id") or "")
+    session_id = _require_session_id(payload.get("session_id"))
     rows = _HARNESS_ROWS.get(session_id)
     if rows is None:
         return JSONResponse(status_code=404,
@@ -494,7 +501,7 @@ def harness_evidence_ladder(payload: dict = Body(...)):
 def harness_sar(session_id: str):
     import csv as _csv
 
-    csv_path = os.path.join("/tmp/harness-results", f"{session_id}.csv")
+    csv_path = os.path.join("/tmp/harness-results", f"{_require_session_id(session_id)}.csv")
     if not os.path.isfile(csv_path):
         return JSONResponse(status_code=404,
                             content={"error": f"no results for session: {session_id}"})

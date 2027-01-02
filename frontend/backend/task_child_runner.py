@@ -78,10 +78,24 @@ async def _run_job(job: dict) -> None:
         )
 
 
+def _die_with_parent() -> None:
+    import ctypes
+    import signal
+
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.prctl(1, signal.SIGTERM, 0, 0, 0)
+    except (OSError, AttributeError):
+        return
+    if os.getppid() == 1:
+        os._exit(1)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run one BioChemInsight queue job in an isolated child process.")
     parser.add_argument("--job-file", required=True)
     args = parser.parse_args()
+    _die_with_parent()
     job = _load_job(args.job_file)
     import traceback
 

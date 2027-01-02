@@ -1165,6 +1165,12 @@ def _measurement_retry_pages(task: Task) -> list[int]:
     return []
 
 
+def _run_revision(task: Task) -> int:
+    from utils.partial_results import revision_of
+
+    return revision_of(task_directory(task.id, task.created_at), since=(task.metadata or {}).get("child_started_at"))
+
+
 def _task_status_response(task: Task, *, compact_params: bool = False, include_execution: bool = True) -> TaskStatusResponse:
     item = task.to_dict()
     if compact_params:
@@ -1195,10 +1201,7 @@ def _task_status_response(task: Task, *, compact_params: bool = False, include_e
     if include_execution:
         item["execution"] = execution_status(task, task_directory(task.id, task.created_at))
     if task.status in {"running", "awaiting_perception"}:
-        from utils.partial_results import revision_of
-
-        directory = task_directory(task.id, task.created_at)
-        item["partial_revision"] = revision_of(directory, since=(task.metadata or {}).get("child_started_at")) or None
+        item["partial_revision"] = _run_revision(task) or None
     item.update(_task_access_fields(task))
     return TaskStatusResponse(**item)
 
@@ -4056,10 +4059,13 @@ def get_task_partial_results(task_id: str) -> PartialResultsResponse:
     if task.status not in {"running", "awaiting_perception"}:
         raise HTTPException(status_code=409, detail="Task is not running")
     output_dir = task_directory(task_id, task.created_at)
+    revision = _run_revision(task)
+    if not revision:
+        raise HTTPException(status_code=409, detail="Task has not published results in this run")
     raw_structures = partial_results.load(output_dir, partial_results.STRUCTURES)
     raw_assays = partial_results.load(output_dir, partial_results.ASSAYS)
     return PartialResultsResponse(
-        revision=partial_results.revision_of(output_dir),
+        revision=revision,
         structures=None if raw_structures is None else _normalize_records(
             [structure_result_fields(row) for row in partial_results.slim(raw_structures)], output_dir, with_record_ids=True),
         assays=None if raw_assays is None else _records_from_assay_results(raw_assays)[0],
@@ -4398,7 +4404,11 @@ def _commit_structure_edit(task_id: str, payload: UpdateStructuresRequest) -> St
             rollback_path.replace(csv_path)
         pending_event.unlink(missing_ok=True)
         raise
-    pending_event.replace(revision_path)
+    try:
+        pending_event.replace(revision_path)
+    except FileNotFoundError:
+        if not revision_path.exists():
+            raise
     _sync_renamed_subjects(renamed, csv_path.parent)
     updated = _get_task_or_404(task_id)
     try:
