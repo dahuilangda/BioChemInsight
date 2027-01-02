@@ -44,6 +44,18 @@ _OCR_TIMEOUT_SECONDS = 180.0
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 _DETECT_LOCK = threading.Lock()
+
+
+def _bbox_key(bbox):
+    try:
+        return tuple(round(float(value), 3) for value in bbox)
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_image(path, image) -> None:
+    if not cv2.imwrite(path, image):
+        raise ValueError("image could not be encoded")
 _DETECTOR_READY = False
 
 
@@ -165,7 +177,7 @@ def recognize_structure(
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-        cv2.imwrite(tmp.name, image)
+        _write_image(tmp.name, image)
         try:
             pose_options = {"include_image_pose": True} if include_image_pose else {}
             if include_image_pose and unique_pose_cells:
@@ -201,7 +213,7 @@ def parse_page(
                     item["crop_png_base64"] = base64.b64encode(buf.tobytes()).decode()
             if crop.size:
                 tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-                cv2.imwrite(tmp.name, crop)
+                _write_image(tmp.name, crop)
                 tmp_paths.append(tmp.name)
                 item["recognition"] = _recognize_file(tmp.name)
             else:
@@ -1180,7 +1192,7 @@ def harness_parse_page(
                     item["crop_png_base64"] = base64.b64encode(buf.tobytes()).decode()
             if crop.size:
                 tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-                cv2.imwrite(tmp.name, crop)
+                _write_image(tmp.name, crop)
                 tmp_paths.append(tmp.name)
                 recognition = _recognize_file(tmp.name)
                 item["smiles"] = recognition.get("smiles", "")
@@ -1199,12 +1211,9 @@ def harness_parse_page(
                                .replace("{boxes_json}", json.dumps(boxes))
                                .replace("{page_text}", page_text[:14000]))
     labels_error = labels_payload.get("error")
-    by_bbox = {}
-    for fig in labels_payload.get("figures", []):
-        key = json.dumps(fig.get("bbox"))
-        by_bbox[key] = fig
+    by_bbox = {_bbox_key(fig.get("bbox")): fig for fig in labels_payload.get("figures", []) if _bbox_key(fig.get("bbox")) is not None}
     for item in figures:
-        fig = by_bbox.get(json.dumps(item["bbox"]), {})
+        fig = by_bbox.get(_bbox_key(item["bbox"]), {})
         item["compound_id"] = fig.get("compound_id")
         item["name"] = fig.get("name")
         item["seq_id"] = fig.get("seq_id")
@@ -1379,7 +1388,7 @@ def verify_structure(
     try:
         image = _decode_upload(contents)
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            cv2.imwrite(tmp.name, image)
+            _write_image(tmp.name, image)
             crop_path = tmp.name
         return _verify_structure_impl(crop_path, smiles, formula, mw, sequence_text, visual_review)
     except ValueError as exc:
@@ -1444,7 +1453,7 @@ def resolve_figure(
     crop_path = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            cv2.imwrite(tmp.name, image)
+            _write_image(tmp.name, image)
             crop_path = tmp.name
         goal = _figure_fsm_goal(crop_path, sequence_text, formula, mw)
 
