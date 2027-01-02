@@ -69,6 +69,7 @@ import type {
   StructureTaskRequest,
   FullPipelineRequest,
   StructureRecord,
+  StructuresResult,
   TaskListResponse,
   TaskStatus,
   UploadPDFResponse,
@@ -791,7 +792,7 @@ const App: React.FC = () => {
     autoDetect: autoDetectTask?.task_id, fullPipeline: fullPipelineTask?.task_id,
   };
   const [loadedStructureTaskId, setLoadedStructureTaskId] = React.useState<string>();
-  const [liveResults, setLiveResults] = React.useState<{ taskId: string; structures: boolean } | null>(null);
+  const [liveResults, setLiveResults] = React.useState<{ taskId: string; structures: boolean; assays: boolean } | null>(null);
   const liveResultsRef = React.useRef(liveResults);
   const liveRevisionRef = React.useRef<{ taskId: string; revision: number } | null>(null);
   const liveTask = [structureTask, fullPipelineTask, assayTask].find((task) => task?.task_id === liveResults?.taskId);
@@ -807,6 +808,7 @@ const App: React.FC = () => {
   activeSaveTaskRef.current = editableTaskId;
   const persistedRowsRef = React.useRef<{ taskId: string; submitted: StructureRecord[]; returned: StructureRecord[] } | null>(null);
   const saveErrorRef = React.useRef<string | null>(null);
+  const saveConflictRef = React.useRef(false);
   const structureSaveQueueRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
   const [isDownloading, setIsDownloading] = React.useState(false);
   const [isCanceling, setIsCanceling] = React.useState(false);
@@ -849,7 +851,7 @@ const App: React.FC = () => {
   const reviewRestoreEpoch=React.useRef(0);
   const setReviewRestoreBusy=(busy:boolean)=>{if(busy)reviewRestoreEpoch.current+=1;setReviewRestoring(busy);};
   const [reviewHistoryOpen, setReviewHistoryOpen] = React.useState(false);
-  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);undoneEdits.current=new Set();derivedEdits.current=new Set();redoEdits.current=[];},[editableTaskId]);
+  React.useEffect(()=>{setReviewHistoryOpen(false);setSarOpen(false);undoneEdits.current=new Set();derivedEdits.current=new Set();redoEdits.current=[];},[reviewTaskId]);
   const [reviewAddKind, setReviewAddKind] = React.useState<'compound' | 'measurement' | null>(null);
   const [sarOpen, setSarOpen] = React.useState(false);
   const [sarReport, setSarReport] = React.useState<EvidenceGapReport | null>(null);
@@ -1095,6 +1097,16 @@ const App: React.FC = () => {
     },
     [imageCache],
   );
+  const applyStructureResults = React.useCallback((taskId: string | undefined, results: StructuresResult, status?: 'saved' | 'idle') => {
+    const nextRecords = results.records.map((record) => ({ ...record }));
+    setStructures(results.records);
+    editedStructuresRef.current = nextRecords;
+    setEditedStructures(nextRecords);
+    if (taskId !== undefined) setLoadedStructureTaskId(taskId);
+    setFilteredStructures((results.filtered_records ?? []).map((record) => ({ ...record })));
+    if (status) setSaveStatus(status);
+  }, []);
+
   const performAutoSave = React.useCallback((): Promise<boolean> => {
     if (!editableTaskId) return Promise.resolve(false);
     const taskId = editableTaskId;
@@ -1104,6 +1116,7 @@ const App: React.FC = () => {
       const persisted = persistedRowsRef.current;
       if (persisted?.taskId === taskId && (payload === persisted.submitted || payload === persisted.returned)) return true;
       setSaveStatus('saving');
+      saveConflictRef.current = false;
       try {
         const response = await updateTaskStructures(taskId, payload);
         if (activeSaveTaskRef.current !== taskId) return true;
@@ -1125,7 +1138,10 @@ const App: React.FC = () => {
       } catch (err) {
         if (activeSaveTaskRef.current === taskId) {
           setSaveStatus('error');
-          const message = err instanceof Error ? err.message : 'Failed to save structures';
+          saveConflictRef.current = (err as { response?: { status?: number } } | null)?.response?.status === 409;
+          const message = saveConflictRef.current
+            ? 'These records changed in another session. Retry to reload the latest version; unsaved edits are discarded.'
+            : err instanceof Error ? err.message : 'Failed to save structures';
           saveErrorRef.current = message;
           setError(message);
         }
@@ -1136,6 +1152,25 @@ const App: React.FC = () => {
     structureSaveQueueRef.current = pending;
     return pending;
   }, [editableTaskId]);
+
+  const retrySave = React.useCallback(async () => {
+    const taskId = editableTaskId;
+    if (!saveConflictRef.current || !taskId) return performAutoSave();
+    try {
+      const results = await fetchTaskStructures(taskId);
+      if (activeSaveTaskRef.current !== taskId) return true;
+      const previousError = saveErrorRef.current;
+      saveConflictRef.current = false;
+      saveErrorRef.current = null;
+      setError((current) => (current === previousError ? null : current));
+      applyStructureResults(taskId, results, results.records.length ? 'saved' : 'idle');
+      showToast('Reloaded the latest records. Unsaved edits were discarded.');
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reload the records.');
+      return false;
+    }
+  }, [editableTaskId, performAutoSave, applyStructureResults]);
 
   const unsavedEdits = Boolean(editableTaskId) && (saveStatus === 'pending' || saveStatus === 'error');
   const unsavedEditsRef = React.useRef(unsavedEdits);
@@ -2203,6 +2238,9 @@ const App: React.FC = () => {
   }, []);
 
   const clearWorkspace = React.useCallback(() => {
+    liveResultsRef.current = null;
+    setLiveResults(null);
+    liveRevisionRef.current = null;
     setStructurePagesInput('');
     setAssayPagesInput('');
     setStructureSelection(new Set<number>());
@@ -2540,6 +2578,7 @@ const App: React.FC = () => {
     if (
       assayRecords.length > 0 &&
       currentStep < 4 &&
+      !liveResults &&
       !assayAutoAdvancedRef.current &&
       !suppressAutoStepUntilNextJobRef.current
     ) {
@@ -2549,7 +2588,7 @@ const App: React.FC = () => {
     if (assayRecords.length === 0) {
       assayAutoAdvancedRef.current = false;
     }
-  }, [assayRecords.length, currentStep]);
+  }, [assayRecords.length, currentStep, liveResults]);
 
   React.useEffect(() => {
     if (!pdfInfo) {
@@ -2969,27 +3008,19 @@ const App: React.FC = () => {
     if (!partial || signal?.aborted || !Object.values(trackedTasksRef.current).includes(updated.task_id)) return;
     const first = liveResultsRef.current?.taskId !== updated.task_id;
     const structures = updated.type === 'structure_extraction' || updated.type === 'full_pipeline';
+    const assays = updated.type === 'bioactivity_extraction' || updated.type === 'full_pipeline';
     liveRevisionRef.current = { taskId: updated.task_id, revision };
     if (first) forgetArtifacts();
-    liveResultsRef.current = { taskId: updated.task_id, structures };
+    liveResultsRef.current = { taskId: updated.task_id, structures, assays };
     setLiveResults(liveResultsRef.current);
-    if (structures) {
-      const records = partial.structures ?? [];
-      const nextRecords = records.map((record) => ({ ...record }));
-      setStructures(records);
-      editedStructuresRef.current = nextRecords;
-      setEditedStructures(nextRecords);
-      setLoadedStructureTaskId(updated.task_id);
-      setFilteredStructures([]);
-      setSaveStatus(nextRecords.length ? 'saved' : 'idle');
-    }
-    if (structures || updated.type === 'bioactivity_extraction') setAssayRecords(partial.assays ?? []);
+    if (structures) applyStructureResults(updated.task_id, { task: updated, records: partial.structures ?? [], filtered_records: [] }, (partial.structures?.length ? 'saved' : 'idle'));
+    if (assays) setAssayRecords(partial.assays ?? []);
     if (first && currentStep !== 4 && (partial.structures?.length || partial.assays?.length)) {
       showToast('Results are arriving live. Open Review to watch the table fill in.');
     }
   }, [currentStep]);
 
-  const clearLiveResults = React.useCallback((updated: TaskStatus) => {
+  const clearLiveResults = React.useCallback((updated: Pick<TaskStatus, 'task_id' | 'status'>) => {
     const live = liveResultsRef.current;
     if (live?.taskId !== updated.task_id) return;
     liveResultsRef.current = null;
@@ -3003,34 +3034,42 @@ const App: React.FC = () => {
       setFilteredStructures([]);
       setSaveStatus('idle');
     }
-    setAssayRecords([]);
+    if (live.assays) setAssayRecords([]);
   }, []);
+
+  React.useEffect(() => {
+    if (!liveResults) return;
+    const task = [structureTask, fullPipelineTask, assayTask].find((item) => item?.task_id === liveResults.taskId);
+    if (task && isTaskInFlight(task)) return;
+    clearLiveResults(task ?? { task_id: liveResults.taskId, status: 'canceled' });
+  }, [liveResults, structureTask, fullPipelineTask, assayTask, clearLiveResults]);
 
   const refreshStructureTask = React.useCallback(async (taskId: string, signal?: AbortSignal) => {
     const updated = await fetchTask(taskId, signal, false);
     if (signal?.aborted) return;
     if (trackedTasksRef.current.structure !== taskId) return;
-    setStructureTask(updated);
-    applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
-    if (isTaskInFlight(updated)) await loadPartialResults(updated, signal);
-    else clearLiveResults(updated);
+    if (isTaskInFlight(updated)) {
+      setStructureTask(updated);
+      applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
+      await loadPartialResults(updated, signal);
+      return;
+    }
     if (updated.status === 'completed') {
       const results = await fetchTaskStructures(taskId);
       if (trackedTasksRef.current.structure !== taskId) return;
-      const nextRecords = results.records.map((record) => ({ ...record }));
-      const nextFilteredRecords = (results.filtered_records ?? []).map((record) => ({ ...record }));
-      setStructures(results.records);
-      editedStructuresRef.current = nextRecords;
-      setEditedStructures(nextRecords);
-      setLoadedStructureTaskId(taskId);
-      setFilteredStructures(nextFilteredRecords);
-      setSaveStatus(results.records.length ? 'saved' : 'idle');
+      setStructureTask(updated);
+      applyDetectedStructurePages(updated.params?.detected_pages ?? updated.params?.pages);
+      clearLiveResults(updated);
+      applyStructureResults(taskId, results, results.records.length ? 'saved' : 'idle');
       showToast(
         `Structure extraction complete: ${results.records.length} record${
           results.records.length === 1 ? '' : 's'
-        }${nextFilteredRecords.length ? `, ${nextFilteredRecords.length} filtered` : ''}. Continue in Step 3 for bioactivity.`,
+        }${(results.filtered_records ?? []).length ? `, ${results.filtered_records.length} filtered` : ''}. Continue in Step 3 for bioactivity.`,
       );
+      return;
     }
+    setStructureTask(updated);
+    clearLiveResults(updated);
     if (updated.status === 'failed') {
       setError(updated.error || 'Structure extraction failed');
     }
@@ -3089,21 +3128,30 @@ const App: React.FC = () => {
     const updated = await fetchTask(taskId, signal, false);
     if (signal?.aborted) return;
     if (trackedTasksRef.current.assay !== taskId) return;
-    setAssayTask(updated);
-    applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
-    applyDetectedAssayNames(updated.params?.detected_assay_names);
-    if (isTaskInFlight(updated)) await loadPartialResults(updated, signal);
-    else clearLiveResults(updated);
+    if (isTaskInFlight(updated)) {
+      setAssayTask(updated);
+      applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
+      applyDetectedAssayNames(updated.params?.detected_assay_names);
+      await loadPartialResults(updated, signal);
+      return;
+    }
     if (updated.status === 'completed') {
       const results = await fetchTaskAssays(taskId);
       if (trackedTasksRef.current.assay !== taskId) return;
+      setAssayTask(updated);
+      applyDetectedAssayPages(updated.params?.detected_pages ?? updated.params?.pages);
+      applyDetectedAssayNames(updated.params?.detected_assay_names);
+      clearLiveResults(updated);
       setAssayRecords(results.records);
       showToast(
         `Bioactivity extraction complete: ${results.records.length} record${
           results.records.length === 1 ? '' : 's'
         }. Review in Step 4.`,
       );
+      return;
     }
+    setAssayTask(updated);
+    clearLiveResults(updated);
     if (updated.status === 'failed') {
       setError(updated.error || 'Bioactivity extraction failed');
     }
@@ -3209,14 +3257,8 @@ const App: React.FC = () => {
       ]);
       if (trackedTasksRef.current.fullPipeline !== taskId) return;
       setFullPipelineTask(updated);
-      const nextRecords = structureResults.records.map((record) => ({ ...record }));
-      setStructures(structureResults.records);
-      editedStructuresRef.current = nextRecords;
-      setEditedStructures(nextRecords);
-      setLoadedStructureTaskId(taskId);
-      setFilteredStructures(structureResults.filtered_records ?? []);
+      applyStructureResults(taskId, structureResults, 'saved');
       setAssayRecords(assayResults.records);
-      setSaveStatus('saved');
       const structureCount = structureResults.records.length;
       const filteredCount = (structureResults.filtered_records ?? []).length;
       const assayCount = assayResults.records.length;
@@ -4156,7 +4198,6 @@ const App: React.FC = () => {
         mime: 'image/png',
         data: dataUri,
         rowIndex: options?.rowIndex ?? null,
-        kind: 'image',
       });
     };
 
@@ -5841,7 +5882,7 @@ const App: React.FC = () => {
 </>} status={<>                    {saveStatusMeta && (
                       <div className={`review-main__status review-save--${reviewRestoring ? 'saving' : saveStatus}`} role="status" title={saveStatusMeta.label} aria-label={saveStatusMeta.label} aria-busy={reviewRestoring || saveStatus === 'saving'}>
                         {saveStatus === 'error'
-                          ? <button type="button" className="review-save-retry" aria-label="Retry save" title="Not saved · Retry save" onClick={() => { void performAutoSave(); }}><Icon name="retry" className="button-icon" /></button>
+                          ? <button type="button" className="review-save-retry" aria-label="Retry save" title={saveConflictRef.current ? 'Not saved · Reload the latest records' : 'Not saved · Retry save'} onClick={() => { void retrySave(); }}><Icon name="retry" className="button-icon" /></button>
                           : reviewRestoring || saveStatus === 'saving'
                           ? <span className="review-save-spinner" aria-hidden="true" />
                           : saveStatus === 'pending'
@@ -6011,7 +6052,7 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                               onFocusCapture={(event) => { if ((event.target as HTMLElement).matches(".review-value-input")) return; if (activeReviewRowIndex !== index && (event.target as HTMLElement).matches('input,textarea,select,[contenteditable="true"]')) selectReviewRow(row); }}
                               aria-selected={activeReviewRowIndex === index}
                               className={`review-row${activeReviewRowIndex === index ? ' review-row--active' : ''}`}>
-                            {displayedGridColumns.includes('page') && (!normalizedPrimaryPage || showPageCell) && pageCell}
+                            {displayedGridColumns.includes('page') && pageCell}
                             <td data-column="preview" className="review-table__cell review-table__cell--preview">
                               <div className="page-cell">
                                 <div className="page-cell__media" style={isMarkushAssembled ? { display: 'flex', gap: 6, alignItems: 'flex-start' } : undefined}>
