@@ -234,7 +234,7 @@ def _cell_text(words, box) -> str:
     return ''.join(word for word, _ in sorted(inside, key=lambda item: (round(item[1][1], 3), item[1][0])))
 
 
-def _render_page(pdf_file: str, page_num: int, dpi: int = 200) -> str:
+def _render_page(pdf_file: str, page_num: int, dpi: int = 150) -> str:
     import fitz
 
     with fitz.open(pdf_file) as document:
