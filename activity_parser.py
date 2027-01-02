@@ -488,7 +488,7 @@ def _ensure_rich_assay_value(value, assay_name=''):
                     'original_value', 'original_unit', 'visual_header', 'visual_row', 'visual_page', 'visual_subject',
                     'visual_table_index', 'visual_source_region', 'visual_source_bbox', 'visual_source_cell', 'visual_ocr_cell',
                     'visual_table_caption', 'visual_conditions', 'visual_parameter', 'visual_column_index',
-                    'visual_source_block', 'visual_identifier_header',
+                    'visual_source_block', 'visual_identifier_header', 'visual_row_address', 'visual_structure_box',
                 ) if key in raw_match},
                 'target': str(raw_match.get('target') or raw_match.get('TARGET') or '').strip(),
                 'candidate': str(raw_match.get('candidate') or raw_match.get('CANDIDATE') or '').strip(),
@@ -726,7 +726,11 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
         )
     results = {}
     for record in report['records']:
-        subject = record['compound_id']
+        subject = record['compound_id'].strip()
+        address = next((cell['ocr_cell'] for cell in record['observations'] if cell.get('ocr_cell')), None)
+        located = bool(address) and not subject
+        if located:
+            subject = f"p{page_number}:t{address['table']}:r{address['row']}"
         for cell in record['observations']:
             assigned = cell.get('assay')
             assay_name = assigned if assigned in requested else cell['column']
@@ -750,9 +754,11 @@ def _read_page_tables(pdf_file, page_number, assay_names, audit_path=None, warni
                 'visual_conditions': cell.get('conditions') or '',
                 'visual_parameter': cell.get('parameter') or '',
                 'visual_row': cell.get('evidence') or '',
-                'visual_subject': subject,
+                'visual_subject': '' if located else subject,
                 'visual_page': page_number,
             }
+            if located:
+                match['visual_row_address'] = subject
             for field in ('table_index', 'source_region', 'source_bbox', 'source_cell', 'column_index', 'ocr_cell',
                           'source_block', 'identifier_header', 'table_caption'):
                 if cell.get(field) is not None:

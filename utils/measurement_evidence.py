@@ -754,7 +754,11 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
                 raise ValueError(f"Row {row.get('compound_id')!r} cites block B{row['source_block']}, which is a table read by its own request; "
                                  'report only results printed outside every table block')
             subject = row.get('compound_id')
-            if not isinstance(subject, str) or not subject.strip():
+            if not isinstance(subject, str):
+                raise ValueError('Invalid row identifier')
+            index = row.get('ocr_row')
+            drawing_only = unit is not None and type(index) is int and 0 <= index < unit.rows and not unit.cell(index, 0).strip()
+            if not subject.strip() and not drawing_only:
                 raise ValueError('Missing source-owned row identifier')
             sequence_ref = row.get('sequence_ref', '')
             sequence_evidence = row.get('sequence_reference_evidence', '')
@@ -764,7 +768,7 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
             ):
                 raise ValueError('A sequence identifier requires a source association')
             subject_key = (unicodedata.normalize('NFKC', subject).strip(), str(row.get('parameter') or '').strip())
-            if subject_key in seen:
+            if subject_key in seen and subject.strip():
                 raise ValueError('Duplicate subject within table; preserve replicate context explicitly')
             seen.add(subject_key)
             cells = row.get('values')
