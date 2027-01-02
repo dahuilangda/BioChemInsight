@@ -296,12 +296,12 @@ def build_compound_id_alias_map(compound_id_list):
 
 
 def _normalize_official_ids(compound_id_list):
-    official_ids = []
+    official_ids = {}
     for compound_id in compound_id_list or []:
         normalized = normalize_compound_id_text(compound_id)
-        if normalized and normalized not in official_ids:
-            official_ids.append(normalized)
-    return official_ids
+        if normalized:
+            official_ids.setdefault(normalized, None)
+    return list(official_ids)
 
 
 def _set_lru_cache_entry(cache, key, value, max_entries):
@@ -312,13 +312,13 @@ def _set_lru_cache_entry(cache, key, value, max_entries):
 
 
 def get_compound_id_resolution_state(compound_id_list):
-    official_ids = tuple(_normalize_official_ids(compound_id_list))
-    cache_key = official_ids
+    cache_key = tuple(str(compound_id) for compound_id in compound_id_list or ())
     cached = _RESOLUTION_STATE_CACHE.get(cache_key)
     if cached is not None:
         _RESOLUTION_STATE_CACHE.move_to_end(cache_key)
         return cached
 
+    official_ids = tuple(_normalize_official_ids(compound_id_list))
     alias_map, ambiguous_aliases = build_compound_id_alias_map(official_ids)
     preferred_map = build_preferred_compound_id_map(official_ids)
     core_keys = set()
