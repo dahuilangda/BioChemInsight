@@ -46,10 +46,11 @@ class OcrCore:
             )
         result = list(self._words.predict(str(path)))[0]
         texts, boxes = [], []
-        for words, regions in zip(result["text_word"], result["text_word_region"]):
-            for word, quad in zip(words, regions):
+        for line, words, regions in zip(result["dt_polys"], result["text_word"], result["text_word_region"]):
+            for number, (word, quad) in enumerate(zip(words, regions)):
                 if not str(word).strip() or not quad:
                     continue
+                quad = line if len(words) == 1 else quad
                 xs, ys = [float(point[0]) for point in quad], [float(point[1]) for point in quad]
                 texts.append(str(word))
                 boxes.append([min(xs), min(ys), max(xs), max(ys)])
