@@ -23,7 +23,8 @@ def measurement_schema(kind, *, assays):
                   sequence_ref=text, sequence_reference_evidence=text, parameter=text)
     if kind == 'table':
         table = _object(subject_axis={'type': 'string', 'enum': ['rows', 'columns']}, caption=text, notes=_array(text),
-                        columns=_array(column), rows=_array(row))
+                        columns=_array(column), rows=_array(row),
+                        continued_header={'type': 'string', 'description': 'Heading the continued table prints above its identifiers when this block repeats none; else empty'})
     else:
         table = _object(caption=text, notes=_array(text), columns=_array(column), rows=_array(row))
     excluded = _object(header_evidence=text, reason=text)

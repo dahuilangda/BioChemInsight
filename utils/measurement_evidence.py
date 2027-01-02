@@ -796,6 +796,7 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
                 row['printed'].append(printed)
         if unit is not None:
             verify_against_ocr(table, unit, result['gaps'])
+        table.pop('continued_header', None)
     return result
 
 
@@ -812,7 +813,7 @@ def printed_identifier_header(table, unit) -> str:
 
 
 def verify_against_ocr(table, unit, gaps):
-    table['identifier_header'] = printed_identifier_header(table, unit)
+    table['identifier_header'] = printed_identifier_header(table, unit) or (table.get('continued_header') or '').strip()
     for column in table['columns']:
         if type(column.get('ocr_column')) is not int or column['ocr_column'] < 0:
             raise ValueError(f"Column {column.get('endpoint')!r} cites OCR column {column.get('ocr_column')!r}; cite a non-negative integer")
@@ -1020,6 +1021,25 @@ def continuation_context(text: str) -> str:
     )
 
 
+def table_continues(unit) -> bool:
+    words = re.compile(r'[A-Za-z]{2,}')
+    rows = [[cell['text'].strip() for cell in row] for row in unit.grid]
+    if len(rows) < 2:
+        return True
+    return sum(bool(words.search(text)) for text in rows[0]) < 2 and sum(bool(words.search(text)) for text in rows[1]) < 2
+
+
+CONTINUATION = (
+    '\nPanel 2 is the preceding page. This block prints no column header of its own, so it may continue '
+    'a table there. When it does, read it as that table\'s continuation: name each row by what the continued '
+    'table\'s identifier column holds for that row, take endpoint, unit, target and conditions from the continued '
+    'table\'s header and caption when this block repeats none, and report in continued_header the column heading '
+    'the continued table prints above its identifiers, for example "Cpd No." or "SEQ ID NO.". A number printed '
+    'beside the values is an identifier only when the continued table has an identifier column; otherwise it is a '
+    'value. When the block continues no table, read it on its own. Read results only from panel 1.'
+)
+
+
 def page_layout(pdf_file, page_number, audit_path):
     path = Path(audit_path).parent / 'assay_layout' / f'{page_number}.json' if audit_path else None
     if not path or not path.is_file():
@@ -1225,11 +1245,14 @@ def read_measurement_page(pdf_file, page_number, *, audit_path=None, assay_names
             if request['context']:
                 instruction += '\nPreceding text on this page (context only):\n' + request['context']
             images = [request['image']]
-            if request['kind'] == 'page' and preceding_image:
+            if preceding_image and request['kind'] == 'page':
                 images.append(str(preceding_image))
                 instruction += '\nPanel 2 is the preceding page. Read results only from panel 1.'
             if preceding_text and request['kind'] == 'table':
                 instruction += '\n' + continuation_context(preceding_text)
+            if preceding_image and request['kind'] == 'table' and table_continues(request['unit']):
+                images.append(str(preceding_image))
+                instruction += CONTINUATION
             if source_notes:
                 instruction += '\nPrinted source notes (use only when they apply; preserve category symbols in cells):\n' + '\n'.join(source_notes)
             if feedback:
