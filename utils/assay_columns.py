@@ -149,8 +149,7 @@ def build_request(assay_dicts, requested, page_text=None) -> dict:
                 column['sources'].append(source_id)
         if source_id := cite('caption', column['page'], column['caption']):
             column['sources'].append(source_id)
-    routed = routed_passages(columns, {int(page): text for page, text in (page_text or {}).items()
-                                       if str(page).isdigit() and str(text or '').strip()}) if page_text else []
+    routed = routed_passages(columns, page_text)
     for column, found in zip(columns, routed + [[]] * (len(columns) - len(routed))):
         for kind, page, text in found[:PASSAGES_PER_COLUMN]:
             if source_id := cite(kind, page, text):

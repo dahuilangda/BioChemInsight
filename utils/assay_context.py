@@ -14,10 +14,6 @@ TASK = 'describe_assays'
 CONTEXT_FILE = 'assay_context.json'
 CONTEXT_VERSION = 1
 PAGE_TEXT_FILE = 'assay_page_contents.json'
-PASSAGE_CHARS = 4500
-LEGEND_CHARS = 1800
-MAX_METHOD_PASSAGES = 4
-MAX_LEGEND_PASSAGES = 3
 STEP_COLUMNS = 6
 STEP_CHARS = 40000
 TERMS = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:[_{][-A-Za-z0-9}]*(?:[}/][-A-Za-z0-9]+)*)?(?:[-/][A-Za-z0-9]+)*')
@@ -107,27 +103,6 @@ def page_passages(markdown):
     return [block for block in blocks if len(block) >= 12]
 
 
-def is_heading(block):
-    return len(block) <= 120 and not block.rstrip().endswith(('.', ':', ';'))
-
-
-def passage_score(block, terms):
-    haystack = fold_text(block)
-    return sum(weight for term, weight in terms if term in haystack) + (1 if PROTOCOL_CUES.search(block) else 0)
-
-
-def legend_score(block, symbols):
-    score = 0
-    for symbol in symbols:
-        if re.fullmatch(r'\+', symbol):
-            score += 2 if re.search(rf'(?<![\w+]){re.escape(symbol)}+(?![\w+])', block) else 0
-        elif len(symbol) == 1:
-            score += 1 if re.search(rf'(?<![A-Za-z°]){re.escape(symbol)}(?![A-Za-z])', block, re.IGNORECASE) else 0
-        else:
-            score += 2 if re.search(rf'(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])', block) else 0
-    return score + (1 if LEGEND_CUES.search(block) else 0)
-
-
 def column_symbols(values):
     return sorted({str(value).strip() for value in values if str(value or '').strip() and not NUMERIC_VALUE.match(str(value))})
 
@@ -136,49 +111,8 @@ def symbol_key(symbol):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(symbol))).lower()
 
 
-def _take(candidates, limit, budget):
-    chosen, used = [], 0
-    for candidate in candidates:
-        length = len(candidate['text'])
-        if chosen and (len(chosen) >= limit or used + length > budget):
-            continue
-        chosen.append(candidate)
-        used += length
-    return chosen
-
-
-def _scored(passages, score):
-    return sorted(
-        (dict(page=page, index=index, text=block, score=score(block))
-         for page, blocks in passages.items() for index, block in enumerate(blocks)),
-        key=lambda item: (-item['score'], item['page'], item['index']),
-    )
-
-
-def protocol_passages(passages, terms):
-    chosen = []
-    for candidate in _scored(passages, lambda block: passage_score(block, terms)):
-        if candidate['score'] < 3:
-            break
-        blocks = passages[candidate['page']]
-        text = candidate['text']
-        if candidate['index'] and is_heading(blocks[candidate['index'] - 1]):
-            text = f"{blocks[candidate['index'] - 1]} {text}"
-        if candidate['index'] + 1 < len(blocks) and passage_score(blocks[candidate['index'] + 1], terms) >= 1.5:
-            text = f"{text} {blocks[candidate['index'] + 1]}"
-        if any(fold_text(text) in fold_text(item['text']) or fold_text(item['text']) in fold_text(text) for item in chosen):
-            continue
-        chosen.append({'page': candidate['page'], 'text': text})
-        if len(chosen) >= MAX_METHOD_PASSAGES:
-            break
-    return _take(chosen, MAX_METHOD_PASSAGES, PASSAGE_CHARS)
-
-
-def legend_passages(passages, symbols):
-    if not symbols:
-        return []
-    scored = [item for item in _scored(passages, lambda block: legend_score(block, symbols)) if item['score'] >= 2]
-    return [{key: item[key] for key in ('page', 'text')} for item in _take(scored, MAX_LEGEND_PASSAGES, LEGEND_CHARS)]
+def is_heading(block):
+    return len(block) <= 120 and not block.rstrip().endswith(('.', ':', ';'))
 
 
 def protocol_pages(diagnostics):
@@ -225,25 +159,24 @@ def _save(path, payload):
     temporary.replace(path)
 
 
-def build_request(columns, passages):
+def build_request(columns, page_text):
+    from utils.evidence_routing import routed_passages
+
     request_columns, sources, index = [], [], {}
-    for number, column in enumerate(columns, 1):
+    for column, found in zip(columns, routed_passages(columns, page_text)):
         values = sorted({str(value).strip() for value in column.get('values') or [] if str(value or '').strip()})
-        symbols = column_symbols(values)
-        terms = column_terms(column['column'])
-        found = protocol_passages(passages, terms) + legend_passages(passages, symbols)
         ids = []
-        for item in found:
-            key = (item['page'], item['text'])
+        for kind, page, text in found:
+            key = (page, text)
             if key not in index:
                 index[key] = f'p{len(sources) + 1}'
-                sources.append({'id': index[key], 'page': item['page'], 'text': item['text']})
+                sources.append({'id': index[key], 'page': page, 'text': text})
             ids.append(index[key])
         request_columns.append({
-            'column_id': f'c{number}',
+            'column_id': f'c{len(request_columns) + 1}',
             'column': column['column'],
             'values': values[:20],
-            'categorical': bool(symbols),
+            'categorical': bool(column_symbols(values)),
             'passages': list(dict.fromkeys(ids)),
         })
     return request_columns, sources
@@ -453,10 +386,9 @@ def describe_task_assays(
 
         page_text.update({str(page): text for page, text in load_assay_name_sources(pdf_file, missing, str(output_dir), lang, check_cancel=check_cancel).items()})
         save_page_text(output_dir, page_text)
-    passages = {page: blocks for page in sorted(set(protocol) | set(result_pages)) if (blocks := page_passages(page_text.get(str(page))))}
 
     def request_of(group):
-        request_columns, sources = build_request(group, passages)
+        request_columns, sources = build_request(group, page_text)
         return describe_prompt(request_columns, sources), request_columns, sources
 
     def send(group, depth):

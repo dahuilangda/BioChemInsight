@@ -48,7 +48,7 @@ def table_namespaces(layouts, passages=None) -> list[dict]:
                   'unit': '', 'conditions': '', 'target': '', 'identifier_header': '', 'caption': table['context'][-200:], 'values': [],
                   'missing': ['what the table is: its title, the method or listing it belongs to and the heading its identifiers are printed under']}
                  for table in tables]
-        for table, found in zip(tables, routed_passages(items, passages) if items else []):
+        for table, found in zip(tables, routed_passages(items, passages)):
             table['context'] = '\n'.join(dict.fromkeys([table['context'], *[text for kind, page, text in found]]))[-2400:]
     return tables
 

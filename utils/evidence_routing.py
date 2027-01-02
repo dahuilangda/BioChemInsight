@@ -148,17 +148,24 @@ def protocol_blocks(blocks, item, wanted_text) -> list[dict]:
     near = item.get('page') or 0
     scored = []
     for page, texts in blocks.items():
-        for index, block in enumerate(texts):
-            text = fold_text(block)
-            legend = bool(LEGEND_CUES.search(block)) and all(re.search(rf'(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])', block) for symbol in symbols)
+        sections, current = [], []
+        for block in texts:
+            if is_heading(block) and current:
+                sections.append(' '.join(current))
+                current = []
+            current = [block] if is_heading(block) and current else [*current, block]
+        if current:
+            sections.append(' '.join(current))
+        for section in sections:
+            text = fold_text(section)
+            legend = bool(LEGEND_CUES.search(section)) and symbols and all(
+                re.search(rf'(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])', section) for symbol in symbols)
             if named and not any(term in text for term in named) and not legend:
                 continue
-            score = sum(weight for term, weight in wanted if term in text) + (2 if legend else 0)
-            if index and is_heading(texts[index - 1]) and any(term in fold_text(texts[index - 1]) for term, _ in wanted):
-                block = f'{texts[index - 1]} {block}'
-            scored.append((score + (1 if PROTOCOL_CUES.search(block) else 0), page, block))
+            score = sum(weight for term, weight in wanted if term in text) + (2 if legend else 0) + (1 if PROTOCOL_CUES.search(section) else 0)
+            scored.append((score, page, section))
     ranked = sorted(scored, key=lambda entry: (-entry[0], abs(entry[1] - near), entry[1]))
-    return [{'page': page, 'text': text} for score, page, text in [entry for entry in ranked if entry[0] >= 2][:PASSAGES_PER_ITEM]]
+    return [{'page': page, 'text': text[:PASSAGE_LIMIT]} for score, page, text in [entry for entry in ranked if entry[0] >= 2][:PASSAGES_PER_ITEM]]
 
 
 def legend_blocks(blocks, item) -> list[dict]:
@@ -174,18 +181,24 @@ def legend_blocks(blocks, item) -> list[dict]:
     return ranked[:1]
 
 
+MISSING_COLUMN = 'what the column measures: its endpoint, target, unit and the method or scale that defines its values'
+
+
 def column_items(columns) -> list[dict]:
-    return [{'page': column['page'], 'column': column['header'] or column.get('filed') or '', 'endpoint': column['header'],
-             'unit': '', 'conditions': column['caption'], 'target': '', 'identifier_header': column['identifier_header'],
-             'caption': column['caption'], 'values': column['symbols'],
-             'missing': ['what the column measures: its endpoint, target, unit and the method or scale that defines its values']}
+    return [{'page': column.get('page'), 'column': column['header'] if 'header' in column else column['column'],
+             'endpoint': column.get('header', column.get('endpoint', '')), 'unit': '', 'conditions': column.get('caption', ''),
+             'target': '', 'identifier_header': column.get('identifier_header', ''), 'caption': column.get('caption', ''),
+             'values': column.get('symbols', column.get('values') or []), 'missing': [MISSING_COLUMN]}
             for column in columns]
 
 
-def routed_passages(columns, passages) -> list[list[tuple]]:
+def routed_passages(columns, page_text) -> list[list[tuple]]:
     items = column_items(columns)
-    choices = select_evidence(items, passages=passages)
-    found = source_passages(items, choices, None, 0, passages=passages)
+    pages = {str(page): text for page, text in (page_text or {}).items() if str(page).isdigit() and isinstance(text, str) and text.strip()}
+    if not pages:
+        return []
+    choices = select_evidence(items, passages=pages)
+    found = source_passages(items, choices, None, 0, passages=pages)
     return [[(item['kind'], item['page'], item['text']) for item in found if item['item'] == number] for number in range(1, len(items) + 1)]
 
 
