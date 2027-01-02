@@ -8,6 +8,8 @@ from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any
 
+from utils.model_tasks import TextTask
+
 TASK = 'resolve_assay_columns'
 MERGE_TASK = 'merge_assays'
 RESOLUTION_FILE = 'assay_columns.json'
@@ -402,6 +404,15 @@ def parse_response(text: str, request: dict) -> dict:
             'non_results': non_results}
 
 
+
+RESOLVE_COLUMNS = TextTask(
+    TASK,
+    prompt=prompt,
+    schema=lambda part: response_schema([column['column_id'] for column in part['columns']], part['requested_ids'], part['classes']),
+    parse=parse_response,
+)
+
+
 def _record_from_observation(observation: dict, name: str, previous: dict) -> dict:
     from utils.measurement_evidence import visual_measurement_reason
 
@@ -461,7 +472,7 @@ def _described(record: dict, group: dict | None) -> dict:
 
 
 def apply_resolution(assay_dicts, resolution: dict) -> "OrderedDict[str, dict]":
-    from activity_parser import merge_assay_results
+    from utils.assay_values import merge_assay_results
 
     described = {group['name']: group for group in resolution['groups']}
     by_column = {column['key']: group['name'] for group in resolution['groups'] for column in group['columns']}
@@ -696,51 +707,32 @@ def _order(resolution: dict) -> None:
 
 def resolve_assay_columns(assay_dicts, requested, output_dir, *, audit_path=None, check_cancel=None) -> "OrderedDict[str, dict]":
     from utils.assay_context import load_page_text
-    from utils.llm_utils import LLM_TEXT_MODEL_CONCURRENCY, run_text_json_task
+    from utils.llm_utils import LLM_TEXT_MODEL_CONCURRENCY
 
     requested = [str(name).strip() for name in (requested or []) if str(name).strip()]
     request = build_request(assay_dicts, requested, load_page_text(output_dir))
     if not request['columns']:
         save_resolution(output_dir, {'status': 'skipped', 'reason': 'No table columns were read', 'requested': request['requested'], 'names': requested, 'groups': []})
         return OrderedDict(assay_dicts or {})
-    if check_cancel:
-        check_cancel()
-
     def send(part, depth):
-        if check_cancel:
-            check_cancel()
-        return run_text_json_task(
-            task_name=TASK,
-            prompt=prompt(part),
-            parser=lambda text: parse_response(text, part),
-            response_schema=response_schema(
-                [column['column_id'] for column in part['columns']], part['requested_ids'], part['classes']),
-            audit_path=audit_path,
-            timeout_seconds=150,
-            metadata={
-                'column_count': len(request['columns']),
-                'part': [column['column_id'] for column in part['columns']],
-                'source_count': len(request['sources']),
-                'requested': requested,
-                'split': depth,
-                'source_sha256': hashlib.sha256(json.dumps(request['sources'], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
-            },
-        )
+        return RESOLVE_COLUMNS.run(part, audit_path=audit_path, check_cancel=check_cancel, metadata={
+            'column_count': len(request['columns']),
+            'part': [column['column_id'] for column in part['columns']],
+            'source_count': len(request['sources']),
+            'requested': requested,
+            'split': depth,
+            'source_sha256': hashlib.sha256(json.dumps(request['sources'], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
+        })
 
     parts = _column_parts(request, send, LLM_TEXT_MODEL_CONCURRENCY)
 
     def merge(descriptions):
-        if check_cancel:
-            check_cancel()
-        return run_text_json_task(
-            task_name=MERGE_TASK,
-            prompt=merge_prompt(descriptions),
-            parser=lambda text: parse_merge(text, descriptions, request),
-            response_schema=merge_schema([item['key'] for item, _ in descriptions], request['classes']),
-            audit_path=audit_path,
-            timeout_seconds=150,
-            metadata={'scope': 'assay_identity', 'parts': len(parts), 'assays': len(descriptions), 'requested': requested},
-        )
+        return TextTask(
+            MERGE_TASK, prompt=merge_prompt,
+            schema=lambda items: merge_schema([item['key'] for item, _ in items], request['classes']),
+            parse=lambda text, items: parse_merge(text, items, request),
+        ).run(descriptions, audit_path=audit_path, check_cancel=check_cancel,
+              metadata={'scope': 'assay_identity', 'parts': len(parts), 'assays': len(descriptions), 'requested': requested})
 
     resolution = _merge(request, parts, merge)
     resolved = apply_resolution(assay_dicts, resolution)

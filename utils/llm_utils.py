@@ -42,6 +42,7 @@ except ImportError:
     logger.error("constants.py not found. Please ensure it's in the same directory, parent directory, or your PYTHONPATH.")
     sys.exit(1)
 
+from utils.model_tasks import TextTask, VisionTask
 from utils.skill_prompt_loader import load_merged_skill_json, render_skill_reference
 from utils.compound_id_utils import canonicalize_alias_token, parse_compound_id_parts
 from utils import perception_provider
@@ -463,36 +464,15 @@ def parse_pair_fragments_with_scaffold_payload(response_text):
     }
 
 
-def pair_fragments_with_scaffold(image_file, scaffold_candidate, fragment_candidates,
-                                  audit_path=None, metadata=None):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for pair_fragments_with_scaffold not found: {image_file}")
-    prompt = build_pair_fragments_with_scaffold_prompt(scaffold_candidate, fragment_candidates)
-    try:
-        def _parse(text):
-            parsed = parse_pair_fragments_with_scaffold_payload(text)
-            parsed['raw_response'] = text or ''
-            return parsed
-        payload = run_vision_json_task(
-            task_name='pair_fragments_with_scaffold',
-            image_file=image_file,
-            prompt=prompt,
-            parser=_parse,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("pair_fragments_with_scaffold failed for %s: %s", image_file, e)
-        return {
-            'pairs': [],
-            'unpaired_fragment_labels': [],
-            'confidence': 'low',
-            'evidence': f'model_call_failed: {e}',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-        }
+def pair_fragments_with_scaffold(image_file, scaffold_candidate, fragment_candidates, audit_path=None, metadata=None):
+    return _PAIR_FRAGMENTS.run(image_file, scaffold_candidate, fragment_candidates, audit_path=audit_path, metadata=metadata)
+
+
+_PAIR_FRAGMENTS = VisionTask(
+    'pair_fragments_with_scaffold', build_pair_fragments_with_scaffold_prompt, parse_pair_fragments_with_scaffold_payload,
+    failure=lambda exc: {'pairs': [], 'unpaired_fragment_labels': [], 'confidence': 'low', 'evidence': f'model_call_failed: {exc}',
+                         'model_call_ok': False, 'error_type': classify_exception(exc)},
+)
 
 
 def _strip_structure_fields(candidate):
@@ -525,28 +505,13 @@ def parse_read_fragment_smiles_payload(response_text):
 
 
 def read_fragment_smiles(image_file, audit_path=None, metadata=None):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file not found: {image_file}")
-    prompt = build_read_fragment_smiles_prompt()
-    try:
-        payload = run_vision_json_task(
-            task_name='read_fragment_smiles',
-            image_file=image_file,
-            prompt=prompt,
-            parser=parse_read_fragment_smiles_payload,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("read_fragment_smiles failed for %s: %s", image_file, e)
-        return {
-            'smiles': '',
-            'confidence': 'low',
-            'evidence': f'model_call_failed: {e}',
-            'model_call_ok': False,
-        }
+    return _READ_FRAGMENT.run(image_file, audit_path=audit_path, metadata=metadata)
+
+
+_READ_FRAGMENT = VisionTask(
+    'read_fragment_smiles', build_read_fragment_smiles_prompt, parse_read_fragment_smiles_payload,
+    failure=lambda exc: {'smiles': '', 'confidence': 'low', 'evidence': f'model_call_failed: {exc}', 'model_call_ok': False},
+)
 
 
 def build_substituent_smiles_prompt(items):
@@ -731,41 +696,15 @@ def parse_structure_confidence_review_payload(response_text):
     }
 
 
-def review_structure_confidence(
-    composite_image_file,
-    structure,
-    prompt=None,
-    audit_path=None,
-    metadata=None,
-):
-    if not os.path.exists(composite_image_file):
-        raise FileNotFoundError(f"Image file for review_structure_confidence not found: {composite_image_file}")
+def review_structure_confidence(composite_image_file, structure, prompt=None, audit_path=None, metadata=None):
+    return _STRUCTURE_CONFIDENCE.run(composite_image_file, structure, prompt=prompt, audit_path=audit_path, metadata=metadata)
 
-    if prompt is None:
-        prompt = build_review_structure_confidence_prompt(structure)
-    try:
-        payload = run_vision_json_task(
-            task_name='review_structure_confidence',
-            image_file=composite_image_file,
-            prompt=prompt,
-            parser=parse_structure_confidence_review_payload,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("review_structure_confidence failed for %s: %s", composite_image_file, e)
-        return {
-            'consistent': False,
-            'confidence': 'low',
-            'issues': [],
-            'evidence': f'model_call_failed: {e}',
-            'raw_response': '',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-            'output_contract_error': str(e),
-        }
+
+_STRUCTURE_CONFIDENCE = VisionTask(
+    'review_structure_confidence', build_review_structure_confidence_prompt, parse_structure_confidence_review_payload, response_key=None,
+    failure=lambda exc: {'consistent': False, 'confidence': 'low', 'issues': [], 'evidence': f'model_call_failed: {exc}', 'raw_response': '',
+                         'model_call_ok': False, 'error_type': classify_exception(exc), 'output_contract_error': str(exc)},
+)
 
 
 def build_review_structure_confidence_batch_prompt(items):
@@ -3046,199 +2985,64 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
 
 
 def structure_to_id(image_file, prompt=None, audit_path=None, metadata=None):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for structure_to_id not found: {image_file}")
-
-    if prompt is None:
-        prompt = build_structure_to_id_prompt()
-    try:
-        def _parse_structure_to_id_response(text):
-            parsed = parse_visual_structure_id_payload(text)
-            parsed['RAW_RESPONSE'] = text or ''
-            return parsed
-
-        payload = run_vision_json_task(
-            task_name='structure_to_id',
-            image_file=image_file,
-            prompt=prompt,
-            parser=_parse_structure_to_id_response,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['MODEL_CALL_OK'] = True
-        return payload
-    except (PerceptionPromptNeeded, perception_provider._Deferred):
-        raise
-    except Exception as e:
-        logger.warning("structure_to_id failed for %s: %s", image_file, e)
-        return {
-            'COMPOUND_ID': 'None',
-            'VISUAL_ROLE': 'unknown',
-            'ID_SOURCE': 'none',
-            'EVIDENCE': f'model_call_failed: {e}',
-            'CONFIDENCE': 'low',
-            'RAW_RESPONSE': '',
-            'MODEL_CALL_OK': False,
-            'ERROR_TYPE': classify_exception(e),
-            'OUTPUT_CONTRACT_ERROR': str(e),
-        }
+    return _STRUCTURE_TO_ID.run(image_file, prompt=prompt, audit_path=audit_path, metadata=metadata)
 
 
-def review_structure_box_completeness(
-    image_file,
-    candidate,
-    prompt=None,
-    audit_path=None,
-    metadata=None,
-):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for review_structure_box_completeness not found: {image_file}")
-
-    if prompt is None:
-        prompt = build_review_structure_box_completeness_prompt(candidate)
-    try:
-        def _parse_box_response(text):
-            parsed = parse_structure_box_completeness_payload(text)
-            parsed['raw_response'] = text or ''
-            return parsed
-
-        payload = run_vision_json_task(
-            task_name='review_structure_box_completeness',
-            image_file=image_file,
-            prompt=prompt,
-            parser=_parse_box_response,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("review_structure_box_completeness failed for %s: %s", image_file, e)
-        return {
-            'box_status': 'uncertain',
-            'is_single_structure': False,
-            'is_complete_box': False,
-            'confidence': 'low',
-            'evidence': f'model_call_failed: {e}',
-            'raw_response': '',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-            'output_contract_error': str(e),
-        }
+_STRUCTURE_TO_ID = VisionTask(
+    'structure_to_id', build_structure_to_id_prompt, parse_visual_structure_id_payload, response_key='RAW_RESPONSE', ok_key='MODEL_CALL_OK',
+    failure=lambda exc: {'COMPOUND_ID': 'None', 'VISUAL_ROLE': 'unknown', 'ID_SOURCE': 'none', 'EVIDENCE': f'model_call_failed: {exc}',
+                         'CONFIDENCE': 'low', 'RAW_RESPONSE': '', 'MODEL_CALL_OK': False, 'ERROR_TYPE': classify_exception(exc),
+                         'OUTPUT_CONTRACT_ERROR': str(exc)},
+)
 
 
-def review_markush_fragment_pose(
-    image_file,
-    relationship,
-    fragment_candidate,
-    page_context,
-    scaffold_candidate=None,
-    prompt=None,
-    audit_path=None,
-    metadata=None,
-):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for review_markush_fragment_pose not found: {image_file}")
+def review_structure_box_completeness(image_file, candidate, prompt=None, audit_path=None, metadata=None):
+    return _BOX_COMPLETENESS.run(image_file, candidate, prompt=prompt, audit_path=audit_path, metadata=metadata)
 
-    if prompt is None:
-        prompt = build_review_markush_fragment_pose_prompt(
-            relationship,
-            fragment_candidate,
-            page_context,
-            scaffold_candidate=scaffold_candidate,
-        )
-    try:
-        def _parse_markush_pose_response(text):
-            parsed = parse_markush_fragment_pose_review_payload(text)
-            parsed['raw_response'] = text or ''
-            return parsed
 
-        payload = run_vision_json_task(
-            task_name='review_markush_fragment_pose',
-            image_file=image_file,
-            prompt=prompt,
-            parser=_parse_markush_pose_response,
-            audit_path=audit_path,
-            metadata=metadata,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("review_markush_fragment_pose failed for %s: %s", image_file, e)
-        return {
-            'visual_role': 'unknown',
-            'molnextr_consistent': False,
-            'has_attachment_evidence': False,
-            'variable_position_visible': False,
-            'pose_consistency': 'unknown',
-            'assembly_status': 'uncertain',
-            'confidence': 'low',
-            'evidence': f'model_call_failed: {e}',
-            'raw_response': '',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-            'output_contract_error': str(e),
-        }
+_BOX_COMPLETENESS = VisionTask(
+    'review_structure_box_completeness', build_review_structure_box_completeness_prompt, parse_structure_box_completeness_payload,
+    failure=lambda exc: {'box_status': 'uncertain', 'is_single_structure': False, 'is_complete_box': False, 'confidence': 'low',
+                         'evidence': f'model_call_failed: {exc}', 'raw_response': '', 'model_call_ok': False,
+                         'error_type': classify_exception(exc), 'output_contract_error': str(exc)},
+)
 
-def review_markush_fragment_candidate(
-    image_file,
-    fragment_candidate,
-    page_context,
-    relationship=None,
-    prompt=None,
-    audit_path=None,
-    metadata=None,
-):
-    if not os.path.exists(image_file):
-        raise FileNotFoundError(f"Image file for review_markush_fragment_candidate not found: {image_file}")
 
-    if prompt is None:
-        prompt = build_review_markush_fragment_candidate_prompt(fragment_candidate, page_context, relationship=relationship)
+def review_markush_fragment_pose(image_file, relationship, fragment_candidate, page_context, scaffold_candidate=None, prompt=None, audit_path=None, metadata=None):
+    return _FRAGMENT_POSE.run(image_file, relationship, fragment_candidate, page_context, scaffold_candidate,
+                              prompt=prompt, audit_path=audit_path, metadata=metadata)
+
+
+_FRAGMENT_POSE = VisionTask(
+    'review_markush_fragment_pose',
+    lambda relationship, fragment, page_context, scaffold: build_review_markush_fragment_pose_prompt(
+        relationship, fragment, page_context, scaffold_candidate=scaffold),
+    parse_markush_fragment_pose_review_payload,
+    failure=lambda exc: {'visual_role': 'unknown', 'molnextr_consistent': False, 'has_attachment_evidence': False,
+                         'variable_position_visible': False, 'pose_consistency': 'unknown', 'assembly_status': 'uncertain',
+                         'confidence': 'low', 'evidence': f'model_call_failed: {exc}', 'raw_response': '', 'model_call_ok': False,
+                         'error_type': classify_exception(exc), 'output_contract_error': str(exc)},
+)
+
+def review_markush_fragment_candidate(image_file, fragment_candidate, page_context, relationship=None, prompt=None, audit_path=None, metadata=None):
     fragment = fragment_candidate or {}
     relation = relationship or {}
     graph = fragment.get('molblock_full') or fragment.get('molblock') or ''
-    review_context = {
-        'fragment_smiles': fragment.get('smiles') or '',
-        'fragment_graph_sha256': hashlib.sha256(graph.encode()).hexdigest(),
-        'compound_id': relation.get('compound_id'),
-        'variables': relation.get('variable_positions') or [],
-        'scaffold_ref': relation.get('scaffold_ref'),
-    }
-    try:
-        def _parse_fragment_candidate_response(text):
-            parsed = parse_markush_fragment_candidate_review_payload(text)
-            parsed['raw_response'] = text or ''
-            return parsed
+    return _FRAGMENT_CANDIDATE.run(image_file, fragment_candidate, page_context, relationship, prompt=prompt, audit_path=audit_path, metadata=metadata,
+                                   context={'fragment_smiles': fragment.get('smiles') or '', 'fragment_graph_sha256': hashlib.sha256(graph.encode()).hexdigest(),
+                                            'compound_id': relation.get('compound_id'), 'variables': relation.get('variable_positions') or [],
+                                            'scaffold_ref': relation.get('scaffold_ref')})
 
-        payload = run_vision_json_task(
-            task_name='review_markush_fragment_candidate',
-            image_file=image_file,
-            prompt=prompt,
-            parser=_parse_fragment_candidate_response,
-            audit_path=audit_path,
-            metadata=metadata,
-            context=review_context,
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("review_markush_fragment_candidate failed for %s: %s", image_file, e)
-        return {
-            'visual_role': 'unknown',
-            'compound_id': 'None',
-            'compound_id_source': 'none',
-            'variable_position': '',
-            'molnextr_consistent': False,
-            'has_attachment_evidence': False,
-            'molnextr_has_attachment_atom': False,
-            'attachment_site_consistent': False,
-            'confidence': 'low',
-            'evidence': f'model_call_failed: {e}',
-            'raw_response': '',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-            'output_contract_error': str(e),
-        }
+
+_FRAGMENT_CANDIDATE = VisionTask(
+    'review_markush_fragment_candidate',
+    lambda fragment, page_context, relationship: build_review_markush_fragment_candidate_prompt(fragment, page_context, relationship=relationship),
+    parse_markush_fragment_candidate_review_payload,
+    failure=lambda exc: {'visual_role': 'unknown', 'compound_id': 'None', 'compound_id_source': 'none', 'variable_position': '',
+                         'molnextr_consistent': False, 'has_attachment_evidence': False, 'molnextr_has_attachment_atom': False,
+                         'attachment_site_consistent': False, 'confidence': 'low', 'evidence': f'model_call_failed: {exc}', 'raw_response': '',
+                         'model_call_ok': False, 'error_type': classify_exception(exc), 'output_contract_error': str(exc)},
+)
 
 
 def build_review_assembled_structure_prompt(assembly, scaffold_candidate, fragment_candidates):
@@ -3271,44 +3075,17 @@ def parse_assembled_structure_review_payload(response_text):
     }
 
 
-def review_assembled_structure(
-    assembled_image_file,
-    assembly,
-    scaffold_candidate,
-    fragment_candidates,
-    prompt=None,
-    audit_path=None,
-    metadata=None,
-):
-    if not os.path.exists(assembled_image_file):
-        raise FileNotFoundError(f"Image file for review_assembled_structure not found: {assembled_image_file}")
+def review_assembled_structure(assembled_image_file, assembly, scaffold_candidate, fragment_candidates, prompt=None, audit_path=None, metadata=None):
+    prompt = prompt or build_review_assembled_structure_prompt(assembly, scaffold_candidate, fragment_candidates)
+    return _ASSEMBLED_STRUCTURE.run(assembled_image_file, prompt=prompt, audit_path=audit_path, metadata=metadata,
+                                    context={'review_prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest()})
 
-    if prompt is None:
-        prompt = build_review_assembled_structure_prompt(assembly, scaffold_candidate, fragment_candidates)
-    try:
-        payload = run_vision_json_task(
-            task_name='review_assembled_structure',
-            image_file=assembled_image_file,
-            prompt=prompt,
-            parser=parse_assembled_structure_review_payload,
-            audit_path=audit_path,
-            metadata=metadata,
-            context={'review_prompt_sha256': hashlib.sha256(prompt.encode()).hexdigest()},
-        )
-        payload['model_call_ok'] = True
-        return payload
-    except Exception as e:
-        logger.warning("review_assembled_structure failed for %s: %s", assembled_image_file, e)
-        return {
-            'consistent': False,
-            'confidence': 'low',
-            'issues': [],
-            'evidence': f'model_call_failed: {e}',
-            'raw_response': '',
-            'model_call_ok': False,
-            'error_type': classify_exception(e),
-            'output_contract_error': str(e),
-        }
+
+_ASSEMBLED_STRUCTURE = VisionTask(
+    'review_assembled_structure', build_review_assembled_structure_prompt, parse_assembled_structure_review_payload, response_key=None,
+    failure=lambda exc: {'consistent': False, 'confidence': 'low', 'issues': [], 'evidence': f'model_call_failed: {exc}', 'raw_response': '',
+                         'model_call_ok': False, 'error_type': classify_exception(exc), 'output_contract_error': str(exc)},
+)
 
 def resolve_compound_id_alias(raw_id, compound_id_list, context='', audit_path=None, metadata=None):
     prompt = build_resolve_compound_id_alias_prompt(raw_id, compound_id_list, context=context)

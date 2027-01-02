@@ -9,6 +9,7 @@ from pathlib import Path
 
 from utils.assay_columns import fold_text
 from utils.markdown_text import strip_html_tags
+from utils.model_tasks import TextTask
 
 TASK = 'describe_assays'
 CONTEXT_FILE = 'assay_context.json'
@@ -352,6 +353,14 @@ def parse_response(text, columns, sources):
     return result
 
 
+DESCRIBE_ASSAYS = TextTask(
+    TASK,
+    prompt=lambda part: part['prompt'],
+    schema=lambda part: response_schema([column['column_id'] for column in part['columns']]),
+    parse=lambda text, part: parse_response(text, part['columns'], part['sources']),
+)
+
+
 def describe_task_assays(
     pdf_file,
     output_dir,
@@ -363,7 +372,7 @@ def describe_task_assays(
     audit_path=None,
     check_cancel=None,
 ):
-    from utils.llm_utils import LLM_TEXT_MODEL_CONCURRENCY, run_text_json_task
+    from utils.llm_utils import LLM_TEXT_MODEL_CONCURRENCY
     from utils.measurement_evidence import is_result_label
     from utils.model_steps import run_item_steps
 
@@ -389,31 +398,22 @@ def describe_task_assays(
 
     def request_of(group):
         request_columns, sources = build_request(group, page_text)
-        return describe_prompt(request_columns, sources), request_columns, sources
+        return {'columns': request_columns, 'sources': sources, 'prompt': describe_prompt(request_columns, sources)}
 
     def send(group, depth):
-        if check_cancel:
-            check_cancel()
-        prompt, request_columns, sources = request_of(group)
-        return run_text_json_task(
-            task_name=TASK,
-            prompt=prompt,
-            parser=lambda text: parse_response(text, request_columns, sources),
-            response_schema=response_schema([column['column_id'] for column in request_columns]),
-            audit_path=audit_path,
-            timeout_seconds=150,
-            metadata={
-                'column_count': len(request_columns),
-                'passage_count': len(sources),
-                'split': depth,
-                'protocol_pages': protocol,
-                'result_pages': result_pages,
-                'source_sha256': hashlib.sha256(json.dumps(sources, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
-            },
-        )
+        part = request_of(group)
+        return DESCRIBE_ASSAYS.run(part, audit_path=audit_path, check_cancel=check_cancel, metadata={
+            'column_count': len(part['columns']),
+            'passage_count': len(part['sources']),
+            'split': depth,
+            'protocol_pages': protocol,
+            'result_pages': result_pages,
+            'source_sha256': hashlib.sha256(json.dumps(part['sources'], ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16],
+        })
 
     def salvage(group, exc):
-        prompt, request_columns, sources = request_of(group)
+        part = request_of(group)
+        request_columns, sources = part['columns'], part['sources']
         assays = (exc.complete[0] if exc.complete else {}).get('assays')
         if not isinstance(assays, list):
             return ()
@@ -431,7 +431,7 @@ def describe_task_assays(
             return ()
 
     described = run_item_steps(
-        columns, lambda group: len(request_of(group)[0]), send,
+        columns, lambda group: len(request_of(group)['prompt']), send,
         size=STEP_COLUMNS, budget=STEP_CHARS, concurrency=LLM_TEXT_MODEL_CONCURRENCY, salvage=salvage, reasks=1,
     )
     save_assay_context(output_dir, described)

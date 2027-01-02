@@ -4,6 +4,8 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from utils.model_tasks import TextTask
+
 TASK = 'resolve_subjects'
 STRUCTURE = 'structure'
 SEQUENCE_ID = 'sequence_id'
@@ -257,7 +259,7 @@ class SubjectNamespaces:
         return cls({}, set())
 
     def keyed(self, values: dict) -> dict:
-        from activity_parser import merge_assay_results
+        from utils.assay_values import merge_assay_results
 
         keyed = {}
         for identifier, value in values.items():
@@ -281,17 +283,13 @@ class SubjectNamespaces:
 
 
 def resolve_subjects(layouts, structure_records, official_ids, read_pages=(), *, audit_path=None, check_cancel=None) -> SubjectNamespaces:
-    from utils.llm_utils import run_text_json_task
-
     from utils.assay_context import load_page_text
 
     request = build_request(layouts, structure_records, official_ids, read_pages, load_page_text(Path(audit_path).parent) if audit_path else None)
     if not request['tables'] and not request['prose']:
         return SubjectNamespaces.uniform()
-    if check_cancel:
-        check_cancel()
-    return run_text_json_task(
-        task_name=TASK, prompt=prompt(request), parser=lambda text: parse_response(text, request),
-        response_schema=response_schema(request), audit_path=audit_path, timeout_seconds=150,
-        metadata={'scope': 'subject_namespaces', 'tables': len(request['tables']), 'overlaps': len(request['overlaps'])},
-    )
+    return RESOLVE_SUBJECTS.run(request, audit_path=audit_path, check_cancel=check_cancel,
+                                metadata={'scope': 'subject_namespaces', 'tables': len(request['tables']), 'overlaps': len(request['overlaps'])})
+
+
+RESOLVE_SUBJECTS = TextTask(TASK, prompt=prompt, schema=response_schema, parse=parse_response)

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from utils.assay_context import GENERIC_TERMS, LEGEND_CUES, NUMERIC_VALUE, PROTOCOL_CUES, column_terms, fold_text, is_heading, page_passages
+from utils.model_tasks import TextTask
 
 
 PASSAGE_LIMIT = 4000
@@ -98,7 +99,6 @@ def parse_response(text: str, request: dict) -> dict:
 
 
 def select_evidence(items, *, audit_path=None, check_cancel=None, passages=None) -> dict:
-    from utils.llm_utils import run_text_json_task
     from utils.assay_context import load_page_text
 
     passages = passages if passages is not None else {str(page): text for page, text in (load_page_text(Path(audit_path).parent) if audit_path else {}).items()
@@ -106,13 +106,11 @@ def select_evidence(items, *, audit_path=None, check_cancel=None, passages=None)
     request = build_request(items, passages)
     if not any(item['missing'] for item in request['items']) or not request['document_passages']:
         return {}
-    if check_cancel:
-        check_cancel()
-    return run_text_json_task(
-        task_name=TASK, prompt=prompt(request), parser=lambda text: parse_response(text, request),
-        response_schema=response_schema(request), audit_path=audit_path, timeout_seconds=150,
-        metadata={'scope': 'evidence_selection', 'items': len(request['items']), 'pages': sorted(passages)},
-    )
+    return SELECT_EVIDENCE.run(request, audit_path=audit_path, check_cancel=check_cancel,
+                               metadata={'scope': 'evidence_selection', 'items': len(request['items']), 'pages': sorted(passages)})
+
+
+SELECT_EVIDENCE = TextTask(TASK, prompt=prompt, schema=response_schema, parse=parse_response)
 
 
 def source_passages(items, choices, pdf_file, page_number, *, audit_path=None, passages=None) -> list[dict]:
