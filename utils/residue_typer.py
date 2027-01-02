@@ -1,178 +1,23 @@
 from __future__ import annotations
 
-from collections import deque
-
-from rdkit import Chem, RDLogger
-
-from utils.sequence_parser import (
-    EXOTIC_RESIDUE_FRAGMENTS,
-    EXOTIC_RESIDUE_UNITS,
-    _EXOTIC_RING_RESIDUES,
-)
+from rdkit import RDLogger
 
 RDLogger.DisableLog("rdApp.*")
 
-_SIGNATURES: dict[str, str] | None = None
-
-
-def _strip_stereo(mol):
-    mol = Chem.Mol(mol)
-    Chem.RemoveStereochemistry(mol)
-    return mol
-
-
-def reference_signatures() -> dict[str, str]:
-    global _SIGNATURES
-    if _SIGNATURES is None:
-        sigs: dict[str, str] = {}
-        vocab = dict(EXOTIC_RESIDUE_UNITS)
-        vocab.update(EXOTIC_RESIDUE_FRAGMENTS)
-        vocab.update(_EXOTIC_RING_RESIDUES)
-        for code, frag in vocab.items():
-            if isinstance(frag, tuple):
-                s1, s2 = frag
-                frag = f"N[C@]({s1})({s2})C(=O)"
-            ref_mol = Chem.MolFromSmiles(frag)
-            if ref_mol is None or ref_mol.GetNumAtoms() < 2:
-                continue
-            carb = ref_mol.GetAtomWithIdx(ref_mol.GetNumAtoms() - 2)
-            if carb.GetSymbol() == "C":
-                carb.SetNoImplicit(True)
-                carb.SetNumExplicitHs(0)
-            ref_mol = _strip_stereo(ref_mol)
-            try:
-                ref_mol.UpdatePropertyCache(strict=False)
-            except Exception:
-                pass
-            sig = Chem.MolToSmiles(ref_mol)
-            if sig:
-                sigs[code] = sig
-        _SIGNATURES = sigs
-    return _SIGNATURES
-
-
-def _largest_ring_path(mol) -> list[int]:
-    ri = mol.GetRingInfo()
-    if not ri.NumRings():
-        return []
-    ring = max(ri.AtomRings(), key=len)
-    return list(ring)
-
-
-def _amide_n_indices(mol, path: set[int]) -> list[int]:
-    out = []
-    for i in path:
-        atom = mol.GetAtomWithIdx(i)
-        if atom.GetSymbol() != "N":
-            continue
-        for nb in atom.GetNeighbors():
-            if nb.GetIdx() not in path or nb.GetSymbol() != "C":
-                continue
-            for b in nb.GetBonds():
-                if b.GetBondTypeAsDouble() == 2:
-                    for nn in nb.GetNeighbors():
-                        if nn.GetSymbol() == "O" and nn.GetIdx() not in path:
-                            out.append(i)
-                            break
-                    else:
-                        continue
-                    break
-            else:
-                continue
-            break
-    return sorted(out)
-
-
-def _extract_unit(mol, atoms: set[int]):
-    rw = Chem.RWMol()
-    idx_map = {}
-    for a in sorted(atoms):
-        src = mol.GetAtomWithIdx(a)
-        copy = Chem.Atom(src.GetSymbol())
-        copy.SetFormalCharge(src.GetFormalCharge())
-        copy.SetNoImplicit(src.GetNoImplicit())
-        copy.SetNumExplicitHs(src.GetTotalNumHs())
-        idx_map[a] = rw.AddAtom(copy)
-    for b in mol.GetBonds():
-        a, c = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
-        if a in idx_map and c in idx_map:
-            rw.AddBond(idx_map[a], idx_map[c], b.GetBondType())
-    sub = rw.GetMol()
-    sub = _strip_stereo(sub)
-    try:
-        sub.UpdatePropertyCache(strict=False)
-    except Exception:
-        pass
-    return sub
-
-
-def _unit_canonical(mol, atoms: set[int]) -> str:
-    return Chem.MolToSmiles(_extract_unit(mol, atoms))
-
 
 def smiles_to_sequence(smiles: str) -> tuple[list[str], bool, str]:
-    mol = Chem.MolFromSmiles(smiles or "")
-    if mol is None:
-        return [], False, "SMILES does not parse"
-    Chem.RemoveStereochemistry(mol)
+    from peptidecore import PeptideError, decompose_smiles
+
     try:
-        mol.UpdatePropertyCache(strict=False)
-    except Exception:
-        pass
-    path = _largest_ring_path(mol)
-    if len(path) < 9:
-        return [], False, f"no large macrocycle ring (largest ring {len(path)} atoms)"
-    path_set = set(path)
-    cuts = _amide_n_indices(mol, path_set)
-    if not cuts:
-        return [], False, "no backbone amide junctions found on the macrocycle"
-    neighbors = {i: [] for i in range(mol.GetNumAtoms())}
-    for b in mol.GetBonds():
-        a, c = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
-        neighbors[a].append(c)
-        neighbors[c].append(a)
-    pos_of = {a: k for k, a in enumerate(path)}
-    origin = {a: pos_of[a] for a in path}
-    order = deque(path)
-    seen = set(path)
-    while order:
-        i = order.popleft()
-        for j in neighbors[i]:
-            if j not in seen:
-                seen.add(j)
-                origin[j] = origin[i]
-                order.append(j)
-    units: list[set[int]] = [set() for _ in cuts]
-    ncuts = len(cuts)
-    cut_pos = sorted(pos_of[c] for c in cuts)
-    for atom, k in origin.items():
-        ci = 0
-        for c in range(ncuts):
-            if k >= cut_pos[c]:
-                ci = c
-        units[ci].add(atom)
-    sigs = reference_signatures()
-    out: list[str] = []
-    unknown = []
-    start = None
-    for ci in range(ncuts):
-        atoms = units[ci]
-        sub = _unit_canonical(mol, atoms)
-        match = None
-        for code, ref in sigs.items():
-            if ref == sub:
-                match = code
-                break
-        if match is None:
-            unknown.append(sub)
-            out.append(f"?{ci}")
-        else:
-            out.append(match)
-            if start is None:
-                start = match
-    if unknown:
-        return out, False, f"{len(unknown)} unit(s) match no vocabulary code"
-    return out, True, ""
+        result = decompose_smiles(smiles)
+    except PeptideError as exc:
+        return [], False, str(exc)
+    if result.status != "resolved":
+        return [], False, f"decomposition {result.status}"
+    chains = [chain for record in result.records for chain in record.graph.chains]
+    if len(chains) != 1:
+        return [], False, f"{len(chains)} chains found"
+    return list(chains[0].monomers), True, ""
 
 
 def compare_with_anchor(smiles: str, anchor_codes: list[str]) -> dict:
