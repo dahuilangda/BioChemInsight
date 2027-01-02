@@ -13,6 +13,7 @@ import PdfSearch from './PdfSearch';
 import type { PdfMatch } from '../utils/pdfSearch';
 import { observeVisibility } from '../utils/visibility';
 import {adjustRegion, type RegionAction} from '../utils/pdfRegion';
+import { highlightRect } from '../utils/pdfEvidence';
 
 export interface PdfTarget {
   page: number;
@@ -149,7 +150,7 @@ const ContinuousPage = React.memo(function ContinuousPage({ document, pdfId, num
       <canvas ref={canvas} width={0} height={0} style={{ width: paperWidth, height: paperHeight }} aria-label={`PDF page ${number}`} />
       {error && <div className="pdf-pane__message" role="status">{error}<button type="button" onClick={() => { setError(''); setRetry((value) => value + 1); }}>Retry</button></div>}
       {nearby && matches.flatMap((match, index) => match.rects.map((hit, part) => <span key={`${index}-${part}`} className={`pdf-search-hit${match === activeMatch ? ' is-active' : ''}`} style={{ left: `${hit.x * 100}%`, top: `${hit.y * 100}%`, width: `${hit.w * 100}%`, height: `${hit.h * 100}%` }} />))}
-      {rect && <span className="pdf-pane__highlight" aria-label="Selected source region" style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%` }} />}
+      {rect && (() => { const box = highlightRect(rect); return <span className="pdf-pane__highlight" aria-label="Selected source region" style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }} />; })()}
       {(drawing || draft) && <div className="pdf-region-layer" style={{ touchAction: drawing && !recognizing ? 'none' : undefined, pointerEvents: recognizing ? 'none' : undefined }}
         onPointerDown={(event) => {
           if (!drawing || recognizing || event.button !== 0) return;

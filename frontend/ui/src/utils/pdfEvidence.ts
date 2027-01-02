@@ -70,6 +70,15 @@ export function sourceRect(raw: unknown, page: number) {
   }
 }
 
+export function highlightRect(rect: { x: number; y: number; w: number; h: number }) {
+  const width = Math.max(rect.w + rect.h * 0.5, 0.014);
+  const height = Math.max(rect.h * 1.15, 0.014);
+  const centreX = rect.x + rect.w / 2, centreY = rect.y + rect.h / 2;
+  const x = Math.max(0, Math.min(1 - width, centreX - width / 2));
+  const y = Math.max(0, Math.min(1 - height, centreY - height / 2));
+  return { x, y, w: width, h: height };
+}
+
 export function observationSources(record: Record<string, unknown>, column: string) {
   let items;
   try {
