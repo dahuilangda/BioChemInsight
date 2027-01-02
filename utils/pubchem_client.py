@@ -13,9 +13,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
-from datetime import timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
+
+from utils.retry_after import parse_retry_after
 
 try:
     import constants
@@ -38,18 +38,7 @@ def _property_url(base_url, name=None):
 
 
 def retry_after_seconds(value, now=None):
-    if not value:
-        return 0.0
-    try:
-        return max(0.0, float(value))
-    except (TypeError, ValueError):
-        try:
-            date = parsedate_to_datetime(str(value))
-            if date.tzinfo is None:
-                date = date.replace(tzinfo=timezone.utc)
-            return max(0.0, date.timestamp() - (time.time() if now is None else now))
-        except (ValueError, TypeError, OverflowError):
-            return 0.0
+    return parse_retry_after(value, now)
 
 
 def throttle_delay(header):

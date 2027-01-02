@@ -9,11 +9,11 @@ import threading
 import time
 
 from utils.perception_provider import PerceptionPromptNeeded, _ControlFlow
+from utils.retry_after import parse_retry_after
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -113,10 +113,11 @@ def is_timeout_exception(exc: BaseException | None) -> bool:
 class ModelRequestError(ModelHarnessError):
     error_type = "provider_error"
 
-    def __init__(self, message, *, status=None, kind=None):
+    def __init__(self, message, *, status=None, kind=None, retry_after=None):
         super().__init__(message)
         self.status = status
         self.kind = kind
+        self.retry_after = retry_after
 
 
 OUTPUT_LIMIT_CODES = frozenset({"output_limit", "structured_output_incomplete", "json_decode_error", "invalid_json", "json_invalid"})
@@ -248,22 +249,10 @@ def is_server_failure(exc: BaseException) -> bool:
 
 
 def retry_after_seconds(exc: Exception) -> float:
-    response = getattr(exc, "response", None)
-    headers = getattr(response, "headers", None) or {}
-    value = headers.get("Retry-After")
-    if not value:
-        return 0.0
-    try:
-        delay = float(value)
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(value)
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=timezone.utc)
-            delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
-        except (ValueError, TypeError, OverflowError):
-            return 0.0
-    return max(0.0, delay) if math.isfinite(delay) else 0.0
+    if getattr(exc, "retry_after", None) is not None:
+        return max(0.0, float(exc.retry_after))
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    return parse_retry_after(headers.get("Retry-After"))
 
 
 def append_jsonl(path: str | Path | None, payload: Mapping[str, Any]) -> None:

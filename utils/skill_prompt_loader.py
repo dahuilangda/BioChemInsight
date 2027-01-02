@@ -69,16 +69,14 @@ def render_skill_reference(
 ) -> str:
     load_skill_body(skill_name)
     content = load_skill_reference(skill_name, relative_path)
-    known = {f"{{{{{key}}}}}" for key in (variables or {})}
-    unknown = [token for token in _TEMPLATE_TOKEN_RE.findall(content) if token not in known]
+    values = {f"{{{{{key}}}}}": "" if value is None else str(value) for key, value in (variables or {}).items()}
+    unknown = [token for token in _TEMPLATE_TOKEN_RE.findall(content) if token not in values]
     if unknown:
         raise ValueError(
             f"Skill reference {skill_name}/{relative_path} has unsubstituted template "
             f"variables {unknown}; caller must provide values for them"
         )
-    for key, value in (variables or {}).items():
-        content = content.replace(f"{{{{{key}}}}}", "" if value is None else str(value))
-    return content.strip()
+    return _TEMPLATE_TOKEN_RE.sub(lambda match: values[match.group(0)], content).strip()
 
 
 @lru_cache(maxsize=None)

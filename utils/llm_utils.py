@@ -143,6 +143,7 @@ def require_openai():
 
 def _provider_failure(exc):
     from utils.model_harness import ModelRequestError, ModelTimeoutError
+    from utils.retry_after import parse_retry_after
 
     if isinstance(exc, APITimeoutError):
         return ModelTimeoutError(str(exc))
@@ -151,7 +152,9 @@ def _provider_failure(exc):
     if isinstance(exc, APIStatusError):
         body = exc.body.get("error") if isinstance(exc.body, dict) and isinstance(exc.body.get("error"), dict) else exc.body
         body = body if isinstance(body, dict) else {}
-        return ModelRequestError(str(exc), status=exc.status_code, kind=str(body.get("code") or body.get("type") or "") or None)
+        headers = getattr(exc.response, "headers", None) or {}
+        return ModelRequestError(str(exc), status=exc.status_code, kind=str(body.get("code") or body.get("type") or "") or None,
+                                 retry_after=parse_retry_after(headers.get("Retry-After")))
     return exc
 
 
@@ -2234,6 +2237,8 @@ def _run_bounded_model_call(operation, *, semaphore, timeout_seconds, label, sha
             slot = _claim_model_slot(*shared_slots, deadline, label)
         if time.monotonic() >= deadline:
             raise ModelCapacityError(f"Waiting for {label} slot exceeded {timeout_seconds}s")
+        outer = _model_call_deadline.get()
+        deadline = min(time.monotonic() + timeout_seconds, outer) if outer is not None else time.monotonic() + timeout_seconds
     except BaseException:
         if slot is not None:
             os.close(slot)
