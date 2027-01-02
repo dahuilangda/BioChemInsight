@@ -11,13 +11,16 @@ Use claim_subject at the individual drawing level, including continuations of a 
 A claim number, drawing order, and a label found on another page cannot supply a
 compound identifier for an unlabeled claim drawing. Leave the label empty when it
 is absent. When a page contains both claims and experimental examples, inventory
-each under its own evidence kind.
+each under its own evidence kind. Use definition for a drawing that defines a
+generic formula, a residue, linker or chelator abbreviation, or a variable such as
+R0 or A1 in a definition table. Such a drawing names no compound and is never
+expected as an extracted structure.
 Return one JSON object only. No Markdown, reasoning or extra keys.
 Use [] for absent lists, "" for absent strings and null for absent numbers or boxes.
 Keep page_summary to one short factual clause. Do not repeat rows or residue strings in it.
 Report sequence-only rows once in sequences. Do not duplicate them in compounds.
 Return strict JSON:
-{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member|claim_subject", "evidence": str, "result_value_evidence": str, "sequence_one_letter": str}],
+{"compounds": [{"label_in_page": str, "name": str, "structure_type": "complete_compound|markush|fragment|sequence_only|unknown", "evidence_kind": "drawn_structure|text_name|result_row|sequence|template_member|claim_subject|definition", "evidence": str, "result_value_evidence": str, "sequence_one_letter": str}],
  "sequences": [{"seq_id": str, "source_id": str, "sequence_one_letter": str, "sequence_text": str, "source_label": str, "chain_role": str, "first_residue": int|null, "last_residue": int|null, "declared_length": int|null, "in_sequence_listing": bool, "cyclic": bool}],
  "sequence_annotations": [{"seq_id": str, "source_label": str, "chain_role": str, "evidence": str}],
  "has_sequence_table": bool,
@@ -28,7 +31,7 @@ For a result figure, keep the printed sample identifier in label_in_page.
 Record direction, treatment, time point and comparison symbols in evidence
 when they are shown with the sample. Treat those qualifiers as experimental
 conditions. Preserve the full source wording in evidence.
-Transcribe local identifiers and names exactly as printed. When the record contains a printed measurement, quote the value and its endpoint in result_value_evidence, including for template members and independently drawn compounds. Keep one record when the same table row supplies both substituents and results. Leave it empty when the subject only appears in a legend or an unlabelled plot, or has no reported value. In seq_id, return only the explicit
+Transcribe local identifiers and names exactly as printed. When the record contains a printed measurement, quote the value and its endpoint in result_value_evidence, including for template members and independently drawn compounds. A value that only confirms identity or states a condition, such as an exact or observed mass or a retention time, is not a result: leave result_value_evidence empty for it. Keep one record when the same table row supplies both substituents and results. Leave it empty when the subject only appears in a legend or an unlabelled plot, or has no reported value. In seq_id, return only the explicit
 sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when a sequence-listing identifier is unestablished. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Record the shared drawing once as a markush structure when it has a printed identifier. Use unknown for structure_type when a result row or template member has no separate structure drawing. Interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
 use uppercase ASCII residue codes without modification notation. Do not copy into it the

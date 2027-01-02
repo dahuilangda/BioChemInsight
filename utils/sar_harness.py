@@ -6,6 +6,7 @@ import os
 import tempfile
 import unicodedata
 from collections import Counter
+from utils.compound_id_utils import resolve_compound_id_with_trace
 from utils.measurement_evidence import measurement_reader_revision
 from utils.sequence_evidence import compact_notation, sequence_evidence
 from pathlib import Path
@@ -198,29 +199,37 @@ def assess_sar(records, *, page_entities=None, result_pages=None, assay_records=
     inventory = []
     if result_pages is None:
         gaps.append({'gap_id': 'document:measurement_discovery', 'unit_id': None, 'page': None, 'field': 'measurement_discovery', 'reason': 'Document-wide measurement coverage has not been inspected', 'status': 'open'})
+    official_ids = [str(item['compound_id']) for item in units if item.get('compound_id')]
+
+    def subject_key(value):
+        trace = resolve_compound_id_with_trace(value, official_ids)
+        return str(trace['canonical'] if trace['source'] != 'unresolved' else value).strip().casefold()
+
     for page in page_entities or []:
         number = page.get('page_num')
         observed = {
-            item['compound_id'] for item in units
+            subject_key(item['compound_id']) for item in units
             if str(item['page']) == str(number) and not item['result_only']
             and (item['graph_valid'] or item['source_crop'] or item['source_box'])
         }
-        expected, template_members = set(), set()
+        expected, template_members, printed = set(), set(), {}
         claim_subjects = 0
         for item in page.get('compounds', []):
             label = str(item.get('label_in_page') or '').strip()
             kind = item.get('evidence_kind')
             if kind == 'claim_subject':
                 claim_subjects += 1
-            elif label and kind not in {'result_row', 'text_name', 'sequence'}:
-                expected.add(label)
+            elif label and kind not in {'result_row', 'text_name', 'sequence', 'definition'}:
+                expected.add(subject_key(label))
+                printed.setdefault(subject_key(label), label)
                 if kind == 'template_member':
-                    template_members.add(label)
-        observed = (observed - template_members) | (template_members & assembled_by_page.get(str(number), set()))
-        missing = sorted(expected - observed)
+                    template_members.add(subject_key(label))
+        assembled = {subject_key(member) for member in assembled_by_page.get(str(number), set())}
+        observed = (observed - template_members) | (template_members & assembled)
+        missing = sorted(printed[key] for key in expected - observed)
         inventory.append({'page': number, 'expected_subjects': len(expected), 'represented_subjects': len(expected & observed), 'missing_subjects': missing, 'claim_subjects': claim_subjects, 'page_read_ok': page.get('ok', True)})
         for label in missing:
-            template_member = label in template_members
+            template_member = subject_key(label) in template_members
             gaps.append({'gap_id': f'page:{number}:subject:{label}', 'unit_id': None, 'page': number,
                 'field': 'coverage', 'expected_subject': label, 'evidence_kind': 'template_member' if template_member else 'drawing',
                 'reason': ('Source template member has no verified assembly' if template_member

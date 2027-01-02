@@ -33,9 +33,9 @@ _BOOLEAN = {"type": "boolean"}
 _NUMBER_OR_NULL = {"type": ["number", "null"]}
 _RESIDUE_INDEX = {"type": ["integer", "null"], "minimum": 1}
 _STRUCTURE_TYPES = ("complete_compound", "markush", "fragment", "sequence_only", "unknown")
-PAGE_INVENTORY_VERSION = 7
+PAGE_INVENTORY_VERSION = 8
 
-_EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject")
+_EVIDENCE_KINDS = ("drawn_structure", "text_name", "result_row", "sequence", "template_member", "claim_subject", "definition")
 _NON_GRAPH_KINDS = {"template_member", "result_row"}
 _PAGE_READ_FAILURES = (
     ModelContractError, ModelEvidenceError, ModelOutputLimitError, ModelTimeoutError, ModelProviderError,
@@ -502,7 +502,7 @@ class PageEntityExtractor:
             streak.clear()
             records.append(record)
             for compound in record["compounds"]:
-                if compound["evidence_kind"] == "claim_subject":
+                if compound["evidence_kind"] in {"claim_subject", "definition"}:
                     continue
                 label = compound["label_in_page"].strip()
                 name = compound["name"].strip()

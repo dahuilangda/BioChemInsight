@@ -355,7 +355,7 @@ class DocumentHarness:
         for record in self.page_entities:
             page = record.get('page_num')
             for compound in record.get('compounds', []) or []:
-                if compound.get('evidence_kind') == 'claim_subject':
+                if compound.get('evidence_kind') in {'claim_subject', 'definition'}:
                     continue
                 label = str(compound.get('label_in_page') or '').strip()
                 if not label:
