@@ -128,6 +128,21 @@ def protocol_pages(diagnostics):
     return sorted(pages)
 
 
+def page_markdowns(pdf_file, pages, output_dir, lang='auto', *, check_cancel=None):
+    from activity_parser import load_assay_page_contents
+    from utils.paddleocr_client import consecutive_batches
+
+    pages = sorted({int(page) for page in pages})
+    markdowns = {}
+    for group in consecutive_batches(pages, len(pages) or 1):
+        content = load_assay_page_contents(
+            pdf_file=pdf_file, assay_page_start=group[0], assay_page_end=group[-1],
+            output_dir=str(output_dir), lang=lang, check_cancel=check_cancel,
+        )
+        markdowns.update(zip(group, content))
+    return markdowns
+
+
 def load_page_text(output_dir):
     try:
         data = json.loads((Path(output_dir) / PAGE_TEXT_FILE).read_text(encoding='utf-8'))
@@ -392,9 +407,7 @@ def describe_task_assays(
     if missing:
         if check_cancel:
             check_cancel()
-        from pipeline import load_assay_name_sources
-
-        page_text.update({str(page): text for page, text in load_assay_name_sources(pdf_file, missing, str(output_dir), lang, check_cancel=check_cancel).items()})
+        page_text.update({str(page): text for page, text in page_markdowns(pdf_file, missing, output_dir, lang, check_cancel=check_cancel).items()})
         save_page_text(output_dir, page_text)
 
     def request_of(group):

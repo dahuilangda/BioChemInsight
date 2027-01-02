@@ -68,6 +68,7 @@ except ImportError:
     rdDepictor = None
 
 from activity_parser import ASSAY_FAILURE_SCOPES, AssayOCRPageError, merge_assay_results
+from utils.assay_context import page_markdowns as load_page_markdowns
 from pipeline import (
     assay_discovery_checkpoint_dir,
     auto_detect_assay_names,
@@ -78,7 +79,6 @@ from pipeline import (
     extract_structures,
     detect_sequence_pages_cached,
     get_total_pages,
-    load_assay_name_sources,
     verify_assay_names_for_pages,
 )
 from utils.compound_id_utils import assay_subject_ids, is_assay_subject_structure
@@ -3148,7 +3148,7 @@ async def launch_full_pipeline_task(
                     page_markdowns = await _run_interruptible_step(
                         task_id,
                         "Reading assay source pages",
-                        lambda: load_assay_name_sources(
+                        lambda: load_page_markdowns(
                             str(pdf_doc.stored_path), detected_assay_pages, str(output_dir), lang,
                             check_cancel=lambda: _raise_if_task_canceled(task_id),
                         ),

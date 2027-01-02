@@ -28,7 +28,7 @@ def printed_label(row):
 
 
 def match_unlinked_compounds(pdf_file, output_dir, structures, assays, lang, *, audit_path=None, check_cancel=None):
-    from utils.assay_context import load_page_text, save_page_text
+    from utils.assay_context import load_page_text, page_markdowns, save_page_text
     from utils.compound_id_utils import assay_subject_ids
     from utils.llm_utils import verify_compound_id_assignments
 
@@ -44,10 +44,8 @@ def match_unlinked_compounds(pdf_file, output_dir, structures, assays, lang, *, 
     text = load_page_text(output_dir)
     missing = [page for page in pages if not text.get(str(page), "").strip()]
     if missing:
-        from pipeline import load_assay_name_sources
-
-        text.update({str(page): markdown for page, markdown in load_assay_name_sources(
-            pdf_file, missing, str(output_dir), lang, check_cancel=check_cancel).items()})
+        text.update({str(page): markdown for page, markdown in page_markdowns(
+            pdf_file, missing, output_dir, lang, check_cancel=check_cancel).items()})
         save_page_text(output_dir, text)
     content = "\n\n".join(f"[PDF page {page}]\n{text.get(str(page), '')}" for page in pages)
     payload = {
