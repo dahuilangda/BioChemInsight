@@ -17,7 +17,7 @@ CONTEXT_VERSION = 1
 PAGE_TEXT_FILE = 'assay_page_contents.json'
 STEP_COLUMNS = 6
 STEP_CHARS = 40000
-TERMS = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:[_{][-A-Za-z0-9}]*(?:[}/][-A-Za-z0-9]+)*)?(?:[-/][A-Za-z0-9]+)*')
+TERMS = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:[_{][-A-Za-z0-9}]*(?:[}/][-A-Za-z0-9]+)*)?(?:[-/][A-Za-z0-9]+)*|[\u3400-\u4dbf\u4e00-\u9fff]{2,}')
 GENERIC_TERMS = frozenset({
     'ic50', 'ec50', 'ed50', 'gi50', 'cc50', 'ki', 'kd', 'mic', 'value', 'values', 'assay', 'binding',
     'activity', 'inhibition', 'potency', 'printed', 'per', 'cell', 'the', 'and', 'with', 'from', 'into',
@@ -25,13 +25,14 @@ GENERIC_TERMS = frozenset({
 PROTOCOL_CUES = re.compile(
     r'\b(?:assay\w*|protocol\w*|incubat\w*|determin\w*|measur\w*|detect\w*|readout|stain\w*|inject\w*|administ\w*|'
     r'dos(?:e|ed|ing)|wash\w*|buffer\w*|antibod\w*|concentrat\w*|titrat\w*|calculat\w*|curve|plates?|cells?|media|'
-    r'temperature|minutes?|hours?|expressed|purified|label(?:ed|led)|fluorescence|luminescence|absorbance)\b',
+    r'temperature|minutes?|hours?|expressed|purified|label(?:ed|led)|fluorescence|luminescence|absorbance)\b'
+    r'|实验|试验|测定|孵育|浓度|分钟|小时|细胞|检测|缓冲|抗体|计算|曲线|温度|荧光|发光|吸光',
     re.IGNORECASE,
 )
 LEGEND_CUES = re.compile(
     r'\b(?:where|represents?|represented|indicates?|indicated|denotes?|denoted|corresponds?|corresponding|means?|'
     r'defined|equal(?:s)? to|less than|greater than|below|above|between|range|inactive|active|not tested|'
-    r'not determined|n/?a|nd|nt)\b|[<>≤≥]',
+    r'not determined|n/?a|nd|nt)\b|[<>≤≥]|其中|表示|代表|指示|意味着|定义为|小于|大于|之间|范围|无活性|有活性|未测试|未测定',
     re.IGNORECASE,
 )
 NUMERIC_VALUE = re.compile(r'^\s*[<>≤≥~]?\s*\d+(?:\.\d+)?(?:\s*[±]\s*\d+(?:\.\d+)?)?(?:\s*(?:[-–—]|to)\s*\d+(?:\.\d+)?)?\s*$')

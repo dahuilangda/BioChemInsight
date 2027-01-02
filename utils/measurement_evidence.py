@@ -32,8 +32,9 @@ IDENTIFIER_EVIDENCE = {
 }
 MEASUREMENT_DISCOVERY_DPI = int(getattr(constants, 'MEASUREMENT_DISCOVERY_DPI', 150))
 _TRAILING_PARENTHETICAL = re.compile(r'\s*\([^()]*\)\s*$')
-_NUMERIC_OR_UNIT = re.compile(r'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*(?:[pnmuµμ]?M|[µμmunp]?g/mL))?')
-_UNIT_ONLY = re.compile(r'(?:(?i:s\.?[de]\.?m?\.?)|[pnmuµμ]?M|[µμmunp]?g/mL)')
+_UNIT = r'(?:[pnmuµμ]?M|[µμmunp]?g/mL|h|hrs?|hours?|min|minutes?|sec|seconds?|days?)'
+_NUMERIC_OR_UNIT = re.compile(rf'[\W\d]+(?:[eE][+-]?\d+)?(?:\s*{_UNIT})?')
+_UNIT_ONLY = re.compile(rf'(?:(?i:s\.?[de]\.?m?\.?)|{_UNIT})')
 READ_ATTEMPTS = 3
 
 
@@ -101,7 +102,11 @@ def structure_result_fields(record: dict) -> dict:
 
 
 def normalize_unit(value):
-    return str(value or '').strip().replace('μ', 'µ').replace('uM', 'µM')
+    return unicodedata.normalize('NFKC', str(value or '')).strip().replace('μ', 'µ').replace('uM', 'µM')
+
+
+def unit_key(value):
+    return normalize_unit(value).replace('µ', 'u').casefold()
 
 
 def normalize_assay_units(name):
@@ -133,7 +138,7 @@ def measurement_column(observation):
 def _format_measurement_column(observation, endpoint):
     unit = normalize_unit(observation.get('unit'))
     header_unit = re.search(r'\(([^()]*)\)$', endpoint)
-    if unit and header_unit and normalize_unit(header_unit[1]) == unit:
+    if unit and header_unit and unit_key(header_unit[1]) == unit_key(unit):
         endpoint = endpoint[:header_unit.start()].rstrip()
     endpoint = re.sub(r'\s*(?:±|\+/-)\s*(?:S\.?D\.?|S\.?E\.?(?:M\.?)?|standard deviation|standard error)\s*$', '', endpoint, flags=re.IGNORECASE).strip()
     target = str(observation.get('target') or '').strip()
@@ -686,11 +691,17 @@ def printed_number(text):
     match = re.search(r'[-−–]?\d+(?:[.,]\d+)*', unicodedata.normalize('NFKC', str(text)))
     if not match:
         return None
-    sign = -1 if match.group(0)[0] in '-−–' else 1
-    whole, *rest = re.split(r'[.,]', match.group(0).lstrip('-−–'))
+    printed = match.group(0)
+    sign = -1 if printed[0] in '-−–' else 1
+    digits = printed.lstrip('-−–')
+    whole, *rest = re.split(r'[.,]', digits)
     if not rest:
         return sign * int(whole)
-    if all(len(group) == 3 for group in rest):
+    separators = [ch for ch in digits if ch in '.,']
+    if len(set(separators)) == 2:
+        head, tail = digits.rsplit(separators[-1], 1)
+        return sign * float(head.replace('.', '').replace(',', '') + '.' + tail)
+    if separators[0] == ',' and whole != '0' and all(len(group) == 3 for group in rest):
         return sign * int(whole + ''.join(rest))
     return sign * float(whole + '.' + ''.join(rest))
 
@@ -754,12 +765,12 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
                     raise ValueError(f"Column {column.get('endpoint')!r} assay {assigned!r} does not name a detected assay ID")
                 column['assay'] = assays[int(assigned[1:]) - 1]
                 assay_unit = re.search(r'\(([^()]*)\)$', column['assay'])
-                if assay_unit and normalize_unit(column.get('unit')) and normalize_unit(assay_unit[1]) != normalize_unit(column.get('unit')):
+                if assay_unit and normalize_unit(column.get('unit')) and unit_key(assay_unit[1]) != unit_key(column.get('unit')):
                     raise ValueError(f"Column {column.get('endpoint')!r} prints {column['unit']!r} but assay {column['assay']!r} is reported "
                                      f'in {assay_unit[1]!r}; leave assay empty for a relative change or a different unit')
             column['column'] = measurement_column(column)
-        seen = set()
-        for row in rows:
+        seen, kept = set(), []
+        for row in list(rows):
             if not isinstance(row, dict):
                 raise ValueError('Invalid table row')
             if row.get('source_block') in table_blocks:
@@ -790,7 +801,6 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
                 if not final:
                     raise ValueError(problem)
                 result['gaps'].append(f'Rejected row: {problem}')
-                rows.remove(row)
                 continue
             row['values'], row['printed'] = [], []
             for cell in cells:
@@ -806,6 +816,8 @@ def parse_measurement_table(text, *, schema=None, unit=None, final=False, assays
                     raise ValueError(f"Row {subject!r} value {value!r}: printed must be the phrase the image shows around that value")
                 row['values'].append(value)
                 row['printed'].append(printed)
+            kept.append(row)
+        rows[:] = kept
         if unit is not None:
             verify_against_ocr(table, unit, result['gaps'])
         table.pop('continued_header', None)

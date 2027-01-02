@@ -33,7 +33,7 @@ def _text(value) -> str:
 
 
 def fold_text(text) -> str:
-    return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFKC', str(text)).lower())
+    return ''.join(ch for ch in unicodedata.normalize('NFKC', str(text)).lower() if ch.isalnum())
 
 
 def _most(counter: Counter) -> str:
@@ -699,6 +699,14 @@ def _merge(request: dict, parts: list[tuple[dict, dict]], send) -> dict:
     return resolution
 
 
+MERGE_DESCRIPTIONS = TextTask(
+    MERGE_TASK,
+    prompt=lambda part: merge_prompt(part['items']),
+    schema=lambda part: merge_schema([item['key'] for item, _ in part['items']], part['classes']),
+    parse=lambda text, part: parse_merge(text, part['items'], part['request']),
+)
+
+
 def _order(resolution: dict) -> None:
     order = {item['requested_id']: number for number, item in enumerate(resolution.get('requested', []))}
     resolution['groups'].sort(key=lambda group: (
@@ -727,12 +735,10 @@ def resolve_assay_columns(assay_dicts, requested, output_dir, *, audit_path=None
     parts = _column_parts(request, send, LLM_TEXT_MODEL_CONCURRENCY)
 
     def merge(descriptions):
-        return TextTask(
-            MERGE_TASK, prompt=merge_prompt,
-            schema=lambda items: merge_schema([item['key'] for item, _ in items], request['classes']),
-            parse=lambda text, items: parse_merge(text, items, request),
-        ).run(descriptions, audit_path=audit_path, check_cancel=check_cancel,
-              metadata={'scope': 'assay_identity', 'parts': len(parts), 'assays': len(descriptions), 'requested': requested})
+        return MERGE_DESCRIPTIONS.run(
+            {'items': descriptions, 'classes': request['classes'], 'request': request}, audit_path=audit_path, check_cancel=check_cancel,
+            metadata={'scope': 'assay_identity', 'parts': len(parts), 'assays': len(descriptions), 'requested': requested},
+        )
 
     resolution = _merge(request, parts, merge)
     resolved = apply_resolution(assay_dicts, resolution)
