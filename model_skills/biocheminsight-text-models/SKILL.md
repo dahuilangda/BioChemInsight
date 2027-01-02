@@ -37,6 +37,7 @@ This skill inherits shared runtime conventions from `biocheminsight-model-common
 - `references/resolve_assay_columns_prompt.md`
 - `references/merge_assays_prompt.md`
 - `references/resolve_subjects_prompt.md`
+- `references/select_evidence_prompt.md`
 - `references/ground_results_prompt.md`
 - `references/runtime.json`
 - `references/output_schemas.json`
