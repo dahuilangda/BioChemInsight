@@ -4755,6 +4755,8 @@ const App: React.FC = () => {
       if (target && !capture) actions.push({ label: 'Fill from PDF', run: () => beginCapture({ target }) });
       if (value) actions.push({ label: 'Copy cell', run: () => copy(value) });
       if (row.record.SMILES && key !== 'smiles') actions.push({ label: 'Copy SMILES', run: () => copy(String(row.record.SMILES)) });
+      const sequence = peptideSequence(row.record);
+      if (sequence && key !== sequenceGridKey) actions.push({ label: 'Copy sequence', run: () => copy(sequence) });
       if (row.primaryPageNumber || measurement && value) {
         actions.push({ label: 'Show in PDF', run: () => measurement && value ? locateMeasurement(row, measurement) : void locateRowInPdf(row) });
       }
