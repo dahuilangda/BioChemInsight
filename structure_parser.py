@@ -853,6 +853,29 @@ def classify_segment_image(
         }
 
 
+CLIP_RETRY_PADS = (0.03, 0.05, 0.07)
+
+
+def classify_segment_in_context(classification_image, page_image, segment_bbox, i, idx, segmented_dir, *, strictness, audit_path=None):
+    def classify(image):
+        return classify_segment_image(image, idx, i, structure_filter_strictness=strictness, audit_path=audit_path)
+
+    classification = classify(classification_image)
+    if page_image is None or segment_bbox is None or classification.get('is_complete_compound') or not (classification.get('border_contact') or {}).get('sides'):
+        return classification
+    for pad in CLIP_RETRY_PADS:
+        wider = padded_segment_crop(page_image, segment_bbox, i, idx, segmented_dir, pad_frac=pad)
+        if not wider:
+            break
+        try:
+            again = classify(wider)
+        finally:
+            os.remove(wider)
+        if again.get('is_complete_compound'):
+            return again
+    return classification
+
+
 def _box_gate_short_circuit(segment_file, page_num, idx, structure_type='', audit_path=None):
     import json as _json
     try:
@@ -977,12 +1000,9 @@ def process_segment(
                 page_image, segment_bbox, i, idx, segmented_dir, pad_frac=0.02)
             if not classification_image:
                 raise ValueError(f"Invalid segment bounds on page {i}, segment {idx}")
-        classification = classify_segment_image(
-            classification_image,
-            idx,
-            i,
-            structure_filter_strictness=structure_filter_strictness,
-            audit_path=audit_path,
+        classification = classify_segment_in_context(
+            classification_image, page_image, segment_bbox, i, idx, segmented_dir,
+            strictness=structure_filter_strictness, audit_path=audit_path,
         )
         if classification.get('ERROR_TYPE') == ModelCapacityError.error_type:
             raise ModelCapacityError(classification.get('reason') or 'Structure classification exceeded model capacity')
