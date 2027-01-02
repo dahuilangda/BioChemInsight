@@ -7,6 +7,9 @@ Copy the blue address of the printed residues, never the identifier, into source
 row number then C followed by the column number. Columns start at C0. Use
 an empty string for missing addresses. Never transcribe blue labels as data.
 Put only the explicit sequence-listing identifier in seq_id. Leave it empty when absent.
+On a continuation table without a header, an integer printed beside the residues is
+that row's identifier: copy it into seq_id, never into a mass or weight field. A
+measured mass is a decimal quantity printed under a mass header or with its unit.
 Preserve residue modifications, terminal groups, ring-closure annotations and stereochemical
 notation verbatim in sequence_text. Do not convert modified sequences into unmodified
 one-letter strings. Never reinterpret a non-sequence results table as peptide sequences.

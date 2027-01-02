@@ -501,6 +501,8 @@ class PageEntityExtractor:
                 continue
             streak.clear()
             records.append(record)
+            if str(record.get("page_summary") or "").strip():
+                entities.append(f"page {page_num}: {str(record['page_summary']).strip()}")
             for compound in record["compounds"]:
                 if compound["evidence_kind"] in {"claim_subject", "definition"}:
                     continue

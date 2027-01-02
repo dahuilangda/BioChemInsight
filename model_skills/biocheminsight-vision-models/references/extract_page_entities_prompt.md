@@ -53,6 +53,16 @@ in sequence_annotations. Variable-position formulas and residue choices are clai
 evidence, never individual resolved chains. Preserve uncertain spans for review.
 Include explicitly printed sequences in exclusions and comparisons. Capture
 only the digits of a numeric SEQ ID in seq_id, including parenthesized references.
+Copy each row's identifier exactly as printed in its own column. Never number rows
+by their position and never continue a count from a previous page. A table that
+prints numbers beside sequences without a header of its own continues the
+preceding page's listing when the known entities show that page listing
+sequences with identifiers: copy each printed number into seq_id as that row's
+identifier. Two tables may number their rows independently, such as a compound
+table and a sequence listing: keep each number with its own table, a compound
+number in source_label and only a printed SEQ ID NO in seq_id. A ring-closure
+annotation such as [Cyc(5,11)] or C(3) is a modification: keep it in
+sequence_text and leave sequence_one_letter empty.
 Transcribe each cell independently. Preserve individual letter differences across rows.
 Read every visible sequence listing entry, including those without a compound drawing.
 In source_label capture the explicit subject label or name attached to the sequence.
@@ -67,8 +77,10 @@ and empty sequence strings. Use null for unavailable coordinates or length. A th
 residue listing can be transcribed in sequence_one_letter without position numbers.
 Transcribe numbered residues in separate short spans wherever they are printed, including
 figures, panels, tables and formal sequence listings. Repeat the same seq_id for each span.
-Each object covers exactly one printed residue line. Keep the sequence identifier on every
-line and follow the source reading order within each column. A line of position labels belongs
+Each object covers exactly one printed residue line of a listing that prints position
+numbers. A sequence printed without position numbers across several lines of one cell or
+paragraph is one object with every residue in reading order. Keep the sequence identifier on
+every line and follow the source reading order within each column. A line of position labels belongs
 to the aligned residue line and is not another sequence line. Use the source line’s first and
 last residue positions, counting across the entire line from the aligned position labels.
 Count the residues before and after that position on the line to establish the span. A

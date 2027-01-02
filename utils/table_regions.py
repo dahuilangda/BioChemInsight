@@ -21,7 +21,7 @@ def _grids(image):
         x,y,w,h=cv2.boundingRect(contour)
         rows=[y+v for v in _centers(horizontal[y:y+h,x:x+w],1,w*.65)]
         columns=[x+v for v in _centers(vertical[y:y+h,x:x+w],0,h*.65)]
-        if len(rows)>=4 and len(columns)>=3:grids.append((x,y,w,h,rows,columns))
+        if len(rows)>=2 and len(columns)>=2:grids.append((x,y,w,h,rows,columns))
     grids.sort(key=lambda grid:(grid[1],grid[0]))
     return grids
 
