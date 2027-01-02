@@ -103,6 +103,17 @@ def assign_subjects(structures: list[dict], assays: list[dict], base_dir=None) -
         elif not has_subject(row):
             row[SUBJECT] = new_subject()
             changed = True
+    sequences: dict[str, list[str]] = defaultdict(list)
+    for row in structures:
+        if row.get('STRUCTURE_TYPE') == 'sequence_only' and _label(row):
+            sequences[_label(row)].append(row[SUBJECT])
+    for row in structures:
+        if row.get('STRUCTURE_TYPE') == 'sequence_only' or not _label(row) or len(sequences.get(_label(row), [])) != 1:
+            continue
+        subject = sequences[_label(row)][0]
+        if row[SUBJECT] != subject and not any(row[SUBJECT] == other for group in sequences.values() for other in group):
+            row[SUBJECT] = subject
+            changed = True
     return changed
 
 
