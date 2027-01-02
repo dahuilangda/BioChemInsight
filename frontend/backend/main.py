@@ -3956,8 +3956,8 @@ def cancel_task(task_id: str) -> TaskStatusResponse:
         return _task_reference(task)
 
     owner = task.metadata.get("connection")
-    if owner and not token_access(task_manager, task.id, owner, task.metadata.get("browser_owner")):
-        raise HTTPException(status_code=409, detail="Private agent tasks can only be canceled by the agent that created them")
+    if owner and not can_manage_task(task_manager, owner, task.metadata.get("browser_owner"), task.id):
+        raise HTTPException(status_code=409, detail="Private agent tasks can only be canceled by the agent that created them or a browser granted access")
 
     with task_manager.database.transaction() as db:
         task = task_manager.get(task_id, transaction=db)
