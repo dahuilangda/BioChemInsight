@@ -8,7 +8,7 @@ import os
 import threading
 import time
 
-from utils.perception_provider import PerceptionPromptNeeded, _ControlFlow
+from utils.perception_provider import _Deferred, PerceptionPromptNeeded, _ControlFlow
 from utils.retry_after import parse_retry_after
 import uuid
 from collections.abc import Callable, Mapping
@@ -166,6 +166,9 @@ class ModelCircuitOpenError(ModelHarnessError, RuntimeError):
         )
         self.task_name = task_name
         self.remaining_seconds = remaining_seconds
+
+
+UNANSWERED_ERRORS = (ModelCircuitOpenError, ModelCapacityError, ModelTimeoutError, PerceptionPromptNeeded, _Deferred)
 
 
 def _circuit_gate(task_name: str) -> bool:

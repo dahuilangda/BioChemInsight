@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from utils.model_harness import UNANSWERED_ERRORS
+
 logger = logging.getLogger(__name__)
 
 
@@ -56,6 +58,8 @@ class VisionTask:
             )
             payload[self.ok_key] = True
             return payload
+        except UNANSWERED_ERRORS:
+            raise
         except Exception as exc:
             logger.warning("%s failed for %s: %s", self.name, image_file, exc)
             return self.failure(exc)

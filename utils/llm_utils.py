@@ -54,6 +54,7 @@ from utils.model_harness import (
     ModelDownstreamVerificationError,
     ModelTimeoutError,
     ModelOutputLimitError,
+    UNANSWERED_ERRORS,
     classify_exception,
     contract_correction,
     parse_validated_json_object,
@@ -2820,7 +2821,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
             metadata={'strictness': strictness},
             audit_path=audit_path,
         )
-    except PerceptionPromptNeeded:
+    except UNANSWERED_ERRORS:
         raise
     except Exception as e:
         logger.warning("classify_structure_candidate failed for %s: %s", image_file, e)
@@ -2875,7 +2876,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
                 audit_path=audit_path,
             )
             crop_check_response_text = crop_check_payload.get('raw_response', '')
-        except PerceptionPromptNeeded:
+        except UNANSWERED_ERRORS:
             raise
         except Exception as e:
             logger.warning("crop-check visual model failed for %s: %s", image_file, e)
@@ -2927,7 +2928,7 @@ def classify_structure_candidate(image_file, prompt=None, strictness=None, audit
                 audit_path=audit_path,
             )
             review_response_text = review_payload.get('raw_response', '')
-        except PerceptionPromptNeeded:
+        except UNANSWERED_ERRORS:
             raise
         except Exception as e:
             logger.warning("border-review visual model failed for %s: %s", image_file, e)

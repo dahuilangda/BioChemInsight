@@ -31,7 +31,7 @@ from utils.file_utils import file_sha256, temporary_file, write_json_file
 from utils.paddleocr_client import consecutive_batches, fetch_page_markdowns, read_page_batches
 from utils.skill_prompt_loader import load_skill_reference, render_skill_reference
 from utils.model_harness import (
-    ModelContractError, ModelOutputLimitError, PerceptionAnswerLimitError, array_shaped,
+    ModelContractError, ModelOutputLimitError, PerceptionAnswerLimitError, UNANSWERED_ERRORS, array_shaped,
     contract_correction, parse_validated_json_object, require_decision_contract, require_json_array, run_json_task,
 )
 
@@ -2627,6 +2627,8 @@ def _active_fragment_search(plan, page_contexts, candidates, audit_path=None):
                 metadata={'source': 'active_fragment_search',
                           'scaffold_page': scaffold_page},
             )
+        except UNANSWERED_ERRORS:
+            raise
         except Exception as exc:
             print(f"Warning: vision active fragment search around page {scaffold_page} failed: {exc}")
             continue
@@ -3161,6 +3163,8 @@ def review_markush_relationships_with_visual_evidence(
                             'self_consistency_round': _round_index,
                         },
                     ))
+                except UNANSWERED_ERRORS:
+                    raise
                 except Exception:
                     break
             fragment_review = _majority_review(
@@ -3281,6 +3285,8 @@ def review_markush_relationships_with_visual_evidence(
                             'self_consistency_round': _round_index,
                         },
                     ))
+                except UNANSWERED_ERRORS:
+                    raise
                 except Exception:
                     break
             review = _majority_review(
@@ -3650,6 +3656,8 @@ def review_assembled_structures(
                     'compound_id': assembly.get('compound_id'),
                 },
             )
+        except UNANSWERED_ERRORS:
+            raise
         except Exception as exc:
             _block_assembly(assembly, 'visual_review_exception:%s' % exc)
             assembly['assembled_visual_review'] = {
@@ -4001,6 +4009,8 @@ def _flush_confidence_review_batch(pending_batch, audit_path):
                 audit_path=audit_path,
                 metadata={'compound_id': item['record'].get('COMPOUND_ID')},
             )
+        except UNANSWERED_ERRORS:
+            raise
         except Exception:
             return {
                 'consistent': False, 'confidence': 'low', 'issues': [],
@@ -4126,6 +4136,8 @@ def _reverify_stripped_structure(record, image_file, audit_path):
                     'stage': 'dummy_strip_reverify',
                 },
             )
+        except UNANSWERED_ERRORS:
+            raise
         except Exception:
             return
         finally:

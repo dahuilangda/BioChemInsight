@@ -31,7 +31,7 @@ from utils.pdf_utils import split_pdf_to_images
 from utils.compound_id_utils import RECORDLESS_ROLES, is_nonfinal_label
 from utils.compound_labels import complete_compound_label, resolve_compound_labels
 from utils.file_utils import create_directory
-from utils.model_harness import ModelCapacityError, ModelHarnessError
+from utils.model_harness import UNANSWERED_ERRORS, ModelCapacityError, ModelHarnessError
 from utils.llm_utils import (
     VISION_MODEL_CONCURRENCY,
     build_label_only_structure_role_review_prompt,
@@ -501,6 +501,8 @@ def _review_structure_id(image_file, review_prompt, scope, compound_id, audit_pa
             task_name='structure_to_id', image_file=image_file, prompt=review_prompt, parser=parse,
             audit_path=audit_path, metadata={'scope': scope, 'compound_id': compound_id},
         )
+    except UNANSWERED_ERRORS:
+        raise
     except Exception as e:
         print(f"Warning: {scope} failed for {image_file}: {e}")
         return None
@@ -915,8 +917,6 @@ def review_segment_box_before_molnextr(image_file, segment_file, idx, page_num, 
         audit_path=audit_path,
         metadata={'scope': 'molnextr_box_gate', 'page': page_num, 'segment_idx': idx},
     )
-    if review.get('error_type') == ModelCapacityError.error_type:
-        raise ModelCapacityError(review.get('output_contract_error') or 'Structure box review exceeded model capacity')
     allowed = (
         review.get('box_status') == 'complete_single_structure'
         and bool(review.get('is_single_structure'))
@@ -960,8 +960,6 @@ def process_segment(
             classification_image, page_image, segment_bbox, i, idx, segmented_dir,
             strictness=structure_filter_strictness, audit_path=audit_path,
         )
-        if classification.get('ERROR_TYPE') == ModelCapacityError.error_type:
-            raise ModelCapacityError(classification.get('reason') or 'Structure classification exceeded model capacity')
         structure_type = classification.get('structure_type') or 'uncertain'
         is_complete_compound = bool(classification.get('is_complete_compound'))
         structure_filter_reason = classification.get('reason', '')
@@ -1282,7 +1280,7 @@ def process_segment(
                 row_data['SOURCE_MOLBLOCK'] = molblock
             row_data['MOLNEXTR_RAW_MOLBLOCK'] = molblock
         return row_data
-    except (ModelCapacityError, PerceptionPromptNeeded, PageProcessingStopped, perception_provider._Deferred):
+    except (*UNANSWERED_ERRORS, PageProcessingStopped):
         raise
     except Exception as e:
         print(f"Error processing segment {idx} on page {i}: {e}")
