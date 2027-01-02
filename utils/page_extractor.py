@@ -219,8 +219,8 @@ def _printed_identifier(address, regions, words) -> str:
     row, _, column = (address or "").partition("C")
     if not column or not row.startswith("R"):
         return ""
-    right = [int(name.split("C")[1]) for name in regions if name.startswith(f"{row}C") and int(name.split("C")[1]) > int(column)]
-    printed = [_cell_text(words, regions[f"{row}C{index}"]) for index in sorted(right)]
+    beside = [int(name.split("C")[1]) for name in regions if name.startswith(f"{row}C") and name.split("C")[1] != column]
+    printed = [_cell_text(words, regions[f"{row}C{index}"]) for index in sorted(beside)]
     numbers = [text for text in printed if text.isdigit()]
     return numbers[0] if len(numbers) == 1 else ""
 
@@ -608,7 +608,7 @@ class PageEntityExtractor:
                         entry["reading_source"] = "cell_reread"
                         entry["reading_settled"] = True
                 printed_id = _printed_identifier(address, regions, words)
-                if printed_id and entry["seq_id"].strip() and entry["seq_id"].strip() != printed_id:
+                if printed_id and entry["seq_id"].strip() != printed_id:
                     entry["seq_id"] = printed_id
                     entry["identifier_source"] = "print"
             return {

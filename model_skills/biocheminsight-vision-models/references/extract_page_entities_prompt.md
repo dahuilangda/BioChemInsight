@@ -32,7 +32,7 @@ Record direction, treatment, time point and comparison symbols in evidence
 when they are shown with the sample. Treat those qualifiers as experimental
 conditions. Preserve the full source wording in evidence.
 Transcribe local identifiers and names exactly as printed. When the record contains a printed measurement, quote the value and its endpoint in result_value_evidence, including for template members and independently drawn compounds. A value that only confirms identity or states a condition, such as an exact or observed mass or a retention time, is not a result: leave result_value_evidence empty for it. Keep one record when the same table row supplies both substituents and results. Leave it empty when the subject only appears in a legend or an unlabelled plot, or has no reported value. In seq_id, return only the explicit
-sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering establishes continuation of that same entry. Leave seq_id empty when a sequence-listing identifier is unestablished. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Record the shared drawing once as a markush structure when it has a printed identifier. Use unknown for structure_type when a result row or template member has no separate structure drawing. Interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
+sequence-listing identifier, without its label. Reuse a previous page’s explicit identifier only when residue numbering, an unbroken table or the printed label establishes continuation of that same entry: a listing cell that continues a listing from the preceding page under the same table and column layout, without a header of its own, belongs to the entry it continues and takes its identifier. Leave seq_id empty when a sequence-listing identifier is unestablished. The print beside a sequence decides its identifier: a number printed in the identifier column of its row is that row's identifier, whichever side of the residues it is printed on. An ordinary compound ID or figure label belongs in source_label. Classify HOW each subject appears using evidence_kind. Record the shared drawing once as a markush structure when it has a printed identifier. Use unknown for structure_type when a result row or template member has no separate structure drawing. Interaction plots and docked complexes do not establish a complete molecular graph. Never infer full chemical names from a scaffold and a substituent table. A standard one-letter sequence
 may only represent an explicitly unmodified canonical sequence. sequence_one_letter must
 use uppercase ASCII residue codes without modification notation. Do not copy into it the
 spaces that separate printed residues or residue groups. If a space separates chains or
@@ -48,7 +48,11 @@ occurrence when an identical sequence is repeated on this page.
 Keep sequence_text limited to the printed residue notation. Exclude captions, table
 coordinates, identifiers, explanatory sentences and references to other variants.
 For an unmodified one-letter sequence use sequence_one_letter and leave sequence_text
-empty. Record each distinct printed sequence separately. Keep identifier-only references
+empty. The OCR reading of the addressed cells is printed with their addresses: a long
+sequence that the OCR reads as one continuous string of residues is copied from that
+reading, letter for letter, instead of being re-read from the image, so that a listing of
+several hundred residues is neither shortened nor repeated; re-read the image only where
+the OCR reading carries a character that is no residue code. Record each distinct printed sequence separately. Keep identifier-only references
 in sequence_annotations. Variable-position formulas and residue choices are claim
 evidence, never individual resolved chains. Preserve uncertain spans for review.
 Include explicitly printed sequences in exclusions and comparisons. Capture
