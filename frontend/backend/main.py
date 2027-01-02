@@ -3000,6 +3000,36 @@ def _failed_extraction_pages(output_dir: Path, stage: str, scopes=None) -> list[
     return sorted(pages)
 
 
+def _plural(items, noun: str) -> str:
+    return noun if len(items) == 1 else f"{noun}s"
+
+
+def _names(items, limit: int = 4) -> str:
+    shown = [str(item) for item in items[:limit]]
+    return ", ".join(shown) + (f" and {len(items) - limit} more" if len(items) > limit else "")
+
+
+def _pages(pages, limit: int = 6) -> str:
+    numbers = sorted({int(page) for page in pages if str(page).isdigit()})
+    runs, start = [], None
+    for number in numbers:
+        if start is None:
+            start = end = number
+        elif number == end + 1:
+            end = number
+        else:
+            runs.append((start, end))
+            start = end = number
+    if start is not None:
+        runs.append((start, end))
+    if not runs:
+        return ""
+    label = ", ".join(str(first) if first == last else f"{first}–{last}" for first, last in runs[:limit])
+    if len(runs) > limit:
+        label += f" and {len(runs) - limit} more"
+    return f"page {label}" if len(numbers) == 1 else f"pages {label}"
+
+
 def _page_read_failures(output_dir: Path) -> list[dict]:
     try:
         coverage = json.loads((output_dir / "coverage_report.json").read_text(encoding="utf-8"))
@@ -3292,7 +3322,9 @@ async def launch_full_pipeline_task(
             _raise_if_task_canceled(task_id)
             from utils.measurement_evidence import missing_result_endpoints
 
-            missing_assays = missing_result_endpoints(detected_assay_names, assay_results)
+            from utils.assay_columns import realised_names
+
+            missing_assays = missing_result_endpoints(detected_assay_names, assay_results, realised=realised_names(output_dir))
             failed_structure_pages = _failed_extraction_pages(output_dir, "structure")
             failed_assay_pages = _failed_extraction_pages(output_dir, "assay", ASSAY_FAILURE_SCOPES)
             coverage_path = output_dir / "coverage_report.json"
@@ -3307,48 +3339,42 @@ async def launch_full_pipeline_task(
                 output_dir, structure_records, page_entities=coverage.get("page_entities"),
                 result_pages=detected_assay_pages, assay_records=assay_records,
             ))
-            structure_evidence_gaps = sum(
-                gap["field"] in {"coverage", "smiles", "identity_conflict"}
-                for gap in sar_report["gaps"]
-            )
+            gaps = sar_report["gaps"]
+            unextracted = [gap for gap in gaps if gap["field"] == "coverage"]
+            unread_graphs = [gap for gap in gaps if gap["field"] == "smiles"]
+            identity_conflicts = [gap for gap in gaps if gap["field"] == "identity_conflict"]
+            unread_result_pages = sorted({gap["page"] for gap in gaps if gap["field"] == "result_records" and str(gap["gap_id"]).endswith(":results")})
+            unbound_results = [gap for gap in gaps if gap["field"] == "result_records" and gap.get("expected_subject")]
+            sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
+            structure_count = len(structure_records) - sequence_count
+            unreviewed_pages = _unreviewed_structure_pages(structure_diagnostics)
+            failures = [
+                (f"structure extraction failed on {_pages(failed_structure_pages)}", failed_structure_pages),
+                (f"assay extraction failed on {_pages(failed_assay_pages)}", failed_assay_pages),
+                (f"structure review did not finish on {_pages(unreviewed_pages)}", unreviewed_pages),
+                (f"reading failed on {_pages(item['page'] for item in page_read_failures)}", page_read_failures),
+                (f"{len(unread_tables)} sequence {_plural(unread_tables, 'table')} could not be read", unread_tables),
+                (f"no values found for {len(missing_assays)} requested {_plural(missing_assays, 'assay')}: {_names(missing_assays)}", missing_assays),
+                ("the sequence count differs from the source listing", sequence_listing.get("count_mismatch")),
+            ]
+            review = [
+                (f"{len(unextracted)} drawn {_plural(unextracted, 'compound')} not extracted ({_pages(gap['page'] for gap in unextracted)})", unextracted),
+                (f"{len(unread_graphs)} {_plural(unread_graphs, 'structure')} without a readable graph", unread_graphs),
+                (f"{len(identity_conflicts)} {_plural(identity_conflicts, 'identifier')} shared by different structures", identity_conflicts),
+                (f"{len(unread_result_pages)} result {_plural(unread_result_pages, 'page')} with no values read ({_pages(unread_result_pages)})", unread_result_pages),
+                (f"{len(unbound_results)} result {_plural(unbound_results, 'value')} not read", unbound_results),
+                (f"{incomplete_sequences} {_plural(range(incomplete_sequences), 'sequence')} only partly read", incomplete_sequences),
+            ]
+            failed = any(bool(items) for _, items in failures)
+            message = f"Document extraction {'finished' if failed else 'complete'}: {structure_count} structures, {sequence_count} sequences, {len(assay_records)} assay values"
+            message += "".join(f". {text[0].upper()}{text[1:]}" for text, items in failures if items)
+            pending = [text for text, items in review if items]
+            if pending:
+                message += ". To review: " + "; ".join(pending)
             measurement_review_gaps = [
                 {"page": item["page"], "reason": item["llm_page_detection"]["gap"]}
                 for item in assay_diagnostics if (item.get("llm_page_detection") or {}).get("gap")
             ]
-            result_evidence_gaps = sum(gap["field"] == "result_records" for gap in sar_report["gaps"])
-            sequence_count = sum(record.get("STRUCTURE_TYPE") == "sequence_only" for record in structure_records)
-            structure_count = len(structure_records) - sequence_count
-            unreviewed_pages = _unreviewed_structure_pages(structure_diagnostics)
-            incomplete = (
-                unreviewed_pages or failed_structure_pages or failed_assay_pages or missing_assays
-                or page_read_failures or unread_tables
-                or incomplete_sequences or sequence_listing.get("count_mismatch") or structure_evidence_gaps
-                or result_evidence_gaps or measurement_review_gaps
-            )
-            outcome = "Pipeline finished with incomplete coverage" if incomplete else "Pipeline complete"
-            message = f"{outcome}: {structure_count} structures, {sequence_count} sequence records, {len(assay_records)} assay records"
-            if structure_evidence_gaps:
-                message += f". {structure_evidence_gaps} structure evidence gaps require review"
-            if result_evidence_gaps:
-                message += f". {result_evidence_gaps} result evidence gaps require review"
-            if measurement_review_gaps:
-                message += f". Measurement review has evidence gaps on {len(measurement_review_gaps)} pages"
-            if unreviewed_pages:
-                message += f". Structure review incomplete on {len(unreviewed_pages)} pages"
-            if failed_structure_pages:
-                message += f". Structure extraction failed on {len(failed_structure_pages)} pages"
-            if page_read_failures:
-                message += f". Page reading failed on {len(page_read_failures)} pages"
-            if unread_tables:
-                message += f". {len(unread_tables)} sequence tables could not be read"
-            if failed_assay_pages:
-                message += f". Assay processing incomplete on {len(failed_assay_pages)} pages"
-            if missing_assays:
-                message += f". No records for {len(missing_assays)} detected endpoints"
-            if incomplete_sequences:
-                message += f". {incomplete_sequences} sequence records could not be verified in full"
-            if sequence_listing.get("count_mismatch"):
-                message += ". The observed sequence count differs from the source listing count"
             _bind_subjects(
                 _get_task_or_404(task_id), _load_csv_records(output_dir / "structures.csv", output_dir),
                 _load_csv_records(output_dir / "assays.csv", output_dir), output_dir,
@@ -3371,8 +3397,8 @@ async def launch_full_pipeline_task(
                     "sequence_records_count": sequence_count,
                     "sequence_records_incomplete": incomplete_sequences,
                     "sequence_listing": sequence_listing,
-                    "structure_evidence_gaps": structure_evidence_gaps,
-                    "result_evidence_gaps": result_evidence_gaps,
+                    "structure_evidence_gaps": len(unextracted) + len(unread_graphs) + len(identity_conflicts),
+                    "result_evidence_gaps": len(unread_result_pages) + len(unbound_results),
                     "measurement_review_gaps": measurement_review_gaps,
                     "assay_records_count": len(assay_records),
                     "missing_assay_names": missing_assays,
