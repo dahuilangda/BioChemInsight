@@ -379,14 +379,22 @@ def recover_source_coordinates(smiles, image_path, molblock=None):
     digest = hashlib.sha256(Path(image_path).read_bytes()).hexdigest()
     key = (smiles, digest)
     with _source_coordinate_lock:
-        if key in _source_coordinate_cache: return _source_coordinate_cache[key]
+        if key in _source_coordinate_cache:
+            return _source_coordinate_cache[key]
+    from structure_parser import predict_lock_guard
+
+    with predict_lock_guard():
+        from utils.structure_recognition import _load_molnextr, extract_molblock
+
+        model = _load_molnextr()
+        prediction = model.predict_image_files([str(image_path)], return_atoms_bonds=True, return_confidence=False, batch_size=1, beam_size=1, n_best=1)[0]
         try:
-            from utils.structure_recognition import _load_molnextr, extract_molblock
-            model = _load_molnextr()
-            prediction = model.predict_image_files([str(image_path)], return_atoms_bonds=True, return_confidence=False, batch_size=1, beam_size=1, n_best=1)[0]
             result = _aligned_molblock(smiles, extract_molblock(prediction))
-        except Exception:
+        except (ValueError, RuntimeError, TypeError):
             result = None
-        if len(_source_coordinate_cache) >= 64: _source_coordinate_cache.pop(next(iter(_source_coordinate_cache)))
+    with _source_coordinate_lock:
+        _source_coordinate_cache.pop(key, None)
         _source_coordinate_cache[key] = result
-        return result
+        while len(_source_coordinate_cache) > 64:
+            _source_coordinate_cache.pop(next(iter(_source_coordinate_cache)))
+    return result

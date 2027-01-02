@@ -430,12 +430,10 @@ def discover_text_declared_series(page_contexts, min_named_members=3, max_member
     series_ids = list(series_members.keys())
     for series_id in series_ids:
         members = set(series_members[series_id])
-        for other_id, other_members in series_members.items():
-            if other_id == series_id or len(members) >= len(set(other_members)):
-                continue
-            if members.issubset(set(other_members)):
-                series_members.pop(series_id, None)
-                break
+        if any(other_id != series_id and members.issubset(other_members)
+               and (len(members) < len(other_members) or series_id < other_id)
+               for other_id, other_members in series_members.items()):
+            series_members.pop(series_id, None)
     declared = []
     for series_id, members in series_members.items():
         evidence_pages = [

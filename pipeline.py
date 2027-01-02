@@ -1687,6 +1687,7 @@ def _aggregate_compound_relationships(plan, enabled=True):
     merged_count = 0
     merged_ids = set()
     for key in order:
+        _, compound_id = key
         members = groups[key]
         if len(members) < 2:
             continue
@@ -5055,7 +5056,7 @@ def merge_data(structures_df, assay_data_dicts, output_dir, *, resolve_with_mode
         overwrite_compound_id=False,
     )
     structures_df = pd.DataFrame(structure_records) if structure_records else structures_df.copy()
-    structures_df['COMPOUND_ID'] = structures_df['COMPOUND_ID'].astype(str)
+    structures_df['COMPOUND_ID'] = structures_df['COMPOUND_ID'].fillna('').astype(str)
     official_ids = [normalize_compound_id_text(value) for value in structures_df['COMPOUND_ID'].tolist()]
     alias_map, ambiguous_aliases = build_compound_id_alias_map(official_ids)
     canonical_values = []

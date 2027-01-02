@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+import threading
 from collections import OrderedDict, defaultdict
 
 
@@ -52,6 +53,7 @@ _PAREN_PREFIX_IDENTIFIER_LABEL_PATTERN = re.compile(
     r'^\([A-Za-z0-9,+\-]+\)\s*[-–—]?\s*[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff\s.\-–—_/()]*$',
     flags=re.IGNORECASE,
 )
+_CACHE_LOCK = threading.Lock()
 _RESOLUTION_STATE_CACHE = OrderedDict()
 _RESOLUTION_STATE_CACHE_MAX_ENTRIES = 8
 _LLM_ALIAS_CACHE = OrderedDict()
@@ -304,18 +306,26 @@ def _normalize_official_ids(compound_id_list):
     return list(official_ids)
 
 
+def _cache_get(cache, key):
+    with _CACHE_LOCK:
+        if key not in cache:
+            return None
+        cache.move_to_end(key)
+        return cache[key]
+
+
 def _set_lru_cache_entry(cache, key, value, max_entries):
-    cache[key] = value
-    cache.move_to_end(key)
-    while len(cache) > max_entries:
-        cache.popitem(last=False)
+    with _CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > max_entries:
+            cache.popitem(last=False)
 
 
 def get_compound_id_resolution_state(compound_id_list):
     cache_key = tuple(str(compound_id) for compound_id in compound_id_list or ())
-    cached = _RESOLUTION_STATE_CACHE.get(cache_key)
+    cached = _cache_get(_RESOLUTION_STATE_CACHE, cache_key)
     if cached is not None:
-        _RESOLUTION_STATE_CACHE.move_to_end(cache_key)
         return cached
 
     official_ids = tuple(_normalize_official_ids(compound_id_list))
@@ -423,9 +433,8 @@ def resolve_compound_id_with_trace(raw_value, compound_id_list, resolver_fn=None
 
     if resolver_fn is not None:
         llm_cache_key = (alias_key, official_ids)
-        cached_llm_resolution = _LLM_ALIAS_CACHE.get(llm_cache_key)
+        cached_llm_resolution = _cache_get(_LLM_ALIAS_CACHE, llm_cache_key)
         if cached_llm_resolution is not None:
-            _LLM_ALIAS_CACHE.move_to_end(llm_cache_key)
             resolved = cached_llm_resolution
         else:
             try:

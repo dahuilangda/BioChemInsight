@@ -490,79 +490,62 @@ def should_review_primary_structure_id(id_result):
     return False
 
 
-def review_label_only_structure_role(image_file, initial_result, audit_path=None):
-    compound_id = str(initial_result.get('compound_id') or '').strip()
-    if not compound_id:
-        return initial_result
+def _review_structure_id(image_file, review_prompt, scope, compound_id, audit_path=None):
+    def parse(response_text):
+        payload = parse_visual_structure_id_payload(response_text)
+        payload['RAW_RESPONSE'] = response_text or ''
+        return payload
 
-    base_prompt = build_structure_to_id_prompt()
-    review_prompt = build_label_only_structure_role_review_prompt(base_prompt, compound_id)
     try:
-        def _parser(response_text):
-            payload = parse_visual_structure_id_payload(response_text)
-            payload['RAW_RESPONSE'] = response_text or ''
-            return payload
-
-        reviewed_payload = run_vision_json_task(
-            task_name='structure_to_id',
-            image_file=image_file,
-            prompt=review_prompt,
-            parser=_parser,
-            audit_path=audit_path,
-            metadata={'scope': 'label_only_role_review', 'compound_id': compound_id},
+        return run_vision_json_task(
+            task_name='structure_to_id', image_file=image_file, prompt=review_prompt, parser=parse,
+            audit_path=audit_path, metadata={'scope': scope, 'compound_id': compound_id},
         )
-        reviewed = parse_structure_id_response(reviewed_payload)
     except Exception as e:
-        print(f"Warning: second-pass structure role review failed for {image_file}: {e}")
-        return initial_result
-    if reviewed.get('compound_id'):
-        return reviewed
-    return initial_result
+        print(f"Warning: {scope} failed for {image_file}: {e}")
+        return None
 
 
-def verify_structure_id_with_visual_review(image_file, initial_result, audit_path=None):
-    if not STRUCTURE_ID_VERIFIER_ENABLED:
-        return initial_result
-    if not isinstance(initial_result, dict):
-        return initial_result
-
-    compound_id = str(initial_result.get('compound_id') or '').strip()
-    if not compound_id or compound_id.lower() == 'none':
-        return initial_result
-
-    id_source = str(initial_result.get('id_source') or '').strip().lower()
-    confidence = str(initial_result.get('confidence') or '').strip().lower()
-    if (STRUCTURE_ID_VERIFIER_CONDITIONAL
-            and confidence == 'high'
-            and id_source in STRUCTURE_ID_VERIFIER_SCHEME_SOURCES):
-        initial_result['id_verifier_skipped'] = 'scheme_anchored_high_confidence'
-        return initial_result
-
-    base_prompt = build_structure_to_id_prompt()
+def _id_review_prompt(builder, initial_result):
     review_payload = {
-        'COMPOUND_ID': compound_id,
+        'COMPOUND_ID': initial_result.get('compound_id', ''),
         'VISUAL_ROLE': initial_result.get('visual_role', ''),
         'ID_SOURCE': initial_result.get('id_source', ''),
         'EVIDENCE': initial_result.get('evidence', ''),
         'CONFIDENCE': initial_result.get('confidence', ''),
     }
-    review_prompt = build_review_structure_id_prompt(base_prompt, review_payload)
-    def _parser(response_text):
-        payload = parse_visual_structure_id_payload(response_text)
-        payload['RAW_RESPONSE'] = response_text or ''
-        return payload
+    return builder(build_structure_to_id_prompt(), review_payload)
 
-    reviewed_payload = run_vision_json_task(
-        task_name='structure_to_id',
-        image_file=image_file,
-        prompt=review_prompt,
-        parser=_parser,
-        audit_path=audit_path,
-        metadata={'scope': 'structure_id_verifier', 'compound_id': compound_id},
-    )
+
+def review_label_only_structure_role(image_file, initial_result, audit_path=None):
+    compound_id = str(initial_result.get('compound_id') or '').strip()
+    if not compound_id:
+        return initial_result
+    review_prompt = build_label_only_structure_role_review_prompt(build_structure_to_id_prompt(), compound_id)
+    reviewed_payload = _review_structure_id(image_file, review_prompt, 'label_only_role_review', compound_id, audit_path)
+    if reviewed_payload is None:
+        return initial_result
     reviewed = parse_structure_id_response(reviewed_payload)
-    reviewed_id_text = str(reviewed_payload.get('COMPOUND_ID') or '').strip() if isinstance(reviewed_payload, dict) else ''
+    return reviewed if reviewed.get('compound_id') else initial_result
 
+
+def verify_structure_id_with_visual_review(image_file, initial_result, audit_path=None):
+    if not STRUCTURE_ID_VERIFIER_ENABLED or not isinstance(initial_result, dict):
+        return initial_result
+    compound_id = str(initial_result.get('compound_id') or '').strip()
+    if not compound_id or compound_id.lower() == 'none':
+        return initial_result
+    id_source = str(initial_result.get('id_source') or '').strip().lower()
+    confidence = str(initial_result.get('confidence') or '').strip().lower()
+    if STRUCTURE_ID_VERIFIER_CONDITIONAL and confidence == 'high' and id_source in STRUCTURE_ID_VERIFIER_SCHEME_SOURCES:
+        initial_result['id_verifier_skipped'] = 'scheme_anchored_high_confidence'
+        return initial_result
+    review_prompt = _id_review_prompt(build_review_structure_id_prompt, initial_result)
+    reviewed_payload = _review_structure_id(image_file, review_prompt, 'structure_id_verifier', compound_id, audit_path)
+    if reviewed_payload is None:
+        return initial_result
+    reviewed = parse_structure_id_response(reviewed_payload)
+    reviewed_id_text = str(reviewed_payload.get('COMPOUND_ID') or '').strip()
     if reviewed.get('compound_id') is not None or reviewed_id_text.lower() == 'none':
         previous_raw = initial_result.get('raw_response', '')
         reviewed['initial_compound_id'] = compound_id
@@ -577,36 +560,11 @@ def verify_structure_id_with_visual_review(image_file, initial_result, audit_pat
 def review_primary_structure_id(image_file, initial_result, audit_path=None):
     if not should_review_primary_structure_id(initial_result):
         return initial_result
-
-    base_prompt = build_structure_to_id_prompt()
-    review_payload = {
-        'COMPOUND_ID': initial_result.get('compound_id', ''),
-        'VISUAL_ROLE': initial_result.get('visual_role', ''),
-        'ID_SOURCE': initial_result.get('id_source', ''),
-        'EVIDENCE': initial_result.get('evidence', ''),
-        'CONFIDENCE': initial_result.get('confidence', ''),
-    }
-    review_prompt = build_review_structure_primary_id_prompt(base_prompt, review_payload)
-
-    def _parser(response_text):
-        payload = parse_visual_structure_id_payload(response_text)
-        payload['RAW_RESPONSE'] = response_text or ''
-        return payload
-
-    try:
-        reviewed_payload = run_vision_json_task(
-            task_name='structure_to_id',
-            image_file=image_file,
-            prompt=review_prompt,
-            parser=_parser,
-            audit_path=audit_path,
-            metadata={'scope': 'structure_primary_id_review', 'compound_id': review_payload['COMPOUND_ID']},
-        )
-        reviewed = parse_structure_id_response(reviewed_payload)
-    except Exception as e:
-        print(f"Warning: primary structure ID review failed for {image_file}: {e}")
+    review_prompt = _id_review_prompt(build_review_structure_primary_id_prompt, initial_result)
+    reviewed_payload = _review_structure_id(image_file, review_prompt, 'structure_primary_id_review', initial_result.get('compound_id', ''), audit_path)
+    if reviewed_payload is None:
         return initial_result
-
+    reviewed = parse_structure_id_response(reviewed_payload)
     if reviewed.get('compound_id') is not None:
         previous_raw = initial_result.get('raw_response', '')
         reviewed['initial_compound_id'] = initial_result.get('initial_compound_id') or initial_result.get('compound_id', '')
@@ -625,8 +583,6 @@ def resolve_structure_id_candidate(
 ):
     try:
         raw_result = id_extract_fn(image_file, audit_path=audit_path, metadata={'scope': 'structure_id_initial'})
-    except TypeError:
-        raw_result = id_extract_fn(image_file)
     except perception_provider._Deferred:
         raise
     if isinstance(raw_result, str):
@@ -1797,6 +1753,12 @@ def extract_structures_from_pdf(
                 ])
                 resumed_page_rows.extend(resumed_rows[i])
                 resumed_page_filtered.extend(resumed_filtered.get(i) or [])
+                pending_id_jobs.extend(
+                    {'row': row, 'image_file': row.get('IMAGE_FILE'), 'page_num': i, 'segment_idx': segment_idx, 'page_structures': len(resumed_rows[i])}
+                    for segment_idx, row in enumerate(resumed_rows[i])
+                    if isinstance(row, dict) and row.get('IMAGE_FILE') and not parse_compound_id_response(row.get('COMPOUND_ID'))
+                    and not row.get('LOCAL_EVIDENCE_STATUS')
+                )
                 continue
             if i in partial_pages:
                 carried_rows[i] = resumed_rows[i]
@@ -1806,7 +1768,7 @@ def extract_structures_from_pdf(
             if os.path.exists(scanned_page_file_path):
                 pages_to_process.append((i, page_idx, scanned_page_file_path))
             else:
-                failed_pages[page_idx] = {'page': i, 'error_type': 'page_image_missing'}
+                failed_pages[i] = {'page': i, 'error_type': 'page_image_missing'}
         data_list.extend(resumed_page_rows)
         filtered_data_list.extend(resumed_page_filtered)
 
@@ -1827,17 +1789,21 @@ def extract_structures_from_pdf(
         data_list_offset = 0
         submit_cursor = 0
 
-        while submit_cursor < len(pages_to_process) and len(pending_futures) < max_inflight:
-            page_num, page_idx, scanned_page_file_path = pages_to_process[submit_cursor]
-            future = executor.submit(
-                process_page,
-                recognizer, page_num, scanned_page_file_path,
-                segmented_dir, images_dir, progress_callback, total_pages, page_idx, structure_filter_strictness,
-                audit_path, failed_pages, ledger,
-                done_segments=done_segments_of.get(page_num),
-            )
-            pending_futures[future] = (page_num, page_idx)
-            submit_cursor += 1
+        def submit_pages():
+            nonlocal submit_cursor
+            while submit_cursor < len(pages_to_process) and len(pending_futures) < max_inflight:
+                page_num, page_idx, scanned_page_file_path = pages_to_process[submit_cursor]
+                future = executor.submit(
+                    process_page,
+                    recognizer, page_num, scanned_page_file_path,
+                    segmented_dir, images_dir, progress_callback, total_pages, page_idx, structure_filter_strictness,
+                    audit_path, failed_pages, ledger,
+                    done_segments=done_segments_of.get(page_num),
+                )
+                pending_futures[future] = (page_num, page_idx)
+                submit_cursor += 1
+
+        submit_pages()
 
         while pending_futures:
             done_futures, _ = concurrent.futures.wait(
@@ -1857,13 +1823,9 @@ def extract_structures_from_pdf(
                     for queued in pending_futures:
                         queued.cancel()
                     raise RuntimeError(f"Structure extraction cannot run: {type(e).__name__}: {e}") from e
-                except TimeoutError:
-                    print(f"Timeout collecting results for page {page_num}")
-                    failed_pages[page_idx] = {'page': page_num, 'error_type': 'collect_timeout'}
-                    page_results[page_idx] = ([], [], [], [])
                 except Exception as e:
                     print(f"Error collecting results for page {page_num}: {e}")
-                    failed_pages[page_idx] = {'page': page_num, 'error_type': type(e).__name__, 'error': str(e)[:200]}
+                    failed_pages[page_num] = {'page': page_num, 'error_type': type(e).__name__, 'error': str(e)[:200]}
                     page_results[page_idx] = ([], [], [], [])
 
                 while next_flush_page_idx < len(pages_to_process):
@@ -1876,16 +1838,7 @@ def extract_structures_from_pdf(
                     if rows_callback:
                         rows_callback(data_list)
 
-                if submit_cursor < len(pages_to_process):
-                    next_page_num, next_page_idx, scanned_page_file_path = pages_to_process[submit_cursor]
-                    next_future = executor.submit(
-                        process_page,
-                        recognizer, next_page_num, scanned_page_file_path,
-                        segmented_dir, images_dir, progress_callback, total_pages, next_page_idx, structure_filter_strictness,
-                        audit_path, failed_pages, ledger
-                    )
-                    pending_futures[next_future] = (next_page_num, next_page_idx)
-                    submit_cursor += 1
+                submit_pages()
 
     flush_pending_id_jobs(flush_all=True)
 
