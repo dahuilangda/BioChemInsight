@@ -1,7 +1,4 @@
 {
-  "inherits": {
-    "runtime": "biocheminsight-model-common/references/runtime.json"
-  },
   "text": {
     "system_prompts": {
       "json_extraction": "You are a precise information extraction assistant. Follow the user's extraction rules exactly. When asked for JSON, return JSON only."

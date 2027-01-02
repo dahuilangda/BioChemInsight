@@ -332,14 +332,6 @@ def complete_members(text):
         return members, True
 
 
-def complete_items(text):
-    text = str(text or "").strip()
-    if not text.startswith("["):
-        return None
-    items, _, cut = _complete_array(text, 0)
-    return items, cut
-
-
 def _complete_array(text, pos):
     decoder = json.JSONDecoder()
     end, items = len(text), []

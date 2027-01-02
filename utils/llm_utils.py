@@ -42,7 +42,7 @@ except ImportError:
     logger.error("constants.py not found. Please ensure it's in the same directory, parent directory, or your PYTHONPATH.")
     sys.exit(1)
 
-from utils.model_tasks import TextTask, VisionTask
+from utils.model_tasks import VisionTask
 from utils.skill_prompt_loader import load_merged_skill_json, render_skill_reference
 from utils.compound_id_utils import canonicalize_alias_token, parse_compound_id_parts
 from utils import perception_provider
@@ -87,7 +87,8 @@ VISION_MODEL_CONCURRENCY = max(1, int(
 VISION_MAX_TOKENS = max(256, int(getattr(constants, 'VISION_MAX_TOKENS', 2048)))
 EXTRACTION_MAX_TOKENS = max(256, int(os.getenv('BCI_EXTRACTION_MAX_TOKENS', 131072)))
 EXTRACTION_TASKS = frozenset({
-    'extract_page_entities', 'extract_sequence_table', 'read_measurement_table', 'review_measurement_records', *STRUCTURE_SCHEMAS,
+    'extract_page_entities', 'extract_sequence_table', 'read_measurement_table', 'review_measurement_records',
+    'local_structure_evidence', 'pair_fragments_with_scaffold', 'read_markush_definitions_from_page', 'review_structure_confidence_batch',
 })
 LLM_MODEL_TIMEOUT_SECONDS = int(getattr(constants, 'LLM_MODEL_TIMEOUT_SECONDS', 180))
 LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS = max(1, int(getattr(constants, 'LLM_MODEL_OUTER_TIMEOUT_PADDING_SECONDS', 10)))
@@ -1064,52 +1065,26 @@ def _normalize_assay_match_object(value):
     }
 
 
-def _extract_assay_value_text(value):
-    if isinstance(value, dict):
-        for key in ('value', 'VALUE', 'assay_value', 'ASSAY_VALUE'):
-            if key in value:
-                candidate = value.get(key)
-                return '' if candidate is None else str(candidate).strip()
-        return ''
-    if value is None:
-        return ''
-    return str(value).strip()
-
-
 def _normalize_assay_value_object(value, expected_assay_name=None, requested_assay_names=None):
-    if isinstance(value, dict):
-        raw_value = None
-        for key in ('value', 'VALUE', 'assay_value', 'ASSAY_VALUE'):
-            if key in value:
-                raw_value = value.get(key)
-                break
-        assay_value = '' if raw_value is None else str(raw_value).strip()
-        if not assay_value:
-            return None
-        normalized = {
-            **{key: str(value.get(key) or '') for key in ('endpoint', 'target', 'source_kind')},
-            'value': assay_value,
-            'unit': str(value.get('unit') or value.get('UNIT') or '').strip(),
-            'method': str(value.get('method') or value.get('METHOD') or '').strip(),
-            'description': str(value.get('description') or value.get('DESCRIPTION') or '').strip(),
-            'confidence': str(value.get('confidence') or value.get('CONFIDENCE') or '').strip(),
-            'reason': str(value.get('reason') or value.get('REASON') or '').strip(),
-            'assay_match': _normalize_assay_match_object(value),
-        }
-        if not validate_rich_assay_value(normalized, expected_assay_name, requested_assay_names):
-            return None
-        return normalized
-    assay_value = _extract_assay_value_text(value)
+    if not isinstance(value, dict):
+        return None
+    raw_value = None
+    for key in ('value', 'VALUE', 'assay_value', 'ASSAY_VALUE'):
+        if key in value:
+            raw_value = value.get(key)
+            break
+    assay_value = '' if raw_value is None else str(raw_value).strip()
     if not assay_value:
         return None
     normalized = {
+        **{key: str(value.get(key) or '') for key in ('endpoint', 'target', 'source_kind')},
         'value': assay_value,
-        'unit': '',
-        'method': '',
-        'description': '',
-        'confidence': '',
-        'reason': '',
-        'assay_match': {},
+        'unit': str(value.get('unit') or value.get('UNIT') or '').strip(),
+        'method': str(value.get('method') or value.get('METHOD') or '').strip(),
+        'description': str(value.get('description') or value.get('DESCRIPTION') or '').strip(),
+        'confidence': str(value.get('confidence') or value.get('CONFIDENCE') or '').strip(),
+        'reason': str(value.get('reason') or value.get('REASON') or '').strip(),
+        'assay_match': _normalize_assay_match_object(value),
     }
     if not validate_rich_assay_value(normalized, expected_assay_name, requested_assay_names):
         return None
@@ -2142,7 +2117,6 @@ def _claim_model_slot(directory, count, deadline, label):
 
 
 _model_call_deadline = ContextVar('model_call_deadline', default=None)
-_thread_local_meter_provider = __import__('threading').local()
 
 
 def _model_request_timeout(timeout, label):
@@ -2254,19 +2228,13 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
             str(primary) if primary else None, prompt, task_name,
             image_paths=[str(path) for path in image_files] if image_files is not None else None,
             response_schema=response_schema, about=about, context=context)
-        _thread_local_meter_provider.value = 'agent'
         return sanitize_model_response_text(answer_text)
 
     def operation():
-        if image_files is not None or response_schema is not None or max_response_tokens is not None:
-            return _call_visual_model_inner(
-                image_file, prompt, preserve_response=preserve_response,
-                image_files=image_files, response_schema=response_schema,
-                **({"max_response_tokens": max_response_tokens} if max_response_tokens is not None else {}),
-            )
-        if preserve_response:
-            return _call_visual_model_inner(image_file, prompt, preserve_response=True)
-        return _call_visual_model_inner(image_file, prompt)
+        return _call_visual_model_inner(
+            image_file, prompt, preserve_response=preserve_response, image_files=image_files,
+            response_schema=response_schema, max_response_tokens=max_response_tokens, task_name=task_name,
+        )
 
     shared_slots = _shared_vision_provider_slots(VISUAL_MODEL_URL)
     retries = VISION_MODEL_MAX_RETRIES if retries is None else max(1, int(retries))
@@ -2294,7 +2262,7 @@ def call_visual_model(image_file, prompt, retries=None, *, preserve_response=Fal
 
 
 def _call_visual_model_inner(image_file, prompt, *, preserve_response=False,
-                             image_files=None, response_schema=None, max_response_tokens=None):
+                             image_files=None, response_schema=None, max_response_tokens=None, task_name='vision'):
     response_text = None
     actual_model_name = VISUAL_MODEL_NAME
     json_system_prompt = get_system_prompt(
@@ -2324,10 +2292,6 @@ def _call_visual_model_inner(image_file, prompt, *, preserve_response=False,
             timeout=_model_request_timeout(_vision_timeout, "Visual model"),
             max_retries=0,
         )
-        task_name = "visual_id_extraction"
-        lowered_prompt = prompt.lower() if isinstance(prompt, str) else ""
-        if "structure_type" in lowered_prompt or "crop_status" in lowered_prompt:
-            task_name = "visual_json_classification"
         temperature = get_task_temperature(
             VISION_MODEL_RUNTIME, task_name, channel="vision", default=0.0
         )
