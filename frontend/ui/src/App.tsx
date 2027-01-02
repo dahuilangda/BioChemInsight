@@ -298,11 +298,11 @@ const Icon: React.FC<{
       </svg>
     );
   }
-  if (name === 'go') {
+  if (name === 'retry') {
     return (
       <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M5 12h13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        <path d="m13 6 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M20 12a8 8 0 1 1-2.4-5.7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M20 4v4.5h-4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
   }
@@ -5777,7 +5777,7 @@ const App: React.FC = () => {
 </>} status={<>                    {saveStatusMeta && (
                       <div className={`review-main__status review-save--${reviewRestoring ? 'saving' : saveStatus}`} role="status" title={saveStatusMeta.label} aria-label={saveStatusMeta.label} aria-busy={reviewRestoring || saveStatus === 'saving'}>
                         {saveStatus === 'error'
-                          ? <button type="button" className="small-btn" aria-label="Retry save" title="Retry save" onClick={() => { void performAutoSave(); }}><Icon name="go" className="button-icon" /></button>
+                          ? <button type="button" className="review-save-retry" aria-label="Retry save" title="Not saved · Retry save" onClick={() => { void performAutoSave(); }}><Icon name="retry" className="button-icon" /></button>
                           : reviewRestoring || saveStatus === 'saving'
                           ? <span className="review-save-spinner" aria-hidden="true" />
                           : saveStatus === 'pending'
