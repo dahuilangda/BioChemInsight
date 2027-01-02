@@ -159,8 +159,9 @@ class DocumentHarness:
         readings = {}
         transcriptions = {}
         for entry in evidence:
-            reader = entry["seq_id"].strip().casefold() or entry.get("source_label", "").strip()
-            if not reader:
+            ref = entry["seq_id"].strip().casefold()
+            reader = ("seq_id", ref) if ref else ("source_label", entry.get("source_label", "").strip())
+            if not reader[1]:
                 continue
             reading = (compact_notation(sequence_notation(entry["sequence_one_letter"], entry["sequence_text"])),
                        bool(entry.get("cyclic")))
@@ -213,8 +214,8 @@ class DocumentHarness:
                 not ref and (label, compact_notation(notation)) in linked_labels
             ):
                 continue
-            reader = ref.casefold() or label
-            agreed = (not reader or len(readings.get(reader, ())) == 1
+            reader = ("seq_id", ref.casefold()) if ref else ("source_label", label)
+            agreed = (not reader[1] or len(readings.get(reader, ())) == 1
                       or not readings.get(reader) and len(transcriptions.get(reader, ())) <= 1)
             structure = (
                 sequence_structure(entry["sequence_one_letter"], bool(entry.get("cyclic")))
