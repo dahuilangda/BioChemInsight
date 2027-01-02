@@ -9,8 +9,6 @@ from fastapi import HTTPException, Request
 
 
 http_request: ContextVar[Request | None] = ContextVar("task_request", default=None)
-REVIEW_LINK_SECONDS = 300
-REVIEW_SESSION_SECONDS = 3600
 WORKBENCH_COOKIE = "bci_workbench"
 WORKBENCH_SESSION_SECONDS = 365 * 24 * 3600
 
@@ -80,31 +78,6 @@ def workbench_owner(manager) -> str | None:
 
 def issue_workbench_session(manager) -> str:
     return _issue_credential(manager, "workbench", ttl=WORKBENCH_SESSION_SECONDS)
-
-
-def review_cookie_name(task_id: str) -> str:
-    return f"bci_review_{task_id}"
-
-
-def issue_review_link(manager, task_id: str) -> str:
-    return _issue_credential(manager, "review_link", task_id, REVIEW_LINK_SECONDS)
-
-
-def redeem_review_link(manager, task_id: str, code: str) -> str:
-    digest = credential_digest(code)
-    if not digest:
-        raise HTTPException(status_code=404, detail="Review link expired or already used")
-    session = token_hex(32)
-    with manager.database.transaction() as db:
-        now = time()
-        redeemed = db.execute("""
-            DELETE FROM task_credentials
-            WHERE kind = 'review_link' AND scope = ? AND digest = ? AND expires_at > ?
-        """, (task_id, digest, now))
-        if not redeemed.rowcount:
-            raise HTTPException(status_code=404, detail="Review link expired or already used")
-        _save_credential(db, "review_session", task_id, credential_digest(session), now + REVIEW_SESSION_SECONDS)
-    return session
 
 
 def token_access(manager, task_id, owner, browser_owner):

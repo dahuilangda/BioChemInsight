@@ -132,9 +132,9 @@ from . import agent_jobs
 from .task_mail import TaskMail, email_address
 from .task_paths import TASK_OUTPUT_ROOT, artifact_task_id, task_directory
 from .task_connection import (
-    REVIEW_SESSION_SECONDS, WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
-    issue_connection, issue_review_link, issue_workbench_session, redeem_review_link, require_connection,
-    bearer_digest, remember_task, review_cookie_name, token_access, workbench_owner,
+    WORKBENCH_COOKIE, WORKBENCH_SESSION_SECONDS, can_access_task, can_manage_task, http_request,
+    issue_connection, issue_workbench_session, require_connection,
+    bearer_digest, remember_task, token_access, workbench_owner,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -860,7 +860,6 @@ def render_smiles_batch_endpoint(payload: RenderSmilesBatchRequest) -> RenderSmi
 
 
 MAX_PAGE_RANGE_SPAN = 10000
-MAX_ZOOM = 8.0
 
 
 def parse_pages_input(pages_str: Optional[str], explicit_pages: Optional[List[int]]) -> List[int]:
@@ -1698,42 +1697,6 @@ def _ensure_pdf_or_404(pdf_id: str):
         raise HTTPException(status_code=404, detail=f"PDF '{pdf_id}' not found")
 
 
-def render_pdf_page(pdf_path: Path, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> str:
-    if page_num < 1:
-        raise HTTPException(status_code=400, detail="Page numbers are 1-based")
-    zoom = max(0.1, min(float(zoom), MAX_ZOOM))
-    try:
-        with fitz.open(pdf_path) as doc:
-            if page_num > doc.page_count:
-                raise HTTPException(status_code=404, detail="Page not found")
-            page = doc[page_num - 1]
-            matrix = fitz.Matrix(zoom, zoom)
-            pix = page.get_pixmap(matrix=matrix)
-            img_bytes = pix.tobytes("png")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to render page: {exc}") from exc
-
-    if max_width and pix.width > max_width:
-        try:
-            with Image.open(io.BytesIO(img_bytes)) as img:
-                width, height = img.size
-                if width > max_width:
-                    ratio = max_width / float(width)
-                    new_height = int(height * ratio)
-                    resample = getattr(Image, "Resampling", Image)
-                    resized = img.resize((max_width, new_height), resample.LANCZOS)
-                    buffer = io.BytesIO()
-                    resized.save(buffer, format="PNG", optimize=True)
-                    img_bytes = buffer.getvalue()
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to resize page: {exc}") from exc
-
-    encoded = base64.b64encode(img_bytes).decode("utf-8")
-    return encoded
-
-
 def _assay_names_from_detection_diagnostics(diagnostics: List[dict]) -> List[str]:
     names: List[str] = []
     seen = set()
@@ -2565,15 +2528,6 @@ def get_pdf_search_page(pdf_id: str, page_num: int, ocr: bool = False, words: bo
         ) from None
 
 
-@app.get("/api/pdfs/{pdf_id}/pages/{page_num}")
-@limit_request_work(render_capacity)
-def get_pdf_page(pdf_id: str, page_num: int, zoom: float = 2.0, max_width: Optional[int] = None) -> dict:
-    pdf_id = _ensure_usable_identifier(pdf_id, "PDF ID")
-    pdf_doc = _ensure_pdf_or_404(pdf_id)
-    encoded = render_pdf_page(pdf_doc.stored_path, page_num, zoom, max_width)
-    return {"page": page_num, "image": encoded}
-
-
 class ManualRegionRequest(BaseModel):
     page: int
     x: float
@@ -2771,16 +2725,6 @@ def extract_pdf_region(pdf_id: str, operation: str, payload: ManualRegionRequest
         raise HTTPException(status_code=422, detail="Select a valid region inside the PDF page")
     _submission_owner()
     return REGION_OPERATIONS[operation](document.stored_path, payload)
-
-
-@app.get("/api/tasks/{task_id}/region")
-def get_region_extraction(task_id: str):
-    task = _get_task_or_404(task_id)
-    if task.type != "region_extraction":
-        raise HTTPException(status_code=404, detail="Region task not found")
-    if task.status != "completed" or not task.result_path:
-        raise HTTPException(status_code=409, detail="Region extraction has not completed")
-    return FileResponse(task.result_path, media_type="application/json")
 
 
 @app.post("/api/tasks/auto-detect", response_model=TaskStatusResponse, status_code=202)
@@ -3744,29 +3688,6 @@ def connect_agent_jobs(payload: JobsPairingRequest):
 def disconnect_agent_jobs(identifier: str):
     agent_jobs.unlink_jobs(task_manager, identifier)
     return list_jobs_connections()
-
-
-@app.post("/api/tasks/{task_id}/review-links", status_code=201)
-def create_task_review_link(task_id: str):
-    task = _get_task_or_404(task_id)
-    if not task.metadata.get("connection"):
-        raise HTTPException(status_code=409, detail="This task is available directly in Workbench")
-    return {"code": issue_review_link(task_manager, task.id)}
-
-
-class TaskReviewSessionRequest(BaseModel):
-    code: str
-
-
-@app.post("/api/tasks/{task_id}/review-session", status_code=204)
-def create_task_review_session(task_id: str, payload: TaskReviewSessionRequest):
-    task_id = _ensure_usable_identifier(task_id, "Task ID")
-    session = redeem_review_link(task_manager, task_id, payload.code)
-    response = Response(status_code=204)
-    response.set_cookie(review_cookie_name(task_id), session, max_age=REVIEW_SESSION_SECONDS,
-                        httponly=True, secure=True, samesite="strict", path="/api")
-    response.headers["Cache-Control"] = "no-store"
-    return response
 
 
 @app.post("/api/tasks/full-pipeline", response_model=TaskStatusResponse, status_code=202)
