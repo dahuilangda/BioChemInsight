@@ -238,12 +238,19 @@ export async function fetchTasks(
 
 const structureRevisions = new Map<string, string>();
 
-export async function fetchTaskStructures(taskId: string): Promise<StructuresResult> {
+const structuresInFlight = new Map<string, Promise<StructuresResult>>();
+
+export function fetchTaskStructures(taskId: string): Promise<StructuresResult> {
   assertUsableId(taskId, 'Task ID');
-  const response = await api.get<StructuresResult>(`/tasks/${taskId}/structures`);
-  structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
-  seedAssayContext(taskId, response.data.assay_context);
-  return response.data;
+  const pending = structuresInFlight.get(taskId);
+  if (pending) return pending;
+  const request = api.get<StructuresResult>(`/tasks/${taskId}/structures`).then((response) => {
+    structureRevisions.set(taskId, String(response.data.task?.params?.records_revision || '0'));
+    seedAssayContext(taskId, response.data.assay_context);
+    return response.data;
+  }).finally(() => { if (structuresInFlight.get(taskId) === request) structuresInFlight.delete(taskId); });
+  structuresInFlight.set(taskId, request);
+  return request;
 }
 
 export async function updateTaskStructures(taskId: string, records: StructuresResult['records']): Promise<StructuresResult> {
