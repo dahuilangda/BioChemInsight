@@ -736,6 +736,9 @@ def run_json_task(
                 "len:" + hashlib.sha256(prompt_hint.encode()).hexdigest()[:12]
             )
 
+    final_audit: list[ModelCallAudit | None] = [None]
+    metered_usage: dict[str, Any] = {}
+
     def _write_audit(ok, attempt_number, response_text, exc=None, usage=None, timing=None):
         audit = ModelCallAudit(
             task_name=task_name,
@@ -757,100 +760,113 @@ def run_json_task(
             metadata=dict(metadata or {}),
         )
         append_jsonl(audit_path, asdict(audit))
+        final_audit[0] = audit
+        for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = (usage or {}).get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                metered_usage[field] = metered_usage.get(field, 0) + value
+
+    def _meter():
+        audit = final_audit[0]
+        if audit is None:
+            return
         try:
             from utils.metering import record_model
             from utils.perception_provider import current_task_id, provider as _pp
             if _pp() != 'agent':
-                record_model(task_name, channel, ok, attempt_number,
-                             audit.elapsed_ms, usage=audit.usage,
+                record_model(task_name, channel, audit.ok, audit.attempts, audit.elapsed_ms,
+                             usage=metered_usage or dict(audit.usage),
                              provider=str((metadata or {}).get('model') or ''),
                              task_id=str((metadata or {}).get('task_id') or current_task_id()))
         except Exception:
             pass
 
-    if deadline is not None and time.monotonic() >= deadline:
-        error = ModelTimeoutError(f"{task_name} exceeded its deadline before execution")
-        _write_audit(False, 0, '', exc=error)
-        raise error
-
-    provider = tuple(str((metadata or {}).get(key) or "") for key in ("url", "model"))
-    circuit_key = task_name
-    if any(provider):
-        identity = json.dumps((channel, *provider), ensure_ascii=False)
-        circuit_key += ":" + hashlib.sha256(identity.encode()).hexdigest()[:12]
     try:
-        is_probe = bool(_circuit_gate(circuit_key))
-    except ModelCircuitOpenError as exc:
-        _write_audit(False, 0, "", exc=exc)
-        raise
-
-    attempt = 0
-    try:
-        allow_repair = repair_contract and attempts == 1
-        answered = stalled = 0
-        while True:
-            if deadline is not None and time.monotonic() >= deadline:
-                last_exc = ModelTimeoutError(f"{task_name} exceeded its deadline")
-                _write_audit(False, attempt, "", exc=last_exc)
-                break
-            attempt += 1
-            response_text = ""
-            operation_usage = {}
-            operation_timing = None
-            _thread_local_usage.value = {}
-            _thread_local_timing.value = {}
-            try:
-                response_text = operation()
-                operation_usage = dict(_captured_usage(channel))
-                operation_timing = _thread_local_timing.value.copy()
-                parsed = parser(response_text)
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise ModelTimeoutError(f"{task_name} exceeded its deadline")
-            except Exception as exc:
-                if isinstance(exc, PerceptionPromptNeeded):
-                    raise
-                limit = as_output_limit_error(exc)
-                if limit is not None:
-                    exc = limit
-                if isinstance(exc, ModelOutputLimitError):
-                    response_text = exc.response_text
-                    operation_usage = dict(_captured_usage(channel))
-                if operation_timing is None:
-                    operation_timing = _thread_local_timing.value
-                last_exc = exc
-                _write_audit(
-                    False, attempt, response_text, exc=exc, usage=operation_usage,
-                    timing=operation_timing,
-                )
-                timed_out = classify_exception(exc) == "timeout"
-                stalled += timed_out
-                answered += not timed_out
-                can_repair = allow_repair and answered == 1 and bool(response_text) and isinstance(exc, ModelContractError)
-                if not is_retryable_exception(exc) or stalled > TIMEOUT_REASKS or (answered >= attempts and not can_repair):
-                    break
-                delay = delays[attempt - 1] if attempt - 1 < len(delays) else attempt
-                delay = max(0.0, float(delay), retry_after_seconds(exc))
-                remaining = deadline - time.monotonic() if deadline is not None else 60.0
-                if delay >= remaining:
-                    break
-                if on_retry is not None:
-                    on_retry(exc, response_text, attempt)
-                time.sleep(delay)
-            else:
-                _write_audit(True, attempt, response_text, usage=operation_usage, timing=operation_timing)
-                _circuit_record(circuit_key, "ok", is_probe=is_probe)
-                last_exc = None
-                break
-    except BaseException as exc:
-        _circuit_record(circuit_key, classify_exception(exc), is_probe=is_probe)
-        raise
-
-    if last_exc is None:
         if deadline is not None and time.monotonic() >= deadline:
-            raise ModelTimeoutError(f"{task_name} exceeded its deadline during completion")
-        return parsed
-    if attempt:
-        _circuit_record(circuit_key, classify_exception(last_exc), is_probe=is_probe)
-    elif is_probe:
-        _release_circuit_probe(circuit_key)
-    raise_classified_error(task_name, attempt, last_exc)
+            error = ModelTimeoutError(f"{task_name} exceeded its deadline before execution")
+            _write_audit(False, 0, '', exc=error)
+            raise error
+
+        provider = tuple(str((metadata or {}).get(key) or "") for key in ("url", "model"))
+        circuit_key = task_name
+        if any(provider):
+            identity = json.dumps((channel, *provider), ensure_ascii=False)
+            circuit_key += ":" + hashlib.sha256(identity.encode()).hexdigest()[:12]
+        try:
+            is_probe = bool(_circuit_gate(circuit_key))
+        except ModelCircuitOpenError as exc:
+            _write_audit(False, 0, "", exc=exc)
+            raise
+
+        attempt = 0
+        try:
+            allow_repair = repair_contract and attempts == 1
+            answered = stalled = 0
+            while True:
+                if deadline is not None and time.monotonic() >= deadline:
+                    last_exc = ModelTimeoutError(f"{task_name} exceeded its deadline")
+                    _write_audit(False, attempt, "", exc=last_exc)
+                    break
+                attempt += 1
+                response_text = ""
+                operation_usage = {}
+                operation_timing = None
+                _thread_local_usage.value = {}
+                _thread_local_timing.value = {}
+                try:
+                    response_text = operation()
+                    operation_usage = dict(_captured_usage(channel))
+                    operation_timing = _thread_local_timing.value.copy()
+                    parsed = parser(response_text)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise ModelTimeoutError(f"{task_name} exceeded its deadline")
+                except Exception as exc:
+                    if isinstance(exc, PerceptionPromptNeeded):
+                        raise
+                    limit = as_output_limit_error(exc)
+                    if limit is not None:
+                        exc = limit
+                    if isinstance(exc, ModelOutputLimitError):
+                        response_text = exc.response_text
+                        operation_usage = dict(_captured_usage(channel))
+                    if operation_timing is None:
+                        operation_timing = _thread_local_timing.value
+                    last_exc = exc
+                    _write_audit(
+                        False, attempt, response_text, exc=exc, usage=operation_usage,
+                        timing=operation_timing,
+                    )
+                    timed_out = classify_exception(exc) == "timeout"
+                    stalled += timed_out
+                    answered += not timed_out
+                    can_repair = allow_repair and answered == 1 and bool(response_text) and isinstance(exc, ModelContractError)
+                    if not is_retryable_exception(exc) or stalled > TIMEOUT_REASKS or (answered >= attempts and not can_repair):
+                        break
+                    delay = delays[attempt - 1] if attempt - 1 < len(delays) else attempt
+                    delay = max(0.0, float(delay), retry_after_seconds(exc))
+                    remaining = deadline - time.monotonic() if deadline is not None else 60.0
+                    if delay >= remaining:
+                        break
+                    if on_retry is not None:
+                        on_retry(exc, response_text, attempt)
+                    time.sleep(delay)
+                else:
+                    _write_audit(True, attempt, response_text, usage=operation_usage, timing=operation_timing)
+                    _circuit_record(circuit_key, "ok", is_probe=is_probe)
+                    last_exc = None
+                    break
+        except BaseException as exc:
+            _circuit_record(circuit_key, classify_exception(exc), is_probe=is_probe)
+            raise
+
+        if last_exc is None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ModelTimeoutError(f"{task_name} exceeded its deadline during completion")
+            return parsed
+        if attempt:
+            _circuit_record(circuit_key, classify_exception(last_exc), is_probe=is_probe)
+        elif is_probe:
+            _release_circuit_probe(circuit_key)
+        raise_classified_error(task_name, attempt, last_exc)
+    finally:
+        _meter()

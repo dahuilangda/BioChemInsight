@@ -102,12 +102,18 @@ def record_perception(event: str, request_id: str, task_name: str, *, task_id: s
 
 
 _NON_PRODUCTION_TASKS = {"test", "multi-image-test", "task_x", "roles", "classify", ""}
-_PRODUCTION_PROVIDERS = {"", "agent", "gemma4-31b"}
+
+
+def _production_providers() -> frozenset[str]:
+    import constants
+
+    names = (getattr(constants, "VISUAL_MODEL_NAME", None), getattr(constants, "LLM_OPENAI_COMPATIBLE_MODEL_NAME", None))
+    return frozenset({"", "agent", *(str(name) for name in names if name)})
 
 
 def _is_production(row: dict) -> bool:
     return (row.get("task_name") not in _NON_PRODUCTION_TASKS
-            and str(row.get("provider") or "") in _PRODUCTION_PROVIDERS)
+            and str(row.get("provider") or "") in _production_providers())
 
 
 def _read_ledger(name: str) -> list[dict]:

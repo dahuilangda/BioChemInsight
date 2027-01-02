@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from utils.file_utils import file_sha256
@@ -86,24 +87,20 @@ def current_connection() -> str:
         return _CURRENT_CONNECTION
 
 
-_DIRECT_SCOPE = 0
-_SCOPE_LOCK = threading.Lock()
+_DIRECT_DEPTH = ContextVar("direct_model_depth", default=0)
 
 
 @contextmanager
 def direct_model_scope():
-    global _DIRECT_SCOPE
-    with _SCOPE_LOCK:
-        _DIRECT_SCOPE += 1
+    token = _DIRECT_DEPTH.set(_DIRECT_DEPTH.get() + 1)
     try:
         yield
     finally:
-        with _SCOPE_LOCK:
-            _DIRECT_SCOPE -= 1
+        _DIRECT_DEPTH.reset(token)
 
 
 def provider() -> str:
-    if _DIRECT_SCOPE:
+    if _DIRECT_DEPTH.get():
         return "deployment"
     declared = _DECLARED_PROVIDER.strip().lower()
     if declared in {"agent", "deployment"}:
