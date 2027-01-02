@@ -20,7 +20,7 @@ from utils.compound_labels import complete_compound_label
 KINDS = {'experimental', 'predicted', 'calculated', 'unknown'}
 IDENTIFIER_SOURCES = ('drawing', 'heading', 'none', 'unresolved')
 PRINTED_SOURCES = frozenset({'drawing', 'heading'})
-STRUCTURE_VIEWS = ('page', 'spread')
+STRUCTURE_VIEWS = ('page', 'spread', 'following')
 STRUCTURE_ROLES = frozenset({'final_product', 'product', 'intermediate', 'reactant', 'reagent_or_condition',
                              'table_entry', 'standalone_compound', 'unknown'})
 SHARED_PAGE_BOXES = range(2, 13)
@@ -422,7 +422,18 @@ def _page_views(image_path, role):
     previous = _preceding_page(image_path)
     if previous and role not in RECORDLESS_ROLES:
         views.append({'view': 'spread', 'preceding_image': previous})
+    following = _following_page(image_path)
+    if following and role not in RECORDLESS_ROLES:
+        views.append({'view': 'following', 'preceding_image': following})
     return views
+
+
+def _following_page(image_path):
+    match = re.fullmatch(r'(.*page_)(\d+)(\.\w+)', str(image_path))
+    if match is None:
+        return None
+    path = Path(f'{match.group(1)}{int(match.group(2)) + 1}{match.group(3)}')
+    return path if path.is_file() else None
 
 
 def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
@@ -473,7 +484,8 @@ def review_structure_regions(jobs, *, audit_path=None, require_answers=False):
                     else:
                         row.update(VISUAL_ROLE=reading['role'], ROLE_EVIDENCE=reading['evidence'])
                 role = str(row.get('VISUAL_ROLE') or '').strip().lower()
-                for attempt, view in enumerate(_page_views(image_path, role), 1):
+                views = _page_views(image_path, role) if row.get('LOCAL_EVIDENCE_STATUS') != 'verified' else [{'view': 'page'}]
+                for attempt, view in enumerate(views, 1):
                     try:
                         reading = read_evidence(
                             page, 'local_structure_evidence', audit_path=audit_path,

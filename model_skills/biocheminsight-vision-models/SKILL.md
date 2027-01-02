@@ -55,6 +55,7 @@ Run settings are in `references/runtime.json`. Output shapes are in `references/
 - `rules/role.md`: the role of a drawing in what its page draws around it.
 - `views/page.md`: one page with the subject drawing marked.
 - `views/spread.md`: a page with the page before it, and the rule for a record that continues from it.
+- `views/following.md`: a page with the page after it, for a record or heading that runs on to the next page.
 - `views/generic.md`: added when the classifier typed the subject as a generic structure.
 
 ## Catalogue
