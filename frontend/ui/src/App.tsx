@@ -3157,17 +3157,17 @@ const App: React.FC = () => {
       const filteredCount = (structureResults.filtered_records ?? []).length;
       const assayCount = assayResults.records.length;
       showToast(
-        `Pipeline complete: ${structureCount} structure${structureCount === 1 ? '' : 's'}` +
+        `Document extraction complete: ${structureCount} structure${structureCount === 1 ? '' : 's'}` +
         `${filteredCount ? `, ${filteredCount} filtered` : ''}` +
         `, ${assayCount} assay record${assayCount === 1 ? '' : 's'}. Review results in Step 4.`,
       );
       if (!suppressAutoStepUntilNextJobRef.current) setCurrentStep(4);
     }
     if (updated.status === 'failed') {
-      setError(updated.error || 'Full pipeline failed');
+      setError(updated.error || 'Document extraction failed');
     }
     if (updated.status === 'canceled') {
-      showToast(updated.message || 'Full pipeline canceled.');
+      showToast(updated.message || 'Document extraction canceled.');
     }
   }, [applyDetectedAssayPages, applyDetectedStructurePages, applyDetectedAssayNames]);
 
@@ -3594,7 +3594,7 @@ const App: React.FC = () => {
         showToast(resumeOf ? 'Resuming the job.' : 'Extraction started.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit full pipeline task');
+      setError(err instanceof Error ? err.message : 'Failed to start document extraction');
     } finally {
       if (fullPipelineSubmissionRef.current === submission) fullPipelineSubmissionRef.current = null;
       setIsFullPipelineSubmitting(false);
@@ -3634,7 +3634,7 @@ const App: React.FC = () => {
   };
   const waitingForPerception = runningTask?.status === 'awaiting_perception';
   const perceptionTask = waitingForPerception && runningTask.perception_pending !== 0 ? runningTask : null;
-  const runningTaskLabel = fullPipelineTask === runningTask && runningTask ? 'Pipeline'
+  const runningTaskLabel = fullPipelineTask === runningTask && runningTask ? 'Document'
     : structureTask === runningTask && runningTask ? 'Structures'
     : assayTask === runningTask && runningTask ? 'Bioactivity'
     : autoDetectTask === runningTask && runningTask ? 'Page detection'
@@ -4398,7 +4398,7 @@ const App: React.FC = () => {
         .then((task) => {
           if (!isCurrentRestore()) return;
           setFullPipelineTask(task);
-          if (task.status === 'failed') setError(task.error || 'Full pipeline failed.');
+          if (task.status === 'failed') setError(task.error || 'Document extraction failed.');
           const taskParams = task.params as Record<string, unknown>;
           if (Object.prototype.hasOwnProperty.call(taskParams ?? {}, 'detected_structure_pages')) {
             applyDetectedStructurePages(taskParams?.detected_structure_pages);
@@ -4426,7 +4426,7 @@ const App: React.FC = () => {
           }
           return undefined;
         })
-        .catch(() => { if (isCurrentRestore()) setError('Could not restore the full pipeline task.'); }).finally(() => finishResultRestore('fullPipelineTask'));
+        .catch(() => { if (isCurrentRestore()) setError('Could not restore the document extraction job.'); }).finally(() => finishResultRestore('fullPipelineTask'));
     }
   }, [
     applyDetectedAssayNames,

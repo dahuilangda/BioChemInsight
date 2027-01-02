@@ -4165,7 +4165,7 @@ def match_task_compounds(task_id: str) -> CompoundMatchResponse:
 
     task = _require_editable_task(task_id)
     if task.type != "full_pipeline" or task.status != "completed":
-        raise HTTPException(status_code=409, detail="Compound matching needs a completed pipeline with assays")
+        raise HTTPException(status_code=409, detail="Compound matching needs a completed document extraction with assay values")
     output_dir = Path(task.result_path).parent if task.result_path else task_directory(task.id, task.created_at)
     pdf_doc = _ensure_pdf_or_404(task.pdf_id)
     try:
