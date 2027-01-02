@@ -996,13 +996,13 @@ def _detected_endpoints_instruction(assay_names):
     )
 
 
-def preceding_page_context(document, page_number: int, directory: Path, audit_path=None) -> tuple[str, Path | None]:
-    if page_number == 1:
-        return '', None
-    page = document[page_number - 2]
+def page_context(document, number: int, audit_path=None) -> str:
+    if number < 1 or number > len(document):
+        return ''
+    page = document[number - 1]
     text = page.get_text(sort=True).strip()
     blocks = []
-    for block in page_layout(document.name, page_number - 1, audit_path).get('parsing_res_list') or []:
+    for block in page_layout(document.name, number, audit_path).get('parsing_res_list') or []:
         if isinstance(block, dict) and block.get('block_label') in {'text', 'title', 'table_title', 'table', 'figure_title'}:
             content = re.sub(r'</tr>', '\n', str(block.get('block_content') or ''))
             content = re.sub(r'<[^>]+>', ' | ', content)
@@ -1014,9 +1014,15 @@ def preceding_page_context(document, page_number: int, directory: Path, audit_pa
         text = ocr_text if not text else text + '\n' + ocr_text
     if len(text) > 6000:
         text = text[:3000] + '\n[…]\n' + text[-3000:]
+    return text
+
+
+def preceding_page_context(document, page_number: int, directory: Path, audit_path=None) -> tuple[str, Path | None]:
+    if page_number == 1:
+        return '', None
     image = directory / 'preceding.png'
-    page.get_pixmap(dpi=125, alpha=False).save(image)
-    return text, image
+    document[page_number - 2].get_pixmap(dpi=125, alpha=False).save(image)
+    return page_context(document, page_number - 1, audit_path), image
 
 
 def source_images(image, preceding_image) -> dict:
@@ -1663,24 +1669,38 @@ def read_reviewed_measurement_page(pdf_file, page_number, *, audit_path=None, as
         return _review_page(pdf_file, page_number, str(image), audit_path=audit_path, assay_names=assay_names)
 
 
+def routed_sources(cells, pdf_file, page_number, *, audit_path=None) -> str:
+    from utils.evidence_routing import missing_items, select_evidence, source_passages
+
+    items = missing_items(cells)
+    return source_passages(items, select_evidence(items, audit_path=audit_path), pdf_file, page_number, audit_path=audit_path)
+
+
 def _review_page(pdf_file, page_number, page_image, *, audit_path=None, assay_names=None):
     result = read_measurement_page(pdf_file, page_number, audit_path=audit_path, assay_names=assay_names,
                                    page_image=page_image)
     issues, omissions, unverified = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
                                                                page_image=page_image)
     result['gaps'].extend(unverified)
+    cells = [cell for record in result['records'] for cell in record['observations']]
+    routed = routed_sources(cells, pdf_file, page_number, audit_path=audit_path) if not (issues or omissions) else ''
     for revision in range(1, REVIEW_ROUNDS):
-        if not issues and not omissions:
+        if not issues and not omissions and not routed:
             return result
         result = read_measurement_page(
             pdf_file, page_number, audit_path=audit_path, assay_names=assay_names, page_image=page_image,
             feedback='\n'.join([f"{cell['subject_id']} · {cell['column']} = {cell['value']}: {item['issue']} (the page prints: {item['printed']})"
                                 for cell, item in issues]
-                               + [f"Omitted result: {item['subject']} · {item['endpoint']} = {item['value']}" for item in omissions]),
+                               + [f"Omitted result: {item['subject']} · {item['endpoint']} = {item['value']}" for item in omissions]
+                               + ([f"Evidence found elsewhere in the document for the items above:\n{routed}"] if routed else [])),
         )
         issues, omissions, unverified = review_measurement_records(pdf_file, page_number, result['records'], audit_path=audit_path,
                                                                    revision=revision, page_image=page_image)
         result['gaps'].extend(unverified)
+        cells = [cell for record in result['records'] for cell in record['observations']]
+        routed = ''
+        if not issues and not omissions:
+            return result
     if issues:
         rejected = {id(cell) for cell, _ in issues}
         result['gaps'].extend(f"Review rejected: {cell['subject_id']} · {cell['column']} · {cell['value']}: {item['issue']}"

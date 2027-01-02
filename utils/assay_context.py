@@ -20,7 +20,7 @@ MAX_METHOD_PASSAGES = 4
 MAX_LEGEND_PASSAGES = 3
 STEP_COLUMNS = 6
 STEP_CHARS = 40000
-TERMS = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)*')
+TERMS = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:[_{][-A-Za-z0-9}]*(?:[}/][-A-Za-z0-9]+)*)?(?:[-/][A-Za-z0-9]+)*')
 GENERIC_TERMS = frozenset({
     'ic50', 'ec50', 'ed50', 'gi50', 'cc50', 'ki', 'kd', 'mic', 'value', 'values', 'assay', 'binding',
     'activity', 'inhibition', 'potency', 'printed', 'per', 'cell', 'the', 'and', 'with', 'from', 'into',
