@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 from pathlib import Path
+
+from utils.file_utils import write_json_file
 
 TERMINAL_STATES = {'accepted', 'source_only', 'filtered', 'failed'}
 KNOWN_STATES = {
@@ -154,15 +155,9 @@ class ExtractionLedger:
             'units': list(self.units.values()),
         }
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(self.output_dir), suffix='.json.tmp')
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                json.dump(payload, fh, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.ledger_path)
+            write_json_file(self.ledger_path, payload, indent=1)
         except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            pass
 
 

@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from utils.file_utils import file_sha256
+from utils.file_utils import file_sha256, write_json_file
 
 
 class _ControlFlow(BaseException):
@@ -606,10 +606,7 @@ def _render_sheet(numbered, out_path) -> None:
 
 
 def _write_record(path, record) -> None:
-    tmp = f"{path}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(record, handle, ensure_ascii=False, indent=1, default=str)
-    os.replace(tmp, path)
+    write_json_file(path, record, indent=1, default=str)
     _records_changed()
 
 

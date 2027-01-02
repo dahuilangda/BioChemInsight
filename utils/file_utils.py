@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import os
 import json
@@ -71,9 +72,17 @@ def forget_jsonl(path):
         _JSONL_CACHE.pop(path, None)
 
 
-def write_json_file(file_path, data, encoding='utf-8', indent=2):
-    with open(file_path, 'w', encoding=encoding) as file:
-        json.dump(data, file, ensure_ascii=False, indent=indent)
+def write_json_file(file_path, data, encoding='utf-8', indent=2, **dump_options):
+    path = os.fspath(file_path)
+    descriptor, staging = tempfile.mkstemp(prefix=f'.{os.path.basename(path)}.', suffix='.tmp', dir=os.path.dirname(path) or None)
+    try:
+        with os.fdopen(descriptor, 'w', encoding=encoding) as file:
+            json.dump(data, file, ensure_ascii=False, indent=indent, **dump_options)
+        os.replace(staging, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(staging)
+        raise
 
 def create_directory(directory_path):
     os.makedirs(directory_path, exist_ok=True)

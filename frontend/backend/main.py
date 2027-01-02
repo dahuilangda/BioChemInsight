@@ -69,6 +69,7 @@ except ImportError:
 
 from activity_parser import ASSAY_FAILURE_SCOPES, AssayOCRPageError, merge_assay_results
 from utils.assay_context import page_markdowns as load_page_markdowns
+from utils.file_utils import write_json_file
 from pipeline import (
     assay_discovery_checkpoint_dir,
     auto_detect_assay_names,
@@ -4704,10 +4705,7 @@ def _load_annotations(task) -> Dict[str, dict]:
 def _save_annotations(task, annotations: Dict[str, dict]) -> None:
     path = _annotations_path(task)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"annotations": annotations}, ensure_ascii=False, indent=1),
-                   encoding="utf-8")
-    os.replace(tmp, path)
+    write_json_file(path, {"annotations": annotations}, indent=1)
 
 
 def _smiles_from_molblock(molblock: str) -> str:

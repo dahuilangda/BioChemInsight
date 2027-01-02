@@ -3,10 +3,10 @@ import asyncio
 import hashlib
 import json
 import os
-import tempfile
 import unicodedata
 from collections import Counter
 from utils.compound_id_utils import resolve_compound_id_with_trace
+from utils.file_utils import write_json_file
 from utils.model_harness import require_json_object
 from utils.model_tasks import TextTask
 from utils.skill_prompt_loader import render_skill_reference
@@ -450,12 +450,7 @@ def save_sar_report(output_dir, records, *, persist=True, **context):
     if not persist:
         return report
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, suffix='.json.tmp')
-    try:
-        with os.fdopen(fd, 'w') as stream: json.dump(report, stream, ensure_ascii=False, indent=2)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary): os.unlink(temporary)
+    write_json_file(path, report)
     return report
 
 
@@ -1040,13 +1035,7 @@ def recover_sar_rows(records, pdf_file, output_dir, *, page_entities=None, resul
     except (OSError, ValueError, KeyError): pass
     def checkpoint():
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=checkpoint_path.parent, suffix='.checkpoint.tmp')
-        try:
-            with os.fdopen(fd, 'w') as stream:
-                json.dump({'input_digest': input_digest, 'records': records, 'report': report}, stream, ensure_ascii=False)
-            os.replace(temporary, checkpoint_path)
-        finally:
-            if os.path.exists(temporary): os.unlink(temporary)
+        write_json_file(checkpoint_path, {'input_digest': input_digest, 'records': records, 'report': report}, indent=None)
 
     used = int(report.get('recovery_actions_used') or 0)
     for round_index in range(3):

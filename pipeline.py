@@ -256,21 +256,10 @@ def _save_document_auto_detect_cache(cache_path, assay_names, plan):
         'assay_names_input': [name.strip() for name in (assay_names or []) if name and name.strip()],
         'plan': plan,
     }
-    temporary_path = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode='w', encoding='utf-8', dir=os.path.dirname(cache_path), delete=False
-        ) as handle:
-            temporary_path = handle.name
-            json.dump(payload, handle, ensure_ascii=False)
-        os.replace(temporary_path, cache_path)
+        write_json_file(cache_path, payload, indent=None)
         return cache_path
     except (OSError, TypeError, ValueError):
-        if temporary_path is not None:
-            try:
-                os.unlink(temporary_path)
-            except OSError:
-                pass
         return None
 
 
@@ -665,20 +654,11 @@ def _write_page_checkpoint(checkpoint_dir, page, decision, keep):
     if not checkpoint_dir:
         return
     path = Path(checkpoint_dir) / f'{page}.json'
-    temporary = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=str(path.parent), delete=False) as handle:
-            temporary = handle.name
-            json.dump({'decision': decision, 'keep': bool(keep)}, handle, ensure_ascii=False)
-        os.replace(temporary, path)
+        write_json_file(path, {'decision': decision, 'keep': bool(keep)}, indent=None)
     except (OSError, TypeError, ValueError):
-        if temporary is None:
-            return
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+        pass
 
 
 def _page_checkpoint_dir(pdf_file, stage, suffix, assay_names=None):
