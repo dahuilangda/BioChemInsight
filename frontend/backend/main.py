@@ -4555,10 +4555,11 @@ def queue_sar_recovery(task_id: str, payload: SARRecoveryRequest):
 
 async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_actions: int):
     async with task_semaphore:
-        source = _get_task_or_404(source_task_id)
-        pdf = _ensure_pdf_or_404(source.pdf_id)
         folder = task_directory(task_id)
         try:
+            task_manager.update(task_id, status="running", progress=.01, message="Preparing SAR recovery")
+            source = _get_task_or_404(source_task_id)
+            pdf = _ensure_pdf_or_404(source.pdf_id)
             records = json.loads((folder / "source_records.json").read_text())
             from utils.sar_harness import new_recovery_session
             source_report = new_recovery_session(_write_sar_review_report(source, records, persist=False))
@@ -4668,13 +4669,11 @@ async def launch_sar_recovery_task(task_id: str, source_task_id: str, max_action
                 if coverage.get("page_entities"):
                     coverage["sequence_listing"] = sequence_listing_coverage(coverage["page_entities"])
                 (folder / "coverage_report.json").write_text(json.dumps(coverage, ensure_ascii=False))
-            params = dict(_get_task_or_404(task_id).params or {})
-            params['sar_open_gaps'] = report['coverage']['open_gaps']
-            params['sar_gaps_by_field'] = report['coverage']['gaps_by_field']
-            params['sar_execution_status'] = report['execution_status']
-            if report.get('result_pages') is not None: params['detected_assay_pages'] = report['result_pages']
             blocked = report.get('execution_status') == 'blocked_provider'
-            task_manager.update(task_id, status="failed" if blocked else "completed", progress=1, data=updated, result_path=str(path), params=params,
+            task_manager.update(task_id, status="failed" if blocked else "completed", progress=1, data=updated, result_path=str(path),
+                params_merge={'sar_open_gaps': report['coverage']['open_gaps'], 'sar_gaps_by_field': report['coverage']['gaps_by_field'],
+                              'sar_execution_status': report['execution_status'],
+                              **({'detected_assay_pages': report['result_pages']} if report.get('result_pages') is not None else {})},
                 error="Model recovery planning failed; saved evidence was preserved" if blocked else None,
                 message="Recovery stopped: model planning failed" if blocked else f"Recovery finished: {len(updated)} records, {report['coverage']['open_gaps']} evidence gaps require review")
         except PerceptionPromptNeeded as exc:
