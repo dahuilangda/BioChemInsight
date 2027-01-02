@@ -1,4 +1,4 @@
-import { renderSmiles, validateCorrection } from '../api/client';
+import { validateCorrection } from '../api/client';
 import { buildJSMEInitOptions, getJSMEMolfile, getJSMESmiles, type JsmeApplet } from './jsme';
 
 export const EMPTY_STRUCTURE_MESSAGE = 'Draw or import a structure before saving.';
@@ -48,20 +48,10 @@ export function createJsmeEditor(
   return editor;
 }
 
-export async function collectJsmeStructure(
-  editor: JsmeApplet, draft: boolean, render: boolean,
-): Promise<{ smiles: string; molblock: string; image?: string }> {
+export async function collectJsmeStructure(editor: JsmeApplet, draft: boolean): Promise<{ smiles: string; molblock: string }> {
   const smiles = getJSMESmiles(editor);
   const molblock = getJSMEMolfile(editor);
   if (!smiles || !molblock) throw new Error(EMPTY_STRUCTURE_MESSAGE);
   if (draft) await validateCorrection(smiles, molblock);
-  let image: string | undefined;
-  if (render) {
-    try {
-      image = await renderSmiles(smiles, { width: 240, height: 180, molblock });
-    } catch (renderError) {
-      console.warn('Failed to render structure preview; SMILES will still be saved.', renderError);
-    }
-  }
-  return { smiles, molblock, image };
+  return { smiles, molblock };
 }

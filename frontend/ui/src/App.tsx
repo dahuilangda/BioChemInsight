@@ -1,6 +1,6 @@
 import { applyText, attachStructure, captureIndex, cellKind, cellSources, editMeasurement, type CaptureSession, type CellRegion, type CellResult, type CellTarget } from './utils/cellCapture';
 import ReviewContextMenu, { type MenuAction, type ReviewMenu } from './components/ReviewContextMenu';
-import { formatDuration, formatTaskState } from './utils/taskFormat';
+import { formatDuration, formatTaskState, isTaskInFlight, isTaskTerminal } from './utils/taskFormat';
 import { useVisiblePolling } from './utils/useVisiblePolling';
 import { featuredRecordId, isPublicExampleTask } from './publicExamples';
 import React from 'react';
@@ -19,12 +19,13 @@ import SequenceReadings, { groupSequences } from './components/SequenceReadings'
 import ReviewCompoundCard from './components/ReviewCompoundCard';
 import { AssemblySources } from './components/MarkushFragmentPreview';
 import { formatCellValue } from './utils/format';
-import { draftBlock, draftRejectionReason, saveIdentifier, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
+import { draftBlock, draftRejectionReason, saveIdentifier, saveStructure, hasExtractedStructure, hasSourceStructure, isMolecularReviewRow, previewSmiles, requiresSourcePose, sequenceSourceLabel, structureIdentityIssue, structureReviewIssue } from './utils/reviewEvidence';
 import { peptideSequence, peptideSequenceColumn, peptideSequenceLabel } from './utils/peptideSequence';
 import { useEventCallback } from './utils/useEventCallback';
 import ReviewPopover from './components/ReviewPopover';
 import type { EvidenceGapReport } from './components/ReviewEvidenceGaps';
 import ReviewToolbar, {type ReviewToolbarHandle} from './components/ReviewToolbar';
+import TaskStatusBar from './components/TaskStatusBar';
 import {applyReviewQuery, groupPath, activeFilter} from './utils/reviewQuery';
 import WorkbenchShortcuts from './components/WorkbenchShortcuts';
 import { measurementSubject, measurementValues, measurementEdits } from './utils/measurements';
@@ -106,6 +107,7 @@ const markdownImageRegex = /!\[[^\]]*\]\((data:image\/[^)]+)\)/i;
 const isDataImage = (value: string) => value.startsWith('data:image');
 const ARTIFACT_CACHE_TARGET_ENTRIES = 80;
 const STRUCTURE_PREVIEW_BATCH_SIZE = 16;
+const STRUCTURE_PREVIEW_CACHE_SIZE = 128;
 
 function getExplicitStructureSourceTaskId(
   structureTask: TaskStatus | null,
@@ -390,14 +392,6 @@ function parseStringListParam(value: unknown): string[] {
   return value
     .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
     .filter(Boolean);
-}
-
-function isTaskInFlight(task: TaskStatus | null): boolean {
-  return Boolean(task && (task.status === 'running' || task.status === 'pending' || task.status === 'awaiting_perception'));
-}
-
-function isTaskTerminal(task: TaskStatus | null): boolean {
-  return Boolean(task && (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled' || task.status === 'deleted'));
 }
 
 const LONG_PERCEPTION_WAIT_MS = 5 * 60_000;
@@ -732,7 +726,11 @@ interface ArtifactPreview {
   mime: string;
   data: string;
   rowIndex: number | null;
-  kind?: 'image' | 'extracted-structure';
+}
+
+interface StructureEdit {
+  smiles: string;
+  molblock?: string;
 }
 
 function getSelectionModeForStep(step: StepId): SelectionMode {
@@ -1219,11 +1217,18 @@ const App: React.FC = () => {
       (record.Molblock as string | null | undefined);
     return typeof raw === 'string' ? raw.trimEnd() : '';
   }, [getStructurePreviewKey, rejectedPoses]);
-  const requiresSourcePose = (record: StructureRecord) => Boolean(
-    !draftBlock(record) && (record.STRUCTURE_REVIEW_SOURCE === 'user' ? record.MOLBLOCK : record.BOX_COORDS_FILE) &&
-    (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
-      !record.STRUCTURE_TYPE)
-  );
+  const structurePreviewInput = React.useCallback((record: StructureRecord) => {
+    const smiles = previewSmiles(record);
+    const preservePose = requiresSourcePose(record);
+    const molblock = getMolblockValue(record, preservePose);
+    return {
+      smiles,
+      molblock,
+      preservePose,
+      structureType: draftBlock(record) ? 'draft' : String(record.STRUCTURE_TYPE || ''),
+      previewKey: structureReviewIssue(record) ? '' : getStructurePreviewKey(smiles, molblock, record.STRUCTURE_TYPE, preservePose),
+    };
+  }, [getMolblockValue, getStructurePreviewKey]);
   const structureRows = React.useMemo(
     () =>
       editedStructures
@@ -1233,14 +1238,8 @@ const App: React.FC = () => {
           return filteredOut !== 'true';
         })
         .map(({ record, index }) => {
-          const smilesValue = [record.SMILES, record.SEQUENCE_SMILES]
-            .map((value) => (typeof value === 'string' ? value.trim() : ''))
-            .find(Boolean) ?? '';
-        const preservePose = requiresSourcePose(record);
-        const molblockValue = getMolblockValue(record, preservePose);
-        const previewKey = structureReviewIssue(record)
-          ? '' : getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
-        const rawPreview = previewKey ? structurePreviewCache[previewKey] : undefined;
+          const { smiles: smilesValue, molblock: molblockValue, previewKey } = structurePreviewInput(record);
+          const rawPreview = previewKey ? structurePreviewCache[previewKey] : undefined;
         const structurePreview = rawPreview && rawPreview.length > 0 ? rawPreview : null;
         const structureImage =
           extractImageSource(record.Structure) ??
@@ -1320,7 +1319,7 @@ const App: React.FC = () => {
               ? record.Segment : typeof record.SEGMENT_FILE === 'string' ? record.SEGMENT_FILE : pagePreviewSource,
         };
       }),
-    [editedStructures, extractImageSource, getMolblockValue, getStructurePreviewKey, structurePreviewCache],
+    [editedStructures, extractImageSource, structurePreviewCache, structurePreviewInput],
   );
   const assayColumnNames = React.useMemo(() => {
     const columns = new Set<string>();
@@ -1472,7 +1471,6 @@ const App: React.FC = () => {
         : hasSourcePages
         ? `Pages ${rawSourcePages}`
         : 'Page —';
-      const secondaryPageInfo = '';
       const artifactLabel = normalizedPrimaryPage
         ? `PDF page ${normalizedPrimaryPage}`
         : `PDF page ${formatCellValue(record.COMPOUND_ID ?? '')}`;
@@ -1481,17 +1479,10 @@ const App: React.FC = () => {
         normalizedPrimaryPage,
         rawSourcePages,
         pageHeading,
-        secondaryPageInfo,
         artifactLabel,
       };
     });
-    return pageDetails.map((row) => {
-      return {
-        ...row,
-        rowSpan: 1,
-        showPageCell: true,
-      };
-    });
+    return pageDetails;
   }, [expandedSequences, structureRows, showAssemblyEvidence, editedStructures.length, assayDataMap, unverifiedAssayDataMap]);
 
   const sequenceGridKey = `meta:${peptideSequenceColumn}`;
@@ -1930,31 +1921,31 @@ const App: React.FC = () => {
     setModalDragState(null);
   }, [modalDragState]);
 
+  const mergeStructurePreviews = React.useCallback((entries: Record<string, string>) => {
+    setStructurePreviewCache((prev) => {
+      const next = { ...prev };
+      Object.entries(entries).forEach(([key, image]) => {
+        if (!Object.prototype.hasOwnProperty.call(next, key)) next[key] = image;
+      });
+      const bounded = Object.fromEntries(Object.entries(next).slice(-STRUCTURE_PREVIEW_CACHE_SIZE));
+      structurePreviewCacheRef.current = bounded;
+      return bounded;
+    });
+  }, []);
+
   React.useEffect(() => {
     if (currentStep !== 4) return () => undefined;
     if (liveResults?.structures) return () => undefined;
     const cacheSnapshot = structurePreviewCacheRef.current;
     if (loadingStructurePreviewsRef.current.size > 0) return () => undefined;
-    const pending = new Map<string, { smiles: string; molblock: string; previewKey: string; structureType: string; preserveSourcePose: boolean }>();
+    const pending = new Map<string, ReturnType<typeof structurePreviewInput>>();
     editedStructures.forEach((record, index) => {
       if (!visibleRowIndices.has(index)) return;
-      if (structureReviewIssue(record)) return;
-      const smilesValue = String(record.SMILES || record.SEQUENCE_SMILES || '').trim();
-      const preservePose = requiresSourcePose(record);
-      const molblockValue = getMolblockValue(record, preservePose);
-      const previewKey = getStructurePreviewKey(smilesValue, molblockValue, record.STRUCTURE_TYPE, preservePose);
-      if (!previewKey) return;
-      if (Object.prototype.hasOwnProperty.call(cacheSnapshot, previewKey)) return;
-      if (loadingStructurePreviewsRef.current.has(previewKey)) return;
-      if (!pending.has(previewKey)) {
-        pending.set(previewKey, {
-          smiles: smilesValue,
-          molblock: molblockValue,
-          previewKey,
-          structureType: draftBlock(record) ? 'draft' : String(record.STRUCTURE_TYPE || ''),
-          preserveSourcePose: preservePose,
-        });
-      }
+      const input = structurePreviewInput(record);
+      if (!input.previewKey) return;
+      if (Object.prototype.hasOwnProperty.call(cacheSnapshot, input.previewKey)) return;
+      if (loadingStructurePreviewsRef.current.has(input.previewKey)) return;
+      if (!pending.has(input.previewKey)) pending.set(input.previewKey, input);
     });
     if (!pending.size) return () => undefined;
 
@@ -1973,38 +1964,18 @@ const App: React.FC = () => {
         height: payload.structureType === 'sequence_only' ? 520 : 170,
         molblock: payload.molblock,
         structure_type: payload.structureType,
-        preserve_source_pose: payload.preserveSourcePose,
+        preserve_source_pose: payload.preservePose,
       })),
     )
       .then((results) => {
         const mismatches = results.filter(result => result.error === 'source_graph_mismatch').map(result => result.key);
         if (mismatches.length) setRejectedPoses(previous => new Set([...previous, ...mismatches]));
-        const resultMap = new Map(results.map((result) => [result.key, result]));
-        setStructurePreviewCache((prev) => {
-          const next = { ...prev };
-          batch.forEach((payload) => {
-            if (!Object.prototype.hasOwnProperty.call(next, payload.previewKey)) {
-              next[payload.previewKey] = resultMap.get(payload.previewKey)?.image || '';
-            }
-          });
-          const bounded = Object.fromEntries(Object.entries(next).slice(-128));
-          structurePreviewCacheRef.current = bounded;
-          return bounded;
-        });
+        const images = new Map(results.map((result) => [result.key, result.image || '']));
+        mergeStructurePreviews(Object.fromEntries(batchKeys.map((key) => [key, images.get(key) ?? ''])));
       })
       .catch((error) => {
         console.warn('Failed to generate structure previews', error);
-        setStructurePreviewCache((prev) => {
-          const next = { ...prev };
-          batch.forEach((payload) => {
-            if (!Object.prototype.hasOwnProperty.call(next, payload.previewKey)) {
-              next[payload.previewKey] = '';
-            }
-          });
-          const bounded = Object.fromEntries(Object.entries(next).slice(-128));
-          structurePreviewCacheRef.current = bounded;
-          return bounded;
-        });
+        mergeStructurePreviews(Object.fromEntries(batchKeys.map((key) => [key, ''])));
       })
       .finally(() => {
         const remaining = new Set(loadingStructurePreviewsRef.current);
@@ -2014,7 +1985,7 @@ const App: React.FC = () => {
       });
 
     return () => undefined;
-  }, [currentStep, editedStructures, getMolblockValue, getStructurePreviewKey, liveResults, loadingStructurePreviews, structurePreviewCache, visibleRowIndices]);
+  }, [currentStep, editedStructures, liveResults, loadingStructurePreviews, mergeStructurePreviews, structurePreviewCache, structurePreviewInput, visibleRowIndices]);
   const canViewResults = React.useMemo(
     () =>
       Boolean(
@@ -4088,70 +4059,25 @@ const App: React.FC = () => {
     setEditorState({ open: false, rowIndex: null, smiles: '', molblock: '' });
   };
 
-  const handleStructureEditorSave = ({
-    smiles,
-    molblock,
-    image,
-  }: {
-    smiles: string;
-    molblock?: string;
-    image?: string;
-  }) => {
+  const applyStructureEdit = (rowIndex: number, replacement: StructureRecord | undefined, { smiles, molblock }: StructureEdit) => {
+    const molblockValue = typeof molblock === 'string' ? molblock : '';
+    setEditedStructures((prev) =>
+      prev.map((row, idx) => (idx !== rowIndex ? row : saveStructure(replacement ?? row, smiles, molblockValue))),
+    );
+    scheduleAutoSave();
+  };
+
+  const handleStructureEditorSave = (edit: StructureEdit) => {
     if (readOnlyReview || editorState.rowIndex === null) {
       setEditorState({ open: false, rowIndex: null, smiles: '', molblock: '' });
       return;
     }
-    const molblockValue = typeof molblock === 'string' ? molblock : '';
-    setEditedStructures((prev) =>
-      prev.map((row, idx) => {
-        if (idx !== editorState.rowIndex) return row;
-        return saveStructure(editorState.replacement ?? row, smiles, molblockValue);
-      }),
-    );
-    const previewKey = getStructurePreviewKey(smiles, molblockValue);
-    if (image && previewKey) {
-      setStructurePreviewCache((prev) => {
-        const next = { ...prev };
-        if (!Object.prototype.hasOwnProperty.call(prev, previewKey)) {
-          next[previewKey] = image;
-        }
-        return next;
-      });
-    }
-    scheduleAutoSave();
+    applyStructureEdit(editorState.rowIndex, editorState.replacement, edit);
     setEditorState({ open: false, rowIndex: null, smiles: '', molblock: '' });
   };
 
-  const handleInlineStructureSave = ({
-    smiles,
-    molblock,
-    image,
-  }: {
-    smiles: string;
-    molblock?: string;
-    image?: string;
-  }) => {
-    if (modalRowIndex === null) {
-      return;
-    }
-    const molblockValue = typeof molblock === 'string' ? molblock : '';
-    setEditedStructures((prev) =>
-      prev.map((row, idx) => {
-        if (idx !== modalRowIndex) return row;
-        return saveStructure(row, smiles, molblockValue);
-      }),
-    );
-    const previewKey = getStructurePreviewKey(smiles, molblockValue);
-    if (image && previewKey) {
-      setStructurePreviewCache((prev) => {
-        const next = { ...prev };
-        if (!Object.prototype.hasOwnProperty.call(prev, previewKey)) {
-          next[previewKey] = image;
-        }
-        return next;
-      });
-    }
-    scheduleAutoSave();
+  const handleInlineStructureSave = (edit: StructureEdit) => {
+    if (modalRowIndex !== null) applyStructureEdit(modalRowIndex, undefined, edit);
   };
 
   const openArtifact = async (source: unknown, label?: string, options?: { rowIndex?: number | null }) => {
@@ -4222,14 +4148,13 @@ const App: React.FC = () => {
       mime: 'loading',
       data: '',
       rowIndex: options?.rowIndex ?? null,
-      kind: 'image',
     });
 
     try {
       const artifact = await fetchArtifact(source);
       if (!current()) return;
       const dataUri = `data:${artifact.mime_type};base64,${artifact.content}`;
-      setImageCache((prev) => ({ ...prev, [source]: dataUri }));
+      setImageCache((prev) => withBoundedArtifactCache(prev, source, dataUri, activeArtifactPathsRef.current));
       showDataImage(dataUri, source);
     } catch (err) {
       if (!current()) return;
@@ -5481,41 +5406,16 @@ const App: React.FC = () => {
                 )}
               </div>
 
-              {(fullPipelineTask || autoDetectTask || structureTask || assayTask) && (
+              {runningTask && (
                 <div className="pipeline-progress">
                   <div className="pipeline-progress__header">
-                    <span className="pipeline-progress__label">
-                      {fullPipelineTask
-                        ? fullPipelineTask.message || fullPipelineTask.status
-                        : autoDetectTask && (autoDetectTask.status === 'running' || autoDetectTask.status === 'pending')
-                        ? autoDetectTask.message || 'Detecting…'
-                        : structureTask && (structureTask.status === 'running' || structureTask.status === 'pending')
-                        ? structureTask.message || 'Extracting structures…'
-                        : assayTask && (assayTask.status === 'running' || assayTask.status === 'pending')
-                        ? assayTask.message || 'Extracting bioactivity…'
-                        : 'Processing…'}
-                    </span>
-                    {fullPipelineTask?.status !== 'awaiting_perception' && <span className="pipeline-progress__pct">
-                      {Math.round(
-                        ((fullPipelineTask?.progress ?? 0) ||
-                         (autoDetectTask?.progress ?? 0) ||
-                         (structureTask?.progress ?? 0) ||
-                         (assayTask?.progress ?? 0)) * 100,
-                      )}%
+                    <span className="pipeline-progress__label">{runningTask.message || runningTask.status}</span>
+                    {runningTask.status !== 'awaiting_perception' && <span className="pipeline-progress__pct">
+                      {Math.round(runningTask.progress * 100)}%
                     </span>}
                   </div>
-                  {fullPipelineTask?.status !== 'awaiting_perception' && <div className="pipeline-progress__bar">
-                    <span
-                      className="pipeline-progress__fill"
-                      style={{
-                        width: `${Math.round(
-                          ((fullPipelineTask?.progress ?? 0) ||
-                           (autoDetectTask?.progress ?? 0) ||
-                           (structureTask?.progress ?? 0) ||
-                           (assayTask?.progress ?? 0)) * 100,
-                        )}%`,
-                      }}
-                    />
+                  {runningTask.status !== 'awaiting_perception' && <div className="pipeline-progress__bar">
+                    <span className="pipeline-progress__fill" style={{ width: `${Math.round(runningTask.progress * 100)}%` }} />
                   </div>}
                 </div>
               )}
@@ -5584,22 +5484,8 @@ const App: React.FC = () => {
 
               <div className="selector-actions">
 
-                {structureTask && structureTask.status !== 'completed' && structureTask.status !== 'failed' && (
-                  <div className="selector-status">
-                    <span>Structure task: {structureTask.message || structureTask.status}</span>
-                    <div className="progress-bar slim">
-                      <span style={{ width: `${Math.round(structureTask.progress * 100)}%` }} />
-                    </div>
-                  </div>
-                )}
-                {structureAddonTask && structureAddonTask.status !== 'completed' && structureAddonTask.status !== 'failed' && (
-                  <div className="selector-status">
-                    <span>Additional structure pages: {structureAddonTask.message || structureAddonTask.status}</span>
-                    <div className="progress-bar slim">
-                      <span style={{ width: `${Math.round(structureAddonTask.progress * 100)}%` }} />
-                    </div>
-                  </div>
-                )}
+                <TaskStatusBar label="Structure task" task={structureTask} />
+                <TaskStatusBar label="Additional structure pages" task={structureAddonTask} />
                 {currentStep === 2 && structures.length === 0 && filteredStructures.length > 0 && loadedStructureTaskId && (
                   <div className="selector-status" role="note">
                     <span>
@@ -5735,22 +5621,8 @@ const App: React.FC = () => {
 
               <div className="selector-actions">
 
-              {assayTask && assayTask.status !== 'completed' && assayTask.status !== 'failed' && (
-                <div className="selector-status">
-                  <span>Bioactivity task: {assayTask.message || assayTask.status}</span>
-                  <div className="progress-bar slim">
-                    <span style={{ width: `${Math.round(assayTask.progress * 100)}%` }} />
-                  </div>
-                </div>
-              )}
-              {assayAddonTask && assayAddonTask.status !== 'completed' && assayAddonTask.status !== 'failed' && (
-                <div className="selector-status">
-                  <span>Additional bioactivity pages: {assayAddonTask.message || assayAddonTask.status}</span>
-                  <div className="progress-bar slim">
-                    <span style={{ width: `${Math.round(assayAddonTask.progress * 100)}%` }} />
-                  </div>
-                </div>
-              )}
+              <TaskStatusBar label="Bioactivity task" task={assayTask} />
+              <TaskStatusBar label="Additional bioactivity pages" task={assayAddonTask} />
               {assaySelectionFeedback && (
                 <small className="selector-actions__hint selector-actions__hint--notice">{assaySelectionFeedback}</small>
               )}
@@ -5981,8 +5853,6 @@ const App: React.FC = () => {
                           assayData,
                           index,
                           normalizedPrimaryPage,
-                          rowSpan,
-                          showPageCell,
                           isMarkushAssembled,
 
                           displayedScaffoldImage,
@@ -6034,7 +5904,6 @@ const isFragmentPreviewLoading = Boolean(fragmentPagePreviewSource && loadingArt
                         const pageCell = (
                           <td data-column="page"
                             className="review-table__cell review-table__cell--page-number"
-                            rowSpan={rowSpan}
                           >
                             <div className="page-number">
                               {canEditStructure && editableTaskId && <DeleteRow onDelete={() => handleDeleteStructureRow(index)} />}

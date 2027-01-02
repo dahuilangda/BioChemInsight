@@ -168,9 +168,17 @@ export async function fetchPdfInfo(pdfId: string): Promise<UploadPDFResponse> {
   return response.data;
 }
 
+export function apiUrl(path: string): string {
+  return `${(api.defaults.baseURL ?? '/api').replace(/\/$/, '')}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export function getVerificationSheetUrl(itemId: string): string {
+  return apiUrl(`/verification/sheet/${encodeURIComponent(itemId)}`);
+}
+
 export function getPdfFileUrl(pdfId: string): string {
   assertUsableId(pdfId, 'PDF ID');
-  return `${(api.defaults.baseURL ?? '/api').replace(/\/$/, '')}/pdfs/${encodeURIComponent(pdfId)}/file`;
+  return apiUrl(`/pdfs/${encodeURIComponent(pdfId)}/file`);
 }
 
 export async function queueStructureTask(payload: StructureTaskRequest): Promise<TaskStatus> {
@@ -339,8 +347,7 @@ export async function upsertAnnotation(taskId: string, payload: AnnotationUpsert
 
 export function getAnnotationsExportUrl(taskId: string): string {
   assertUsableId(taskId, 'Task ID');
-  const base = api.defaults.baseURL ?? '/api';
-  return `${base.endsWith('/') ? base : `${base}/`}tasks/${taskId}/annotations/export`;
+  return apiUrl(`/tasks/${taskId}/annotations/export`);
 }
 
 const artifactRequests = new Map<string, Promise<ArtifactResponse>>();
@@ -517,19 +524,6 @@ export async function renderSmilesBatch(items: RenderSmilesBatchItem[]): Promise
 interface RenderSmilesResponse {
   smiles: string;
   image: string;
-}
-
-export interface EditorAtom {
-  id: number;
-  element: string;
-  x: number;
-  y: number;
-}
-
-export interface EditorBond {
-  a1: number;
-  a2: number;
-  order: number;
 }
 
 export interface ReviewChange { record_id: string; compound_id: string; operation: string; fields: {field: string; before: unknown; after: unknown}[] }

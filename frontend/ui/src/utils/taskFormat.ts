@@ -1,3 +1,5 @@
+import type { TaskStatus } from '../types';
+
 export function formatDuration(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds));
   if (whole < 60) return `${whole}s`;
@@ -13,4 +15,12 @@ export function formatTaskState(status: string): string {
     case 'timed_out': return 'Timed out';
     default: return status.charAt(0).toUpperCase() + status.slice(1);
   }
+}
+
+export function isTaskInFlight(task: TaskStatus | null): boolean {
+  return Boolean(task && (task.status === 'running' || task.status === 'pending' || task.status === 'awaiting_perception'));
+}
+
+export function isTaskTerminal(task: TaskStatus | null): boolean {
+  return Boolean(task && (task.status === 'completed' || task.status === 'failed' || task.status === 'canceled' || task.status === 'deleted'));
 }

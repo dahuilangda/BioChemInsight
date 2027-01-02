@@ -50,6 +50,20 @@ export function saveStructure(record: StructureRecord, smiles: string, molblock:
   return updated;
 }
 
+export function requiresSourcePose(record: StructureRecord): boolean {
+  return Boolean(
+    !draftBlock(record) && (record.STRUCTURE_REVIEW_SOURCE === 'user' ? record.MOLBLOCK : record.BOX_COORDS_FILE) &&
+    (['complete_compound', 'markush', 'fragment'].includes(String(record.STRUCTURE_TYPE)) ||
+      !record.STRUCTURE_TYPE)
+  );
+}
+
+export function previewSmiles(record: StructureRecord): string {
+  return [record.SMILES, record.SEQUENCE_SMILES]
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .find(Boolean) ?? '';
+}
+
 export function isMolecularReviewRow(record: StructureRecord): boolean {
   return record.STRUCTURE_TYPE !== 'sequence_only' && String(record.RESULT_ONLY).toLowerCase() !== 'true';
 }

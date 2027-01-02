@@ -1,4 +1,5 @@
 import ExampleStructureEditor from './components/ExampleStructureEditor';
+import { getPdfFileUrl } from './api/client';
 import HarnessSession from './components/HarnessSession';
 import markush from './assets/markush-review.webp';
 import markushDetail from './assets/markush-review-detail.webp';
@@ -159,7 +160,7 @@ export default function Landing() {
             <p className="landing-harness-support">Works with Codex, Claude Code and WorkBuddy.</p>
           </div>
           <HarnessSession exampleUrl={smallMoleculeExample} preview={smallMoleculeDetail}
-            pdfUrl={`/api/pdfs/${publicExamples.smallMolecule.pdfId}/file`} />
+            pdfUrl={getPdfFileUrl(publicExamples.smallMolecule.pdfId)} />
         </section>
       </main>
     </PublicLayout>

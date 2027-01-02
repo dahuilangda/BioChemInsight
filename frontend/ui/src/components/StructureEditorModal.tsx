@@ -42,7 +42,7 @@ interface StructureEditorModalProps {
   demo?: boolean;
   readOnly?: boolean;
   onCancel: () => void;
-  onSave: (payload: { smiles: string; molblock?: string; image?: string }) => void;
+  onSave: (payload: { smiles: string; molblock?: string }) => void;
 }
 
 function viewportBounds() {
@@ -425,7 +425,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     setIsSaving(true);
     setErrorMessage(null);
     try {
-      onSave(await collectJsmeStructure(editor, draft, !demo));
+      onSave(await collectJsmeStructure(editor, draft));
       dirtyRef.current = false;
     } catch (err) {
       setErrorMessage(errorText(err, STRUCTURE_SAVE_FAILED_MESSAGE));
@@ -433,7 +433,7 @@ const StructureEditorModal: React.FC<StructureEditorModalProps> = ({
     } finally {
       setIsSaving(false);
     }
-  }, [demo, draft, onSave, readOnly, report]);
+  }, [draft, onSave, readOnly, report]);
 
   React.useEffect(() => {
     if (!open) return undefined;

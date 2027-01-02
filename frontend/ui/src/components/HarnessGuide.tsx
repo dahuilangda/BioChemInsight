@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { publicExamples } from '../publicExamples';
+import { getPdfFileUrl } from '../api/client';
 import { harness, smallMoleculeExample } from '../PublicLayout';
 import './harness-guide.css';
 
@@ -104,7 +105,7 @@ export default function HarnessGuide() {
 
       <section id="harness-run">
         <h2>Run a PDF</h2>
-        <p><a href={`/api/pdfs/${publicExamples.smallMolecule.pdfId}/file`} download="sample.pdf">Download the sample PDF</a> and save it as <code>sample.pdf</code> in the folder your agent has open. To use your own PDF, change the path in the prompt.</p>
+        <p><a href={getPdfFileUrl(publicExamples.smallMolecule.pdfId)} download="sample.pdf">Download the sample PDF</a> and save it as <code>sample.pdf</code> in the folder your agent has open. To use your own PDF, change the path in the prompt.</p>
         <div className="harness-choice" role="group" aria-label="Prompt language">
           <button type="button" aria-pressed={!chinese} onClick={() => setChinese(false)}>English</button>
           <button type="button" aria-pressed={chinese} onClick={() => setChinese(true)}>中文</button>

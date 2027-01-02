@@ -17,7 +17,7 @@ interface StructureEditorInlineProps {
   molblock?: string;
   draft?: boolean;
   disabled?: boolean;
-  onSave: (payload: { smiles: string; molblock?: string; image?: string }) => void | Promise<void>;
+  onSave: (payload: { smiles: string; molblock?: string }) => void | Promise<void>;
   onReset?: () => void;
 }
 
@@ -139,7 +139,7 @@ const StructureEditorInline = React.forwardRef<StructureEditorInlineHandle, Stru
     if (disabled || !editor) return;
     setErrorMessage(null);
     try {
-      const saved = await collectJsmeStructure(editor, draft, true);
+      const saved = await collectJsmeStructure(editor, draft);
       await Promise.resolve(onSave(saved));
       initialSmilesRef.current = saved.smiles;
       initialMolblockRef.current = saved.molblock;

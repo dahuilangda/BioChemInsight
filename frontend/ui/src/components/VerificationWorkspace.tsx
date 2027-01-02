@@ -1,5 +1,5 @@
 import React from 'react';
-import { api } from '../api/client';
+import { api, getVerificationSheetUrl } from '../api/client';
 
 interface VerificationItem {
   id: string;
@@ -48,7 +48,7 @@ export default function VerificationWorkspace(): React.ReactElement {
 
   const open = React.useCallback((item: VerificationItem) => {
     setSelected(item);
-    setSheetUrl(item.sheet ? `/api/verification/sheet/${encodeURIComponent(item.id)}?t=${Date.now()}` : null);
+    setSheetUrl(item.sheet ? `${getVerificationSheetUrl(item.id)}?t=${Date.now()}` : null);
   }, []);
 
   const decide = React.useCallback(
@@ -126,7 +126,7 @@ export default function VerificationWorkspace(): React.ReactElement {
             <button type="button" className="verification__open" onClick={() => open(item)}>
               {item.sheet ? (
                 <img
-                  src={`/api/verification/sheet/${encodeURIComponent(item.id)}`}
+                  src={getVerificationSheetUrl(item.id)}
                   alt={`Comparison sheet for ${item.id}`}
                   loading="lazy"
                 />

@@ -290,11 +290,6 @@ export default function ReviewHistory({
       </div>
     </div>
   );
-  const recordActions = {
-    delete: ['Recover record', 'recovered'],
-    add: ['Undo addition', 'removed'],
-    update: ['Restore record', 'restored'],
-  } as const;
   return (
     <ReviewPopover
       anchor={anchor}

@@ -252,7 +252,7 @@ const ReviewCompoundCard = React.memo(function ReviewCompoundCard({
       {columns.length > 0 && renderValues(columns.slice(0, 4))}
       {columns.length > 4 && <details className="review-card__more-values"><summary>+{columns.length - 4} values</summary>{renderValues(columns.slice(4))}</details>}
       {canEdit && isMolecularReviewRow(record) && <div className="review-card__actions">
-        {isMolecularReviewRow(record) && <button type="button" className="small-btn" aria-label="Edit structure" onClick={() => onEdit(index)}>Edit structure</button>}
+        <button type="button" className="small-btn" aria-label="Edit structure" onClick={() => onEdit(index)}>Edit structure</button>
       </div>}
     </article>
   );
